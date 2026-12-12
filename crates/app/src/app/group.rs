@@ -600,7 +600,7 @@ impl App {
         }
         for (hwnd, id) in &old {
             if !selection.contains(&(*hwnd, *id))
-                && self.settings_ring != Some(*id)
+                && !self.settings_rings.contains(id)
                 && let Some(w) = self.fences.get(id)
                 && w.hwnd() == *hwnd
             {
@@ -617,21 +617,22 @@ impl App {
         }
     }
 
-    /// Settings › 「栅栏」 rings the fence it edits (`host`, None off the page or when Settings
-    /// closes) without joining the desktop selection that group drags move.
-    pub(super) fn set_settings_ring(&mut self, host: Option<FenceId>) {
+    /// Settings › 「栅栏」 rings the windows it edits independently of desktop drag selection.
+    pub(super) fn set_settings_rings(&mut self, hosts: HashSet<FenceId>) {
         let selected = self.ctx.behavior.selection.borrow().clone();
-        if let Some(old) = self.settings_ring.take()
-            && host != Some(old)
-            && !selected.iter().any(|(_, id)| *id == old)
-            && let Some(w) = self.fences.get(&old)
-        {
-            w.set_group_selected(false);
+        for old in self.settings_rings.difference(&hosts) {
+            if !selected.iter().any(|(_, id)| id == old)
+                && let Some(w) = self.fences.get(old)
+            {
+                w.set_group_selected(false);
+            }
         }
-        if let Some(w) = host.and_then(|h| self.fences.get(&h)) {
-            w.set_group_selected(true);
-            self.settings_ring = host;
+        for host in &hosts {
+            if let Some(w) = self.fences.get(host) {
+                w.set_group_selected(true);
+            }
         }
+        self.settings_rings = hosts;
     }
 
     /// A fence window going away leaves the selection.

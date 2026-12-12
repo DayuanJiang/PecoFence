@@ -949,8 +949,6 @@ pub fn decode_native(
     })
 }
 
-/// The WIC pipeline of both: `size` maps the picture's size to the size it is scaled to and
-/// the part of the scaled picture (x, y, width, height) that is copied out.
 /// Opens `path` as a picture: the WIC factory, the first frame and its size. Fails for a file
 /// that is no picture.
 ///
@@ -968,6 +966,38 @@ unsafe fn open_picture(path: &Path) -> Result<(IWICImagingFactory, IWICBitmapSou
             GENERIC_READ,
             WICDecodeMetadataCacheOnDemand,
         )?;
+        let (frame, width, height) = picture_frame(&decoder)?;
+        Ok((factory, frame, width, height))
+    }
+}
+
+/// Decode an already-read plugin icon. The caller retains the bytes until WIC
+/// has copied the pixels; WIC never reopens the original file.
+pub fn decode_square_png(bytes: &[u8], min: u32, max: u32) -> Result<DecodedImage> {
+    let length =
+        u32::try_from(bytes.len()).map_err(|_| windows_core::Error::from_hresult(E_FAIL))?;
+    // SAFETY: the decoder and its stream are dropped before the borrowed bytes.
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromMemory(bytes.as_ptr(), length).ok()?;
+        let decoder = factory.CreateDecoderFromStream(
+            &stream,
+            core::ptr::null(),
+            WICDecodeMetadataCacheOnDemand,
+        )?;
+        let (frame, width, height) = picture_frame(&decoder)?;
+        if width != height || !(min..=max).contains(&width) {
+            return Err(windows_core::Error::from_hresult(E_FAIL));
+        }
+        copy_pixels(&factory, &frame, ((width, height), [0, 0, width, height]))
+    }
+}
+
+fn picture_frame(decoder: &IWICBitmapDecoder) -> Result<(IWICBitmapSource, u32, u32)> {
+    // SAFETY: the caller owns the decoder and has initialized COM.
+    unsafe {
         let frame = decoder.GetFrame(0)?;
         let frame_src: IWICBitmapSource = frame.cast()?;
         let (mut w, mut h) = (0u32, 0u32);
@@ -975,7 +1005,7 @@ unsafe fn open_picture(path: &Path) -> Result<(IWICImagingFactory, IWICBitmapSou
         if w == 0 || h == 0 {
             return Err(windows_core::Error::from_hresult(E_FAIL));
         }
-        Ok((factory, frame_src, w, h))
+        Ok((frame_src, w, h))
     }
 }
 
@@ -1014,14 +1044,22 @@ fn decode(
     path: &Path,
     size: impl FnOnce(u32, u32) -> ((u32, u32), [u32; 4]),
 ) -> Result<DecodedImage> {
-    // SAFETY: standard WIC pipeline; every interface is owned for the duration of the call.
-    unsafe {
-        let (factory, frame_src, w, h) = open_picture(path)?;
-        let ((dst_w, dst_h), [x, y, out_w, out_h]) = size(w, h);
+    // SAFETY: the caller has initialized COM, and the frame lives through the copy.
+    let (factory, frame, w, h) = unsafe { open_picture(path)? };
+    copy_pixels(&factory, &frame, size(w, h))
+}
 
+/// Scales a WIC frame and copies the requested rectangle in premultiplied BGRA.
+fn copy_pixels(
+    factory: &IWICImagingFactory,
+    frame: &IWICBitmapSource,
+    ((dst_w, dst_h), [x, y, out_w, out_h]): ((u32, u32), [u32; 4]),
+) -> Result<DecodedImage> {
+    // SAFETY: WIC interfaces and the destination buffer live through CopyPixels.
+    unsafe {
         let scaler = factory.CreateBitmapScaler()?;
         scaler
-            .Initialize(&frame_src, dst_w, dst_h, WICBitmapInterpolationModeFant)
+            .Initialize(frame, dst_w, dst_h, WICBitmapInterpolationModeFant)
             .ok()?;
         let converter = factory.CreateFormatConverter()?;
         converter
@@ -1107,6 +1145,22 @@ o\such.png"
             .is_err()
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn plugin_icon_uses_the_same_pixel_decoder_and_checks_its_size() {
+        // A square PNG containing red, green, blue and white pixels.
+        const PNG: [u8; 75] = [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 2,
+            8, 2, 0, 0, 0, 253, 212, 154, 115, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 248, 207,
+            192, 192, 0, 194, 12, 255, 129, 0, 0, 31, 238, 5, 251, 11, 217, 104, 139, 0, 0, 0, 0,
+            73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let _com = crate::com::StaGuard::init().unwrap();
+        let image = decode_square_png(&PNG, 2, 4).unwrap();
+        assert_eq!((image.width, image.height), (2, 2));
+        assert_eq!(&image.bgra[..4], &[0, 0, 255, 255]);
+        assert!(decode_square_png(&PNG, 3, 4).is_err());
     }
 
     #[test]

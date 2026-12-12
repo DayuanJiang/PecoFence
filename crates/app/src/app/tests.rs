@@ -540,6 +540,11 @@ mod ipc {
             let err = patch_settings_path(&Settings::default(), path, value).unwrap_err();
             assert_eq!(err.code, ErrorCode::ValidationFailed, "{path}");
         }
+        let half =
+            patch_settings_path(&Settings::default(), "snapping.gapHalf", json!(true)).unwrap();
+        assert!(half.snapping.gap_half);
+        let integer = patch_settings_path(&half, "snapping.gapPx", json!(2)).unwrap();
+        assert_eq!(integer.snapping.gap_dip(), 2.0);
         let patched = patch_settings_path(&Settings::default(), "snapping.gapPx", json!(64));
         assert_eq!(patched.unwrap().snapping.gap_px, 64);
         // One already stored outside them does not block other paths.
@@ -647,6 +652,37 @@ mod ipc {
         assert!(!is_live_tick(&live));
         live["live"] = json!("true");
         assert!(!is_live_tick(&live));
+    }
+
+    #[test]
+    fn corner_radius_is_scoped_and_survives_theme_changes() {
+        use super::super::visuals::{fence_theme, shadow_style_for};
+        use pecofence_render::Theme;
+
+        let mut fences = layout(&["display"], 2).fences;
+        for radius in [None, Some(0), Some(8), Some(19), Some(32)] {
+            assert_eq!(
+                parse_fence_prop("cornerRadius", &json!(radius)).unwrap(),
+                FenceProp::CornerRadius(radius)
+            );
+            fences[0]
+                .appearance
+                .get_or_insert_with(Default::default)
+                .corner_radius = radius;
+            for theme in [Theme::light(), Theme::dark().with_liquid_glass()] {
+                let expected = radius.map_or(theme.corner_radius, f32::from);
+                let resolved = fence_theme(theme, Some(&fences[0]));
+                assert_eq!(resolved.corner_radius, expected);
+                assert_eq!(shadow_style_for(&resolved).radius, expected);
+                assert_eq!(
+                    fence_theme(theme, Some(&fences[1])).corner_radius,
+                    theme.corner_radius
+                );
+            }
+        }
+        for value in [json!(-1), json!(33), json!(1.5), json!("8")] {
+            assert!(parse_fence_prop("cornerRadius", &value).is_err());
+        }
     }
 
     #[test]

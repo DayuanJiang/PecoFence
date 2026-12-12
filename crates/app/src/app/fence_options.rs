@@ -67,6 +67,8 @@ pub(super) const FENCE_PROPS: &[&str] = &[
     "raiseOnHover",
     "excludeFromQuickHide",
     "opacity",
+    "cornerRadius",
+    "fenceSpacing",
     "tint",
     "tintTitleOnly",
     "tabColor",
@@ -195,6 +197,8 @@ pub(super) enum FenceProp {
     ExcludeFromQuickHide(bool),
     /// None = the global default; otherwise a preset (`OPACITY_CLEAR` / `_SOLID` / `_NONE`).
     Opacity(Option<f32>),
+    CornerRadius(Option<u8>),
+    FenceSpacing(pecofence_core::FenceSpacing),
     Tint(Option<[u8; 3]>),
     TintTitleOnly(bool),
     /// None = the tab's tint.
@@ -219,6 +223,7 @@ pub(super) enum FenceProp {
     /// 自由摆放 (the inbox only; acts while it is arranged like the desktop).
     FreePlacement(bool),
     Layout(ViewLayout),
+    WidgetDisplay(pecofence_core::WidgetDisplay),
     Sort(SortMode),
     Reverse(bool),
     GroupByDate(bool),
@@ -291,6 +296,11 @@ pub(super) fn parse_fence_prop(
     let as_bool = || value.as_bool().ok_or_else(|| bad(&["true", "false"]));
     let as_str = |allowed: &[&str]| value.as_str().ok_or_else(|| bad(allowed));
     Ok(match prop {
+        "widgetDisplay" => FenceProp::WidgetDisplay(match value.as_str() {
+            Some("icons") => pecofence_core::WidgetDisplay::Icons,
+            Some("expanded") => pecofence_core::WidgetDisplay::Expanded,
+            _ => return Err(bad(&["icons", "expanded"])),
+        }),
         "title" => {
             let title = as_str(&["<non-empty string>"])?;
             FenceProp::Title(super::ipc::checked_name("title", title)?)
@@ -349,6 +359,25 @@ pub(super) fn parse_fence_prop(
                 _ => return Err(bad(ALLOWED)),
             })
         }
+        "fenceSpacing" => FenceProp::FenceSpacing(
+            serde_json::from_value::<pecofence_core::FenceSpacing>(value.clone())
+                .ok()
+                .filter(|s| s.valid())
+                .ok_or_else(|| {
+                    bad(&[
+                        "parent, global or custom gaps and padding from 0 to 64 in half DIP steps",
+                    ])
+                })?,
+        ),
+        "cornerRadius" => FenceProp::CornerRadius(if value.is_null() {
+            None
+        } else {
+            let n = value
+                .as_u64()
+                .filter(|&n| n <= 32)
+                .ok_or_else(|| bad(&["null or an integer from 0 to 32"]))?;
+            Some(n as u8)
+        }),
         "tint" | "tabColor" => {
             const ALLOWED: &[&str] = &["#RRGGBB", "null"];
             let rgb = match value {
@@ -965,6 +994,10 @@ impl App {
     pub(super) fn fence_options_json(&self, f: &pecofence_core::Fence) -> serde_json::Value {
         let host_id = self.state.host_of(f.id);
         let h = self.state.fence(host_id).unwrap_or(f);
+        let resolved = self.window_for(host_id).map_or_else(
+            || self.state.config.settings.snapping.global_spacing(),
+            |w| self.ctx.behavior.magnets.spacing(w.hwnd()),
+        );
         let (tint, _, _) = self.style_of(host_id);
         let (_, title_rgb, title_size) = self.style_of(f.id);
         let opacity = h.appearance.as_ref().and_then(|a| a.opacity);
@@ -1003,8 +1036,9 @@ impl App {
                 "titleIcon": !f.hide_title_icon,
             })
         });
-        serde_json::json!({
+        let mut options = serde_json::json!({
             "id": f.id,
+            "hostId": host_id,
             "title": f.title,
             "kind": match f.kind {
                 FenceKind::Inbox => "inbox",
@@ -1037,6 +1071,7 @@ impl App {
             "dockedTop": self.docked_top(host_id),
             "excludeFromQuickHide": h.exclude_from_quick_hide,
             "opacity": opacity,
+            "cornerRadius": h.appearance.as_ref().and_then(|a| a.corner_radius),
             "tint": tint.map(hex),
             "tintTitleOnly": h.appearance.as_ref().is_some_and(|a| a.tint_title_only),
             "tabColor": f.appearance.as_ref().and_then(|a| a.tab_rgb).map(hex),
@@ -1059,7 +1094,66 @@ impl App {
                 s["titleIcon"] = serde_json::Value::Bool(!f.hide_title_icon);
                 s
             }),
-        })
+        });
+        options["fenceSpacing"] = serde_json::json!(h.fence_spacing);
+        options["resolvedSpacing"] =
+            serde_json::json!({"gap":resolved.gap,"padding":resolved.padding.unwrap_or([8.;4])});
+        options["widgetHost"] = serde_json::json!(super::desktop_widgets::accepts_widgets(f));
+        options["widgetDisplay"] = serde_json::json!(f.widget_display);
+        options["widgetDisplayOverride"] = serde_json::json!(f.widget_display_override);
+        options["widgetIconColor"] = serde_json::json!(f.widget_icon_rgb.map(hex));
+        options["widgetTile"] = serde_json::json!(
+            self.state
+                .config
+                .scripts
+                .get(&f.id)
+                .is_some_and(|spec| spec.path.starts_with("plugin:"))
+        );
+        options
+    }
+
+    pub(super) fn on_set_fence_order(&mut self, v: &serde_json::Value) {
+        use pecofence_core::model::FenceOrderEntry;
+
+        let Ok(previous) = serde_json::from_value::<Vec<FenceOrderEntry>>(v["previous"].clone())
+        else {
+            return;
+        };
+        let Ok(mut next) = serde_json::from_value::<Vec<FenceOrderEntry>>(v["entries"].clone())
+        else {
+            return;
+        };
+        let hosts: HashSet<_> = self
+            .state
+            .fences()
+            .iter()
+            .filter(|f| f.tab_host.is_none())
+            .map(|f| f.id)
+            .collect();
+        let mut seen = HashSet::new();
+        let valid = next.iter_mut().all(|entry| match entry {
+            FenceOrderEntry::Fence { id } => hosts.contains(id) && seen.insert(*id),
+            FenceOrderEntry::Group { id, name, members } => {
+                *name = name.trim().to_owned();
+                !hosts.contains(id)
+                    && seen.insert(*id)
+                    && !name.is_empty()
+                    && name.chars().count() <= 120
+                    && !members.is_empty()
+                    && members
+                        .iter()
+                        .all(|id| hosts.contains(id) && seen.insert(*id))
+            }
+        });
+        if valid
+            && previous == self.state.config.fence_order
+            && seen.is_superset(&hosts)
+            && next != previous
+        {
+            self.state.config.fence_order = next;
+            self.schedule_save();
+        }
+        self.push_settings_state();
     }
 
     /// `{"type":"setFence","id":…,"prop":…,"value":…}` from the page.
@@ -1078,7 +1172,54 @@ impl App {
             return;
         };
         let value = v.get("value").cloned().unwrap_or(serde_json::Value::Null);
-        if prop == "dockTop" {
+        if prop == "widgetDisplayOverride" {
+            let Ok(display) =
+                serde_json::from_value::<Option<pecofence_core::WidgetDisplay>>(value)
+            else {
+                return;
+            };
+            if !self.is_desktop_widget(fence) {
+                return;
+            }
+            if let Some(target) = self.state.fence_mut(fence) {
+                target.widget_display_override = display;
+                self.state.mark_dirty();
+                self.schedule_save();
+                if let Some(parent) = self.widget_parent(fence) {
+                    self.refresh_fence(parent);
+                    self.sync_widget_windows();
+                    self.sync_light();
+                }
+            }
+        } else if prop == "widgetIconColor" {
+            if !self
+                .state
+                .config
+                .scripts
+                .get(&fence)
+                .is_some_and(|spec| spec.path.starts_with("plugin:"))
+            {
+                return;
+            }
+            let rgb = match value.as_str() {
+                Some(s) => {
+                    let Some(rgb) = parse_hex(s.strip_prefix('#').unwrap_or(s)) else {
+                        return;
+                    };
+                    Some(rgb)
+                }
+                None if value.is_null() => None,
+                None => return,
+            };
+            if let Some(target) = self.state.fence_mut(fence) {
+                target.widget_icon_rgb = rgb;
+                self.state.mark_dirty();
+                self.schedule_save();
+                if let Some(parent) = self.widget_parent(fence) {
+                    self.refresh_fence(parent);
+                }
+            }
+        } else if prop == "dockTop" {
             // An action, not a property (the CLI has `fences.dockTop`); the page still sends
             // it through `setFence`.
             self.dock_to_top(self.state.host_of(fence));
@@ -1110,13 +1251,17 @@ impl App {
     pub(super) fn on_set_fences(&mut self, v: &serde_json::Value) {
         const PROPS: &[&str] = &[
             "opacity",
+            "cornerRadius",
+            "fenceSpacing",
             "transparentOnHover",
             "tint",
             "tintTitleOnly",
             "titleColor",
             "titleSize",
             "titleOnHover",
+            "textSize",
             "layout",
+            "widgetDisplay",
             "sort",
             "reverse",
             "foldersFirst",
@@ -1130,6 +1275,11 @@ impl App {
             _ => "apply_to_all",
         };
         let changes = v.get("changes").and_then(|c| c.as_array());
+        let geometry_neutral = changes.is_some_and(|changes| {
+            changes
+                .iter()
+                .all(|c| matches!(c["prop"].as_str(), Some("cornerRadius" | "fenceSpacing")))
+        });
         // 撤销 gives each window back its place and height too: spacing, name lines and icon
         // size fit a fence's height to its icons, the cell snap can move it left. A window moved
         // or sized since the apply keeps where the user put it.
@@ -1137,10 +1287,10 @@ impl App {
             .state
             .fences()
             .iter()
-            .filter(|f| f.tab_host.is_none())
+            .filter(|f| !geometry_neutral && f.tab_host.is_none())
             .map(|f| f.id)
             .collect();
-        let put_back: Vec<(FenceId, RECT)> = if what == "apply_to_all_undo" {
+        let put_back: Vec<(FenceId, RECT)> = if !geometry_neutral && what == "apply_to_all_undo" {
             std::mem::take(&mut self.apply_to_all_rects)
                 .into_iter()
                 .filter(|(id, before, after)| {
@@ -1156,6 +1306,7 @@ impl App {
             .map(|id| (*id, self.saved_rect(*id)))
             .collect();
         let (mut changed, mut skipped) = (0, 0);
+        let mut widget_display_changed = false;
         let mut fences = std::collections::HashSet::new();
         self.fits_at_once = true;
         for c in changes.into_iter().flatten() {
@@ -1175,14 +1326,19 @@ impl App {
             };
             match parse_fence_prop(prop, &value) {
                 Ok(p) if !(is_tool && p.is_about_icons()) => {
+                    let widget_display =
+                        matches!(p, FenceProp::WidgetDisplay(_) | FenceProp::FenceSpacing(_));
                     if self.apply_fence_prop(fence, p) {
                         changed += 1;
+                        widget_display_changed |= widget_display;
                     }
                     fences.insert(fence);
                     // As after one change of the CLI: the fences below make room for this one
                     // (its final height, see `fits_at_once`) before the next grows, so the last
                     // one in a column is the one kept short.
-                    self.reflow_pushed();
+                    if !matches!(prop, "cornerRadius" | "fenceSpacing") {
+                        self.reflow_pushed();
+                    }
                 }
                 Ok(_) => skipped += 1,
                 Err(error) => {
@@ -1205,6 +1361,10 @@ impl App {
                 .filter_map(|(id, before)| Some((id, before?, self.saved_rect(id)?)))
                 .collect();
         }
+        if widget_display_changed {
+            self.sync_widget_windows();
+            self.sync_light();
+        }
         tracing::info!(
             what,
             fences = fences.len(),
@@ -1213,7 +1373,9 @@ impl App {
             placed,
             "settings: options set on several fences"
         );
-        pecofence_core::usage::event_named("settings.fence", what);
+        if !is_live_tick(v) {
+            pecofence_core::usage::event_named("settings.fence", what);
+        }
         self.push_settings_state();
     }
 
@@ -1226,6 +1388,22 @@ impl App {
             self.state.fence(host).cloned(),
         );
         match prop {
+            FenceProp::WidgetDisplay(display) => {
+                let Some(target) = self.state.fence_mut(fence).filter(|f| {
+                    super::desktop_widgets::accepts_widgets(f) && f.widget_display != display
+                }) else {
+                    return false;
+                };
+                target.widget_display = display;
+                self.state.mark_dirty();
+                self.schedule_save();
+                self.refresh_fence(fence);
+                if !self.fits_at_once {
+                    self.sync_widget_windows();
+                    self.sync_light();
+                }
+                return true;
+            }
             // Tool data lives beside the fence (`Config::notes`, `Config::scripts`).
             FenceProp::NoteText(text) => {
                 let changed = self.state.set_note_text(fence, &text);
@@ -1283,6 +1461,26 @@ impl App {
             }
             FenceProp::ExcludeFromQuickHide(on) => self.set_fence_quick_hide_excluded(fence, on),
             FenceProp::Opacity(op) => self.set_fence_opacity(fence, op),
+            FenceProp::FenceSpacing(spacing) => {
+                let Some(f) = self
+                    .state
+                    .fence_mut(host)
+                    .filter(|f| f.fence_spacing != spacing)
+                else {
+                    return false;
+                };
+                f.fence_spacing = spacing;
+                self.state.mark_dirty();
+                self.schedule_save();
+                if !self.fits_at_once {
+                    self.sync_widget_windows();
+                }
+            }
+            FenceProp::CornerRadius(radius) => {
+                self.state.set_corner_radius(host, radius);
+                self.apply_fence_corners(host);
+                self.schedule_save();
+            }
             FenceProp::Tint(tint) => self.set_fence_tint(fence, tint),
             FenceProp::TintTitleOnly(on) => self.set_fence_tint_title_only(fence, on),
             FenceProp::TabColor(rgb) => self.set_fence_tab_color(fence, rgb),

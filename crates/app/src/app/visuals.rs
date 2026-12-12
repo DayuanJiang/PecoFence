@@ -961,6 +961,16 @@ pub(super) fn text_size_index(f: &pecofence_core::Fence) -> u8 {
     }
 }
 
+pub(super) fn fence_theme(mut theme: Theme, fence: Option<&pecofence_core::Fence>) -> Theme {
+    if let Some(radius) = fence
+        .and_then(|f| f.appearance.as_ref())
+        .and_then(|a| a.corner_radius)
+    {
+        theme.corner_radius = f32::from(radius);
+    }
+    theme
+}
+
 pub(super) fn shadow_style_for(theme: &Theme) -> ShadowStyle {
     let mut shadow = match theme.mode {
         ThemeMode::Dark => ShadowStyle::DARK,
@@ -2027,8 +2037,9 @@ impl App {
             self.push_settings_state();
         }
         self.smart_editor_theme_changed(theme_changed.then_some((mode, theme.liquid_glass)));
-        for w in self.fences.values() {
-            w.set_theme(theme, backdrops.clone(), shadow);
+        for (id, w) in &self.fences {
+            let per_fence = fence_theme(theme, self.state.fence(*id));
+            w.set_theme(per_fence, backdrops.clone(), shadow_style_for(&per_fence));
         }
         // Leaving Liquid Glass stops the draws that would otherwise release old textures.
         self.ctx.bitmaps.borrow_mut().prune_wallpapers();

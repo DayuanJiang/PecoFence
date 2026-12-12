@@ -93,7 +93,8 @@ if ($Part -match 'E') {
   Check 'E settings page open' $ok ''
   function PageLines($title, $lines) {
     $id = (FenceGet $title).id
-    Js "(() => { document.querySelector('[data-page=fences]').click(); const s = document.getElementById('fenceSel'); s.value = '$id'; s.dispatchEvent(new Event('change')); return true; })()" | Out-Null
+    Js "document.querySelector('[data-page=fences]').click()" | Out-Null
+    PagePickFence $id
     Start-Sleep -Milliseconds 900
     Js "(() => { const s = document.getElementById('fenceLabelLines'); s.value = '$lines'; s.dispatchEvent(new Event('change')); return true; })()" | Out-Null
     Start-Sleep -Milliseconds 1400

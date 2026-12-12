@@ -665,6 +665,35 @@ impl FenceDropHandler {
         })
     }
 
+    fn widget_group_at(
+        &self,
+        pt: DragPoint,
+        key_state: u32,
+        allowed: u32,
+    ) -> Option<(HWND, FenceId)> {
+        if allowed & DropEffect::Move.to_raw() == 0
+            || self.right_button
+            || key_state & (dragdrop::MK_CONTROL | dragdrop::MK_ALT | dragdrop::MK_RBUTTON) != 0
+            || Self::internal().is_none()
+        {
+            return None;
+        }
+        let guard = self.view.try_borrow().ok()?;
+        let view = guard.as_ref().filter(|view| !view.locked)?;
+        let rect = window::window_rect(view.hwnd);
+        let (x, y) = (pt.x - rect.left, pt.y - rect.top);
+        if let Some(index) = view.hit_item(x, y)
+            && let Some(item) = view.items.get(index).filter(|item| item.widget.is_some())
+        {
+            return Some((view.hwnd, item.id));
+        }
+        // The content of a plugin can already accept files. Its title is the
+        // separate drop target for moving PecoFence's desktop items into a group.
+        let windows = view.behavior.widget_windows.borrow();
+        let target = windows.get(&(view.hwnd.0 as isize))?;
+        (target.widget && y >= 0 && y < view.head_px()).then_some((view.hwnd, target.fence))
+    }
+
     /// Resolves the target under `pt`, updates the highlights and returns the effect to report
     /// (plus the badge text for it). `allowed` is the source's effect mask.
     pub(super) fn feedback(
@@ -673,6 +702,23 @@ impl FenceDropHandler {
         key_state: u32,
         allowed: u32,
     ) -> Feedback {
+        if let Some(pt) = pt
+            && let Some((hwnd, _)) = self.widget_group_at(pt, key_state, allowed)
+        {
+            if let Ok(mut view) = self.view.try_borrow_mut()
+                && let Some(view) = view.as_mut()
+            {
+                view.apply_drop_feedback(Some(DropSpot {
+                    on_item: true,
+                    ..DropSpot::default()
+                }));
+            }
+            return Feedback {
+                effect: DropEffect::Move,
+                description: None,
+                hwnd,
+            };
+        }
         if let Some(feedback) = self.shortcut_feedback(pt, key_state, allowed) {
             return feedback;
         }
@@ -1074,6 +1120,22 @@ impl DropHandler for FenceDropHandler {
         pt: DragPoint,
         allowed: u32,
     ) -> DropEffect {
+        if let Some(drag) = Self::internal()
+            && let Some((_, widget)) = self.widget_group_at(pt, key_state, allowed)
+        {
+            self.kind = DropKind::None;
+            self.feedback(None, 0, 0);
+            self.forget_data(false);
+            self.right_button = false;
+            self.queue.push(Command::DropItemsOnWidget {
+                widget,
+                items: drag.items,
+            });
+            if let Some(helper) = &self.helper {
+                helper.drop(data, pt, DropEffect::Move);
+            }
+            return DropEffect::Move;
+        }
         let step = crate::web_plugin::DragStep::Drop;
         if let Some(effect) = self.page_drag(step, Some(data), (key_state, allowed), pt) {
             return effect;

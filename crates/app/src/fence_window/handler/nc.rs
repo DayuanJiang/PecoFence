@@ -453,7 +453,6 @@ pub(super) fn on_nclbuttondown(
                         offset: (start.0 - rect.left, start.1 - rect.top),
                         offset_dpi: monitors::dpi_for_window(hwnd),
                         merge_target: 0,
-                        merge_at: (i32::MIN, i32::MIN),
                         moved_once: false,
                         // 「单击标题时展开」: a click without a drag expands a rolled fence and
                         // rolls an open one up again.
@@ -748,6 +747,7 @@ pub(super) fn on_size(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize) 
             tracing::error!(error = %e, "fence resize/redraw failed");
         }
         let draw_done = Instant::now();
+        v.hosted_parent_resized();
         // (In the one resize of an animation that sizes the window once this gives the shadow's
         // window its size for the animation in the same breath: Windows then looks once for
         // the window under the pointer, where a resize now and a new shadow size a draw later
@@ -834,7 +834,6 @@ pub(super) fn on_entersizemove(
         move_start,
         grab_offset,
         merge_target,
-        merge_at,
         ..
     } = h;
     in_size_move.set(true);
@@ -859,8 +858,9 @@ pub(super) fn on_entersizemove(
         hotkey::register(hwnd, HOTKEY_MOVE_ESC, 0, msg::VK_ESCAPE);
         // A right press from before the drag is not one that cancels it.
         let _ = window::secondary_button_pressed_async();
-        window::set_timer(hwnd, TIMER_MOVE_RBUTTON, 30);
     }
+    h.last_sizing.set(None);
+    window::set_timer(hwnd, TIMER_MOVE_RBUTTON, 30);
     // A title drag (not a resize) of a selected fence takes the rest of the selection along.
     *h.group.borrow_mut() = if caption.is_some() {
         group_members(&h.behavior, hwnd)
@@ -890,6 +890,9 @@ pub(super) fn on_entersizemove(
             "title drag began while the fence rolls: it keeps the size the roll gives it"
         );
     }
+    if caption.is_none() {
+        hosted::begin_group_resize(&h.behavior, hwnd);
+    }
     rect_at_enter.set(r);
     grab_offset.set((start_x - r.left, start_y - r.top));
     h.grab_dpi.set(monitors::dpi_for_window(hwnd));
@@ -902,7 +905,6 @@ pub(super) fn on_entersizemove(
         "move loop entered"
     );
     merge_target.set(0);
-    merge_at.set((i32::MIN, i32::MIN));
     window::kill_timer(hwnd, TIMER_PEEK_OPEN);
     window::kill_timer(hwnd, TIMER_PEEK_CLOSE);
     peek_armed.set(false);
@@ -925,6 +927,7 @@ pub(super) fn on_exitsizemove(
     } = h;
     let fence_id = h.fence_id;
     in_size_move.set(false);
+    h.last_sizing.set(None);
     hotkey::unregister(hwnd, HOTKEY_MOVE_ESC);
     window::kill_timer(hwnd, TIMER_MOVE_RBUTTON);
     // A title drag, not a resize. (Comparing sizes would call a move onto a monitor with
@@ -934,6 +937,7 @@ pub(super) fn on_exitsizemove(
         .size_move
         .replace(None)
         .is_some_and(|m| m.moving && m.hwnd == hwnd);
+    let rebound = super::super::collision::rebound_position(&h.behavior, hwnd);
     hide_drag_feedback(&h.behavior);
     if let Ok(mut guard) = view.try_borrow_mut()
         && let Some(v) = guard.as_mut()
@@ -960,11 +964,17 @@ pub(super) fn on_exitsizemove(
     // Esc in the system move loop restores the rect but leaves the cursor
     // where it is (possibly on another fence's title): never merge then.
     let esc = window::key_down(msg::VK_ESCAPE) || h.move_cancelled.get();
-    let cancelled = rect == at_enter || esc;
+    hosted::end_group_resize(&h.behavior, hwnd, !moved && !esc && rect != at_enter, queue);
     let cursor = window::cursor_pos();
+    let entry = h
+        .behavior
+        .widget_windows
+        .borrow()
+        .get(&(hwnd.0 as isize))
+        .copied();
+    let widget = entry.filter(|entry| entry.widget || entry.movable);
     tracing::debug!(
         moved,
-        cancelled,
         esc,
         movings = h.movings.get(),
         rect = ?(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top),
@@ -973,11 +983,29 @@ pub(super) fn on_exitsizemove(
         "move loop ended"
     );
     let group = std::mem::take(&mut *h.group.borrow_mut());
-    let merge_into = if moved && !cancelled && group.is_empty() && !shows_tool(view) {
-        merge_target_under_cursor(hwnd)
-    } else {
-        None
-    };
+    let offset = h.grab_offset.get();
+    let dragged = rect != at_enter
+        || (h.movings.get() > 0
+            && window_drag::passed_drag_threshold(
+                (at_enter.left + offset.0, at_enter.top + offset.1),
+                (cursor.x, cursor.y),
+                window::drag_threshold(),
+            ));
+    let intent =
+        if moved && dragged && !esc && group.is_empty() && !window::primary_button_down_async() {
+            title_drag_target(
+                view,
+                &h.behavior,
+                &h.anchor,
+                hwnd,
+                (cursor.x, cursor.y),
+                true,
+            )
+        } else {
+            TitleDragTarget::default()
+        };
+    let cancelled = esc || (rect == at_enter && !intent.has_receiver());
+    let merge_into = intent.tabs;
     if !group.is_empty() && cancelled {
         restore_members(&group);
         if rect == at_enter && !esc {
@@ -1018,11 +1046,76 @@ pub(super) fn on_exitsizemove(
             None => false,
         }
     };
+    if !moved
+        && !cancelled
+        && let Some((slot, dpi)) = entry.and_then(|entry| entry.panel_slot)
+    {
+        queue.push(Command::ResizeHostedPanel {
+            fence: fence_id,
+            rect,
+            before: at_enter,
+            slot,
+            dpi,
+        });
+        return Some(0);
+    }
+    if moved
+        && !cancelled
+        && group.is_empty()
+        && !window::primary_button_down_async()
+        && !intent.has_receiver()
+        && finish_hosted_drag(&h.behavior, hwnd, fence_id, (cursor.x, cursor.y), queue)
+    {
+        h.behavior.release_push(hwnd);
+        if hinted {
+            queue.push(Command::MergeHint {
+                target: HWND::default(),
+                at: (cursor.x, cursor.y),
+            });
+        }
+        return Some(0);
+    }
+    if let Some(widget) = widget.filter(|_| group.is_empty() && merge_into.is_none()) {
+        let at = (cursor.x, cursor.y);
+        if moved && !cancelled {
+            let target = if window::primary_button_down_async() {
+                widget.hosted.then_some(WidgetDropTarget::Blocked)
+            } else {
+                intent.drop
+            };
+            match target {
+                None | Some(WidgetDropTarget::Desktop) if !widget.hosted => {}
+                None | Some(WidgetDropTarget::Blocked) => {
+                    super::put_back(view, hwnd, cancelled_rect(h, hwnd));
+                    queue.push(Command::RepositionWidgets);
+                    super::leave_if_pointer_gone(hwnd);
+                    return Some(0);
+                }
+                Some(target) => {
+                    h.behavior.release_push(hwnd);
+                    queue.push(Command::DropWidget {
+                        widget: fence_id,
+                        target,
+                        at,
+                        start: Some(cancelled_rect(h, hwnd)),
+                    });
+                    return Some(0);
+                }
+            }
+        }
+        if widget.hosted {
+            queue.push(Command::RepositionWidgets);
+            return Some(0);
+        }
+    }
     if moved && !cancelled {
         // Moved: where it was dropped is where it rests.
         h.behavior.release_push(hwnd);
     }
     queue_bounds_changed(queue, &h.behavior, fence_id, hwnd);
+    if widget.is_some_and(|entry| entry.widget) && !moved && !cancelled {
+        queue.push(Command::RememberWidgetResize(fence_id));
+    }
     if let Some(into) = merge_into {
         let pt = window::cursor_pos();
         queue.push(Command::MergeFence {
@@ -1031,7 +1124,10 @@ pub(super) fn on_exitsizemove(
             at: (pt.x, pt.y),
         });
     } else if moved && !cancelled {
-        queue.push(Command::FenceDropped(fence_id));
+        queue.push(Command::FenceDropped {
+            fence: fence_id,
+            rebound,
+        });
         commit_members(queue, &h.behavior, &group);
     }
     // After the merge, which reads the slot the gap sits at: without the gap the pills move
@@ -1057,7 +1153,7 @@ pub(super) fn on_exitsizemove(
 
 pub(super) fn on_syscommand(
     h: &HandlerCtx,
-    _hwnd: HWND,
+    hwnd: HWND,
     wparam: usize,
     lparam: isize,
 ) -> Option<isize> {
@@ -1081,6 +1177,9 @@ pub(super) fn on_syscommand(
     if cmd == msg::SC_SIZE && rolling {
         return Some(0);
     }
+    if cmd == msg::SC_SIZE && (1..=8).contains(&(wparam & 0xf)) {
+        h.behavior.begin_resize_guides(hwnd, wparam & 0xf);
+    }
     if cmd == msg::SC_MOVE || cmd == msg::SC_SIZE {
         h.move_start
             .set((wparam == SC_MOVE_CAPTION).then(|| (msg::lo_i16(lparam), msg::hi_i16(lparam))));
@@ -1094,6 +1193,79 @@ thread_local! {
     static TITLE_MIN_LOGGED: Cell<bool> = const { Cell::new(false) };
 }
 
+impl FenceViewState {
+    pub(in crate::fence_window) fn resize_metrics(&self) -> (Option<Cells>, Cells, i32, i32) {
+        let scale = self.scale();
+        let metrics = self.grid_metrics();
+        // Above the rows: the title row, nothing beside a left tab column.
+        let title_h = self.head_px();
+        let slack = FIT_SLACK_PX as f32;
+        // Rows (List / Details): rows below the title (+ fixed header), free width.
+        let (cols, rows, min_w) = match self.row_metrics() {
+            Some(rm) => (
+                None,
+                Cells {
+                    fixed: title_h as f32 + (rm.header_h + rm.pad_y * 2.0) * scale + slack,
+                    step: (rm.row_h * scale).max(1.0),
+                },
+                1,
+            ),
+            None => {
+                // A left tab column sits before the first column.
+                let cols = Cells {
+                    fixed: metrics.pad_x * 2.0 * scale + self.content_x as f32,
+                    step: (metrics.cell_w * scale).max(1.0),
+                };
+                (
+                    Some(cols),
+                    Cells {
+                        fixed: title_h as f32 + metrics.pad_y * 2.0 * scale + slack,
+                        step: (metrics.cell_h * scale).max(1.0),
+                    },
+                    (cols.fixed + cols.step).round() as i32,
+                )
+            }
+        };
+        // A single title keeps room for the start of the name (two characters and the ellipsis)
+        // beside what else sits in its row (its glyphs, a smart fence's count capsule, the
+        // chevron): at one icon column wide the title row showed only 「…」. A tab strip scrolls
+        // and a left tab column has its own width.
+        let title_min = if self.title_row_strip() || self.tabs_on_rail() {
+            0
+        } else {
+            (self.chrome.lone_title_min_width(
+                &self.title,
+                self.title_count.as_deref(),
+                self.style.title_size,
+                self.deco,
+            ) * scale)
+                .ceil() as i32
+        };
+        (cols, rows, min_w, title_min)
+    }
+
+    fn resize_rules(&self, cells: bool) -> (SizeRules, i32, i32) {
+        let (cols, rows, columns_min, title_min) = self.resize_metrics();
+        let scale = self.scale();
+        let min_w = columns_min.max(title_min);
+        // "按时间分组" interleaves header bands with the rows: no whole-row rhythm to keep.
+        let grouped = self.group_by_date && {
+            let (cw, _) = self.content_size_px();
+            self.layout(cw as f32 / scale).is_grouped()
+        };
+        let rules = SizeRules {
+            cols: cols.filter(|_| cells),
+            rows: (cells && !grouped).then_some(rows),
+            min_w,
+            min_h: (rows.fixed + rows.step).round() as i32,
+            rolled_h: self.rolled_up.then(|| self.rolled_h_px()),
+            // A tool fence has no rows of icons to fit.
+            fit_h: (!self.rolled_up && !self.shows_tool()).then(|| self.fitting_height_px()),
+        };
+        (rules, columns_min, title_min)
+    }
+}
+
 pub(super) fn on_sizing(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize) -> Option<isize> {
     let HandlerCtx { view, behavior, .. } = h;
     // 「调整大小时按整行整列对齐」 (snapping.sizeToCells, Fences' "sized to even multiples of
@@ -1101,74 +1273,41 @@ pub(super) fn on_sizing(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize
     // edge lines up with another fence (the columns then share the rest of the width, the rest
     // of the height stays empty under the whole rows). Off, sizes are free (one column / one
     // row at least).
-    let cells = behavior.size_to_cells.get();
+    let cells = behavior.size_to_cells.get() && !snap_paused();
     let guard = view.try_borrow().ok()?;
     let v = guard.as_ref()?;
-    let scale = v.scale();
-    let metrics = v.grid_metrics();
-    // Above the rows: the title row, nothing beside a left tab column.
-    let title_h = v.head_px();
-    let slack = FIT_SLACK_PX as f32;
-    // Rows (List / Details): rows below the title (+ fixed header), free width.
-    let (cols, rows, min_w) = match v.row_metrics() {
-        Some(rm) => (
-            None,
-            Cells {
-                fixed: title_h as f32 + (rm.header_h + rm.pad_y * 2.0) * scale + slack,
-                step: (rm.row_h * scale).max(1.0),
-            },
-            1,
-        ),
-        None => {
-            // A left tab column sits before the first column.
-            let cols = Cells {
-                fixed: metrics.pad_x * 2.0 * scale + v.content_x as f32,
-                step: (metrics.cell_w * scale).max(1.0),
-            };
-            (
-                Some(cols),
-                Cells {
-                    fixed: title_h as f32 + metrics.pad_y * 2.0 * scale + slack,
-                    step: (metrics.cell_h * scale).max(1.0),
-                },
-                (cols.fixed + cols.step).round() as i32,
-            )
-        }
-    };
-    // A single title keeps room for the start of the name (two characters and the ellipsis)
-    // beside what else sits in its row (its glyphs, a smart fence's count capsule, the
-    // chevron): at one icon column wide the title row showed only 「…」. A tab strip scrolls
-    // and a left tab column has its own width.
-    let title_min = if v.title_row_strip() || v.tabs_on_rail() {
-        0
-    } else {
-        (v.chrome.lone_title_min_width(
-            &v.title,
-            v.title_count.as_deref(),
-            v.style.title_size,
-            v.deco,
-        ) * scale)
-            .ceil() as i32
-    };
-    let columns_min = min_w;
-    let min_w = min_w.max(title_min);
-    // "按时间分组" interleaves header bands with the rows: no whole-row rhythm to keep.
-    let grouped = v.group_by_date && {
-        let (cw, _) = v.content_size_px();
-        v.layout(cw as f32 / scale).is_grouped()
-    };
-    let rules = SizeRules {
-        cols: cols.filter(|_| cells),
-        rows: (cells && !grouped).then_some(rows),
-        min_w,
-        min_h: (rows.fixed + rows.step).round() as i32,
-        rolled_h: v.rolled_up.then(|| v.rolled_h_px()),
-        // A tool fence has no rows of icons to fit.
-        fit_h: (!v.rolled_up && !v.shows_tool()).then(|| v.fitting_height_px()),
-    };
+    let (mut rules, columns_min, title_min) = v.resize_rules(cells);
+    if let Some(min) = behavior
+        .widget_canvases
+        .borrow()
+        .get(&(hwnd.0 as isize))
+        .and_then(|c| c.group_minimum())
+    {
+        rules.min_w = rules.min_w.max(min[0]);
+        rules.min_h = rules.min_h.max(min[1]);
+    }
     drop(guard);
     // SAFETY: lParam is the RECT* being sized for this message.
     let rect = unsafe { &mut *(lparam as *mut RECT) };
+    h.last_sizing.set(Some((wparam, *rect)));
+    // Keyboard and scripted sizing can start without a mouse SC_SIZE grip.
+    // If the first proposal keeps the current size there is no layout pass
+    // to initialise the group's insets. Also replace stale axes on grip changes.
+    let grip = Some((hwnd, wparam));
+    if behavior.group_resize_grip.replace(grip) != grip {
+        behavior.refresh_group_margins();
+    }
+    behavior.hosted_drag.set(hosted::DragState::sample(hwnd));
+    let mut edges = SizingEdges::from_wmsz(wparam);
+    if rules.rolled_h.is_some() {
+        edges.top = false;
+        edges.bottom = false;
+    }
+    if let Some(guides) = resize_hosted(behavior, hwnd, rect, h.rect_at_enter.get(), edges, &rules)
+    {
+        show_hosted_guides(behavior, hwnd, *rect, &guides, Some(edges));
+        return Some(1);
+    }
     // Once per size loop: the title's minimum, not the icon column's, holds the edge.
     let asked_w = rect.right - rect.left;
     if title_min > columns_min && asked_w < title_min && !TITLE_MIN_LOGGED.replace(true) {
@@ -1180,27 +1319,26 @@ pub(super) fn on_sizing(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize
             "sizing: the width stops where the title still shows the start of its name"
         );
     }
-    let others = if behavior.snapping.get() {
-        other_fence_rects(hwnd)
-    } else {
-        Vec::new()
-    };
+    let windows = other_windows(behavior, hwnd, &[]);
+    let others: Vec<_> = windows.iter().copied().map(window::window_rect).collect();
     let work = work_area_under(rect);
-    // Snapping on: edges line up with other fences (Alt held: free) and stop at them.
-    let near = behavior.snapping.get().then(|| Neighbours {
-        others: &others,
-        work: work.as_ref(),
-        gap: snap_gap_px(behavior.snap_gap_dip.get(), scale),
-        dist: (SNAP_DIST_DIP as f32 * scale) as i32,
-        align: !snap_paused(),
+    let raw = *rect;
+    // Hard stops are the actual edges. A preferred gutter must never become a minimum.
+    let plan = (behavior.snapping.get() && !snap_paused()).then(|| {
+        behavior.magnets.plan(
+            hwnd,
+            monitors::dpi_for_window(hwnd),
+            &[],
+            windows.into_iter(),
+        )
     });
-    let edges = SizingEdges::from_wmsz(wparam);
-    let guides = size_among(
+    constrain_size(
         rect,
         &window::window_rect(hwnd),
         edges,
         &rules,
-        near.as_ref(),
+        &others,
+        plan.as_ref(),
     );
     // A dragged edge stops at the work area (under the taskbar the fence could not be reached,
     // and a restart, which keeps saved rects inside the work area, would move it): the saved
@@ -1221,7 +1359,18 @@ pub(super) fn on_sizing(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize
             rect.left = rect.left.max(w.left).min(rect.right - rules.min_w);
         }
     }
-    show_guides(behavior, hwnd, &guides);
+    let mut guides = Vec::new();
+    if let Some(plan) = plan {
+        guides = plan.resize(raw, rect, edges, &rules, &others, work, false, |r| {
+            can_snap(r, raw, &others, work)
+                && others
+                    .iter()
+                    .all(|p| !crate::layout::clearance::overlaps(&r, p, 0))
+        });
+    } else {
+        behavior.magnets.reset();
+    }
+    show_distances(behavior, hwnd, *rect, &others, work, Some(edges), &guides);
     Some(1)
 }
 
@@ -1237,7 +1386,6 @@ pub(super) fn on_moving(
         behavior,
         grab_offset,
         merge_target,
-        merge_at,
         rect_at_enter,
         ..
     } = h;
@@ -1256,13 +1404,11 @@ pub(super) fn on_moving(
     }
     let group = h.group.borrow().clone();
     let grab_dpi = h.grab_dpi.get();
-    // Drag-to-merge: light up the title of the fence under the cursor.
-    let merge = if group.is_empty() && !shows_tool(view) {
-        merge_target_under_cursor(hwnd)
-    } else {
-        None
-    };
-    let target = merge.map_or(0, |h| h.0 as isize);
+    let desktop_widget = behavior
+        .widget_windows
+        .borrow()
+        .get(&(hwnd.0 as isize))
+        .is_some_and(|entry| entry.widget);
     // Start from where the cursor says the window is (grab offset kept), not
     // from the previous, possibly snapped, position.
     let pt = window::cursor_pos();
@@ -1272,46 +1418,124 @@ pub(super) fn on_moving(
     } else {
         *rect
     };
-    let (w, h) = (sized.right - sized.left, sized.bottom - sized.top);
+    let (width, height) = (sized.right - sized.left, sized.bottom - sized.top);
     let (gx, gy) = grab_offset_for_dpi(grab_offset.get(), grab_dpi, monitors::dpi_for_window(hwnd));
     rect.left = pt.x - gx;
     rect.top = pt.y - gy;
-    rect.right = rect.left + w;
-    rect.bottom = rect.top + h;
+    rect.right = rect.left + width;
+    rect.bottom = rect.top + height;
+    let start = rect_at_enter.get();
+    behavior.hosted_drag.set(hosted::DragState::moving(
+        hwnd,
+        (
+            start.left + grab_offset.get().0,
+            start.top + grab_offset.get().1,
+        ),
+        (pt.x, pt.y),
+    ));
+    let raw = *rect;
+    let mut feedback = if group.is_empty() {
+        title_drag_target(view, behavior, &h.anchor, hwnd, (pt.x, pt.y), false)
+    } else {
+        TitleDragTarget::default()
+    };
+    let enter_panel_target = feedback.takes_panel(behavior, hwnd);
+    if group.is_empty()
+        && !enter_panel_target
+        && let Some(mut feedback) = snap_hosted_drag(view, behavior, hwnd, (pt.x, pt.y), rect)
+    {
+        let response = resolve_drag_contacts(
+            behavior,
+            hwnd,
+            raw,
+            rect_at_enter.get(),
+            &group,
+            (pt.x, pt.y),
+        );
+        response.follow_hosted(behavior, hwnd, (pt.x, pt.y), raw, rect, &mut feedback.lines);
+        queue_caption_preview(
+            behavior,
+            queue,
+            hwnd,
+            (pt.x, pt.y),
+            &TitleDragTarget::default(),
+        );
+        hide_drop_outline(behavior);
+        show_hosted_guides(behavior, hwnd, *rect, &feedback, None);
+        if let Ok(mut guard) = view.try_borrow_mut()
+            && let Some(v) = guard.as_mut()
+        {
+            v.merge_carry(false);
+        }
+        if merge_target.replace(0) != 0 {
+            queue.push(Command::MergeHint {
+                target: HWND::default(),
+                at: (pt.x, pt.y),
+            });
+        }
+        return Some(1);
+    }
+    let response = resolve_drag_contacts(
+        behavior,
+        hwnd,
+        raw,
+        rect_at_enter.get(),
+        &group,
+        (pt.x, pt.y),
+    );
+    if !enter_panel_target {
+        response.correct(rect);
+    }
     if !group.is_empty() {
-        let scale = monitors::dpi_for_window(hwnd).max(96) as f32 / 96.0;
-        let snap = (behavior.snapping.get() && !snap_paused()).then(|| {
-            (
-                snap_gap_px(behavior.snap_gap_dip.get(), scale),
-                (SNAP_DIST_DIP as f32 * scale) as i32,
-            )
-        });
-        let others = fence_rects_outside(hwnd, &group);
-        let (placed, guides) = place_group(
+        let windows = other_windows(behavior, hwnd, &group);
+        let others: Vec<_> = windows.iter().copied().map(window::window_rect).collect();
+        let snap = if behavior.snapping.get() && !snap_paused() {
+            Some(behavior.magnets.plan(
+                hwnd,
+                monitors::dpi_for_window(hwnd),
+                &group,
+                windows.into_iter(),
+            ))
+        } else {
+            behavior.magnets.reset();
+            None
+        };
+        let (placed, guides, bounds) = place_group(
             rect,
             &rect_at_enter.get(),
             &group,
             &others,
             work_area_under,
             snap,
+            response.axes(),
         );
         move_members(&group, &placed);
-        show_guides(behavior, hwnd, &guides);
+        show_distances(
+            behavior,
+            hwnd,
+            bounds,
+            &others,
+            work_area_under(&bounds),
+            None,
+            &guides,
+        );
         return Some(1);
     }
-    // Snapping and merging fight: the 8 px snap would hold the dragged fence
+    feedback.contact = response.touching.is_some();
+    let grouping = feedback.group().is_some();
+    let merging = feedback.tabs.is_some();
+    let target = feedback.tabs.map_or(0, |hwnd| hwnd.0 as isize);
+    // Snapping and merging fight: the snap would hold the dragged fence
     // at the target's outer edge while the cursor is already on its title.
     // Follow the cursor freely over a target, and while Alt is held.
     let mut guides = Vec::new();
-    if behavior.snapping.get() && target == 0 && !snap_paused() {
-        // Snap to other fences and the work area (snapping.gapPx gap, 10 px capture).
-        let scale = monitors::dpi_for_window(hwnd).max(96) as f32 / 96.0;
-        guides = snap_rect(
-            rect,
-            hwnd,
-            snap_gap_px(behavior.snap_gap_dip.get(), scale),
-            (SNAP_DIST_DIP as f32 * scale) as i32,
-        );
+    if behavior.snapping.get() && !merging && !grouping && !snap_paused() {
+        // Use the same capture and release distances as the caption loop.
+        let before = *rect;
+        guides = snap_rect(behavior, rect, hwnd, monitors::dpi_for_window(hwnd));
+        response.free_snap(before, rect, &mut guides);
+    } else {
+        behavior.magnets.reset();
     }
     let (radius, hang) = view
         .try_borrow()
@@ -1321,25 +1545,20 @@ pub(super) fn on_moving(
                 .map(|v| (v.theme.corner_radius, v.open_hang_px(rect)))
         })
         .unwrap_or((8.0, (0, 0)));
-    update_drag_feedback(behavior, hwnd, rect, hang, merge, &guides, radius);
-    // Over another fence's title the drop makes this fence a tab there, where a few pixels
-    // lower it lands beside it: both showed the same white outline. Now the dragged fence
-    // shows through while the drop would merge.
+    queue_caption_preview(behavior, queue, hwnd, (pt.x, pt.y), &feedback);
+    update_drag_feedback(behavior, hwnd, rect, hang, feedback, &guides, radius);
+    // The transparency cue belongs to the tab strip's insertion preview.
     if let Ok(mut guard) = view.try_borrow_mut()
         && let Some(v) = guard.as_mut()
     {
-        v.merge_carry(merge.is_some());
+        v.merge_carry(merging);
+    }
+    if desktop_widget {
+        return Some(1);
     }
     // Re-sent while the pointer moves along a target's strip so the
     // insertion gap follows it (cheap: the target ignores an unchanged slot).
-    let target_changed = merge_target.replace(target) != target;
-    if target_changed || (target != 0 && merge_at.replace((pt.x, pt.y)) != (pt.x, pt.y)) {
-        merge_at.set((pt.x, pt.y));
-        queue.push(Command::MergeHint {
-            target: HWND(target as *mut core::ffi::c_void),
-            at: (pt.x, pt.y),
-        });
-    }
+    merge_target.set(target);
     Some(1)
 }
 
@@ -1424,8 +1643,29 @@ pub(super) fn on_timer_move_rbutton(
     _wparam: usize,
     _lparam: isize,
 ) -> Option<isize> {
-    if !h.move_cancelled.get() && window::secondary_button_pressed_async() {
-        cancel_move(h, hwnd);
+    if !h.move_cancelled.get() {
+        if h.last_sizing.get().is_none() && window::secondary_button_pressed_async() {
+            cancel_move(h, hwnd);
+        } else if h.behavior.hosted_drag.get().modifier_changed(hwnd) {
+            let current = window::window_rect(hwnd);
+            let mut next = current;
+            // Route the modifier change through the same proposal as WM_MOVING.
+            if let Some((edge, raw)) = h.last_sizing.get() {
+                next = raw;
+                let _ = on_sizing(h, hwnd, edge, (&mut next as *mut RECT) as isize);
+            } else {
+                let _ = on_moving(h, hwnd, 0, (&mut next as *mut RECT) as isize);
+            }
+            if next != current {
+                let _ = window::set_window_bounds(
+                    hwnd,
+                    next.left,
+                    next.top,
+                    next.right - next.left,
+                    next.bottom - next.top,
+                );
+            }
+        }
     }
     Some(0)
 }
@@ -1496,11 +1736,4 @@ pub(super) fn on_dpichanged(
         "fence WM_DPICHANGED"
     );
     Some(0)
-}
-
-/// The window shows a tool (小工具): it joins no tab strip.
-fn shows_tool(view: &ViewCell) -> bool {
-    view.try_borrow()
-        .ok()
-        .is_some_and(|g| g.as_ref().is_some_and(|v| v.shows_tool()))
 }

@@ -245,7 +245,7 @@ function PartK() {
 if ($Part -match 'K') { PartK }
 
 # ---- R: a reopen in the same run (debug build: the page is read over CDP)
-function PageView() { return Js "({ page: document.querySelector('nav a.sel').dataset.page, scroll: Math.round(document.querySelector('main').scrollTop), fence: document.getElementById('fenceSel').value })" }
+function PageView() { return Js "({ page: document.querySelector('nav a.sel').dataset.page, scroll: Math.round(document.querySelector('main').scrollTop), fence: document.querySelector('[data-fence-pick][aria-pressed=true]')?.dataset.fencePick })" }
 function RectText($r) { return "$($r.L),$($r.T) $($r.R - $r.L)x$($r.B - $r.T)" }
 function PartR() {
   trap { PfTrap $_; continue }

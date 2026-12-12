@@ -34,6 +34,13 @@ pub(super) fn on_mousemove(
         queue.push(Command::PortalPointerIn(v.active));
     }
     v.note_pointer_move();
+    if v.widget_drag.is_some() {
+        let radius = v.theme.corner_radius;
+        drop(guard);
+        let target = widget_drop_target(behavior, &h.anchor, None, (pt.x, pt.y), false);
+        widget_drop_feedback(behavior, hwnd, target.window(), radius, (pt.x, pt.y));
+        return Some(0);
+    }
     // A held slider of a script fence follows the pointer, wherever it goes.
     if v.slider_drag.is_some() {
         let cmd = v.slider_drag_move(x as i32);
@@ -212,6 +219,7 @@ pub(super) fn on_mousemove(
     if v.drag.is_none()
         && let Some((sx, sy)) = v.rbutton_press
         && let Some(item) = v.hit_item(sx, sy)
+        && v.items[item].widget.is_none()
     {
         let (tx, ty) = window::drag_threshold();
         if (x - sx).abs() > tx || (y - sy).abs() > ty {
@@ -241,6 +249,29 @@ pub(super) fn on_mousemove(
             if v.pressed == Some(p) && inside != v.press_inside {
                 v.press_inside = inside;
                 v.redraw_for_press(p);
+            }
+            return Some(0);
+        }
+        if let Some(widget) = v.items.get(item).filter(|item| item.widget.is_some()) {
+            let started = !v.locked;
+            let icon = widget.icon.clone();
+            if started {
+                v.widget_drag = Some(widget.id);
+                hotkey::register(hwnd, HOTKEY_WIDGET_ESC, 0, msg::VK_ESCAPE);
+            }
+            v.drag = None;
+            v.clear_pressed();
+            v.cancel_pending_rename();
+            let radius = v.theme.corner_radius;
+            drop(guard);
+            if started {
+                let target = widget_drop_target(behavior, &h.anchor, None, (pt.x, pt.y), false);
+                if let Some(icon) = icon
+                    && let Some(preview) = behavior.drop_preview.borrow_mut().as_mut()
+                {
+                    preview.start_tile(icon, hwnd, (pt.x, pt.y));
+                }
+                widget_drop_feedback(behavior, hwnd, target.window(), radius, (pt.x, pt.y));
             }
             return Some(0);
         }
@@ -299,6 +330,8 @@ pub(super) fn on_mousemove(
         v.cancel_pending_rename();
         v.hide_tip();
         drag_selection(&mut v.selected, item);
+        v.selected
+            .retain(|&index| v.items.get(index).is_some_and(|item| item.widget.is_none()));
         let ids = v.selected_ids();
         // A Recycle Bin dragged together with files would empty the CF_HDROP for every target.
         let paths = pecofence_platform::shell::paths_for_shell(v.selected_paths());

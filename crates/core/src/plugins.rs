@@ -461,6 +461,9 @@ pub struct Manifest {
     pub layer: String,
     #[serde(default)]
     pub settings: Vec<Setting>,
+    /// Optional desktop tile artwork, relative to this plugin's directory.
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 fn first_api() -> u32 {
@@ -578,6 +581,9 @@ pub struct Pictures {
     /// The Chinese picture, [`PICTURE_ZH`].
     #[serde(default)]
     pub zh: Option<FileEntry>,
+    /// Optional artwork, kept separate from the legacy light layer's file allowlist.
+    #[serde(default)]
+    pub icon: Option<FileEntry>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -608,6 +614,27 @@ pub const PICTURE_ZH: &str = "screenshot.zh.png";
 /// The most pixels a side of a picture may have. A PNG within its 300 KB can declare tens of
 /// thousands a side, which the settings page would decode into gigabytes.
 pub const PICTURE_SIDE: u32 = 4096;
+pub const ICON_BYTES: u64 = 1024 * 1024;
+
+/// Checks size and square PNG dimensions before a decoder allocates a surface.
+pub fn valid_icon_png(bytes: &[u8]) -> bool {
+    if bytes.len() as u64 > ICON_BYTES
+        || !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.get(12..16) != Some(b"IHDR")
+    {
+        return false;
+    }
+    let Some((w, h)) = bytes.get(16..24).and_then(|size| {
+        let (w, h) = size.split_at(4);
+        Some((
+            u32::from_be_bytes(w.try_into().ok()?),
+            u32::from_be_bytes(h.try_into().ok()?),
+        ))
+    }) else {
+        return false;
+    };
+    w == h && (128..=512).contains(&w)
+}
 
 impl Entry {
     /// The plugin's picture for the interface language `lang`, as the index lists it: the
@@ -863,6 +890,14 @@ pub fn valid_file_name(name: &str) -> bool {
 /// The checks every manifest passes, in `plugin.json` and in the index. An `api` newer than
 /// this PecoFence's passes: its row says 需要更新 PecoFence ([`needs_newer_app`]).
 pub fn check_manifest(m: &Manifest) -> Result<(), String> {
+    if m.icon.as_deref().is_some_and(|name| {
+        !valid_file_name(name)
+            || !name.to_ascii_lowercase().ends_with(".png")
+            || name.eq_ignore_ascii_case(PICTURE)
+            || name.eq_ignore_ascii_case(PICTURE_ZH)
+    }) {
+        return Err(format!("{}: invalid icon path", m.id));
+    }
     let short = |texts: &BTreeMap<String, String>, max: usize| {
         texts.values().all(|t| t.chars().count() <= max)
     };
@@ -1016,6 +1051,16 @@ pub fn check_entry(e: &Entry) -> Result<(), String> {
     let bad = |f: &FileEntry| f.name != PICTURE_ZH || f.size > max || !is_hex(&f.sha256, 64);
     if e.pictures.zh.iter().any(bad) {
         return Err(format!("{id}: {PICTURE_ZH} too big or without a SHA-256"));
+    }
+    if let Some(icon) = &e.pictures.icon
+        && (e.manifest.icon.as_deref() != Some(&icon.name)
+            || icon.size > ICON_BYTES
+            || !is_hex(&icon.sha256, 64)
+            || e.files
+                .iter()
+                .any(|file| file.name.eq_ignore_ascii_case(&icon.name)))
+    {
+        return Err(format!("{id}: invalid desktop icon asset"));
     }
     if e.manifest.api < 3 && !files_of_api2(e) {
         return Err(format!("{id}: files over the sizes of api 2 need api 3"));
@@ -1393,6 +1438,30 @@ mod tests {
             refused(&file(22), cut, HASH),
             "width or height out of bounds"
         );
+    }
+
+    #[test]
+    fn optional_icons_keep_older_packages_valid_and_use_detached_index_metadata() {
+        assert!(valid_icon_png(&png(128, 128, 12)));
+        assert!(valid_icon_png(&png(512, 512, 12)));
+        assert!(!valid_icon_png(&png(128, 256, 12)));
+        assert!(!valid_icon_png(&png(127, 127, 12)));
+        assert!(!valid_icon_png(&png(513, 513, 12)));
+        assert!(!valid_icon_png(&png(256, 256, ICON_BYTES as usize)));
+        let mut raw = entry("countdown");
+        let old: Entry = serde_json::from_value(raw.clone()).unwrap();
+        assert!(check_entry(&old).is_ok() && old.manifest.icon.is_none());
+        raw["icon"] = json!("assets/icon.png");
+        let icon = json!({"name": "assets/icon.png", "size": 123, "sha256": HASH});
+        raw["pictures"] = json!({"icon": icon.clone()});
+        let with_icon: Entry = serde_json::from_value(raw.clone()).unwrap();
+        assert!(check_entry(&with_icon).is_ok());
+        raw["files"].as_array_mut().unwrap().push(icon);
+        let duplicated: Entry = serde_json::from_value(raw).unwrap();
+        assert!(check_entry(&duplicated).is_err());
+        for name in ["../outside.png", "screenshot.png", "assets/icon.svg"] {
+            assert!(check_manifest(&manifest(|m| m["icon"] = json!(name))).is_err());
+        }
     }
 
     #[test]

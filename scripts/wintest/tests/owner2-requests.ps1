@@ -272,7 +272,7 @@ function FvsSet($q, $value) {
   Start-Sleep -Milliseconds 700
 }
 PageClick 'nav a[data-page=fences]'; Start-Sleep -Milliseconds 500
-FvsSet '#fenceSel' $fid
+PagePickFence $fid
 function FvsPage() { return "$(Js "document.getElementById('fenceLayout').value")/$(Js "document.getElementById('fenceSort').value")" }
 $own = JsWait "document.getElementById('fenceLayout').value === 'list' && document.getElementById('fenceSort').value === 'name'" 8
 Check 'the page shows the fence''s own view and order' $own "page=$(FvsPage)"

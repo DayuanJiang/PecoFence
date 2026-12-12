@@ -506,7 +506,9 @@ pub(super) fn on_lbuttondown(
                     collapse_on_up: press.collapse_on_up,
                     was_sole_selected: press.was_sole_selected && had_keyboard && !quick,
                     deselect_on_up: press.deselect_on_up,
-                    open_on_up: h.behavior.single_click.get() && !ctrl && !shift,
+                    open_on_up: (v.items[i].widget.is_some() || h.behavior.single_click.get())
+                        && !ctrl
+                        && !shift,
                 });
                 v.pressed = Some(PressTarget::Item(i));
                 v.press_inside = true;
@@ -606,6 +608,28 @@ pub(super) fn on_lbuttonup(
         return Some(0);
     }
     let release = window::client_to_screen(hwnd, pecofence_platform::POINT { x, y });
+    let widget = view
+        .borrow_mut()
+        .as_mut()
+        .and_then(|v| v.widget_drag.take());
+    if let Some(widget) = widget {
+        hotkey::unregister(hwnd, HOTKEY_WIDGET_ESC);
+        let at = (release.x, release.y);
+        hide_drag_feedback(&h.behavior);
+        if window::get_capture() == hwnd {
+            let target = widget_drop_target(&h.behavior, &h.anchor, None, at, true);
+            window::release_capture();
+            if target != WidgetDropTarget::Blocked {
+                queue.push(Command::DropWidget {
+                    widget,
+                    target,
+                    at,
+                    start: None,
+                });
+            }
+        }
+        return Some(0);
+    }
     flush_window_drag(view, hwnd, Instant::now(), Some((release.x, release.y)));
     let remote = view.borrow_mut().as_mut().and_then(|v| {
         v.detach_pending = false;
@@ -622,6 +646,7 @@ pub(super) fn on_lbuttonup(
             applied = drag.applied,
             "title drag released"
         );
+        let rebound = super::super::collision::rebound_position(&h.behavior, drag.hwnd);
         window::release_capture();
         hide_drag_feedback(&h.behavior);
         if !drag.started {
@@ -645,20 +670,73 @@ pub(super) fn on_lbuttonup(
             return Some(0);
         }
         h.behavior.release_push(drag.hwnd);
+        let at = (release.x, release.y);
+        let caption = matches!(drag.origin, WindowDragOrigin::Caption { .. });
+        let entry = h
+            .behavior
+            .widget_windows
+            .borrow()
+            .get(&(drag.hwnd.0 as isize))
+            .copied();
+        let intent = if !drag.group.is_empty() {
+            TitleDragTarget::default()
+        } else if caption {
+            title_drag_target(view, &h.behavior, &h.anchor, drag.hwnd, at, true)
+        } else {
+            TitleDragTarget {
+                tabs: merge_target_at(drag.hwnd, at),
+                ..Default::default()
+            }
+        };
+        if caption
+            && drag.group.is_empty()
+            && !intent.has_receiver()
+            && finish_hosted_drag(&h.behavior, drag.hwnd, drag.fence, at, queue)
+        {
+            if drag.merge_target != 0 {
+                queue.push(Command::MergeHint {
+                    target: HWND::default(),
+                    at,
+                });
+            }
+            return Some(0);
+        }
+        let merge = intent.tabs;
+        if let WindowDragOrigin::Caption { rect, .. } = drag.origin
+            && drag.group.is_empty()
+            && merge.is_none()
+            && let Some(entry) = entry
+            && let Some(target) = intent
+                .drop
+                .or(entry.hosted.then_some(WidgetDropTarget::Blocked))
+            && (target != WidgetDropTarget::Desktop || entry.hosted)
+        {
+            queue.push(Command::DropWidget {
+                widget: drag.fence,
+                target,
+                at,
+                start: Some(rect),
+            });
+            return Some(0);
+        }
         queue_bounds_changed(queue, &h.behavior, drag.fence, drag.hwnd);
         if !drag.group.is_empty() {
-            queue.push(Command::FenceDropped(drag.fence));
+            queue.push(Command::FenceDropped {
+                fence: drag.fence,
+                rebound,
+            });
             commit_members(queue, &h.behavior, &drag.group);
-        } else if let Some(into) =
-            merge_target_at(drag.hwnd, HWND::default(), (release.x, release.y))
-        {
+        } else if let Some(into) = merge {
             queue.push(Command::MergeFence {
                 fence: drag.fence,
                 into,
                 at: (release.x, release.y),
             });
         } else {
-            queue.push(Command::FenceDropped(drag.fence));
+            queue.push(Command::FenceDropped {
+                fence: drag.fence,
+                rebound,
+            });
         }
         // After the merge, which reads the slot the gap sits at: without the gap a scrolled
         // strip moves back to its active tab and the pointer would point at another slot.
@@ -895,6 +973,10 @@ pub(super) fn on_capturechanged(
     let mut guard = view.borrow_mut();
     if let Some(v) = guard.as_mut() {
         v.drag = None;
+        if v.widget_drag.take().is_some() {
+            hotkey::unregister(hwnd, HOTKEY_WIDGET_ESC);
+            hide_drag_feedback(&h.behavior);
+        }
         v.slider_drag = None;
         v.click_pending = None;
         v.rbutton_press = None;
@@ -920,6 +1002,7 @@ pub(super) fn on_capturechanged(
         v.detach_pending = false;
         v.merge_carry(false);
         if let Some(rd) = v.remote_drag.take() {
+            let rebound = super::super::collision::rebound_position(&v.behavior, rd.hwnd);
             hide_drag_feedback(&v.behavior);
             for (fence, hwnd) in std::iter::once((rd.fence, rd.hwnd))
                 .chain(rd.group.iter().map(|m| (m.fence, m.hwnd)))
@@ -928,6 +1011,12 @@ pub(super) fn on_capturechanged(
                     v.behavior.release_push(hwnd);
                 }
                 queue_bounds_changed(queue, &v.behavior, fence, hwnd);
+            }
+            if rd.started && rebound.is_some() {
+                queue.push(Command::FenceDropped {
+                    fence: rd.fence,
+                    rebound,
+                });
             }
             if rd.merge_target != 0 {
                 queue.push(Command::MergeHint {
@@ -1069,7 +1158,7 @@ pub(super) fn on_lbuttondblclk(
                         && v.navigated_at.is_some_and(|shown| shown >= at)
                 });
             // With single-click open the first click of the pair opened it already.
-            if h.behavior.single_click.get() {
+            if item.widget.is_some() || h.behavior.single_click.get() {
             } else if unseen {
                 tracing::debug!(
                     fence = %fence_id,
@@ -1122,6 +1211,9 @@ pub(super) fn on_rbuttondown(
     lparam: isize,
 ) -> Option<isize> {
     let HandlerCtx { view, queue, .. } = h;
+    if cancel_widget_drag(h, hwnd) {
+        return Some(0);
+    }
     if h.in_size_move.get() {
         // A title drag in the system move loop: the right button cancels it (as it does the
         // Liquid Glass drag below); the release finds no press and opens no menu.

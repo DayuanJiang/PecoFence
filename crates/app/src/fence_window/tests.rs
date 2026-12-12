@@ -1,6 +1,45 @@
 use super::*;
 use crate::drag_guides::GuideLine;
 
+#[test]
+fn corner_radius_shapes_only_generated_widget_icons() {
+    let mut item = ItemView::new(
+        ItemId::new_v4(),
+        PathBuf::new(),
+        String::new(),
+        false,
+        IconKey::ByExt(String::new()),
+        true,
+        0,
+        0,
+    );
+    let rgb = [10, 80, 160];
+    item.widget = Some(WidgetTile {
+        rgb: None,
+        icon: None,
+    });
+    let mut opaque = vec![];
+    for radius in [0.0, 8.0, 16.0, 32.0] {
+        item.apply_widget_icon(48, rgb, radius);
+        let icon = item.icon.as_ref().unwrap();
+        opaque.push(
+            icon.bgra
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] == 255)
+                .count(),
+        );
+    }
+    assert_eq!(opaque[0], 48 * 48);
+    assert!(opaque.windows(2).all(|pair| pair[0] > pair[1]));
+
+    let asset = Rc::new(Image::solid(48, 48, rgb));
+    item.widget.as_mut().unwrap().icon = Some(("test".into(), asset.clone()));
+    item.apply_widget_icon(48, rgb, 32.0);
+    assert_eq!(item.icon.as_ref().unwrap().bgra, asset.bgra);
+}
+
 /// A fence that scrolls keeps the strip along its right edge for the thumb: plates end 8 DIPs
 /// before the edge and the rows' columns stay 4 inside their plate; a fence that shows
 /// everything uses its whole width. An icon's name keeps 8 DIPs beside it, 3 in the wider box.
@@ -58,7 +97,6 @@ fn window_drag_keeps_the_latest_sample_and_release_before_first_frame() {
         offset: (20, 10),
         offset_dpi: 96,
         merge_target: 0,
-        merge_at: (i32::MIN, i32::MIN),
         moved_once: false,
         origin: WindowDragOrigin::Caption {
             rect: RECT::default(),
@@ -1783,7 +1821,7 @@ fn a_fence_dropped_a_gap_beside_another_lines_up_with_it() {
         snap_among(&mut beside, &[other], Some(&work), 8, 10);
         assert_eq!(
             (beside.left, beside.top),
-            (728, 120),
+            (720 + pre_gap.max(8), 120),
             "beside, pre-gap {pre_gap}"
         );
         let top = 370 + pre_gap;
@@ -1791,7 +1829,7 @@ fn a_fence_dropped_a_gap_beside_another_lines_up_with_it() {
         snap_among(&mut under, &[other], Some(&work), 8, 10);
         assert_eq!(
             (under.left, under.top),
-            (420, 378),
+            (420, 370 + pre_gap.max(8)),
             "under, pre-gap {pre_gap}"
         );
     }
@@ -1843,6 +1881,60 @@ fn cell_rules() -> SizeRules {
         rolled_h: None,
         fit_h: None,
     }
+}
+
+struct Neighbours<'a> {
+    others: &'a [RECT],
+    work: Option<&'a RECT>,
+    gap: i32,
+    dist: i32,
+    align: bool,
+}
+fn size_among(
+    rect: &mut RECT,
+    cur: &RECT,
+    edges: SizingEdges,
+    rules: &SizeRules,
+    near: Option<&Neighbours>,
+) -> Vec<crate::drag_guides::GuideLine> {
+    let Some(n) = near else {
+        bound_size(rect, edges, rules);
+        return Vec::new();
+    };
+    let m = magnets::Magnets::new(pecofence_core::SnappingSettings {
+        gap_px: n.gap,
+        smart: pecofence_core::SmartSpacing {
+            capture: n.dist as u8,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let plan = magnets::Plan {
+        magnets: &m,
+        owner: 1,
+        dpi: 96,
+        gaps: vec![[n.gap; 2]; n.others.len()],
+        equal: false,
+    };
+    let raw = *rect;
+    constrain_size(rect, cur, edges, rules, n.others, n.align.then_some(&plan));
+    if !n.align {
+        return Vec::new();
+    }
+    plan.resize(
+        raw,
+        rect,
+        edges,
+        rules,
+        n.others,
+        n.work.copied(),
+        false,
+        |r| {
+            n.others
+                .iter()
+                .all(|o| !crate::layout::clearance::overlaps(&r, o, 0))
+        },
+    )
 }
 
 fn neighbours<'a>(others: &'a [RECT], work: Option<&'a RECT>, align: bool) -> Neighbours<'a> {
@@ -2065,24 +2157,45 @@ fn group_drag_keeps_offsets_and_snaps_its_bounding_box() {
     };
     let work = rc(-5000, -5000, 5000, 5000);
     let mut r = rc(150, 150, 350, 350);
-    let (placed, guides) = place_group(&mut r, &start, &[member], &[], |_| Some(work), None);
+    let (placed, guides, _) = place_group(
+        &mut r,
+        &start,
+        &[member],
+        &[],
+        |_| Some(work),
+        None,
+        [false; 2],
+    );
     assert_eq!(r, rc(150, 150, 350, 350));
     assert_eq!(placed, vec![rc(370, 150, 570, 310)]);
     assert!(guides.is_empty());
-    // The box (170..590) ends 10 px short of a gap before the fence at 600: it moves 2 px
-    // right as a whole, and its top joins that fence's top.
+    // The box (170..590) ends 10 px short of a gap before the fence at 600: the 10 px gap
+    // is preserved and its top joins that fence's top.
     let other = rc(600, 0, 800, 400);
     let mut r = rc(170, 5, 370, 205);
-    let (placed, guides) = place_group(
+    let (placed, guides, _) = place_group(
         &mut r,
         &start,
         &[member],
         &[other],
         |_| Some(work),
-        Some((8, 20)),
+        Some(GroupSnap {
+            magnets: &magnets::Magnets::new(pecofence_core::SnappingSettings {
+                smart: pecofence_core::SmartSpacing {
+                    capture: 20,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            owner: 0,
+            dpi: 96,
+            gaps: vec![[8; 2]],
+            equal: false,
+        }),
+        [false; 2],
     );
-    assert_eq!(r, rc(172, 0, 372, 200));
-    assert_eq!(placed, vec![rc(392, 0, 592, 160)]);
+    assert_eq!(r, rc(170, 0, 370, 200));
+    assert_eq!(placed, vec![rc(390, 0, 590, 160)]);
     assert!(guides.iter().any(|g| !g.vertical && g.at == 0));
 }
 
@@ -2180,6 +2293,14 @@ fn corners_of_a_narrow_window_leave_the_edge_between_them() {
 /// is 5 px (4.5 rounded), where a move used to cut it to 4 and a resize used 5.
 #[test]
 fn snap_gap_is_rounded_at_fractional_scales() {
+    let snap_gap_px = |gap_px, scale| {
+        let s = pecofence_core::SnappingSettings {
+            gap_px,
+            ..Default::default()
+        }
+        .global_spacing();
+        s.pair(s, scale)[0]
+    };
     assert_eq!(snap_gap_px(8, 1.0), 8);
     assert_eq!(snap_gap_px(8, 1.25), 10);
     assert_eq!(snap_gap_px(3, 1.5), 5);

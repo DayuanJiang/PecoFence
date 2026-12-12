@@ -693,6 +693,7 @@ impl App {
         }
         self.reflow_pushed();
         self.apply_frame_positions();
+        self.sync_widget_windows();
         // Peek dimmer: a layered window, so its alpha is a client tween ticked here. The last
         // frame writes the clear alpha before the windows are torn down.
         let mut peek_done = false;

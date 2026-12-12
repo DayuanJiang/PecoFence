@@ -336,11 +336,13 @@ impl FenceViewState {
         let r = self.shown_rect();
         let end = if target_h > r.bottom - r.top {
             let scale = self.dpi.max(96) as f32 / 96.0;
-            r.top + target_h + snap_gap_px(self.behavior.snap_gap_dip.get(), scale).max(0)
+            r.top
+                + target_h
+                + (self.behavior.magnets.spacing(self.hwnd).gap[1] * scale).round() as i32
         } else {
             r.bottom
         };
-        snap::other_fence_rects(self.hwnd)
+        snap::other_fence_rects(&self.behavior, self.hwnd, &[])
             .iter()
             .any(|o| o.left < r.right && r.left < o.right && o.top > r.top && o.top < end)
     }
@@ -572,7 +574,9 @@ impl FenceViewState {
     pub(super) fn apply_shadow_alpha(&mut self, now: Instant) {
         let a = self.shadow_alpha.value_at(now).clamp(0.0, 1.0)
             * self.plate_alpha
-            * self.idle_fade.value_at(now);
+            * self.idle_fade.value_at(now)
+            * self.jelly.absorption_opacity()
+            * if self.hosted_clip.is_none() { 1.0 } else { 0.0 };
         self.shadow.set_alpha((a * 255.0).round() as u8);
     }
 

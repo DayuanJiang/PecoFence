@@ -321,6 +321,10 @@ pub(super) fn patch_settings_path(
             return Err(invalid_path(&root, path));
         };
         *slot = value;
+        // An integer written by an older CLI replaces the entire gap.
+        if pointer == "/snapping/gapPx" {
+            root["snapping"]["gapHalf"] = Value::Bool(false);
+        }
     }
     // Checked before loading, which rounds a size into the range, and only when it changes,
     // like the ranges below: a size stored outside the range does not block other paths.
@@ -410,6 +414,14 @@ pub(super) fn patch_settings_path(
             format!("snapping.gapPx {gap} is not between 0 and {max_gap}"),
         )
         .details(json!({ "expected": { "min": 0, "max": max_gap } })));
+    }
+    if (settings.snapping.smart != current.snapping.smart && !settings.snapping.smart.valid())
+        || (settings.snapping != current.snapping && gap == max_gap && settings.snapping.gap_half)
+    {
+        return Err(IpcError::new(
+            ErrorCode::ValidationFailed,
+            "invalid spacing or release distance".to_string(),
+        ));
     }
     let strength = settings.icons.tint_strength;
     if strength != current.icons.tint_strength && !(0.0..=1.0).contains(&strength) {

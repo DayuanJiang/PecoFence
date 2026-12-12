@@ -702,6 +702,19 @@ impl App {
             })
             .unwrap_or_default();
         tracing::info!(target: "pecofence::test", "[{tag}] outline={outline:?} guides={guides:?}");
+        if let Ok(guides) = self.ctx.behavior.drag_guides.try_borrow() {
+            let spacing = guides
+                .as_ref()
+                .map(|guides| guides.shown_spacing())
+                .unwrap_or_default();
+            tracing::info!(target: "pecofence::test", "[{tag}] spacing={spacing:?}");
+        }
+        if let Ok(preview) = self.ctx.behavior.drop_preview.try_borrow() {
+            let cards = preview
+                .as_ref()
+                .map_or(&[][..], |layer| layer.structure_cards());
+            tracing::info!(target: "pecofence::test", "[{tag}] drop_cards={cards:?}");
+        }
         let selected: Vec<String> = self
             .ctx
             .behavior

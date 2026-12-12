@@ -9,12 +9,6 @@ const THEME_GUIDE_URL: &str = "https://github.com/DayuanJiang/PecoFence/blob/mai
 /// Largest snapping gap honoured, in DIPs; `snapping.gapPx` is clamped to `0..=` this.
 pub(super) const MAX_SNAP_GAP_DIP: i32 = 64;
 
-/// `snapping.gapPx` as the gap (DIPs) fence windows keep to each other and the work-area edges
-/// while snapping.
-pub(super) fn snap_gap_dip(snapping: &pecofence_core::SnappingSettings) -> i32 {
-    snapping.gap_px.clamp(0, MAX_SNAP_GAP_DIP)
-}
-
 /// A script error on the settings page (`pageError`): its JavaScript error type and position
 /// go to the log as fixed names and numbers; the page never sends the message, which can
 /// quote what the user typed.
@@ -871,10 +865,13 @@ impl App {
             "desktopIconsHidden": pecofence_platform::shell_icons::desktop_icons_hidden(),
             "rules": self.state.config.rules,
             "fences": fences,
+            "fenceOrder": self.state.config.fence_order,
             "snapshots": snapshots,
             "backups": backups,
             "monitors": monitors,
             "tintPalette": fence_options::tint_palette_json(),
+            "spacingDefaults":pecofence_core::SmartSpacing::default(),
+            "themeCornerRadius": self.ctx.theme.borrow().corner_radius,
             // 在哪个虚拟桌面显示: the desktops in Task View order.
             "virtualDesktops": self
                 .desktop_labels()
@@ -1187,6 +1184,7 @@ impl App {
             }
             Some("setFence") => self.on_set_fence(&v),
             Some("setFences") => self.on_set_fences(&v),
+            Some("setFenceOrder") => self.on_set_fence_order(&v),
             // Usage statistics: a page of the navigation was shown.
             Some("page") => {
                 let name = v.get("name").and_then(|n| n.as_str());
@@ -1198,12 +1196,15 @@ impl App {
                 }
             }
             Some("ringFence") => {
-                let host = v
-                    .get("id")
-                    .and_then(|i| i.as_str())
-                    .and_then(|i| uuid::Uuid::parse_str(i).ok())
-                    .map(|id| self.state.host_of(id));
-                self.set_settings_ring(host);
+                let hosts = v["ids"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| id.as_str().and_then(|id| uuid::Uuid::parse_str(id).ok()))
+                    .filter(|id| self.state.fence(*id).is_some())
+                    .map(|id| self.state.host_of(id))
+                    .collect();
+                self.set_settings_rings(hosts);
             }
             Some("patchSettings") => {
                 let Some(new_settings) = v.get("settings").cloned() else {
@@ -1681,6 +1682,9 @@ impl App {
     /// `by`: where the change came from (`settings`, `cli`, `import`), for the log.
     pub(super) fn apply_settings(&mut self, mut new: pecofence_core::Settings, by: &'static str) {
         let old = self.state.config.settings.clone();
+        if !new.snapping.smart.valid() {
+            new.snapping.smart = old.snapping.smart;
+        }
         if new == old {
             return;
         }
@@ -1753,11 +1757,10 @@ impl App {
         }
         self.ctx.behavior.hover_peek.set(new.roll_up.hover_peek);
         self.ctx.behavior.snapping.set(new.snapping.enabled);
-        self.ctx
-            .behavior
-            .snap_gap_dip
-            .set(snap_gap_dip(&new.snapping));
-        pecofence_core::geometry::set_edge_gap_max(snap_gap_dip(&new.snapping));
+        self.ctx.behavior.apply_jelly_setting(new.jelly_collision);
+        self.ctx.behavior.magnets.settings.set(new.snapping);
+        self.ctx.behavior.magnets.reset();
+        pecofence_core::geometry::set_edge_gap_max(new.snapping.margin_dip().ceil() as i32);
         self.ctx
             .behavior
             .size_to_cells
@@ -1895,7 +1898,11 @@ impl App {
         }
         // 「调整大小时按整行整列对齐」 switched on keeps every rectangle: the rows fill any
         // height with whole icons (redrawn above), and rounding would undo fences lined up.
+        let spacing_changed = old.snapping != new.snapping;
         self.state.config.settings = new;
+        if spacing_changed {
+            self.sync_widget_windows();
+        }
         self.refresh_language();
         self.state.mark_dirty();
         self.schedule_save();

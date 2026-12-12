@@ -640,6 +640,7 @@ impl FenceViewState {
             self.search_dim.release_unless(animate, now, |_| false);
             self.search_fades_for = None;
         }
+        let popups = self.behavior.widget_popups.borrow();
         let out = drawn
             .map(|i| {
                 let id = &self.items[i].id;
@@ -647,7 +648,11 @@ impl FenceViewState {
                 (
                     self.item_hover.value(id, now),
                     self.item_sel.value(id, now),
-                    self.drop_fades.value(id, now),
+                    if popups.contains(id) {
+                        1.0
+                    } else {
+                        self.drop_fades.value(id, now)
+                    },
                     1.0 - dim * (1.0 - SEARCH_DIM_ALPHA),
                 )
             })
@@ -877,7 +882,8 @@ impl FenceViewState {
             .chain(arriving)
             .fold(0.0f32, f32::max)
             .clamp(0.0, 1.0);
-        (shown < 1.0).then(|| (self.empty_text(), 1.0 - shown))
+        let text = self.empty_text();
+        (shown < 1.0 && !text.is_empty()).then_some((text, 1.0 - shown))
     }
 
     /// The content height the text of an empty fence is placed by, when it is not the
@@ -915,7 +921,7 @@ impl FenceViewState {
             pecofence_core::i18n::text("找不到此文件夹。")
         } else if self.is_portal {
             pecofence_core::i18n::text("此文件夹为空。")
-        } else if self.is_clear() {
+        } else if self.is_clear() || self.hosted_panels_visible {
             ""
         } else {
             pecofence_core::i18n::text("将项目拖到此处")
@@ -1017,10 +1023,13 @@ impl FenceViewState {
         TitleState {
             title: f.value(&ChromeKey::Title, now) * shown,
             hover: f.value(&ChromeKey::Hover, now) * shown,
-            up_hover: f.value(&ChromeKey::Up, now),
-            up_pressed: self.pressed == Some(PressTarget::Up) && inside,
-            chevron_hover: f.value(&ChromeKey::Chevron, now),
-            chevron_pressed: self.pressed == Some(PressTarget::Chevron) && inside,
+            renaming: self.title_renaming,
+            up_hover: f.value(&ChromeKey::Up, now) * f32::from(!self.title_renaming),
+            up_pressed: !self.title_renaming && self.pressed == Some(PressTarget::Up) && inside,
+            chevron_hover: f.value(&ChromeKey::Chevron, now) * f32::from(!self.title_renaming),
+            chevron_pressed: !self.title_renaming
+                && self.pressed == Some(PressTarget::Chevron)
+                && inside,
             count: f.value(&ChromeKey::Count, now),
             merge_hint: self.merge_t.value_at(now),
             plate_top,
@@ -1097,6 +1106,14 @@ impl FenceViewState {
 
     /// Draws the chrome (backdrop, tabs or title, rim, chevron).
     pub(super) fn draw_chrome_panel(&mut self) -> Result<()> {
+        self.draw_chrome(None)
+    }
+
+    pub(super) fn draw_elastic_plate(&mut self, damage: Option<&[[i32; 4]]>) -> Result<()> {
+        self.draw_chrome(damage)
+    }
+
+    fn draw_chrome(&mut self, damage: Option<&[[i32; 4]]>) -> Result<()> {
         self.live_drawn = self.live_frame().map(|f| f.serial);
         self.sync_idle_fade(Instant::now());
         let now = Instant::now();
@@ -1247,8 +1264,22 @@ impl FenceViewState {
             })
             .collect();
         let title_focus = self.title_focus();
-        let ok = self.chrome_panel.draw(self.dpi, |session, wd, hd| {
-            chrome.draw(
+        let (w, h) = self.chrome_panel.size_px();
+        let (header_w, header_h) = if self.tabs_on_rail() {
+            (self.rail_px().min(w), h)
+        } else {
+            (w, ((theme.title_height * scale).ceil() as i32).min(h))
+        };
+        self.header_panel.resize(header_w, header_h)?;
+        let (wd, hd) = (w as f32 / scale, h as f32 / scale);
+        let bevel = self
+            .elastic
+            .skin
+            .as_ref()
+            .map(|skin| skin.bevel(&self.stack))
+            .transpose()?;
+        let draw = |part, session: &pecofence_render::DrawingSession<'_>| {
+            chrome.draw_part(
                 session,
                 &mut bitmaps.borrow_mut(),
                 &theme,
@@ -1270,14 +1301,46 @@ impl FenceViewState {
                 deco,
                 state,
                 style,
+                part,
+                bevel.as_ref(),
             )?;
             // Not on a title row that is folded away (「鼠标悬停时才显示标题栏」).
-            if title_focus && (rolled || state.title > 0.0) {
-                chrome.draw_title_focus(session, &theme, scale, wd, hd, &tabs, style)?;
+            if part == ChromePart::Header
+                && !state.renaming
+                && title_focus
+                && (rolled || state.title > 0.0)
+            {
+                chrome.draw_title_focus(
+                    session,
+                    &theme,
+                    scale,
+                    wd,
+                    hd,
+                    &tabs,
+                    style,
+                    bevel.as_ref(),
+                )?;
             }
             Ok(())
-        })?;
-        self.note_draw_result(ok);
+        };
+        let mut plate = true;
+        if let Some(damage) = damage {
+            for &rect in damage {
+                plate &= self
+                    .chrome_panel
+                    .draw_part(self.dpi, rect, |session, _, _, _| {
+                        draw(ChromePart::Plate, session)
+                    })?;
+            }
+        } else {
+            plate = self
+                .chrome_panel
+                .draw(self.dpi, |session, _, _| draw(ChromePart::Plate, session))?;
+        }
+        let header = self
+            .header_panel
+            .draw(self.dpi, |session, _, _| draw(ChromePart::Header, session))?;
+        self.note_draw_result(plate && header);
         let inset = (state.plate_top * scale).round() as i32;
         self.sync_plate_shape(inset, 1.0 - state.plate_clear);
         self.chrome_fades.prune(now, |k| match k {
@@ -1411,6 +1474,7 @@ impl FenceViewState {
         // Entrance / exit scales pivot on the window centre (visual units are physical px).
         self.motion
             .set_center(&self.root, w as f32 / 2.0, h as f32 / 2.0);
+        self.apply_jelly_pose(w, h);
         self.update_shape_clip(w, h)?;
         self.chrome_panel.resize(w, h)?;
         // A fence collapsed (or collapsing) to its left tab column keeps the width it returns
@@ -1421,7 +1485,12 @@ impl FenceViewState {
         self.rail_dip = self.measure_rail_w();
         self.content_x = self.rail_px();
         self.content_y = self.head_px();
-        let content_h = (h - self.content_y).max(1);
+        let body_h = (h - self.content_y).max(1);
+        let content_h = if self.widget_split {
+            (body_h / 2).max(1)
+        } else {
+            body_h
+        };
         self.content_panel
             .resize((w - self.content_x).max(1), content_h)?;
         self.content_panel
@@ -1533,6 +1602,10 @@ impl FenceViewState {
                 continue;
             }
             let item = &mut self.items[i];
+            if item.widget.is_some() {
+                item.apply_widget_icon(icon_px, self.theme.accent_rgb8(), self.theme.corner_radius);
+                continue;
+            }
             if item.wants_icon(icon_px) {
                 let icon_only = item.icon_only || (rows && item.is_folder);
                 match icons.get(&item.icon_key, &item.path, icon_px, self.dpi, icon_only) {

@@ -251,11 +251,36 @@ impl Motion {
 
     /// Sets a uniform scale immediately (the resting value before / after [`Motion::scale_to`]).
     pub fn set_scale(&self, v: &Visual, s: f32) {
-        v.set_scale(Vector3::new(s, s, 1.0));
+        self.set_scale_xy(v, s, s);
+    }
+
+    pub fn set_scale_xy(&self, v: &Visual, x: f32, y: f32) {
+        v.set_scale(Vector3::new(x, y, 1.0));
+    }
+
+    /// Clips the plate to a path without affecting its sibling content visuals.
+    pub fn clip_contour(&self, v: &Visual, path: windows_canvas::Path) -> Result<()> {
+        crate::elastic_clip::clip(&self.raw, v, path)
+    }
+
+    pub fn has_contour_clip(&self, v: &Visual) -> bool {
+        crate::elastic_clip::has_clip(v)
     }
 
     pub fn clear_clip(&self, v: &Visual) -> Result<()> {
         raw_visual(v)?.SetClip(None::<&comp::CompositionClip>)
+    }
+
+    /// Clip a visual to physical-pixel bounds in its own coordinate space.
+    pub fn clip_rect(
+        &self,
+        v: &Visual,
+        left: f32,
+        top: f32,
+        width: f32,
+        height: f32,
+    ) -> Result<()> {
+        self.clip_rect_rounded(v, left, top, width, height, 0.0)
     }
 
     /// Clip the entire fence, including scrolling content. Reuse its geometry on resize.
@@ -269,6 +294,18 @@ impl Motion {
     pub fn clip_rounded_at(
         &self,
         v: &Visual,
+        top: f32,
+        width: f32,
+        height: f32,
+        radius: f32,
+    ) -> Result<()> {
+        self.clip_rect_rounded(v, 0.0, top, width, height, radius)
+    }
+
+    fn clip_rect_rounded(
+        &self,
+        v: &Visual,
+        left: f32,
         top: f32,
         width: f32,
         height: f32,
@@ -290,7 +327,7 @@ impl Motion {
             }
         };
         let radius = radius.min(width.min(height) * 0.5).max(0.0);
-        geometry.SetOffset(Vector2::new(0.0, top))?;
+        geometry.SetOffset(Vector2::new(left, top))?;
         geometry.SetSize(Vector2::new(width, height))?;
         geometry.SetCornerRadius(Vector2::new(radius, radius))
     }

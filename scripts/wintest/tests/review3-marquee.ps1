@@ -101,7 +101,8 @@ if ($Part -match 'B') {
   $fid = (FenceGet '改名前').id
   $ok = PfSettings
   Check 'B settings page open' $ok ''
-  Js "(() => { document.querySelector('[data-page=fences]').click(); const s = document.getElementById('fenceSel'); s.value = '$fid'; s.dispatchEvent(new Event('change')); return true; })()" | Out-Null
+  Js "document.querySelector('[data-page=fences]').click()" | Out-Null
+  PagePickFence $fid
   Start-Sleep -Milliseconds 900
   PageClick '#fenceTitle'
   Chord 0x11 0x41; Start-Sleep -Milliseconds 100

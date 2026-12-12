@@ -98,6 +98,8 @@ struct ItemBox {
 pub struct TitlePlace {
     pub x: i32,
     pub row_h: i32,
+    /// Visible part of an individual tab, in px from the fence's left edge.
+    pub room: Option<(i32, i32)>,
     pub font_dip: f32,
     pub face: Option<String>,
     pub weight: i32,
@@ -137,20 +139,26 @@ fn title_box_place(r: RECT, dpi: u32, title: &TitlePlace) -> (RECT, ItemBox) {
         }
         _ => {
             let left = r.left + title.x - pad_x;
-            // Up to the count and the chevron at the right, as before.
-            (
-                left,
-                (r.right - px(44.0)).max(left + px(80.0)),
-                TitleAlign::Left,
-            )
+            // A tab uses its own slot; a lone title leaves the count and chevron.
+            let right = title.room.map_or_else(
+                || (r.right - px(44.0)).max(left + px(80.0)),
+                |(_, end)| r.left + end,
+            );
+            (left, right, TitleAlign::Left)
         }
     };
-    let rect = RECT {
-        left,
-        top,
-        right,
-        bottom: top + h,
-    };
+    let rect = bound_title_box(
+        RECT {
+            left,
+            top,
+            right,
+            bottom: top + h,
+        },
+        r,
+        dpi,
+        title.room,
+    );
+    let pad_x = pad_x.min(((rect.right - rect.left - 1) / 2).max(0));
     let item_box = ItemBox {
         pad_x,
         edit_x: pad_x,
@@ -163,6 +171,24 @@ fn title_box_place(r: RECT, dpi: u32, title: &TitlePlace) -> (RECT, ItemBox) {
         row_w: (0, 0),
     };
     (rect, item_box)
+}
+
+fn bound_title_box(mut rect: RECT, row: RECT, dpi: u32, room: Option<(i32, i32)>) -> RECT {
+    let margin = (6.0 * dpi.max(96) as f32 / 96.0).round() as i32;
+    let width = (row.right - row.left).max(1);
+    let inset = margin.min((width - 1) / 2);
+    let left = row.left + inset;
+    let right = row.left + width - inset;
+    let (from, to) = room.unwrap_or((0, width));
+    let first = (row.left + from).clamp(left, right - 1);
+    let last = (row.left + to).clamp(first + 1, right);
+    rect.left = rect.left.clamp(first, last - 1);
+    rect.right = rect.right.clamp(rect.left + 1, last);
+    rect.top = rect.top.clamp(row.top, row.bottom.max(row.top + 1) - 1);
+    rect.bottom = rect
+        .bottom
+        .clamp(rect.top + 1, row.bottom.max(rect.top + 1));
+    rect
 }
 
 /// Opens (or re-targets) the rename popup over `fence_hwnd`'s title bar, or over `row` (screen
@@ -186,11 +212,7 @@ pub fn begin_inline_rename(
         let (rect, item_box) = match row {
             // A row of the left tab column: the box sits on the row's caption (`title.x`
             // counts from the row's left edge) and ends with the row.
-            Some(row) => {
-                let (mut rect, item_box) = title_box_place(row, dpi, &title);
-                rect.right = row.right.max(rect.left + (80.0 * dpi as f32 / 96.0) as i32);
-                (rect, item_box)
-            }
+            Some(row) => title_box_place(row, dpi, &title),
             None => title_box_place(r, dpi, &title),
         };
         // The built-in title faces: the Small optical size under 13 DIPs, as the title.
@@ -243,7 +265,7 @@ pub fn begin_inline_rename(
         }
     };
     begin_rename_at(
-        rect,
+        bound_title_box(rect, row.unwrap_or(r), dpi, None),
         dpi,
         14.0,
         fence,
@@ -1142,6 +1164,7 @@ mod tests {
         let title = |x: i32, row_h: i32, font_dip: f32| TitlePlace {
             x,
             row_h,
+            room: None,
             font_dip,
             face: None,
             weight: 600,
@@ -1194,6 +1217,34 @@ mod tests {
         );
         assert_eq!(r.left + b.edit_x, 8 + 16);
         assert_eq!(b.align, TitleAlign::Right);
+    }
+
+    #[test]
+    fn a_name_box_fits_the_visible_tab_even_when_its_caption_is_scrolled() {
+        let row = RECT {
+            left: 100,
+            top: 0,
+            right: 220,
+            bottom: 54,
+        };
+        let title = TitlePlace {
+            x: 98,
+            row_h: 54,
+            room: Some((72, 102)),
+            font_dip: 14.0,
+            face: None,
+            weight: 600,
+            aligned: None,
+        };
+        let (rect, _) = title_box_place(row, 144, &title);
+        assert!(rect.left >= 172 && rect.right <= 202 && rect.right > rect.left);
+        let default = TitlePlace {
+            room: None,
+            x: 112,
+            ..title
+        };
+        let (rect, _) = title_box_place(row, 144, &default);
+        assert!(rect.right <= 211 && rect.right > rect.left);
     }
 
     #[test]

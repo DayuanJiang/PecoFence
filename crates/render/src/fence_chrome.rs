@@ -163,6 +163,7 @@ pub struct BackdropCrop<'a> {
 }
 
 /// What to paint behind the fence content.
+#[derive(Clone, Copy)]
 pub enum Backdrop<'a> {
     /// Solid fallback colour from the theme.
     Solid,
@@ -181,6 +182,13 @@ pub enum Backdrop<'a> {
     },
     /// DWM paints the material (system Acrylic); only a light tint layer is drawn here.
     SystemMaterial,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ChromePart {
+    Whole,
+    Plate,
+    Header,
 }
 
 /// One icon cell to draw, in content-local DIPs (already scrolled).
@@ -468,6 +476,8 @@ pub struct TitleState {
     pub title: f32,
     /// The title row is hovered: full-row pill (single-title fences) and the chevron reveal.
     pub hover: f32,
+    /// The native name field owns the header's edit focus.
+    pub renaming: bool,
     /// Up button (portal) hover fill / pressed.
     pub up_hover: f32,
     pub up_pressed: bool,
@@ -1048,6 +1058,25 @@ fn draw_up_box_fill(
     Ok(())
 }
 
+fn paint_decoration(
+    session: &DrawingSession<'_>,
+    rect: Rect,
+    elastic: Option<&crate::elastic_skin::Bevel<'_>>,
+    draw: impl FnOnce(Rect) -> Result<()>,
+) -> Result<()> {
+    if let Some(bevel) = elastic {
+        let Some(rect) = bevel.fit_decoration(rect) else {
+            return Ok(());
+        };
+        let _clip = bevel.clip_decoration(session)?;
+        draw(rect)
+    } else if rect.width() > 0.0 && rect.height() > 0.0 {
+        draw(rect)
+    } else {
+        Ok(())
+    }
+}
+
 fn draw_header_glass(
     session: &DrawingSession<'_>,
     backdrop: &Backdrop<'_>,
@@ -1176,6 +1205,7 @@ fn draw_plate(
     hover: f32,
     style: FenceStyle,
     square_top: bool,
+    elastic: Option<&crate::elastic_skin::Bevel<'_>>,
 ) -> Result<()> {
     let px = Px::new(scale);
     let plate_top = outer.top;
@@ -1209,7 +1239,11 @@ fn draw_plate(
             let inset = (plate_top * scale).round() as i32;
             let lens = [rect[0], rect[1] + inset, rect[2], (rect[3] - inset).max(1)];
             let rest_h = (rect[3] - (rest_top * scale).round() as i32).max(1);
-            material.borrow_mut().set_lens(theme.lens);
+            let mut lens_style = theme.lens;
+            if elastic.is_some() {
+                lens_style.rim_light = 0.0;
+            }
+            material.borrow_mut().set_lens(lens_style);
             let result = material.borrow_mut().draw(
                 session,
                 &mut bitmaps.glass_wallpaper,
@@ -1370,7 +1404,9 @@ fn draw_plate(
 
     // A single 1 px rim, lit from the upper left and snapped to device pixels at every DPI.
     let rim_rect = px.ring(shape, radius);
-    if sampled_material && theme.liquid_glass {
+    if let Some(bevel) = elastic {
+        bevel.draw(session, theme, outer, plate_a)?;
+    } else if sampled_material && theme.liquid_glass {
         // The GPU material lights its own rim (kube's specular ring).
         if !matches!(backdrop, Backdrop::GpuGlass { .. }) {
             let saved = session.transform();
@@ -3334,6 +3370,7 @@ impl FenceChrome {
         height: f32,
         tabs: &[TabDraw<'_>],
         style: FenceStyle,
+        elastic: Option<&crate::elastic_skin::Bevel<'_>>,
     ) -> Result<()> {
         let title_h = theme.title_height.min(height);
         let rail_tab = tabs
@@ -3361,10 +3398,12 @@ impl FenceChrome {
         } else {
             Rect::from_xywh(4.0, 4.0, (width - 8.0).max(0.0), (title_h - 8.0).max(0.0))
         };
-        let outer = session.create_solid_brush(theme.focus_outer)?;
-        let inner = session.create_solid_brush(theme.focus_inner)?;
-        draw_focus_visual(session, Px::new(scale), row, &outer, &inner);
-        Ok(())
+        paint_decoration(session, row, elastic, |row| {
+            let outer = session.create_solid_brush(theme.focus_outer)?;
+            let inner = session.create_solid_brush(theme.focus_inner)?;
+            draw_focus_visual(session, Px::new(scale), row, &outer, &inner);
+            Ok(())
+        })
     }
 
     /// `rolled_up` is the state the fence is rolling to (or resting in) and `roll_t` the roll
@@ -3393,6 +3432,56 @@ impl FenceChrome {
         state: TitleState,
         style: FenceStyle,
     ) -> Result<()> {
+        self.draw_part(
+            session,
+            bitmaps,
+            theme,
+            scale,
+            width,
+            height,
+            backdrop,
+            title,
+            title_count,
+            filter_tag,
+            caption,
+            rolled_up,
+            roll_t,
+            opacity,
+            tabs,
+            pill,
+            deco,
+            state,
+            style,
+            ChromePart::Whole,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_part(
+        &self,
+        session: &DrawingSession<'_>,
+        bitmaps: &mut BitmapCache,
+        theme: &Theme,
+        scale: f32,
+        width: f32,
+        height: f32,
+        backdrop: Backdrop<'_>,
+        title: &str,
+        title_count: Option<&str>,
+        filter_tag: Option<(&str, &str, &str)>,
+        caption: Option<&str>,
+        rolled_up: bool,
+        roll_t: f32,
+        opacity: f32,
+        tabs: &[TabDraw<'_>],
+        pill: Option<(f32, f32)>,
+        deco: TitleDeco,
+        state: TitleState,
+        style: FenceStyle,
+        part: ChromePart,
+        elastic: Option<&crate::elastic_skin::Bevel<'_>>,
+    ) -> Result<()> {
         session.clear(ColorF::TRANSPARENT);
         let px = Px::new(scale);
         // Per-fence opacity: <1 thins the layer over the glass, >1 adds a solid veil on top.
@@ -3415,11 +3504,15 @@ impl FenceChrome {
             state.title.clamp(0.0, 1.0)
         };
         let title_h = theme.title_height.min(height);
-        let pill_a = state.hover * title_a;
+        let pill_a = if state.renaming {
+            0.0
+        } else {
+            state.hover * title_a
+        };
         // Two or more tabs on the left: the column is the title bar, there is no title row.
         let column = style.tab_rail > 0.0 && tabs.len() > 1;
 
-        if plate_a > 0.0 {
+        if part != ChromePart::Header && plate_a > 0.0 {
             draw_plate(
                 session,
                 bitmaps,
@@ -3437,26 +3530,53 @@ impl FenceChrome {
                 state.hover,
                 style,
                 state.edge_top && plate_top <= 0.0,
+                elastic,
             )?;
+        } else if part != ChromePart::Header
+            && let Some(bevel) = elastic
+        {
+            // A clear plate can still show the localized contact reflection.
+            bevel.draw(session, theme, outer, 0.0)?;
+        }
+
+        // A test-only marker lets a lossless screen recording locate the actually
+        // presented window independently of GetWindowRect and render submission times.
+        #[cfg(debug_assertions)]
+        if part != ChromePart::Header
+            && title == "运动探针"
+            && pecofence_core::brand::var_os("PECOFENCE_PRESENT_PROBE").is_some()
+        {
+            let marker = session.create_solid_brush(ColorF::new(1.0, 0.0, 1.0, 1.0))?;
+            session.fill_rect(
+                &Rect::from_xywh(width * 0.5 - 2.0, height * 0.5 + 6.0, 4.0, 4.0),
+                &marker,
+            );
+        }
+        if part == ChromePart::Plate {
+            return Ok(());
         }
 
         // No header band, no divider: the title sits directly on the glass. Hovering a
         // single-title fence shows an inset pill (SubtleFill, 83 ms fade), never a full-width
         // strip; a tab strip gets its feedback from the individual tab pills instead.
         if pill_a > 0.0 && tabs.len() <= 1 {
-            let row = Rect::from_xywh(4.0, 4.0, (width - 8.0).max(0.0), (title_h - 8.0).max(0.0));
-            if theme.liquid_glass {
-                draw_header_glass(session, &backdrop, theme, scale, 1, row, 0.28, pill_a)?;
-            } else {
-                let pill = session.create_solid_brush(with_alpha(theme.subtle_hover, pill_a))?;
-                session.fill_rounded_rect(
-                    &RoundedRect::uniform(row, header_control_radius(theme, row)),
-                    &pill,
-                );
-            }
+            let row = Rect::from_xywh(6.0, 4.0, (width - 12.0).max(0.0), (title_h - 8.0).max(0.0));
+            paint_decoration(session, row, elastic, |row| {
+                if theme.liquid_glass {
+                    draw_header_glass(session, &backdrop, theme, scale, 1, row, 0.28, pill_a)?;
+                } else {
+                    let pill =
+                        session.create_solid_brush(with_alpha(theme.subtle_hover, pill_a))?;
+                    session.fill_rounded_rect(
+                        &RoundedRect::uniform(row, header_control_radius(theme, row)),
+                        &pill,
+                    );
+                }
+                Ok(())
+            })?;
         }
 
-        if state.merge_hint > 0.0 {
+        if !state.renaming && state.merge_hint > 0.0 {
             // Drag-to-merge target: accent wash over the title row plus the selection ring,
             // fading in over 83 ms and out over 167 ms.
             let a = state.merge_hint.min(1.0);
@@ -3472,24 +3592,16 @@ impl FenceChrome {
             } else {
                 Rect::from_xywh(4.0, 4.0, (width - 8.0).max(0.0), (title_h - 8.0).max(0.0))
             };
-            let radius = header_control_radius(theme, row);
-            if theme.liquid_glass {
-                draw_header_glass(session, &backdrop, theme, scale, 2, row, 0.5, a)?;
-            }
-            session.fill_rounded_rect(&RoundedRect::uniform(row, radius), &wash);
-            let ring = session.create_solid_brush(with_alpha(theme.selection_stroke, a))?;
-            session.draw_rounded_rect(&px.ring(row, radius), &ring, px.hair());
-        }
-        // A test-only marker lets a lossless screen recording locate the actually
-        // presented window independently of GetWindowRect and render submission times.
-        #[cfg(debug_assertions)]
-        if title == "运动探针" && pecofence_core::brand::var_os("PECOFENCE_PRESENT_PROBE").is_some()
-        {
-            let marker = session.create_solid_brush(ColorF::new(1.0, 0.0, 1.0, 1.0))?;
-            session.fill_rect(
-                &Rect::from_xywh(width * 0.5 - 2.0, height * 0.5 + 6.0, 4.0, 4.0),
-                &marker,
-            );
+            paint_decoration(session, row, elastic, |row| {
+                let radius = header_control_radius(theme, row);
+                if theme.liquid_glass {
+                    draw_header_glass(session, &backdrop, theme, scale, 2, row, 0.5, a)?;
+                }
+                session.fill_rounded_rect(&RoundedRect::uniform(row, radius), &wash);
+                let ring = session.create_solid_brush(with_alpha(theme.selection_stroke, a))?;
+                session.draw_rounded_rect(&px.ring(row, radius), &ring, px.hair());
+                Ok(())
+            })?;
         }
         if column {
             let legible = if theme.text_halo {
@@ -3512,6 +3624,7 @@ impl FenceChrome {
                 1.0 - roll_t.clamp(0.0, 1.0),
                 deco,
                 state,
+                elastic,
             )?;
             // ChevronLeft (E76B) collapses the fence to its column, revealed with the column's
             // hover like the title row's chevron. A collapsed column has none (a tab click
@@ -3636,53 +3749,57 @@ impl FenceChrome {
             let tab_rect = |x, w| Rect::from_xywh(x, inset, w, pill_h);
             let marker = |x: f32, w: f32, color: ColorF, alpha: f32| -> Result<()> {
                 let marker_w = (w - 24.0).clamp(0.0, 20.0);
-                if marker_w > 0.0 {
-                    let brush = session.create_solid_brush(with_alpha(color, alpha))?;
-                    session.fill_rounded_rect(
-                        &RoundedRect::uniform(
-                            Rect::from_xywh(
-                                x + (w - marker_w) * 0.5,
-                                title_h - inset - 3.0,
-                                marker_w,
-                                2.0,
-                            ),
-                            1.0,
-                        ),
-                        &brush,
+                if !state.renaming && marker_w > 0.0 {
+                    let rect = Rect::from_xywh(
+                        x + (w - marker_w) * 0.5,
+                        title_h - inset - 3.0,
+                        marker_w,
+                        2.0,
                     );
+                    paint_decoration(session, rect, elastic, |rect| {
+                        let brush = session.create_solid_brush(with_alpha(color, alpha))?;
+                        session.fill_rounded_rect(&RoundedRect::uniform(rect, 1.0), &brush);
+                        Ok(())
+                    })?;
                 }
                 Ok(())
             };
             // Paint the resting lenses first; the moving selection must stay above them.
-            if theme.liquid_glass {
+            if theme.liquid_glass && !state.renaming {
                 for tab in tabs.iter().filter(|t| !t.dragging) {
                     if tab.active && pill.is_none() {
                         continue;
                     }
-                    draw_header_glass(
-                        session,
-                        &backdrop,
-                        theme,
-                        scale,
-                        tab.key,
-                        tab_rect(tab.x, tab.w),
-                        0.16 + 0.32 * tab.hover + 0.3 * tab.drop_target,
-                        title_a * tab.alpha.clamp(0.0, 1.0),
-                    )?;
+                    paint_decoration(session, tab_rect(tab.x, tab.w), elastic, |rect| {
+                        draw_header_glass(
+                            session,
+                            &backdrop,
+                            theme,
+                            scale,
+                            tab.key,
+                            rect,
+                            0.16 + 0.32 * tab.hover + 0.3 * tab.drop_target,
+                            title_a * tab.alpha.clamp(0.0, 1.0),
+                        )
+                    })?;
                 }
             }
-            if let Some((x, w)) = pill {
-                let rect = tab_rect(x, w);
-                if theme.liquid_glass {
-                    draw_header_glass(session, &backdrop, theme, scale, 0, rect, 0.78, title_a)?;
-                } else {
-                    let fill =
-                        session.create_solid_brush(with_alpha(theme.tab_active_fill, title_a))?;
-                    session.fill_rounded_rect(
-                        &RoundedRect::uniform(rect, header_control_radius(theme, rect)),
-                        &fill,
-                    );
-                }
+            if let Some((x, w)) = pill.filter(|_| !state.renaming) {
+                paint_decoration(session, tab_rect(x, w), elastic, |rect| {
+                    if theme.liquid_glass {
+                        draw_header_glass(
+                            session, &backdrop, theme, scale, 0, rect, 0.78, title_a,
+                        )?;
+                    } else {
+                        let fill = session
+                            .create_solid_brush(with_alpha(theme.tab_active_fill, title_a))?;
+                        session.fill_rounded_rect(
+                            &RoundedRect::uniform(rect, header_control_radius(theme, rect)),
+                            &fill,
+                        );
+                    }
+                    Ok(())
+                })?;
                 let color = tabs
                     .iter()
                     .find(|t| t.active)
@@ -3721,31 +3838,43 @@ impl FenceChrome {
                     continue;
                 }
                 let rect = tab_rect(tab.x, tab.w);
-                let radius = header_control_radius(theme, rect);
-                if pill.is_none() && (tab.active || tab.pressed || tab.dragging) {
-                    if theme.liquid_glass {
-                        let amount = if tab.pressed && !tab.dragging {
-                            0.94
-                        } else {
-                            0.78
-                        };
-                        draw_header_glass(session, &backdrop, theme, scale, 0, rect, amount, ta)?;
-                    } else {
-                        let fill =
-                            session.create_solid_brush(with_alpha(theme.tab_active_fill, ta))?;
-                        session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &fill);
-                    }
-                } else if !theme.liquid_glass && tab.hover > 0.0 && !tab.active {
-                    let fill = session
-                        .create_solid_brush(with_alpha(theme.subtle_hover, tab.hover * ta))?;
-                    session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &fill);
-                }
-                if tab.drop_target > 0.0 {
-                    let a = tab.drop_target.min(1.0) * ta;
-                    let fill = session.create_solid_brush(with_alpha(theme.selection_fill, a))?;
-                    session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &fill);
-                    let ring = session.create_solid_brush(with_alpha(theme.selection_stroke, a))?;
-                    session.draw_rounded_rect(&px.ring(rect, radius), &ring, px.hair());
+                if !state.renaming {
+                    paint_decoration(session, rect, elastic, |rect| {
+                        let radius = header_control_radius(theme, rect);
+                        if pill.is_none() && (tab.active || tab.pressed || tab.dragging) {
+                            if theme.liquid_glass {
+                                let amount = if tab.pressed && !tab.dragging {
+                                    0.94
+                                } else {
+                                    0.78
+                                };
+                                draw_header_glass(
+                                    session, &backdrop, theme, scale, 0, rect, amount, ta,
+                                )?;
+                            } else {
+                                let fill = session
+                                    .create_solid_brush(with_alpha(theme.tab_active_fill, ta))?;
+                                session
+                                    .fill_rounded_rect(&RoundedRect::uniform(rect, radius), &fill);
+                            }
+                        } else if !theme.liquid_glass && tab.hover > 0.0 && !tab.active {
+                            let fill = session.create_solid_brush(with_alpha(
+                                theme.subtle_hover,
+                                tab.hover * ta,
+                            ))?;
+                            session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &fill);
+                        }
+                        if tab.drop_target > 0.0 {
+                            let a = tab.drop_target.min(1.0) * ta;
+                            let fill =
+                                session.create_solid_brush(with_alpha(theme.selection_fill, a))?;
+                            session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &fill);
+                            let ring = session
+                                .create_solid_brush(with_alpha(theme.selection_stroke, a))?;
+                            session.draw_rounded_rect(&px.ring(rect, radius), &ring, px.hair());
+                        }
+                        Ok(())
+                    })?;
                 }
                 let fmt = &self.tab_format(tab.title_size);
                 let icon_w = tab_glyphs_w(tab.folder_icon, tab.desktop_icon);
@@ -4173,6 +4302,7 @@ impl FenceChrome {
         expanded: f32,
         deco: TitleDeco,
         state: TitleState,
+        elastic: Option<&crate::elastic_skin::Bevel<'_>>,
     ) -> Result<()> {
         let px = Px::new(scale);
         // Hairlines in the text's colour: the plate is dark where the text is light.
@@ -4240,8 +4370,8 @@ impl FenceChrome {
                 Ok(())
             }
         };
-        if let Some((y, h)) = pill {
-            selected(row(y, h), expanded)?;
+        if let Some((y, h)) = pill.filter(|_| !state.renaming) {
+            paint_decoration(session, row(y, h), elastic, |rect| selected(rect, expanded))?;
         }
         let colored = tabs.iter().any(|t| t.color.is_some());
         let folders = tabs.iter().any(|t| t.folder_icon);
@@ -4274,30 +4404,36 @@ impl FenceChrome {
                 continue;
             }
             let rect = row(tab.x, tab.w);
-            let radius = header_control_radius(theme, rect);
-            // How selected the row looks, and how much of that its own fill shows (none while
-            // the pill glides). Press and hover feedback take the rest: on every row of a
-            // collapsed column, the shown tab's included.
+            // Press and hover use the part of the row the selected pill leaves clear.
             let sel = rail_selected(tab.active, tab.dragging, expanded);
-            let own = if pill.is_none() { sel } else { 0.0 };
-            if own > 0.0 {
-                selected(rect, ta * own)?;
-            }
-            if tab.pressed && own < 1.0 {
-                let a = ta * (1.0 - own);
-                let fill = session.create_solid_brush(with_alpha(theme.subtle_pressed, a))?;
-                session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &fill);
-            } else if tab.hover > 0.0 && sel < 1.0 {
-                let a = tab.hover * ta * (1.0 - sel);
-                let fill = session.create_solid_brush(with_alpha(theme.subtle_hover, a))?;
-                session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &fill);
-            }
-            if tab.drop_target > 0.0 {
-                let a = tab.drop_target.min(1.0) * ta;
-                let fill = session.create_solid_brush(with_alpha(theme.selection_fill, a))?;
-                session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &fill);
-                let ring = session.create_solid_brush(with_alpha(theme.selection_stroke, a))?;
-                session.draw_rounded_rect(&px.ring(rect, radius), &ring, px.hair());
+            if !state.renaming {
+                paint_decoration(session, rect, elastic, |rect| {
+                    let radius = header_control_radius(theme, rect);
+                    let own = if pill.is_none() { sel } else { 0.0 };
+                    if own > 0.0 {
+                        selected(rect, ta * own)?;
+                    }
+                    if tab.pressed && own < 1.0 {
+                        let a = ta * (1.0 - own);
+                        let fill =
+                            session.create_solid_brush(with_alpha(theme.subtle_pressed, a))?;
+                        session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &fill);
+                    } else if tab.hover > 0.0 && sel < 1.0 {
+                        let a = tab.hover * ta * (1.0 - sel);
+                        let fill = session.create_solid_brush(with_alpha(theme.subtle_hover, a))?;
+                        session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &fill);
+                    }
+                    if tab.drop_target > 0.0 {
+                        let a = tab.drop_target.min(1.0) * ta;
+                        let fill =
+                            session.create_solid_brush(with_alpha(theme.selection_fill, a))?;
+                        session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &fill);
+                        let ring =
+                            session.create_solid_brush(with_alpha(theme.selection_stroke, a))?;
+                        session.draw_rounded_rect(&px.ring(rect, radius), &ring, px.hair());
+                    }
+                    Ok(())
+                })?;
             }
             if let Some(color) = tab.color {
                 let dot = Rect::from_xywh(

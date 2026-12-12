@@ -22,6 +22,7 @@ const fixture = {
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
+    jellyCollision: true,
     snapping: { enabled: true, gapPx: 8, sizeToCells: false, guideLines: true }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false },
     tools: { enabled: false, clockSeconds: false, dialogJump: false, everything: false, allowSystem: false },
   },
@@ -174,6 +175,7 @@ function bridge() {
           else if (message.prop === 'portalTitleIcon') (fence.portal || fence.smart).titleIcon = message.value;
           // 在哪个虚拟桌面显示: `all` or one desktop's id, kept as the list of ids.
           else if (message.prop === 'virtualDesktops') fence.virtualDesktops = message.value === 'all' ? [] : [message.value];
+          else if (message.prop === 'widgetIconColor') fence.widgetIconColor = message.value?.slice(1).toUpperCase() || null;
           else if (message.prop !== 'dockTop') fence[message.prop] = message.value;
           if (message.prop === 'spacingPx') fence.spacing = message.value <= -8 ? 'compact' : message.value >= 12 ? 'loose' : 'normal';
         }
@@ -181,6 +183,7 @@ function bridge() {
         if (message.type === 'setFences') {
           for (const c of message.changes) { const fence = state.fences.find(f => f.id === c.id); if (fence) fence[c.prop] = c.value; }
         }
+        if (message.type === 'setFenceOrder') state.fenceOrder = structuredClone(message.entries);
         window.testShowFence = (id) => receive({ data: { type: 'showFence', id } });
         window.testShowFeedback = (crash) => receive({ data: { type: 'showFeedback', crash } });
         if (message.name === 'feedbackInfo') {
@@ -209,7 +212,7 @@ function bridge() {
           state.snapshots.splice(window.testDeletedSnapshot.at, 0, window.testDeletedSnapshot.gone);
           window.testDeletedSnapshot = null;
         }
-        if (['ready', 'patchSettings', 'setRules', 'setFence', 'setFences'].includes(message.type) || message.type === 'action') {
+        if (['ready', 'patchSettings', 'setRules', 'setFence', 'setFences', 'setFenceOrder'].includes(message.type) || message.type === 'action') {
           setTimeout(window.testRefresh, 0);
         }
       },
@@ -293,10 +296,16 @@ async function runTests() {
     results.append(li);
   };
   const change = (doc, id, value) => {
+    if (id === 'fenceSel') {
+      doc.querySelector('[data-fence-pick="' + value + '"]').click();
+      return;
+    }
     const el = doc.getElementById(id);
     el.value = value;
     el.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true }));
   };
+  const activeFence = doc => doc.querySelector('[data-fence-pick][aria-pressed=true]')?.dataset.fencePick;
+  const fenceOptions = doc => [...doc.querySelectorAll('#fenceSel [data-fence-pick] .name')].map(o => o.textContent);
   // The new-rule form is a collapsed disclosure while rules exist; form tests open it first.
   const rulesPage = doc => { doc.querySelector('[data-page=rules]').click(); doc.getElementById('nrPanel').open = true; };
   const styleRadio = (doc, value) => doc.querySelector(`input[name=themeStyle][value="${value}"]`);
@@ -344,6 +353,64 @@ async function runTests() {
     assert(icons.filter(i => i === select().closest('.card').querySelector('.ic').textContent).length === 1, 'The card shares its icon with another card of the page');
     doc = await reset();
   });
+  await test('Fence gap smart controls keep fractional DIPs, ranges and independent guides', async () => {
+    doc = await reset();
+    const win = frame.contentWindow, s = () => current().settings.snapping;
+    current().spacingDefaults = { capture: 3, release: 6, guideDistance: 64, equalTolerance: 12, equal: 'shortcut',
+      edges: true, centers: true, icons: true, gaps: true, distances: true };
+    s().smart = { ...current().spacingDefaults };
+    win.testRefresh(); await settle();
+    doc.getElementById('spacingAdvanced').open = true;
+    change(doc, 'gapExact', '2.5'); await settle();
+    assert(s().gapPx === 2 && s().gapHalf && doc.querySelector('[data-bind="snapping.gapPx"]').value === '2.5', 'Half DIP lost');
+    change(doc, 'gapExact', '64.5'); await settle();
+    assert(s().gapPx === 2 && s().gapHalf, 'Invalid custom gap committed');
+    doc.getElementById('marginLinked').click();
+    change(doc, 'screenMargin', '17.5'); await settle();
+    change(doc, 'gapExactRange', '1'); await settle();
+    assert(s().gapPx === 1 && !s().gapHalf && s().smart.screenMargin === 17.5, 'Screen margin changed with unlinked gap');
+    change(doc, 'snapLevel', '2'); await settle();
+    assert(s().smart.capture === 6 && s().smart.release === 10, 'High strength preset');
+    change(doc, 'capture', '14'); await settle();
+    assert(s().smart.release === 14, 'Release must not be shorter than capture');
+    change(doc, 'equalSpacing', 'off'); await settle();
+    assert(!doc.getElementById('equalTolerance') && s().smart.equal === 'off', 'Equal spacing disabled');
+    doc.getElementById('snap-distances').click(); await settle();
+    assert(!s().smart.distances && s().guideLines, 'Independent distances');
+    doc.getElementById('resetSpacing').click(); await settle();
+    assert(s().gapPx === 8 && s().smart.capture === 3 && s().smart.equal === 'shortcut', 'Reset failed');
+    doc = await reset();
+  });
+  await test('Fence gap overrides on a single fence, mixed groups, undo, and All', async () => {
+    doc = await reset();
+    const win = frame.contentWindow, [a, tab, desktop, b] = win.testState.fences;
+    tab.hostId = a.id;
+    win.testState.fenceOrder = [{ kind: 'group', id: 'spacing', name: 'Spacing', members: [a.id, b.id] }];
+    win.testRefresh();
+    doc.querySelector('[data-page=fences]').click();
+    doc.querySelector('[data-fence-expand="spacing"]').click();
+    change(doc, 'fenceSel', a.id);
+    assert(doc.getElementById('spacingMode').value === 'parent', 'Older fences inherit');
+    change(doc, 'spacingMode', 'custom'); await settle();
+    change(doc, 'gap0', '4.5'); await settle();
+    assert(a.fenceSpacing.gap.join() === '4.5,4.5', 'Linked gaps');
+    doc.getElementById('link-gap').click();
+    change(doc, 'gap1', '10'); await settle();
+    doc.getElementById('link-padding').click();
+    change(doc, 'padding3', '2'); await settle();
+    assert(a.fenceSpacing.gap.join() === '4.5,10' && a.fenceSpacing.padding.join() === '8,8,8,2', 'Independent sides');
+    change(doc, 'fenceSel', 'spacing');
+    assert(doc.getElementById('spacingMode').value === '__mixed', 'Mixed mode missing');
+    change(doc, 'spacingMode', 'custom'); await settle();
+    change(doc, 'gap1', '12'); await settle();
+    assert(a.fenceSpacing.gap.join() === '4.5,12' && b.fenceSpacing.gap.join() === '8,12', 'Edited another axis');
+    doc.getElementById('toastUndo').click(); await settle();
+    assert(a.fenceSpacing.gap[1] === 10 && b.fenceSpacing.gap[1] === 8, 'Batch undo lost distinct values');
+    change(doc, 'fenceSel', 'all');
+    change(doc, 'spacingMode', 'global'); await settle();
+    assert(!tab.fenceSpacing && [a, desktop, b].every(f => f.fenceSpacing.mode === 'global'), 'All must deduplicate shared windows');
+    doc = await reset();
+  });
   await test('Fence gap shows custom values and posts small presets as numbers', async () => {
     doc = await reset();
     const win = frame.contentWindow;
@@ -353,18 +420,18 @@ async function runTests() {
       current().settings.snapping.gapPx = gap;
       win.testRefresh(); await settle();
       assert(select.value === String(gap), `Host gap ${gap} must stay selected, got "${select.value}"`);
-      assert(select.selectedOptions[0].textContent === `${gap} px`, 'Custom gap is missing its unit');
+      assert(select.selectedOptions[0].textContent === gap + " DIP", 'Custom gap is missing its unit');
       assert(select.querySelectorAll('[data-custom]').length === 1, 'Stale or duplicate custom gap');
       const sizes = [...select.options].map(o => Number(o.value));
       assert(sizes.every((v, i) => !i || sizes[i - 1] < v), `Gap ${gap} is out of order in the list: ${sizes}`);
     }
-    for (const gap of [1, 2, 0]) {
+    for (const gap of [0.5, 1, 2, 0]) {
       select.value = String(gap);
       assert(select.value === String(gap), `The ${gap} px preset is missing`);
       select.dispatchEvent(new win.Event('change', { bubbles: true }));
       await settle();
       const patch = win.testMessages.filter(m => m.type === 'patchSettings').at(-1);
-      assert(patch?.settings.snapping.gapPx === gap, `The ${gap} px preset must post a number`);
+      assert(patch?.settings.snapping.gapPx === Math.floor(gap) && !!patch.settings.snapping.gapHalf === !Number.isInteger(gap), `The ${gap} px preset must post a number`);
       win.testRefresh(); await settle();
       assert(select.value === String(gap) && !select.querySelector('[data-custom]'), 'The preset must replace the custom gap');
     }
@@ -1095,11 +1162,39 @@ async function runTests() {
     assert(doc.querySelector('main').scrollTop === 0, 'New page retained old scroll');
     assert(doc.querySelector('[aria-current=page]')?.dataset.page === 'layout', 'Wrong active page');
   });
+  await test('Fence page defaults to All on sidebar entry and respects explicit targets and refreshes', async () => {
+    doc = await reset();
+    const w = frame.contentWindow;
+    const open = () => doc.querySelector('[data-page=fences]').click();
+    const ring = () => w.testMessages.filter(m => m.type === 'ringFence').at(-1)?.ids;
+    const all = () => {
+      assert(activeFence(doc) === 'all' && doc.getElementById('fenceBody').dataset.scope === 'batch', 'Expected All and its shared controls');
+      assert(ring().join() === w.testState.fences.map(f => f.id).join(), 'The rings did not follow All');
+    };
+    open();
+    all();
+    change(doc, 'fenceSel', 'fence-b');
+    w.testRefresh(); await settle();
+    assert(activeFence(doc) === 'fence-b' && ring().join() === 'fence-b', 'Refresh discarded the chosen fence');
+    doc.querySelector('[data-page=general]').click();
+    open();
+    all();
+    w.testShowFence('portal');
+    assert(activeFence(doc) === 'portal' && ring().join() === 'portal', 'Direct selection was reset to All');
+    open();
+    all();
+    w.testShowFence('portal');
+    w.testState.fences = w.testState.fences.filter(f => f.id !== 'portal');
+    w.testRefresh(); await settle();
+    all();
+    doc = await reset();
+  });
   await test('Fence page lists every fence and reflects the selected fence', async () => {
     doc.querySelector('[data-page=fences]').click();
     const sel = doc.getElementById('fenceSel');
-    assert(sel.options.length === 4, 'Fence list incomplete');
-    assert([...sel.options].map(o => o.textContent).join('|') === 'Documents（只在“Games”上显示）|Images（Documents 的标签页）|Desktop（桌面）|Portal（文件夹栅栏）', 'Fence labels wrong: ' + [...sel.options].map(o => o.textContent).join('|'));
+    assert(sel.querySelectorAll('[data-fence-pick]').length === 5, 'Fence list incomplete');
+    change(doc, 'fenceSel', 'fence-a');
+    assert(fenceOptions(doc).join('|') === '所有栅栏|Documents（只在“Games”上显示）|Images（Documents 的标签页）|Desktop（桌面）|Portal（文件夹栅栏）', 'Fence labels wrong: ' + fenceOptions(doc).join('|'));
     assert(doc.getElementById('fencePortalGroup').style.display === 'none', 'Portal options shown for an ordinary fence');
     assert(doc.getElementById('fenceHideEmpty').style.display === '', 'Hide-when-empty not offered for an ordinary fence');
     assert(doc.getElementById('fenceDesktopLayout').style.display === 'none', 'Desktop layout offered for an ordinary fence');
@@ -1180,7 +1275,7 @@ async function runTests() {
     assert(sent[3].prop === 'title' && sent[3].value === 'Renamed', 'Title not trimmed');
     assert(sent[4].prop === 'titleOnHover' && sent[4].value === 'always', 'Title on hover not posted');
     assert(sent[5].prop === 'labelLines' && sent[5].value === 0, 'Icon labels not posted as a number');
-    assert(doc.getElementById('fenceSel').value === 'fence-a', 'Selection lost on refresh');
+    assert(activeFence(doc) === 'fence-a', 'Selection lost on refresh');
     assert(doc.querySelector('[data-fence=locked]').classList.contains('on') && doc.querySelector('[data-fence=tint]').value === 'E74856' && doc.querySelector('[data-fence=titleOnHover]').value === 'always' && doc.querySelector('[data-fence=labelLines]').value === '0', 'Refreshed state not reflected');
     assert(!doc.querySelector('[data-fence=titleColor] [value=tint]').disabled, 'Follow-tint stays disabled after choosing a tint');
     change(doc, 'fenceTint', ''); await settle();
@@ -1203,35 +1298,234 @@ async function runTests() {
     change(doc, 'fenceIconAlign', 'center'); await settle();
     assert(messages().at(-1).id === 'fence-a' && messages().at(-1).prop === 'iconAlign' && messages().at(-1).value === 'center', 'Icon alignment not posted');
   });
-  await test('应用到所有栅栏 gives one group of options to the other fences, leaves the desktop-like 「桌面」 alone, and 撤销 sets them back', async () => {
+  await test('All edits one layout property at a time and can undo mixed values', async () => {
     doc = await reset();
     doc.querySelector('[data-page=fences]').click();
     const batches = () => frame.contentWindow.testMessages.filter(m => m.type === 'setFences');
     const fence = id => current().fences.find(f => f.id === id);
     change(doc, 'fenceSel', 'portal'); await settle();
-    assert(!doc.getElementById('fenceLooksAll').hidden && !doc.getElementById('fenceLayoutAll').hidden, 'Apply-to-all cards hidden with other fences there');
-    doc.getElementById('fenceLayoutAllBtn').click(); await settle();
+    assert(!doc.getElementById('fenceLayoutAll'), 'The legacy copy button is still present');
+    change(doc, 'fenceSel', 'all');
+    assert(doc.getElementById('fenceIconAlign').value === '__mixed', 'Expected mixed alignment');
+    change(doc, 'fenceIconAlign', 'center'); await settle();
     const layout = batches().at(-1);
     assert(layout && layout.what === 'apply_to_all', 'No batch posted: ' + JSON.stringify(layout));
     assert(!layout.changes.some(c => c.id === 'inbox'), 'The desktop-like 「桌面」 took the layout');
-    assert(!layout.changes.some(c => !['layout', 'sort', 'reverse', 'foldersFirst', 'iconSize', 'spacingPx', 'labelLines', 'iconAlign'].includes(c.prop)), 'A prop outside 布局 was sent: ' + layout.changes.map(c => c.prop).join());
-    for (const id of ['fence-a', 'fence-b']) assert(fence(id).iconAlign === 'center' && fence(id).iconSize === 32 && fence(id).spacingPx === -12 && fence(id).labelLines === 0, id + ' did not take the layout: ' + JSON.stringify(fence(id)));
-    assert(fence('fence-a').opacity === 'default' && fence('fence-a').tint === null, 'The layout button changed the looks');
-    assert(doc.getElementById('toastText').textContent === '已用到其他 2 个栅栏' && !doc.getElementById('toastUndo').hidden, 'Notice: ' + doc.getElementById('toastText').textContent);
+    assert(layout.changes.every(c => c.prop === 'iconAlign'), 'Editing alignment changed another property');
+    assert(fence('fence-a').iconAlign === 'center' && fence('fence-a').iconSize === 48, 'Alignment overwrote icon size');
+    assert(fence('fence-a').opacity === 'default' && fence('fence-a').tint === null, 'The edit changed the looks');
+    assert(!doc.getElementById('toastUndo').hidden, 'No undo offered for the layout edit');
     doc.getElementById('toastUndo').click(); await settle();
     assert(batches().at(-1).what === 'apply_to_all_undo', 'Undo not posted');
     assert(fence('fence-a').iconAlign === 'left' && fence('fence-a').iconSize === 48 && fence('fence-b').iconSize === 96 && fence('fence-b').layout === 'list', 'Undo did not set each fence back: ' + JSON.stringify([fence('fence-a'), fence('fence-b')]));
-    // 外观: the tint goes before the title colour that follows it.
-    doc.getElementById('fenceLooksAllBtn').click(); await settle();
-    const looks = batches().at(-1);
-    const props = looks.changes.filter(c => c.id === 'fence-a').map(c => c.prop);
-    assert(props.indexOf('tint') < props.indexOf('titleColor') && props.includes('opacity'), 'Looks: ' + props.join());
-    assert(fence('fence-a').tint === '123456' && fence('fence-a').titleColor === 'ABCDEF' && fence('fence-a').opacity === 'clear', 'fence-a did not take the looks');
-    assert(fence('inbox').opacity === 'solid', 'The desktop-like 「桌面」 took the looks');
-    doc.getElementById('fenceLooksAllBtn').click(); await settle();
-    assert(doc.getElementById('toastText').textContent === '其他栅栏已经和它一样' && doc.getElementById('toastUndo').hidden, 'Nothing left to change, notice: ' + doc.getElementById('toastText').textContent);
+    change(doc, 'fenceSel', 'all');
+    assert(doc.getElementById('fenceOpacity').value === '__mixed', 'Different opacity values did not show Mixed');
+    change(doc, 'fenceOpacity', 'solid'); await settle();
+    assert(batches().at(-1).changes.every(c => c.prop === 'opacity' && c.id !== 'inbox'), 'Editing All wrote another property or changed the desktop-like fence');
+    assert(fence('fence-a').opacity === 'solid' && fence('portal').tint === '123456', 'Settings other than opacity were replaced');
+    doc.getElementById('toastUndo').click(); await settle();
+    assert(fence('fence-a').opacity === 'default' && fence('portal').opacity === 'clear', 'Undo did not restore mixed opacity values');
     change(doc, 'fenceSel', 'inbox'); await settle();
-    assert(doc.getElementById('fenceLooksAll').hidden && doc.getElementById('fenceLayoutAll').hidden, 'Offered for 「桌面」 arranged like the desktop');
+    assert(!doc.getElementById('fenceLayoutAll'), 'The legacy copy button is still present on Desktop');
+  });
+  await test('Corner radius presets, exact input, and theme inheritance on a single fence', async () => {
+    doc = await reset();
+    const win = frame.contentWindow, [a, b] = win.testState.fences;
+    win.testState.themeCornerRadius = 16;
+    win.testRefresh();
+    doc.querySelector('[data-page=fences]').click();
+    change(doc, 'fenceSel', a.id);
+    const preset = doc.getElementById('cornerPreset'), editor = doc.getElementById('cornerEditor');
+    assert(preset.value === 'theme' && editor.hidden, 'An older fence should follow its theme');
+    change(doc, 'cornerPreset', 'custom');
+    assert(!editor.hidden && doc.getElementById('cornerNumber').value === '16', 'Custom should start at the theme radius');
+    change(doc, 'cornerNumber', '31'); await settle();
+    assert(a.cornerRadius === 31 && b.cornerRadius == null && preset.value === 'custom', 'Exact value affected the wrong fence');
+    change(doc, 'cornerNumber', '33'); await settle();
+    assert(a.cornerRadius === 31, 'Out-of-range number was applied');
+    change(doc, 'cornerNumber', '0'); await settle();
+    assert(a.cornerRadius === 0 && preset.value === '0' && editor.hidden, 'Zero should resolve to square');
+    change(doc, 'cornerPreset', '8'); await settle();
+    assert(a.cornerRadius === 8 && preset.value === '8', 'Rounded should be a fixed eight DIPs');
+    change(doc, 'cornerPreset', 'theme'); await settle();
+    assert(a.cornerRadius === null && preset.value === 'theme', 'Theme inheritance was not restored');
+  });
+  await test('Corner radius mixed groups, live drag, batch undo and All', async () => {
+    doc = await reset();
+    const win = frame.contentWindow, [a, tab, desktop, b] = win.testState.fences;
+    tab.hostId = a.id;
+    b.cornerRadius = 12;
+    win.testState.fenceOrder = [{ kind: 'group', id: 'corners', title: 'Corners', members: [a.id, b.id] }];
+    win.testRefresh();
+    doc.querySelector('[data-page=fences]').click();
+    change(doc, 'fenceSel', 'corners');
+    const preset = doc.getElementById('cornerPreset'), range = doc.getElementById('cornerRange');
+    assert(preset.value === '__mixed', 'Mixed radii should be visible');
+    change(doc, 'cornerPreset', 'custom');
+    assert(a.cornerRadius == null && b.cornerRadius === 12, 'Opening Custom changed mixed values');
+    for (const n of [17, 24]) {
+      range.value = n;
+      range.dispatchEvent(new win.Event('input', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 135));
+      assert(a.cornerRadius === n && b.cornerRadius === n && preset.value === 'custom', 'Live preview did not reach both group members');
+    }
+    change(doc, 'cornerRange', '24'); await settle();
+    assert(desktop.cornerRadius == null && tab.cornerRadius == null, 'Group drag updated a nonmember or duplicated a tab');
+    doc.getElementById('toastUndo').click(); await settle();
+    assert(a.cornerRadius === null && b.cornerRadius === 12 && preset.value === '__mixed', 'Undo lost the original mixed overrides');
+    change(doc, 'fenceSel', 'all');
+    change(doc, 'cornerPreset', '0'); await settle();
+    assert([a, desktop, b].every(f => f.cornerRadius === 0), 'All missed a fence');
+    assert(preset.value === '0', 'All did not show its shared override');
+  });
+  await test('All and a settings group edit only eligible plugin hosts and support undo', async () => {
+    doc = await reset();
+    const win = frame.contentWindow;
+    const [a, b, plugin] = win.testState.fences;
+    Object.assign(a, { widgetHost: true, widgetDisplay: 'icons' });
+    Object.assign(b, { widgetHost: true, widgetDisplay: 'expanded' });
+    Object.assign(plugin, { widgetTile: true, widgetDisplayOverride: 'icons' });
+    win.testState.fenceOrder = [{ kind: 'group', id: 'my-group', title: 'My group', members: [a.id, plugin.id] }];
+    win.testRefresh(); await settle();
+    doc.querySelector('[data-page=fences]').click();
+    change(doc, 'fenceSel', 'all');
+    const display = doc.querySelector('[data-fence=widgetDisplay]');
+    const edit = value => {
+      display.value = value;
+      display.dispatchEvent(new win.Event('change', { bubbles: true }));
+    };
+    const batch = () => win.testMessages.filter(m => m.type === 'setFences').at(-1);
+    assert(!display.closest('.card').hidden && display.value === '__mixed', 'All did not show mixed plugin display');
+    edit('icons'); await settle();
+    assert(batch().changes.length === 1 && batch().changes[0].id === b.id && batch().changes[0].prop === 'widgetDisplay', 'All wrote outside the eligible changed hosts');
+    doc.getElementById('toastUndo').click(); await settle();
+    assert(display.value === '__mixed', 'Undo failed to restore mixed plugin display');
+    change(doc, 'fenceSel', 'my-group');
+    assert(display.value === 'icons' && !display.closest('.card').classList.contains('scope-hidden'), 'Settings group hid plugin display');
+    edit('expanded'); await settle();
+    assert(batch().changes.length === 1 && batch().changes[0].id === a.id, 'Settings group changed an unrelated fence');
+    assert(plugin.widgetDisplayOverride === 'icons', 'Batch edit overwrote a plugin override');
+  });
+  await test('Plugin display and fallback color apply to the selected fence', async () => {
+    doc = await reset();
+    const win = frame.contentWindow;
+    Object.assign(win.testState.fences[0], {widgetHost: true, widgetDisplay: 'icons'});
+    Object.assign(win.testState.fences[1], {widgetTile: true, widgetIconColor: null});
+    win.testRefresh();
+    await settle();
+    doc.querySelector('[data-page=fences]').click();
+    change(doc, 'fenceSel', 'fence-a');
+    const display = doc.querySelector('[data-fence=widgetDisplay]');
+    assert(!display.closest('.card').hidden && display.value === 'icons', 'The host did not offer icon mode');
+    assert(doc.getElementById('fenceWidgetColor').hidden, 'A host was offered the color of its plugin instances');
+    display.value = 'expanded';
+    display.dispatchEvent(new win.Event('change', {bubbles: true}));
+    await settle();
+    const edits = () => win.testMessages.filter(m => m.type === 'setFence').at(-1);
+    assert(edits().id === 'fence-a' && edits().prop === 'widgetDisplay' && edits().value === 'expanded', 'Expanded mode was sent to the wrong fence');
+    change(doc, 'fenceSel', 'fence-b');
+    assert(display.closest('.card').hidden, 'A plugin instance was offered host display controls');
+    assert(!doc.getElementById('fenceWidgetColor').hidden, 'A plugin instance has no fallback color control');
+    change(doc, 'widgetColorPicker', '#27b5a0');
+    await settle();
+    assert(edits().id === 'fence-b' && edits().prop === 'widgetIconColor' && edits().value === '#27b5a0', 'Color was sent to the wrong fence');
+    doc.getElementById('widgetColorReset').click();
+    assert(edits().value === null, 'Following the system should clear the custom color');
+  });
+  await test('Grouped plugin instances choose their own display or inherit the group', async () => {
+    doc = await reset();
+    const win = frame.contentWindow;
+    const [group, first, second] = win.testState.fences;
+    Object.assign(group, { widgetHost: true, widgetDisplay: 'icons' });
+    Object.assign(first, { widgetTile: true, widgetDisplayOverride: null });
+    Object.assign(second, { widgetTile: true, widgetDisplayOverride: 'icons' });
+    win.testRefresh(); await settle();
+    doc.querySelector('[data-page=fences]').click();
+    const control = doc.querySelector('[data-fence=widgetDisplayOverride]');
+    const edits = () => win.testMessages.filter(m => m.type === 'setFence').at(-1);
+    const select = async value => {
+      control.value = value;
+      control.dispatchEvent(new win.Event('change', { bubbles: true }));
+      await settle();
+    };
+    change(doc, 'fenceSel', group.id);
+    assert(control.closest('.card').hidden, 'A host showed individual presentation controls');
+    change(doc, 'fenceSel', first.id);
+    assert(!control.closest('.card').hidden && control.value === '', 'An older instance should inherit');
+    await select('expanded');
+    assert(edits().id === first.id && edits().prop === 'widgetDisplayOverride' && edits().value === 'expanded', 'Wrong instance or presentation');
+    change(doc, 'fenceSel', second.id);
+    assert(control.value === 'icons', 'Changing one instance changed the other');
+    change(doc, 'fenceSel', first.id);
+    assert(control.value === 'expanded', 'Reselecting lost the override');
+    await select('');
+    assert(edits().id === first.id && edits().value === null && group.widgetDisplay === 'icons', 'Inheritance did not clear only the override');
+  });
+  await test('Fence cards group only on release and discard cancelled gestures', async () => {
+    doc = await reset();
+    const w = frame.contentWindow, organizer = doc.getElementById('fenceOrganizer');
+    const root = doc.getElementById('fenceSel');
+    const pointer = (type, target, x, y, buttons = 1) => target.dispatchEvent(new w.PointerEvent(type, {
+      pointerId: 4, pointerType: 'mouse', isPrimary: true, button: 0, buttons, bubbles: true, clientX: x, clientY: y
+    }));
+    const card = id => organizer.querySelector('[data-fence-pick="' + id + '"]');
+    const center = el => { const b = el.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; };
+    const begin = (from, to) => {
+      pointer('pointerdown', from, ...center(from));
+      pointer('pointermove', to, ...center(to));
+    };
+    const edits = () => w.testMessages.filter(m => m.type === 'setFenceOrder');
+    doc.querySelector('[data-page=fences]').click();
+    for (const cancel of ['Escape', 'outside', 'pointercancel', 'lostpointercapture', 'blur', 'missedRelease']) {
+      const from = card('fence-a'), to = card('fence-b');
+      begin(from, to);
+      assert(organizer.classList.contains('dragging') && !edits().length, 'Pointer move persisted a group');
+      if (cancel === 'Escape') w.dispatchEvent(new w.KeyboardEvent('keydown', { key: cancel }));
+      else if (cancel === 'outside') pointer('pointerup', organizer, -1, -1, 0);
+      else if (cancel === 'blur') w.dispatchEvent(new w.Event(cancel));
+      else if (cancel === 'missedRelease') pointer('pointermove', organizer, ...center(to), 0);
+      else pointer(cancel, organizer, ...center(to), 0);
+      pointer('pointerup', to, ...center(to), 0);
+      assert(!organizer.classList.contains('dragging') && !edits().length, cancel + ' committed or left a drag active');
+    }
+    let from = card('fence-a'), to = card('fence-b');
+    begin(from, to);
+    pointer('pointerup', to, ...center(to), 0);
+    pointer('pointerup', to, ...center(to), 0);
+    await settle();
+    const group = edits()[0]?.entries.find(entry => entry.kind === 'group');
+    assert(edits().length === 1 && group?.members.join() === 'fence-b,fence-a', 'Release did not create exactly one group');
+    const ring = () => w.testMessages.filter(m => m.type === 'ringFence').at(-1)?.ids;
+    assert(ring().join() === 'fence-a,fence-b', 'The selected group did not ring just its members');
+    change(doc, 'fenceOpacity', 'solid'); await settle();
+    assert(current().fences.find(f => f.id === 'portal').opacity !== 'solid', 'Group edit changed an outside fence');
+    doc.querySelector('[data-page=general]').click();
+    assert(ring().length === 0, 'Changing pages did not clear the rings');
+    doc.querySelector('[data-page=fences]').click();
+    from = card('portal'); to = card(group.id);
+    begin(from, to); pointer('pointerup', to, ...center(to), 0);
+    await settle();
+    assert(edits().at(-1).entries.find(e => e.id === group.id).members.at(-1) === 'portal', 'Dropping on a group did not add its member');
+    const name = doc.getElementById('fenceGroupName');
+    name.value = 'Work';
+    name.dispatchEvent(new w.Event('change'));
+    await settle();
+    assert(card(group.id).textContent.includes('Work'), 'Renaming did not refresh the group card');
+    from = card('portal'); to = root.querySelector('[data-fence-pick=all]');
+    begin(from, to); pointer('pointerup', to, ...center(to), 0);
+    await settle();
+    assert(edits().at(-1).entries.some(e => e.kind === 'fence' && e.id === 'portal'), 'Dragging to the top level did not remove the member from the group');
+    doc.getElementById('fenceDissolveGroup').click(); await settle();
+    assert(edits().at(-1).entries.every(e => e.kind === 'fence') && !!card('fence-a') && !!card('fence-b'), 'Ungroup did not return all members to the top level');
+    from = card('portal'); to = card('fence-a');
+    const edge = to.getBoundingClientRect();
+    pointer('pointerdown', from, ...center(from));
+    pointer('pointermove', to, edge.left + 2, edge.y + edge.height / 2);
+    assert(to.closest('[data-fence-card]').dataset.drop === 'before', 'Between cards did not show an insertion line');
+    pointer('pointerup', to, edge.left + 2, edge.y + edge.height / 2, 0);
+    await settle();
+    const order = edits().at(-1).entries.map(e => e.id);
+    assert(order.indexOf('portal') + 1 === order.indexOf('fence-a'), 'Dropping between cards did not reorder them');
   });
   await test('菜单颜色 offers 跟随颜色模式, 浅色 and 深色 and posts the choice', async () => {
     doc = await reset();
@@ -1668,20 +1962,21 @@ async function runTests() {
     frame.contentWindow.testShowFence('portal');
     await settle();
     assert(doc.querySelector('[aria-current=page]').dataset.page === 'fences', 'Fence page not shown');
-    assert(doc.getElementById('fenceSel').value === 'portal', 'Requested fence not selected');
-    assert(doc.activeElement.id === 'fenceSel', 'Fence selector not focused');
+    assert(activeFence(doc) === 'portal', 'Requested fence not selected');
+    assert(doc.activeElement.dataset.fencePick === 'portal', 'Fence card not focused');
   });
   await test('Live item totals update without replacing a name being edited', async () => {
     doc.querySelector('[data-page=fences]').click();
+    change(doc, 'fenceSel', 'portal');
     const title = doc.getElementById('fenceTitle');
     title.focus();
     title.value = '尚未提交的标题';
-    const selected = doc.getElementById('fenceSel').value;
+    const selected = activeFence(doc);
     frame.contentWindow.testSummary(53);
     assert(doc.getElementById('workspaceSummary').textContent === '4 个栅栏 · 53 个项目', 'Portal count not reflected in sidebar');
     assert(doc.getElementById('memDetail').textContent.includes('53 个项目'), 'About page count is stale');
     assert(title.value === '尚未提交的标题' && doc.activeElement === title, 'Live update replaced the input or focus');
-    assert(doc.getElementById('fenceSel').value === selected, 'Live update changed selected fence');
+    assert(activeFence(doc) === selected, 'Live update changed selected fence');
     title.value = frame.contentWindow.testState.fences.find(f => f.id === selected).title;
     title.blur();
   });
@@ -2060,6 +2355,18 @@ async function runTests() {
     toggle.click(); await settle();
     assert(current().settings.rollUp.hideCountAndChevron === false, 'Turning it off was not posted');
   });
+  await test('The Fences page switches Jelly feedback without changing fence options', async () => {
+    doc.querySelector('[data-page=fences]').click();
+    const toggle = doc.querySelector('[data-bind=jellyCollision]');
+    assert(toggle && visible(toggle) && toggle.getAttribute('aria-checked') === 'true', 'Jelly switch is unavailable or off');
+    const before = JSON.stringify(current().fences);
+    toggle.click(); await settle();
+    assert(current().settings.jellyCollision === false && toggle.getAttribute('aria-checked') === 'false', 'Jelly did not switch off');
+    assert(JSON.stringify(current().fences) === before, 'Switching Jelly changed fences');
+    toggle.click(); await settle();
+    assert(current().settings.jellyCollision === true, 'Jelly did not switch back on');
+    doc.querySelector('[data-page=general]').click();
+  });
   await test('Dependent rows are disabled while their master switch is off', async () => {
     const guides = doc.querySelector('[data-bind="snapping.guideLines"]'), hotkey = doc.getElementById('peekHotkey');
     doc.querySelector('[data-bind="snapping.enabled"]').click(); await settle();
@@ -2197,6 +2504,25 @@ async function runTests() {
     assert(firstCard.querySelector('[data-bind=language]'), 'The language is not the first card');
   });
   const key = (target, k, keyCode) => target.dispatchEvent(new frame.contentWindow.KeyboardEvent('keydown', { key: k, keyCode, bubbles: true, cancelable: true }));
+  await test('Fence search opens an eligible member within the selected group without editing it', async () => {
+    doc = await reset();
+    const win = frame.contentWindow, [outside, tool, desktop] = win.testState.fences;
+    Object.assign(tool, { host: null, tool: { kind: 'script' } });
+    win.testState.fenceOrder = [{ kind: 'group', id: 'work', name: 'Work', members: [tool.id, desktop.id] }];
+    win.testRefresh();
+    doc.querySelector('[data-page=fences]').click();
+    assert(activeFence(doc) === 'all', 'Opening the page should still select All');
+    change(doc, 'fenceSel', 'work');
+    const box = doc.getElementById('settingsSearch');
+    box.focus(); box.value = 'Backspace'; box.dispatchEvent(new win.Event('input', { bubbles: true }));
+    const hit = [...doc.querySelectorAll('#settingsSearchList [role=option]')].find(el => el.textContent.includes('双击文件夹'));
+    assert(hit && activeFence(doc) === 'work', 'Searching changed the current scope or missed the row');
+    win.testMessages.length = 0;
+    hit.click(); await settle();
+    assert(activeFence(doc) === desktop.id && activeFence(doc) !== outside.id, 'Search selected an ineligible fence or left the group');
+    assert(doc.getElementById('fenceOpenFolders').contains(doc.activeElement), 'The selected row should take focus');
+    assert(!win.testMessages.some(m => m.type === 'setFence' || m.type === 'setFences'), 'Search wrote an option');
+  });
   await test('查找设置 lists matching cards of every page and opens the one picked', async () => {
     doc = await reset();
     const box = doc.getElementById('settingsSearch'), list = doc.getElementById('settingsSearchList');
@@ -3590,7 +3916,7 @@ async function runTests() {
     assert(stops() === 'fences' && doc.activeElement === rows[2], 'The Tab stop did not follow the page: ' + stops());
     // What Tab reaches next: the first control after the row that can take the focus.
     const next = [...doc.querySelectorAll('nav a, main input, main select, main button, main [tabindex]')].filter(el => el.tabIndex >= 0 && el.getClientRects().length);
-    assert(next[next.indexOf(rows[2]) + 1] === doc.getElementById('fenceSel'), 'Tab after the nav does not reach the page');
+    assert(next[next.indexOf(rows[2]) + 1]?.dataset.fencePick === 'all', 'Tab after the nav does not reach All');
     doc.getElementById('settingsSearch').focus();
     assert(next.indexOf(rows[2]) === 0, 'More than one Tab stop between the search box and the page');
     doc.querySelector('[data-page=general]').click();
@@ -3757,7 +4083,7 @@ async function runTests() {
     assert(help('在桌面空白处拖出矩形时显示“新建栅栏”按钮').length <= 50, 'The help of the new-fence button has ' + help('在桌面空白处拖出矩形时显示“新建栅栏”按钮').length + ' characters');
     assert(/^全透明.*更透明.*更厚实/.test(help('不透明度')), '不透明度 does not explain its choices in order: ' + help('不透明度'));
     assert(!doc.querySelector('#dialogJumpDemo > .s'), 'The demo repeats the help of 对话框跳转');
-    const options = () => [...doc.getElementById('fenceSel').options].map(o => o.text);
+    const options = () => fenceOptions(doc);
     assert(options().includes('桌面') && options().includes('Portal（文件夹栅栏）') && !options().some(o => o.includes('（文件夹）')), 'Fence picker: ' + options().join(' | '));
     win().testState.fences.find(f => f.kind === 'inbox').title = '杂物';
     win().testRefresh(); await settle();
@@ -3773,6 +4099,7 @@ async function runTests() {
   await test('栅栏 page: 视图 and 排序方式 show the chosen fence and change it, in every language, and the search finds them', async () => {
     doc = await reset();
     doc.querySelector('[data-page=fences]').click();
+    change(doc, 'fenceSel', 'fence-a');
     const view = doc.getElementById('fenceLayout'), sort = doc.getElementById('fenceSort');
     const toggle = prop => doc.querySelector(`#page-fences .toggle[data-fence=${prop}]`), fence = id => win().testState.fences.find(f => f.id === id);
     assert(view && sort && toggle('reverse') && toggle('foldersFirst'), 'The cards are missing');
@@ -3967,6 +4294,7 @@ async function runTests() {
     assert(await motionReady(), 'The page never allowed transitions');
     doc.querySelector('[data-page=fences]').click();
     assert(await until(() => !moving().some(line => line.endsWith('page-in'))), 'The page never finished coming in');
+    change(doc, 'fenceSel', 'fence-a');
     // 桌面 differs from the first fence in several switches (锁定, 空的时候隐藏, …).
     change(doc, 'fenceSel', 'inbox');
     const lines = moving();
@@ -4118,6 +4446,8 @@ async function runTests() {
     assert(growing() === '', 'The card grows again when its page comes in: ' + growing());
     // 栅栏: a tint brings up 「只给标题栏上色」 the same way; another fence shows it without a motion.
     doc.querySelector('[data-page=fences]').click();
+    change(doc, 'fenceSel', 'fence-a');
+    await settle();
     const tintCard = doc.getElementById('fenceTintTitleOnly'), tintGrows = () => moving().some(line => line.startsWith('#fenceTintTitleOnly') && line.endsWith('height'));
     assert(tintCard.hidden, '「只给标题栏上色」 shows for a fence without a tint');
     change(doc, 'fenceTint', '0078D4');
@@ -4212,17 +4542,15 @@ async function runTests() {
     assert(snaps.includes('尚无快照') && snaps.includes('保存快照'), 'No snapshots: the list says only: ' + snaps);
     doc.querySelector('[data-page=fences]').click();
     w.testState.fences[0].title = '二〇二六年第四季度项目资料与设计稿归档（请勿删除，等待审核通过后再整理）ABCDEFGHIJKLMNOPQRSTUVWXYZ'; w.testRefresh(); await settle();
-    const sel = doc.getElementById('fenceSel'), count = doc.getElementById('fenceBadge'), box = sel.getBoundingClientRect();
-    assert(box.width <= 460, 'A long fence name makes the picker ' + Math.round(box.width) + ' px wide');
-    assert(count.getBoundingClientRect().top < box.bottom, 'The number of fences wrapped under the picker');
-    assert(!w.CSS.supports('appearance: base-select') || w.getComputedStyle(sel).overflowClipMargin.includes('content-box'), 'The name runs under the arrow of the list: ' + w.getComputedStyle(sel).overflowClipMargin);
-    assert(!w.CSS.supports('appearance: base-select') || w.getComputedStyle(sel.options[0]).whiteSpace === 'normal', 'A name longer than the window cannot wrap in the open list');
+    const sel = doc.getElementById('fenceSel'), box = sel.getBoundingClientRect();
+    const longName = sel.querySelector('[data-fence-pick="fence-a"] .name');
+    assert(longName.getBoundingClientRect().right <= box.right && w.getComputedStyle(longName).textOverflow === 'ellipsis', 'Long name overflows the organizer');
     w.testState.fences = []; w.testRefresh(); await settle();
-    assert(!sel.offsetParent && !count.offsetParent, 'With no fence the empty picker is still there');
+    assert(!sel.offsetParent, 'With no fence the empty picker is still there');
     assert(doc.getElementById('fenceEmpty').offsetParent, 'With no fence nothing says how to make one');
     assert(doc.getElementById('nrTarget').disabled, 'With no fence the empty 目标栅栏 list of a new rule still opens');
     w.testState.fences = [{ id: 'f1', title: '工作', kind: 'user' }]; w.testRefresh(); await settle();
-    assert(!doc.getElementById('nrTarget').disabled && !sel.closest('.picker').hidden, 'With a fence again the lists stay off');
+    assert(!doc.getElementById('nrTarget').disabled && !sel.closest('.fence-organizer').hidden, 'With a fence again the lists stay off');
     doc = await reset();
   });
   await test('The update card: its title glides when a check\'s status line comes under it, and what is under a failed check\'s taller card glides down', async () => {

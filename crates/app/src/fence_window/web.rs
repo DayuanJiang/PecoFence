@@ -54,6 +54,7 @@ impl FenceWindow {
                 v.queue.push(Command::ToolShownChanged);
             }
             if let Some(w) = &web {
+                w.set_widget_popup(v.behavior.widget_popups.borrow().contains(&v.fence_id));
                 v.content_panel.visual.children().insert_at_top(&w.visual);
             }
             v.web = web;

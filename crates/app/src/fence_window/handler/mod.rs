@@ -86,6 +86,20 @@ pub(in crate::fence_window) fn hover_select_mode(
 /// Opens `ids` as Enter does: a lone folder in a fence that navigates folders opens in place,
 /// anything else is launched.
 pub(super) fn open_items(v: &FenceViewState, queue: &CommandQueue, ids: Vec<ItemId>) {
+    let ids: Vec<_> = ids
+        .into_iter()
+        .filter(|&id| {
+            if v.items
+                .iter()
+                .any(|item| item.id == id && item.widget.is_some())
+            {
+                queue.push(Command::OpenWidget(id));
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
     let folder = (v.navigate_folders && ids.len() == 1)
         .then(|| {
             v.items
@@ -185,6 +199,23 @@ pub(super) fn finish_drag_cancel(
         }
         DragCancel::Tab => {}
     }
+}
+
+fn cancel_widget_drag(h: &HandlerCtx, hwnd: HWND) -> bool {
+    let dragged = h
+        .view
+        .borrow_mut()
+        .as_mut()
+        .and_then(|v| v.widget_drag.take());
+    if dragged.is_none() {
+        return false;
+    }
+    hotkey::unregister(hwnd, HOTKEY_WIDGET_ESC);
+    hide_drag_feedback(&h.behavior);
+    if window::get_capture() == hwnd {
+        window::release_capture();
+    }
+    true
 }
 
 /// The scale (DPI) of the monitor the middle of `rect` is on.
@@ -315,6 +346,7 @@ pub(super) struct HandlerCtx {
     /// move, and a move that ends over another fence's title merges into it (Fences
     /// drag-to-merge); an unchanged full rect = the move was cancelled (Esc restores it
     /// exactly while the cursor stays where it is) and must not merge.
+    pub(super) last_sizing: Cell<Option<(usize, RECT)>>,
     pub(super) rect_at_enter: Cell<RECT>,
     /// Original caption press carried by SC_MOVE. The cursor can already be farther along
     /// the drag by the time Windows enters its modal move loop.
@@ -339,7 +371,6 @@ pub(super) struct HandlerCtx {
     pub(super) merge_target: Cell<isize>,
     /// Pointer screen point last reported with the merge hint (the target strip opens its
     /// insertion gap at that slot; re-sent only when the slot could have changed).
-    pub(super) merge_at: Cell<(i32, i32)>,
     /// The other selected fences moving along with this one in the system move loop (a title
     /// drag of a fence in the desktop selection); empty otherwise.
     pub(super) group: RefCell<Vec<GroupMember>>,
@@ -368,6 +399,7 @@ impl FenceWindow {
             peek_rest: Cell::new(None),
             menu_open: Cell::new(false),
             in_size_move: Cell::new(false),
+            last_sizing: Cell::default(),
             rect_at_enter: Cell::new(RECT::default()),
             move_start: Cell::new(None),
             move_cancelled: Cell::new(false),
@@ -375,7 +407,6 @@ impl FenceWindow {
             grab_offset: Cell::new((0, 0)),
             grab_dpi: Cell::new(96),
             merge_target: Cell::new(0isize),
-            merge_at: Cell::new((i32::MIN, i32::MIN)),
             group: RefCell::new(Vec::new()),
             movings: Cell::new(0),
             roll_in_move: Cell::new(false),
@@ -434,6 +465,26 @@ impl FenceWindow {
                         v.forget_user_delete("a press in the fence");
                     }
                 }
+                if matches!(message, msg::WM_LBUTTONDOWN | msg::WM_LBUTTONDBLCLK)
+                    || (matches!(message, msg::WM_NCLBUTTONDOWN | msg::WM_NCLBUTTONDBLCLK)
+                        && wparam as isize == msg::HTCAPTION)
+                {
+                    if let Ok(mut guard) = h.view.try_borrow_mut()
+                        && let Some(v) = guard.as_mut()
+                    {
+                        v.elastic_press(true);
+                    }
+                } else if matches!(
+                    message,
+                    msg::WM_LBUTTONUP
+                        | WM_NCLBUTTONUP
+                        | msg::WM_CAPTURECHANGED
+                        | msg::WM_CANCELMODE
+                ) && let Ok(mut guard) = h.view.try_borrow_mut()
+                    && let Some(v) = guard.as_mut()
+                {
+                    v.elastic_press(false);
+                }
                 if let Some(done) = mouse::note_edit_mouse(h, hwnd, message, wparam, lparam) {
                     return Some(done);
                 }
@@ -441,6 +492,25 @@ impl FenceWindow {
                     return Some(done);
                 }
                 match message {
+                    super::jelly::PRESSURE => {
+                        if let Ok(mut guard) = h.view.try_borrow_mut()
+                            && let Some(v) = guard.as_mut()
+                        {
+                            v.jelly_pressure(
+                                f32::from_bits(wparam as u32),
+                                f32::from_bits(lparam as u32),
+                            );
+                        }
+                        Some(0)
+                    }
+                    super::jelly::ABSORB => {
+                        if let Ok(mut guard) = h.view.try_borrow_mut()
+                            && let Some(v) = guard.as_mut()
+                        {
+                            v.jelly_absorb(wparam, f32::from_bits(lparam as u32));
+                        }
+                        Some(0)
+                    }
                     msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
                     // Alt+F4 / SC_CLOSE while the fence is the active window: fences are
                     // furniture, they never close (DefWindowProc would DestroyWindow).
@@ -516,6 +586,10 @@ impl FenceWindow {
                     msg::WM_EXITSIZEMOVE => nc::on_exitsizemove(h, hwnd, wparam, lparam),
                     msg::WM_HOTKEY if wparam as i32 == HOTKEY_MOVE_ESC => {
                         nc::on_hotkey_move_esc(h, hwnd, wparam, lparam)
+                    }
+                    msg::WM_HOTKEY if wparam as i32 == HOTKEY_WIDGET_ESC => {
+                        cancel_widget_drag(h, hwnd);
+                        Some(0)
                     }
                     msg::WM_TIMER if wparam == TIMER_MOVE_RBUTTON => {
                         nc::on_timer_move_rbutton(h, hwnd, wparam, lparam)

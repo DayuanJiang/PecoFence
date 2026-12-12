@@ -138,7 +138,6 @@ pub(super) struct RemoteDrag {
     /// Merge target currently highlighted (0 = none).
     pub(super) merge_target: isize,
     /// Pointer screen point last sent with the hint (the target's insertion gap follows it).
-    pub(super) merge_at: (i32, i32),
     pub(super) moved_once: bool,
     /// Only the ownership and geometry changed by this gesture; used when cancelling.
     pub(super) origin: WindowDragOrigin,
@@ -351,7 +350,9 @@ impl FenceViewState {
         // Not from 0: the first frame after the click or the key shows the new page.
         incoming.visual.set_opacity(motion::FADE_IN_FIRST);
         incoming.visual.set_visible(true);
-        self.idle_layer.children().insert_at_top(&incoming.visual);
+        self.steady_content
+            .children()
+            .insert_at_top(&incoming.visual);
         let outgoing = std::mem::replace(&mut self.content_panel, incoming);
         let (o, n) = (outgoing.visual.clone(), self.content_panel.visual.clone());
         self.outgoing.push(outgoing);
@@ -410,7 +411,7 @@ impl FenceViewState {
     pub(super) fn park_panel(&mut self, mut o: Panel) {
         let _ = self.motion.stop(&o.visual, Prop::Opacity);
         let _ = self.motion.stop(&o.visual, Prop::Offset);
-        self.idle_layer.children().remove(&o.visual);
+        self.steady_content.children().remove(&o.visual);
         o.visual.set_opacity(1.0);
         o.visual.set_visible(false);
         if self.spares.len() < 2 {
@@ -1101,6 +1102,54 @@ impl FenceViewState {
             Some(m) if m.tab_hits.get(&tab).copied().unwrap_or(0) == 0 => SEARCH_TAB_DIM_ALPHA,
             _ => 1.0,
         }
+    }
+
+    pub(super) fn merge_preview_rect(&self) -> Option<RECT> {
+        let (start, end) = self.tab_strip_bounds();
+        let rail = self.tabs_on_rail();
+        let length = if rail { RAIL_ROW_H } else { TAB_MERGE_GAP_W };
+        let (lo, hi) = if let Some(index) = self.merge_gap {
+            let rects = self.tab_rects();
+            let before = index
+                .checked_sub(1)
+                .and_then(|i| rects.get(i))
+                .map(|(pos, len)| pos + len + TAB_GAP);
+            let after = rects.get(index).map(|(pos, _)| pos - TAB_GAP);
+            (
+                before
+                    .or_else(|| after.map(|r| r - length))
+                    .unwrap_or(start)
+                    .max(start),
+                after
+                    .or_else(|| before.map(|l| l + length))
+                    .unwrap_or(end)
+                    .min(end),
+            )
+        } else {
+            // A single title appends the incoming tabs after its own caption.
+            ((end - length.min((end - start) * 0.52)).max(start), end)
+        };
+        if hi <= lo {
+            return None;
+        }
+        let scale = self.scale();
+        let px = |dip: f32| (dip * scale).round() as i32;
+        let frame = window::window_rect(self.hwnd);
+        Some(if rail {
+            RECT {
+                left: frame.left + px(3.0),
+                right: frame.left + px(self.rail_w() - 3.0),
+                top: frame.top + px(lo),
+                bottom: frame.top + px(hi),
+            }
+        } else {
+            RECT {
+                left: frame.left + px(lo),
+                right: frame.left + px(hi),
+                top: frame.top + px(4.0),
+                bottom: frame.top + px(self.theme.title_height - 4.0),
+            }
+        })
     }
 
     /// The strip slot a fence dragged over this title at screen point `at` would be inserted

@@ -68,6 +68,14 @@ function JsWait([string]$expr, $sec = 10) {
   return $v
 }
 
+# Select a fence card in Settings, where the old dropdown was.
+function PagePickFence([string]$id) {
+  $selector = ('[data-fence-pick="' + $id + '"]') | ConvertTo-Json -Compress
+  if (-not (Js "(() => { const card = document.querySelector($selector); if (!card) return false; card.click(); return true; })()")) {
+    throw "missing fence card $id"
+  }
+}
+
 # Screen rect of the i-th element matching a CSS selector (scrolled into view when outside);
 # cx/cy = centre, client = the centre relative to the window's client origin.
 function PageRect([string]$sel, [int]$i = 0) {

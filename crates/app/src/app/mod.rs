@@ -59,6 +59,7 @@ use windows_core::Result;
 mod arrange;
 mod busy;
 mod desktop_import;
+mod desktop_widgets;
 mod dnd;
 mod everything_setup;
 mod ext_rule;
@@ -733,7 +734,7 @@ pub struct App {
     /// (fence, extension), for the rule tip (`welcome.rs`).
     tip_drags: HashMap<(FenceId, String), u32>,
     /// The fence Settings › 「栅栏」 is editing, which wears the selection ring (`group.rs`).
-    settings_ring: Option<FenceId>,
+    settings_rings: HashSet<FenceId>,
     web_env: Option<WebEnvironment>,
     /// WebView2's library, which a worker thread loads before the first environment is asked
     /// for (`web_library_loaded`): None not asked yet, false being loaded, true done.
@@ -1223,6 +1224,15 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::NamesListed
             | Command::FadeOutDone(_)
             | Command::ToolShownChanged
+            | Command::DropWidget { .. }
+            | Command::OpenWidget(_)
+            | Command::DropItemsOnWidget { .. }
+            | Command::CloseWidgetPopup(_)
+            | Command::RepositionWidgets
+            | Command::RememberWidgetResize(_)
+            | Command::StoreGroupLayout { .. }
+            | Command::ResizeHostedPanel { .. }
+            | Command::MoveHostedPanel { .. }
             | Command::SettingsActivated
             | Command::RolledWidthStale(_)
             | Command::FenceInkChanged { .. }
@@ -1241,6 +1251,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::MarqueeOffer(crate::marquee_offer::OfferEvent::Fading(_))
             // Many during one drag or one turn of the wheel.
             | Command::MergeHint { .. }
+            | Command::RefreshCaptionPreview
             | Command::DesktopMarquee(_)
             | Command::PeekSearchScroll(_)
             | Command::PluginWheel { .. }
@@ -1893,6 +1904,9 @@ impl App {
                                     {
                                         window::kill_timer(hwnd, TIMER_SAVE);
                                         app.notice_save_failure();
+                                        if !app.prune_empty_desktop_groups().is_empty() {
+                                            app.resync_windows();
+                                        }
                                         app.state.save_if_dirty();
                                     } else {
                                         // Busy (modal loop): retry shortly instead of dropping.
@@ -2706,12 +2720,20 @@ impl App {
             shadow_class: ShadowWindow::register_class()?,
             shadow_style: std::cell::Cell::new(shadow_style_for(&theme)),
             behavior: Rc::new(Behavior {
+                widget_windows: RefCell::new(HashMap::new()),
+                widget_canvases: RefCell::new(HashMap::new()),
+                group_resize: RefCell::default(),
+                group_resize_grip: Cell::default(),
+                fence_views: RefCell::new(HashMap::new()),
+                drag_contacts: RefCell::new(Default::default()),
+                elastic_windows: RefCell::new(Default::default()),
+                hosted_drag: std::cell::Cell::default(),
+                widget_popups: Default::default(),
                 floating: std::cell::Cell::new(false),
                 hover_peek: std::cell::Cell::new(state.config.settings.roll_up.hover_peek),
                 snapping: std::cell::Cell::new(state.config.settings.snapping.enabled),
-                snap_gap_dip: std::cell::Cell::new(settings::snap_gap_dip(
-                    &state.config.settings.snapping,
-                )),
+                jelly_collision: std::cell::Cell::new(state.config.settings.jelly_collision),
+                magnets: crate::fence_window::magnets::Magnets::new(state.config.settings.snapping),
                 size_to_cells: std::cell::Cell::new(state.config.settings.snapping.size_to_cells),
                 guide_lines: std::cell::Cell::new(state.config.settings.snapping.guide_lines),
                 backdrop: std::cell::Cell::new(backdrop_mode_for(state.config.settings.backdrop)),
@@ -2741,6 +2763,8 @@ impl App {
                 ),
                 info_tips: std::cell::Cell::new(pecofence_platform::shell_icons::show_info_tips()),
                 software_rendering: std::cell::Cell::new(stack.software()),
+                caption_preview: std::cell::Cell::new(None),
+                feedback_frames: feedback_frames.clone(),
                 drop_preview: std::cell::RefCell::new(
                     crate::drop_preview::DropPreview::create(feedback_frames.clone())
                         .map_err(|e| tracing::warn!(error = %e, "drop preview unavailable"))
@@ -2903,7 +2927,7 @@ impl App {
             folder_picker_open: Default::default(),
             notices: args.exit_after_ms.is_none() && args.test_script.is_none(),
             tip_drags: HashMap::new(),
-            settings_ring: None,
+            settings_rings: HashSet::new(),
             web_env: None,
             web_library: None,
             web_env_made: None,
@@ -3603,9 +3627,12 @@ impl App {
         if let Some(a) = app.anchor.borrow_mut().as_mut() {
             a.reanchor("startup");
         }
-        for f in app.fences.values() {
-            f.show(false);
+        for (&id, window) in &app.fences {
+            if app.widget_parent(id).is_none() {
+                window.show(false);
+            }
         }
+        app.sync_widget_windows();
         // 像桌面一样排列 was arranged while the other windows were still hidden: now they show,
         // the loose icons flow around them.
         app.arrange_desktop_fence();
@@ -4180,6 +4207,7 @@ impl App {
             {
                 tracing::debug!(%fence, ?rect, "bounds of a fence with a room for dragged icons not saved");
             }
+            Command::FenceBoundsChanged { fence, .. } if self.widget_parent(fence).is_some() => {}
             Command::FenceBoundsChanged { fence, rect } => {
                 let (rolled, expanded) = self
                     .fences
@@ -4211,10 +4239,40 @@ impl App {
                 self.apply_auto_height(fence);
                 // Another fence moved or resized: the desktop-arranged one flows around it.
                 self.arrange_desktop_fence();
+                self.sync_widget_windows();
                 self.sync_light();
             }
-            Command::ToolShownChanged => self.sync_light(),
-            Command::FenceDropped(fence) => self.move_out_of_overlap(fence),
+            Command::ToolShownChanged => {
+                self.sync_widget_windows();
+                self.sync_light();
+            }
+            Command::DropWidget {
+                widget,
+                target,
+                at,
+                start,
+            } => self.drop_widget(widget, target, at, start),
+            Command::OpenWidget(widget) => self.open_widget(widget),
+            Command::CloseWidgetPopup(widget) => self.close_widget_popup(widget),
+            Command::DropItemsOnWidget { widget, items } => {
+                self.drop_items_on_widget(widget, &items)
+            }
+            Command::RepositionWidgets => self.sync_widget_windows(),
+            Command::RememberWidgetResize(id) => self.remember_widget_resize(id),
+            Command::StoreGroupLayout { group, members } => self.store_group_layout(group, members),
+            Command::ResizeHostedPanel {
+                fence,
+                rect,
+                before,
+                slot,
+                dpi,
+            } => self.resize_hosted_panel(fence, rect, before, slot, dpi),
+            Command::MoveHostedPanel {
+                fence,
+                group,
+                position,
+            } => self.move_hosted_panel(fence, group, position),
+            Command::FenceDropped { fence, rebound } => self.move_out_of_overlap(fence, rebound),
             Command::GlideEnded(fence) => {
                 tracing::debug!(%fence, "glide ended: auto height fits the fence where it stands");
                 self.apply_auto_height(fence);
@@ -4286,6 +4344,7 @@ impl App {
                 self.state.set_column_widths(fence, widths);
                 self.schedule_save();
             }
+            Command::RefreshCaptionPreview => self.refresh_caption_preview(),
             Command::MergeHint { target, at } => {
                 for w in self.fences.values() {
                     w.set_merge_hint(!target.0.is_null() && w.hwnd() == target, at);
@@ -4847,6 +4906,7 @@ impl App {
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
                     a.raise_for_hover(hwnd, above_windows);
                 }
+                self.sync_widget_windows();
             }
             Command::ResumeHoverFront(hwnd) => {
                 if self.can_raise_hover_front(hwnd)
@@ -4854,6 +4914,7 @@ impl App {
                 {
                     a.raise_hover_front(hwnd);
                 }
+                self.sync_widget_windows();
             }
             Command::ZoomEnded(fence) => self.apply_auto_height(fence),
             Command::DropRoomResized(fence) => self.follow_drop_room(fence),
@@ -4861,16 +4922,24 @@ impl App {
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
                     a.end_hover_raise(hwnd);
                 }
+                self.sync_widget_windows();
             }
             Command::EndHoverFront(hwnd) => {
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
                     a.end_hover_front(hwnd);
                 }
+                self.sync_widget_windows();
             }
             Command::RaiseFence(hwnd) => {
+                let group = self
+                    .fence_of_hwnd(hwnd)
+                    .and_then(|id| self.widget_parent(id))
+                    .and_then(|id| self.window_for(id))
+                    .map_or(hwnd, FenceWindow::hwnd);
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
-                    a.raise_fence(hwnd);
+                    a.raise_fence(group);
                 }
+                self.sync_widget_windows();
                 // 对话框跳转: a pressed folder fence is where the next jump goes.
                 if self.state.config.settings.tools.dialog_jump
                     && let Some(host) = self.fence_of_hwnd(hwnd)
@@ -5090,7 +5159,7 @@ impl App {
                     self.settings_kept.restore_undo = None;
                     self.clear_local_preview();
                     self.settings = None;
-                    self.set_settings_ring(None);
+                    self.set_settings_rings(HashSet::new());
                     self.resume_hotkeys();
                 }
                 self.smart_editor_gone(hwnd);

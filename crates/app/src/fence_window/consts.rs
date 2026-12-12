@@ -22,6 +22,7 @@ pub(super) const SEARCH_TAB_DIM_ALPHA: f32 = 0.4;
 /// Esc registered as a hotkey on the fence for the length of a title drag in the system move
 /// loop (`on_entersizemove`): the loop hears the keyboard only while the fence has the focus.
 pub(super) const HOTKEY_MOVE_ESC: i32 = 1;
+pub(super) const HOTKEY_WIDGET_ESC: i32 = 2;
 pub(super) const TIMER_PEEK_OPEN: usize = 31;
 pub(super) const TIMER_PEEK_CLOSE: usize = 32;
 pub(super) const TIMER_SHADOW: usize = 33;
@@ -154,7 +155,8 @@ pub(super) const SHADOW_MIN_INTERVAL_MS: u128 = 40;
 pub(super) const SHADOW_FRAME_MS: u128 = 15;
 /// Hover-peek closes this long after the pointer left (no Fluent reference value).
 pub(super) const PEEK_CLOSE_MS: u32 = 400;
-pub(super) const SNAP_DIST_DIP: i32 = 10;
+#[cfg(test)]
+pub(super) const SNAP_DIST_DIP: i32 = 3;
 /// Tab header geometry (DIPs).
 pub(super) const TAB_MIN_W: f32 = 48.0;
 pub(super) const TAB_MAX_W: f32 = 160.0;

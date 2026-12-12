@@ -15,6 +15,14 @@ impl Drop for FenceWindow {
         // RevokeDragDrop needs a live HWND; otherwise OLE keeps its AddRef'd IDropTarget (and
         // with it the view state and the shadow window) forever.
         self._drop_target.take();
+        if let Ok(guard) = self.view.try_borrow()
+            && let Some(v) = guard.as_ref()
+        {
+            v.behavior
+                .fence_views
+                .borrow_mut()
+                .remove(&(self.hwnd().0 as isize));
+        }
         // The uploaded wallpaper crop is keyed by HWND, which Windows may hand to the next
         // window: drop it so a new fence never starts with this one's backdrop.
         if let Ok(guard) = self.view.try_borrow()
@@ -98,13 +106,25 @@ impl FenceWindow {
 
         let target = ctx.stack.create_target(hwnd)?;
         let root = ctx.stack.compositor.create_container_visual();
-        target.set_root(&root);
+        let hosted_viewport = ctx.stack.compositor.create_container_visual();
+        hosted_viewport.children().insert_at_top(&root);
+        target.set_root(&hosted_viewport);
         let idle_layer = ctx.stack.compositor.create_container_visual();
         root.children().insert_at_top(&idle_layer);
+        let jelly_layer = ctx.stack.compositor.create_container_visual();
+        let steady_content = ctx.stack.compositor.create_container_visual();
+        idle_layer.children().insert_at_top(&jelly_layer);
+        idle_layer.children().insert_at_top(&steady_content);
         let chrome_panel = Panel::new(&ctx.stack)?;
+        let header_panel = Panel::new(&ctx.stack)?;
         let content_panel = Panel::new(&ctx.stack)?;
-        idle_layer.children().insert_at_top(&chrome_panel.visual);
-        idle_layer.children().insert_at_top(&content_panel.visual);
+        jelly_layer.children().insert_at_top(&chrome_panel.visual);
+        steady_content
+            .children()
+            .insert_at_top(&header_panel.visual);
+        steady_content
+            .children()
+            .insert_at_top(&content_panel.visual);
 
         let dpi = window.dpi().max(96);
         // Re-derive the rolled height with the window's real DPI.
@@ -281,6 +301,7 @@ impl FenceWindow {
             live_drawn: None,
             live_sample: None,
             chrome_panel,
+            header_panel,
             content_panel,
             content_x: 0,
             content_y: (theme.title_height * dpi as f32 / 96.0).round() as i32,
@@ -290,6 +311,13 @@ impl FenceWindow {
             compact_collapsed: false,
             _target: target,
             root,
+            hosted_viewport,
+            hosted_clip: None,
+            jelly_layer,
+            steady_content,
+            jelly: super::jelly::Jelly::default(),
+            elastic: super::elastic::Elastic::default(),
+            anchor: ctx.anchor.clone(),
             idle_layer,
             idle_fade: Tween::at(1.0, Instant::now()),
             idle_opacity_applied: 1.0,
@@ -299,6 +327,9 @@ impl FenceWindow {
             bitmaps: ctx.bitmaps.clone(),
             queue: ctx.queue.clone(),
             drag: None,
+            widget_drag: None,
+            widget_split: false,
+            hosted_panels_visible: false,
             ole_drag: false,
             ole_drag_press: (0, 0),
             marquee: None,
@@ -445,6 +476,10 @@ impl FenceWindow {
         state.update_shadow();
         let shadow_hwnd = state.shadow.hwnd();
         *view.borrow_mut() = Some(state);
+        ctx.behavior
+            .fence_views
+            .borrow_mut()
+            .insert(hwnd.0 as isize, Rc::downgrade(&view));
 
         let drop_target = DropTargetRegistration::register(
             hwnd,
@@ -487,6 +522,27 @@ impl FenceWindow {
     /// ago: new, torn off, new portal) adds the Fluent 0.97 → 1 scale. No-op when visible.
     pub fn show(&self, entrance: bool) {
         show_with_fade(&self.view, self.hwnd(), entrance);
+    }
+
+    /// The window can stay visible when a live panel moves into or out of a group.
+    pub fn animate_widget_placement(&self) {
+        self.with_view(|v| {
+            if !v.off_desktop
+                && v.vis_fade.is_none()
+                && desktop::is_visible(v.hwnd)
+                && v.prepare_fade_in(true)
+            {
+                v.start_fade_in(true);
+            }
+        });
+    }
+
+    pub fn dragging_caption(&self) -> bool {
+        self.view.borrow().as_ref().is_some_and(|v| {
+            v.remote_drag
+                .as_ref()
+                .is_some_and(|drag| drag.hwnd == v.hwnd && drag.started)
+        })
     }
 
     /// Ends a fade-in at once: the window (and its shadow) stand at full strength now. For a
@@ -654,7 +710,7 @@ impl FenceWindow {
             },
         );
         format!(
-            "title={:?} idle_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?} empty_text_visible={}",
+            "title={:?} idle_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?} empty_text_visible={} jelly=({:.3},{:.3}) absorption={:.3} absorption_opacity={:.3} hosted_clip={:?} content_scale=({:.3},{:.3}) dpi={} elastic={:?} icon_centres={:?}",
             v.title,
             v.idle_layer.opacity(),
             v.title_count,
@@ -744,6 +800,16 @@ impl FenceWindow {
                 && !v.shows_tool()
                 && v.empty_text_draw(Instant::now())
                     .is_some_and(|(text, _)| !text.is_empty()),
+            v.jelly_layer.scale().x,
+            v.jelly_layer.scale().y,
+            v.jelly.absorption(),
+            v.jelly_layer.opacity(),
+            v.hosted_clip.map(|r| (r.left, r.top, r.right, r.bottom)),
+            v.steady_content.scale().x,
+            v.steady_content.scale().y,
+            v.dpi,
+            v.elastic_debug(),
+            super::hosted::icon_centres(v),
         )
     }
 
@@ -897,6 +963,41 @@ impl FenceWindow {
             return;
         }
         self.place_window(r);
+    }
+
+    /// A group owns its panels' bounds. The native move/size messages already
+    /// lay out their surfaces, so don't restore and redraw a panel on every step.
+    pub fn set_hosted_bounds(&self, rect: RECT) {
+        let height = rect.bottom - rect.top;
+        let reset =
+            self.view.borrow().as_ref().is_some_and(|v| {
+                v.rolled_up || v.roll_anim.is_some() || v.peeking || v.zoom_busy()
+            });
+        if reset {
+            self.restore_geometry(rect, false, height);
+            return;
+        }
+        let dpi = monitors::query(monitors::monitor_from_point(
+            (rect.left + rect.right) / 2,
+            (rect.top + rect.bottom) / 2,
+        ))
+        .map(|monitor| monitor.dpi);
+        self.with_view(|v| {
+            if let Some(dpi) = dpi {
+                v.apply_dpi(dpi);
+            }
+            v.expanded_h_px = height;
+            v.capped_h_px = None;
+            v.expanded_w_px = rect.right - rect.left;
+            v.height_anim = None;
+            v.glide = None;
+            v.pending_place = None;
+            v.placing = true;
+        });
+        let _ = self
+            .window
+            .set_bounds(rect.left, rect.top, rect.right - rect.left, height);
+        self.with_view(|v| v.placing = false);
     }
 
     fn place_window(&self, r: RECT) {
@@ -1810,7 +1911,6 @@ impl FenceWindow {
                 offset: (pt.x - r.left, pt.y - r.top),
                 offset_dpi: monitors::dpi_for_window(hwnd),
                 merge_target: 0,
-                merge_at: (i32::MIN, i32::MIN),
                 moved_once: false,
                 origin: WindowDragOrigin::Tab(Box::new(change)),
                 group: Vec::new(),
@@ -1857,6 +1957,12 @@ impl FenceWindow {
                 let _ = v.redraw_chrome_only();
             }
         });
+    }
+
+    pub(crate) fn merge_preview_rect(&self) -> Option<(RECT, bool)> {
+        let slot = self.view.borrow();
+        let view = slot.as_ref()?;
+        Some((view.merge_preview_rect()?, view.tabs_on_rail()))
     }
 
     /// Where a fence dropped on this title at pointer screen point `at` lands in the strip (the
@@ -2257,6 +2363,25 @@ impl FenceWindow {
         });
     }
 
+    pub(crate) fn panel_minimum(&self) -> [i32; 2] {
+        self.view.borrow().as_ref().map_or([1, 1], |v| {
+            let (cols, rows, columns_min, title_min) = v.resize_metrics();
+            // A list with tabs may have no standalone width limit. A hosted
+            // list must still have a usable content column beside its tab rail.
+            let width = cols.map_or_else(
+                || {
+                    let g = v.grid_metrics();
+                    v.content_x + ((g.pad_x * 2.0 + g.cell_w) * v.scale()).ceil() as i32
+                },
+                |_| columns_min,
+            );
+            [
+                width.max(title_min),
+                (rows.fixed + rows.step).round() as i32,
+            ]
+        })
+    }
+
     /// Screen rect of the content below the title row (the note editor opens over it).
     pub fn content_screen_rect(&self) -> RECT {
         let mut r = self.rect();
@@ -2265,6 +2390,33 @@ impl FenceWindow {
             r.top += v.content_y;
         }
         r
+    }
+
+    pub fn set_widget_split(&self, split: bool) {
+        self.with_view(|v| {
+            if v.widget_split == split {
+                return;
+            }
+            v.widget_split = split;
+            let (w, h) = v.chrome_panel.size_px();
+            let _ = v.layout_panels(w, h);
+            v.snap_scroll();
+            let _ = v.redraw();
+        });
+    }
+
+    pub fn finish_hosted_layout(&self, visible: bool, panel: bool) {
+        self.with_view(|v| {
+            if !panel {
+                v.set_hosted_clip(None);
+            }
+            if v.hosted_panels_visible != visible {
+                v.hosted_panels_visible = visible;
+                if v.items.is_empty() {
+                    let _ = v.redraw_content();
+                }
+            }
+        });
     }
 
     /// Whether the fence being shown is the desktop Inbox (chooses the empty-state text).
@@ -2828,6 +2980,24 @@ impl FenceWindow {
         changed
     }
 
+    pub fn set_corner_radius(&self, radius: f32, shadow: ShadowStyle) {
+        self.with_view(|v| {
+            if v.theme.corner_radius == radius {
+                return;
+            }
+            v.theme.corner_radius = radius;
+            v.shadow.set_style(shadow);
+            if v.shadow.ring().is_some() {
+                v.shadow.set_ring(Some(selection_ring(&v.theme)));
+            }
+            v.update_shadow();
+            let (w, h) = v.chrome_panel.size_px();
+            let _ = v.update_shape_clip(w, h);
+            v.invalidate_backdrop();
+            let _ = v.redraw();
+        });
+    }
+
     /// Per-fence material/opacity override (None = follow the global setting).
     pub fn set_appearance(&self, backdrop: Option<BackdropMode>, opacity: f32) {
         self.with_view(|v| {
@@ -3304,6 +3474,11 @@ impl FenceWindow {
             return Some(crate::rename::TitlePlace {
                 x: px(x),
                 row_h: px(h),
+                room: Some((
+                    0,
+                    self.rail_row_screen_rect(fence)
+                        .map_or(px(80.0), |rect| rect.right - rect.left),
+                )),
                 font_dip: SIZES[usize::from(v.tabs[i].title_size.min(3))],
                 face,
                 weight: if shown { weight } else { 400 },
@@ -3311,7 +3486,7 @@ impl FenceWindow {
             });
         }
         let align = v.behavior.title_align.get();
-        let (x, size, aligned) = if v.tabs.len() > 1 {
+        let (x, size, aligned, room) = if v.tabs.len() > 1 {
             let i = v.tabs.iter().position(|t| t.id == fence)?;
             let t = &v.tabs[i];
             let (x, w) = *v.tab_rects().get(i)?;
@@ -3325,17 +3500,21 @@ impl FenceWindow {
                 (t.folder_icon, t.desktop_icon),
                 v.tab_badge(t.id).as_deref(),
             );
-            (x + dx, size, None)
+            let (from, to) = v.tab_strip_clip().map_or((x, x + w), |clip| {
+                (x.max(clip.left), (x + w).min(clip.right))
+            });
+            (x + dx, size, None, Some((px(from), px(to))))
         } else if align == pecofence_core::TitleAlign::Left {
-            (v.deco.title_x(), v.style.title_size.min(3), None)
+            (v.deco.title_x(), v.style.title_size.min(3), None, None)
         } else {
             let (x, end, (from, to)) = v.lone_title_text_span();
             let aligned = Some((align, px(end), (px(from), px(to))));
-            (x, v.style.title_size.min(3), aligned)
+            (x, v.style.title_size.min(3), aligned, None)
         };
         Some(crate::rename::TitlePlace {
             x: px(x),
             row_h: v.title_h_px(),
+            room,
             font_dip: SIZES[usize::from(size)],
             face,
             weight,
@@ -3383,6 +3562,7 @@ impl FenceWindow {
             if let Err(e) = v
                 .chrome_panel
                 .recreate(stack)
+                .and_then(|_| v.header_panel.recreate(stack))
                 .and_then(|_| v.content_panel.recreate(stack))
             {
                 tracing::error!(error = %e, "surface recreation failed");

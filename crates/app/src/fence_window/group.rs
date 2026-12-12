@@ -76,20 +76,6 @@ pub(super) fn press_ends_selection(
     !group_drag && !move_cancel
 }
 
-/// Screen rectangles of the showing fence windows outside the group (`me` and `members`).
-pub(super) fn fence_rects_outside(me: HWND, members: &[GroupMember]) -> Vec<RECT> {
-    desktop::windows_of_class(anchor::FENCE_CLASS)
-        .into_iter()
-        .filter(|&w| {
-            w != me
-                && !members.iter().any(|m| m.hwnd == w)
-                && desktop::is_visible(w)
-                && !anchor::is_desktop_fence(w)
-        })
-        .map(window::window_rect)
-        .collect()
-}
-
 fn shifted(r: &RECT, dx: i32, dy: i32) -> RECT {
     RECT {
         left: r.left + dx,
@@ -98,6 +84,8 @@ fn shifted(r: &RECT, dx: i32, dy: i32) -> RECT {
         bottom: r.bottom + dy,
     }
 }
+
+pub(super) type GroupSnap<'a> = magnets::Plan<'a>;
 
 /// Where the group goes when the dragged fence, at `start` when the drag began, is placed at
 /// `rect`: every member keeps its offset to it. With `snap` (gap, capture distance) the group's
@@ -110,8 +98,9 @@ pub(super) fn place_group(
     members: &[GroupMember],
     others: &[RECT],
     work_for: impl Fn(&RECT) -> Option<RECT>,
-    snap: Option<(i32, i32)>,
-) -> (Vec<RECT>, Vec<GuideLine>) {
+    snap: Option<GroupSnap<'_>>,
+    occupied_axes: [bool; 2],
+) -> (Vec<RECT>, Vec<GuideLine>, RECT) {
     let (dx, dy) = (rect.left - start.left, rect.top - start.top);
     let bbox = members.iter().fold(*rect, |b, m| {
         let r = shifted(&m.start, dx, dy);
@@ -124,11 +113,22 @@ pub(super) fn place_group(
     });
     let mut guides = Vec::new();
     let (mut sx, mut sy) = (0, 0);
-    if let Some((gap, dist)) = snap {
+    if let Some(plan) = snap {
         let work = work_for(&bbox);
         let mut snapped = bbox;
-        snap_among(&mut snapped, others, work.as_ref(), gap, dist);
-        guides = alignment_guides(&snapped, others, work.as_ref());
+        guides = plan.apply(&mut snapped, others, work, false, None, |r| {
+            can_snap(r, bbox, others, work)
+        });
+        if occupied_axes[0] {
+            snapped.left = bbox.left;
+            snapped.right = bbox.right;
+        }
+        if occupied_axes[1] {
+            snapped.top = bbox.top;
+            snapped.bottom = bbox.bottom;
+        }
+
+        guides.retain(|line| !occupied_axes[usize::from(!line.vertical)]);
         (sx, sy) = (snapped.left - bbox.left, snapped.top - bbox.top);
     }
     *rect = shifted(rect, sx, sy);
@@ -136,7 +136,7 @@ pub(super) fn place_group(
         .iter()
         .map(|m| shifted(&m.start, dx + sx, dy + sy))
         .collect();
-    (placed, guides)
+    (placed, guides, shifted(&bbox, sx, sy))
 }
 
 /// Moves each member's top-left to its rect in `placed` (sizes stay), skipping the ones already
@@ -164,6 +164,9 @@ pub(super) fn commit_members(queue: &CommandQueue, behavior: &Behavior, members:
         queue_bounds_changed(queue, behavior, m.fence, m.hwnd);
     }
     for m in members {
-        queue.push(Command::FenceDropped(m.fence));
+        queue.push(Command::FenceDropped {
+            fence: m.fence,
+            rebound: None,
+        });
     }
 }

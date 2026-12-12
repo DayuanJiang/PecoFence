@@ -276,6 +276,36 @@ pub fn ask_desktop_icon_hovered(list: HWND, reply_to: HWND, message: u32, tag: u
         .is_ok()
 }
 
+/// Tests the actual release point, even while a fence has mouse capture and
+/// Explorer's hot item still refers to an earlier pointer position.
+pub fn desktop_point_is_empty(view: HWND, x: i32, y: i32) -> bool {
+    if view.0.is_null() {
+        return desktop_icons_hidden();
+    }
+    let list = crate::desktop::find_child(view, "SysListView32");
+    if list.0.is_null() || !crate::desktop::is_visible(list) {
+        return desktop_icons_hidden();
+    }
+    if !desktop_view_answers(view, 40) {
+        return false;
+    }
+    // SAFETY: the desktop list owns the accessible object. The return value is an
+    // initialized VARIANT and is cleared even when it contains a child object.
+    unsafe {
+        let Ok(accessible) = AccessibleObjectFromWindow::<IAccessible>(list, OBJID_CLIENT as u32)
+        else {
+            return false;
+        };
+        let Ok(mut hit) = accessible.accHitTest(x, y) else {
+            return false;
+        };
+        let data = &*hit.Anonymous.Anonymous;
+        let empty = data.vt == VARTYPE(VT_I4 as u16) && data.Anonymous.lVal == 0;
+        let _ = VariantClear(&mut hit as *mut VARIANT as *mut VARIANTARG);
+        empty
+    }
+}
+
 /// How long [`desktop_icon_drop_target`] may ask Explorer in all. 1500 icons take about
 /// 30 ms when Explorer is idle.
 const DROP_TARGET_BUDGET: std::time::Duration = std::time::Duration::from_millis(300);

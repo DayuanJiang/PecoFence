@@ -60,6 +60,9 @@ pub struct Config {
     pub items: HashMap<ItemId, Item>,
     /// One layout per monitor configuration.
     pub layouts: Vec<Layout>,
+    /// The order and groups in Settings → Fences, shared across monitor layouts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fence_order: Vec<FenceOrderEntry>,
     #[serde(with = "crate::rules::saved")]
     #[cfg_attr(feature = "schema", schemars(with = "crate::rules::RuleSet"))]
     pub rules: crate::rules::RuleSet,
@@ -98,6 +101,7 @@ impl Default for Config {
             settings: Settings::default(),
             items: HashMap::new(),
             layouts: Vec::new(),
+            fence_order: Vec::new(),
             rules: crate::rules::RuleSet::default(),
             undo_log: Vec::new(),
             snapshots: Vec::new(),
@@ -108,6 +112,21 @@ impl Default for Config {
             virtual_desktops: Vec::new(),
         }
     }
+}
+
+/// The settings organizer refers to existing fences by ID.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FenceOrderEntry {
+    Fence {
+        id: FenceId,
+    },
+    Group {
+        id: uuid::Uuid,
+        name: String,
+        members: Vec<FenceId>,
+    },
 }
 
 /// The local plugins (Settings › 小工具 › 加载本地插件…), by plugin id. What was approved is not
@@ -305,6 +324,9 @@ pub struct Settings {
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub show_real_icons_when_fences_hidden: bool,
     pub snapping: SnappingSettings,
+    /// Elastic fence feedback during clicks and while dragging fences or plugin tiles.
+    #[serde(default = "default_true")]
+    pub jelly_collision: bool,
     pub zorder: ZOrderSetting,
     pub autostart: bool,
     /// Unused (see [`UNUSED_SETTINGS`]).
@@ -605,6 +627,7 @@ impl Default for Settings {
             usage_stats: true,
             show_real_icons_when_fences_hidden: false,
             snapping: SnappingSettings::default(),
+            jelly_collision: true,
             zorder: ZOrderSetting::InsertAboveHost,
             autostart: true,
             telemetry: false,
@@ -863,7 +886,129 @@ impl Default for RollUpSettings {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum EqualSpacing {
+    Off,
+    #[default]
+    Shortcut,
+    Automatic,
+}
+
+/// All distances are in DIPs. The monitor scale is applied once at placement time.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default, rename_all = "camelCase")]
+pub struct SmartSpacing {
+    /// None follows the global gap.
+    pub screen_margin: Option<f32>,
+    /// None keeps the original icon-aware inset for old layouts.
+    pub padding: Option<f32>,
+    pub capture: u8,
+    pub release: u8,
+    pub guide_distance: u16,
+    pub equal_tolerance: u8,
+    pub edges: bool,
+    pub centers: bool,
+    pub icons: bool,
+    pub gaps: bool,
+    pub distances: bool,
+    pub equal: EqualSpacing,
+}
+
+impl Default for SmartSpacing {
+    fn default() -> Self {
+        Self {
+            screen_margin: None,
+            padding: None,
+            capture: 3,
+            release: 6,
+            guide_distance: 64,
+            equal_tolerance: 12,
+            edges: true,
+            centers: true,
+            icons: true,
+            gaps: true,
+            distances: true,
+            equal: EqualSpacing::Shortcut,
+        }
+    }
+}
+
+fn valid_dip(n: f32, max: f32) -> bool {
+    (0.0..=max).contains(&n) && (n * 2.).fract() == 0.
+}
+
+impl SmartSpacing {
+    pub fn valid(self) -> bool {
+        self.screen_margin.is_none_or(|v| valid_dip(v, 128.))
+            && self.padding.is_none_or(|v| valid_dip(v, 64.))
+            && self.capture <= 32
+            && (self.capture..=64).contains(&self.release)
+            && self.guide_distance <= 256
+            && self.equal_tolerance <= 64
+    }
+}
+
+/// The parent of a top-level window is the desktop. Tabs share their host's choice.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "mode", rename_all = "camelCase", deny_unknown_fields)]
+pub enum FenceSpacing {
+    #[default]
+    Parent,
+    Global,
+    Custom {
+        gap: [f32; 2],
+        padding: [f32; 4],
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ResolvedSpacing {
+    pub gap: [f32; 2],
+    /// Top, right, bottom, left.
+    pub padding: Option<[f32; 4]>,
+}
+impl ResolvedSpacing {
+    pub fn pair_dip(self, other: Self) -> [f32; 2] {
+        [0, 1].map(|i| self.gap[i].max(other.gap[i]))
+    }
+    pub fn pair(self, other: Self, scale: f32) -> [i32; 2] {
+        self.pair_dip(other).map(|v| (v * scale).round() as i32)
+    }
+}
+
+impl FenceSpacing {
+    pub fn valid(self) -> bool {
+        match self {
+            Self::Custom { gap, padding } => {
+                gap.into_iter().chain(padding).all(|v| valid_dip(v, 64.))
+            }
+            _ => true,
+        }
+    }
+    pub fn resolve(
+        self,
+        global: ResolvedSpacing,
+        parent: Option<ResolvedSpacing>,
+    ) -> ResolvedSpacing {
+        match self {
+            Self::Parent => parent.unwrap_or(global),
+            Self::Custom { gap, padding } if self.valid() => ResolvedSpacing {
+                gap,
+                padding: Some(padding),
+            },
+            _ => global,
+        }
+    }
+}
+fn spacing_inherited(value: &FenceSpacing) -> bool {
+    *value == FenceSpacing::Parent
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SnappingSettings {
@@ -872,6 +1017,11 @@ pub struct SnappingSettings {
     pub enabled: bool,
     /// Gap, in DIPs, fences keep to each other and the screen edges while snapping.
     pub gap_px: i32,
+    /// Fractional part, kept separate so older versions can still read gapPx.
+    #[serde(default)]
+    pub gap_half: bool,
+    #[serde(default)]
+    pub smart: SmartSpacing,
     /// Resizing keeps whole icon columns and rows.
     pub size_to_cells: bool,
     /// While snapping, guide lines along the edges a dragged or resized fence lines up with
@@ -879,11 +1029,31 @@ pub struct SnappingSettings {
     pub guide_lines: bool,
 }
 
+impl SnappingSettings {
+    pub fn gap_dip(&self) -> f32 {
+        (self.gap_px as f32 + if self.gap_half { 0.5 } else { 0. }).clamp(0., 64.)
+    }
+    pub fn margin_dip(&self) -> f32 {
+        self.smart
+            .screen_margin
+            .unwrap_or_else(|| self.gap_dip())
+            .clamp(0., 128.)
+    }
+    pub fn global_spacing(&self) -> ResolvedSpacing {
+        ResolvedSpacing {
+            gap: [self.gap_dip(); 2],
+            padding: self.smart.padding.map(|n| [n.clamp(0., 64.); 4]),
+        }
+    }
+}
+
 impl Default for SnappingSettings {
     fn default() -> Self {
         Self {
             enabled: true,
             gap_px: 8,
+            gap_half: false,
+            smart: SmartSpacing::default(),
             size_to_cells: false,
             guide_lines: true,
         }
@@ -1186,10 +1356,22 @@ pub enum IconAlign {
     Right,
 }
 
+fn read_corner_radius<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    Ok(Option::<i64>::deserialize(d)?.map(|n| n.clamp(0, 32) as u8))
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AppearanceOverride {
+    /// Fence corner radius in DIPs. Omitted follows the theme; zero gives square corners.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_corner_radius"
+    )]
+    #[cfg_attr(feature = "schema", schemars(range(min = 0, max = 32)))]
+    pub corner_radius: Option<u8>,
     /// Colour wash over the glass (Fences per-fence colour).
     pub tint_rgb: Option<[u8; 3]>,
     /// Glass opacity multiplier (None = 1): 0.55 更透明, 1.6 更厚实, 0 全透明 — no plate at all
@@ -1397,6 +1579,35 @@ pub struct Fence {
     pub kind: FenceKind,
     pub source: ItemSourceSpec,
     pub geometry: NormGeometry,
+    /// The order of the plugin fences hosted in this desktop fence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widgets: Vec<FenceId>,
+    /// Ordinary fences hosted side by side with plugin fences.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_fences: Vec<FenceId>,
+    /// The desktop group was created by dropping one fence onto another.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drag_created_group: bool,
+    /// How this fence displays its hosted plugins.
+    #[serde(default, skip_serializing_if = "WidgetDisplay::is_icons")]
+    pub widget_display: WidgetDisplay,
+    #[serde(default, skip_serializing_if = "spacing_inherited")]
+    pub fence_spacing: FenceSpacing,
+    /// This plugin instance's presentation inside a group. None follows the group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_display_override: Option<WidgetDisplay>,
+    /// The optional fallback tile color of this plugin instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_icon_rgb: Option<[u8; 3]>,
+    /// The last independent width and height in DIPs, before fitting to a group or screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_standalone_size: Option<[f32; 2]>,
+    /// The user's panel size and offset within its slot, in DIPs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_hosted_size: Option<WidgetHostedSize>,
+    /// Explicit position relative to the group's content origin, in DIPs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_hosted_position: Option<[f32; 2]>,
     pub rolled_up: bool,
     /// Height (DIPs) to restore when un-rolling.
     pub expanded_h: f32,
@@ -1493,6 +1704,16 @@ impl Fence {
             source: ItemSourceSpec::Desktop,
             expanded_h: geometry.h,
             geometry,
+            widgets: Vec::new(),
+            group_fences: Vec::new(),
+            drag_created_group: false,
+            widget_display: WidgetDisplay::Icons,
+            fence_spacing: FenceSpacing::default(),
+            widget_display_override: None,
+            widget_icon_rgb: None,
+            widget_standalone_size: None,
+            widget_hosted_size: None,
+            widget_hosted_position: None,
             rolled_up: false,
             view: FenceView::default(),
             appearance: None,
@@ -1592,6 +1813,14 @@ impl Fence {
         self.kind != FenceKind::FolderPortal && self.tool.is_none() && self.smart.is_none()
     }
 
+    pub fn widget_display_in(&self, group: &Fence) -> WidgetDisplay {
+        self.widget_display_override.unwrap_or(group.widget_display)
+    }
+
+    pub fn desktop_members(&self) -> impl Iterator<Item = FenceId> + '_ {
+        self.group_fences.iter().chain(&self.widgets).copied()
+    }
+
     pub fn contains_item(&self, id: ItemId) -> bool {
         self.items.iter().any(|r| r.item_id == id)
     }
@@ -1613,6 +1842,28 @@ impl Fence {
         } else {
             self.open_folders_inside
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum WidgetDisplay {
+    #[default]
+    Icons,
+    Expanded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WidgetHostedSize {
+    pub size: [f32; 2],
+    pub offset: [f32; 2],
+}
+
+impl WidgetDisplay {
+    fn is_icons(&self) -> bool {
+        *self == Self::Icons
     }
 }
 
@@ -1765,6 +2016,7 @@ pub struct TabDetach {
     pub source_host: FenceId,
     pub remaining_host: FenceId,
     before: Vec<TabPlacement>,
+    desktop_owner: Option<FenceId>,
 }
 
 #[derive(Clone, Debug)]
@@ -1781,6 +2033,9 @@ struct TabPlacement {
     expand_upward: bool,
     bottom_anchored: bool,
     raise_on_hover: bool,
+    widget_hosted_size: Option<WidgetHostedSize>,
+    widget_hosted_position: Option<[f32; 2]>,
+    widget_standalone_size: Option<[f32; 2]>,
 }
 
 impl TabPlacement {
@@ -1797,6 +2052,9 @@ impl TabPlacement {
             expand_upward: fence.expand_upward,
             bottom_anchored: fence.bottom_anchored,
             raise_on_hover: fence.raise_on_hover,
+            widget_hosted_size: fence.widget_hosted_size,
+            widget_hosted_position: fence.widget_hosted_position,
+            widget_standalone_size: fence.widget_standalone_size,
         }
     }
 
@@ -1811,6 +2069,9 @@ impl TabPlacement {
         fence.expand_upward = self.expand_upward;
         fence.bottom_anchored = self.bottom_anchored;
         fence.raise_on_hover = self.raise_on_hover;
+        fence.widget_hosted_size = self.widget_hosted_size;
+        fence.widget_hosted_position = self.widget_hosted_position;
+        fence.widget_standalone_size = self.widget_standalone_size;
     }
 }
 
@@ -1844,11 +2105,28 @@ impl Layout {
             .map(TabPlacement::capture)
             .collect();
         let group = before.iter().find(|p| p.id == source_host)?.clone();
+        let desktop_owner = (tab == source_host)
+            .then(|| {
+                self.fences.iter_mut().find_map(|fence| {
+                    let member = fence
+                        .group_fences
+                        .iter_mut()
+                        .find(|member| **member == source_host)?;
+                    *member = remaining_host;
+                    Some(fence.id)
+                })
+            })
+            .flatten();
         for fence in &mut self.fences {
             if fence.id == tab {
                 fence.tab_host = None;
                 fence.active_tab = None;
                 fence.tab_order.clear();
+                if desktop_owner.is_some() {
+                    fence.widget_hosted_size = None;
+                    fence.widget_hosted_position = None;
+                    fence.widget_standalone_size = None;
+                }
             } else if remaining.contains(&fence.id) {
                 if fence.id == remaining_host {
                     fence.tab_host = None;
@@ -1862,6 +2140,11 @@ impl Layout {
                         fence.expand_upward = group.expand_upward;
                         fence.bottom_anchored = group.bottom_anchored;
                         fence.raise_on_hover = group.raise_on_hover;
+                        if desktop_owner.is_some() {
+                            fence.widget_hosted_size = group.widget_hosted_size;
+                            fence.widget_hosted_position = group.widget_hosted_position;
+                            fence.widget_standalone_size = group.widget_standalone_size;
+                        }
                     }
                 } else {
                     fence.tab_host = Some(remaining_host);
@@ -1875,6 +2158,7 @@ impl Layout {
             source_host,
             remaining_host,
             before,
+            desktop_owner,
         })
     }
 
@@ -1898,6 +2182,29 @@ impl Layout {
                 .any(|p| !remaining.contains(&p.id))
         {
             return false;
+        }
+        if let Some(owner) = change.desktop_owner {
+            if self
+                .fences
+                .iter()
+                .any(|fence| fence.group_fences.contains(&change.source_host))
+            {
+                return false;
+            }
+            let Some(member) = self
+                .fences
+                .iter_mut()
+                .find(|fence| fence.id == owner)
+                .and_then(|fence| {
+                    fence
+                        .group_fences
+                        .iter_mut()
+                        .find(|member| **member == change.remaining_host)
+                })
+            else {
+                return false;
+            };
+            *member = change.source_host;
         }
         for placement in &change.before {
             if let Some(fence) = self.fences.iter_mut().find(|f| f.id == placement.id) {
@@ -2782,6 +3089,54 @@ pub fn now_unix() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_instances_choose_their_display_without_changing_group_membership() {
+        let mut group = Fence::new("Group", FenceKind::Virtual, geo());
+        let first = Fence::new("First instance", FenceKind::Virtual, geo());
+        let mut second = Fence::new("Second instance", FenceKind::Virtual, geo());
+        group.widgets = vec![first.id, second.id];
+
+        let old = serde_json::to_value(&first).unwrap();
+        assert!(old.get("widgetDisplayOverride").is_none());
+        let first: Fence = serde_json::from_value(old).unwrap();
+        assert_eq!(first.widget_display_in(&group), WidgetDisplay::Icons);
+
+        second.widget_display_override = Some(WidgetDisplay::Expanded);
+        let saved = serde_json::to_value(&second).unwrap();
+        assert_eq!(saved["widgetDisplayOverride"], "expanded");
+        let mut second: Fence = serde_json::from_value(saved).unwrap();
+        assert_eq!(second.widget_display_in(&group), WidgetDisplay::Expanded);
+        assert_eq!(first.widget_display_in(&group), WidgetDisplay::Icons);
+
+        group.widget_display = WidgetDisplay::Expanded;
+        second.widget_display_override = Some(WidgetDisplay::Icons);
+        assert_eq!(first.widget_display_in(&group), WidgetDisplay::Expanded);
+        assert_eq!(second.widget_display_in(&group), WidgetDisplay::Icons);
+        assert_eq!(group.widgets, [first.id, second.id]);
+    }
+
+    #[test]
+    fn desktop_fence_members_and_drag_origin_are_additive_config_fields() {
+        let mut group = Fence::new("Group", FenceKind::Virtual, geo());
+        let widget = uuid::Uuid::new_v4();
+        let child = uuid::Uuid::new_v4();
+        group.widgets.push(widget);
+        let legacy = serde_json::to_value(&group).unwrap();
+        assert_eq!(legacy["widgets"][0], widget.to_string());
+        assert!(legacy.get("groupFences").is_none());
+        assert!(legacy.get("dragCreatedGroup").is_none());
+        let mut group: Fence = serde_json::from_value(legacy).unwrap();
+        assert!(!group.drag_created_group);
+        group.drag_created_group = true;
+        group.group_fences.push(child);
+        let loaded: Fence = serde_json::from_value(serde_json::to_value(&group).unwrap()).unwrap();
+        assert_eq!(
+            loaded.desktop_members().collect::<Vec<_>>(),
+            [child, widget]
+        );
+        assert!(loaded.drag_created_group);
+    }
 
     /// A folder fence keeps view and sort order per folder (feedback #131): a folder whose
     /// view was changed gets it back, a folder never changed takes the fence's own, and the
@@ -3777,6 +4132,79 @@ mod tests {
         }
     }
 
+    #[test]
+    fn smart_spacing_inheritance_and_legacy_config() {
+        let mut s: SnappingSettings = serde_json::from_str(
+            r#"{"gapPx":8,"enabled":true,"sizeToCells":false,"guideLines":true}"#,
+        )
+        .unwrap();
+        assert_eq!(s, SnappingSettings::default());
+        s.gap_half = true;
+        assert_eq!(s.margin_dip(), 8.5);
+        s.smart.screen_margin = Some(12.);
+        let global = s.global_spacing();
+        let custom = FenceSpacing::Custom {
+            gap: [12., 3.5],
+            padding: [1., 2., 3., 4.],
+        };
+        let first = custom.resolve(global, None);
+        let mut nested = first;
+        for _ in 0..5 {
+            nested = FenceSpacing::Parent.resolve(global, Some(nested));
+        }
+        assert_eq!(nested, first);
+        assert_eq!(FenceSpacing::Global.resolve(global, Some(nested)), global);
+        assert_eq!(nested.pair(global, 1.5), [18, 13]);
+        assert_eq!(global.pair(nested, 1.5), [18, 13]);
+        assert_eq!(s.margin_dip(), 12.);
+        assert_eq!(
+            serde_json::from_value::<SnappingSettings>(serde_json::to_value(s).unwrap()).unwrap(),
+            s
+        );
+        assert_eq!(
+            serde_json::from_value::<FenceSpacing>(serde_json::to_value(custom).unwrap()).unwrap(),
+            custom
+        );
+        assert!(
+            !FenceSpacing::Custom {
+                gap: [64.5, 0.],
+                padding: [0.; 4]
+            }
+            .valid()
+        );
+        assert!(
+            !FenceSpacing::Custom {
+                gap: [0., 0.],
+                padding: [0.25; 4]
+            }
+            .valid()
+        );
+        s.smart.release = 1;
+        assert!(!s.smart.valid());
+    }
+
+    #[test]
+    fn corner_radius_reads_legacy_and_round_trips_square() {
+        let old = serde_json::to_value(AppearanceOverride::default()).unwrap();
+        assert!(old.get("cornerRadius").is_none());
+        assert_eq!(
+            serde_json::from_value::<AppearanceOverride>(old.clone())
+                .unwrap()
+                .corner_radius,
+            None
+        );
+        for (stored, expected) in [(-1, 0), (0, 0), (8, 8), (31, 31), (40, 32)] {
+            let mut json = old.clone();
+            json["cornerRadius"] = stored.into();
+            let loaded: AppearanceOverride = serde_json::from_value(json).unwrap();
+            assert_eq!(loaded.corner_radius, Some(expected));
+            assert_eq!(
+                serde_json::to_value(loaded).unwrap()["cornerRadius"],
+                expected
+            );
+        }
+    }
+
     fn geo() -> NormGeometry {
         NormGeometry {
             monitor: "m".into(),
@@ -4172,6 +4600,42 @@ mod tests {
         assert_eq!(l.host_of(cid), bid);
         assert_eq!(l.tabs_of(bid), vec![bid, cid]);
         assert!(!l.normalize_tabs());
+    }
+
+    #[test]
+    fn a_nested_tab_host_passes_its_slot_to_the_remaining_tabs_until_cancelled() {
+        let mut group = Fence::new("Group", FenceKind::Virtual, geo());
+        let mut host = Fence::new("Programs", FenceKind::Virtual, geo());
+        let mut next = Fence::new("Files", FenceKind::Virtual, geo());
+        let (group_id, host_id, next_id) = (group.id, host.id, next.id);
+        let panel = WidgetHostedSize {
+            size: [180.0, 150.0],
+            offset: [0.0, 12.0],
+        };
+        group.group_fences = vec![host_id];
+        host.widget_hosted_size = Some(panel);
+        host.widget_standalone_size = Some([600.0, 500.0]);
+        host.active_tab = Some(next_id);
+        next.tab_host = Some(host_id);
+        let mut layout = Layout {
+            shown: 0,
+            fingerprint: vec![],
+            fences: vec![group, host, next],
+        };
+
+        let before = layout.fences.clone();
+        let change = layout.detach_tab(host_id).unwrap();
+        assert_eq!(change.remaining_host, next_id);
+        assert_eq!(layout.fences[0].id, group_id);
+        assert_eq!(layout.fences[0].group_fences, [next_id]);
+        assert_eq!(layout.fences[1].widget_hosted_size, None);
+        assert_eq!(layout.fences[2].widget_hosted_size, Some(panel));
+        assert_eq!(
+            layout.fences[2].widget_standalone_size,
+            Some([600.0, 500.0])
+        );
+        assert!(layout.cancel_tab_detach(&change));
+        assert_eq!(layout.fences, before);
     }
 
     #[test]

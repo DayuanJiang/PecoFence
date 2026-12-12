@@ -96,7 +96,7 @@ Shot 'nav-focus'
 [G]::Press(0x0D); Start-Sleep -Milliseconds 500
 $shown = Js "document.getElementById('page-fences').classList.contains('on')"
 [G]::Press(0x09); Start-Sleep -Milliseconds 200; $a4 = FocusAt
-Check 'Enter shows 栅栏 and the next Tab is on its first control' ($shown -and $a4 -eq 'page:fenceSel') "shown=$shown, $a4"
+Check 'Enter shows 栅栏 and the next Tab is on its first control' ($shown -and $a4 -eq 'page:fenceAll') "shown=$shown, $a4"
 Chord 0x10 0x09; Start-Sleep -Milliseconds 200; [G]::Press(0x24); Start-Sleep -Milliseconds 200; $a5 = FocusAt
 [G]::Press(0x20); Start-Sleep -Milliseconds 500
 Check 'Home goes to 常规 and Space shows it' ($a5 -eq 'nav:general' -and (Js "document.getElementById('page-general').classList.contains('on')")) $a5
@@ -123,7 +123,7 @@ Js "(() => { const b = document.getElementById('settingsSearch'); b.value = ''; 
 Case 'the default window size'
 $inner = Js '[innerWidth, innerHeight].join()'
 PageClick 'nav a[data-page=fences]'; Start-Sleep -Milliseconds 500
-PageSet '#fenceSel' (FenceGet '工作文档').id
+PagePickFence (FenceGet '工作文档').id
 $w = Js "(() => { const row = document.getElementById('fenceTintSwatches'), l = row.closest('.card').querySelector('.l').getBoundingClientRect(), b = row.getBoundingClientRect(); return { n: row.children.length, beside: b.top < l.bottom && b.left >= l.right, card: Math.round(row.closest('.card').getBoundingClientRect().height) }; })()"
 Check '色调: the 11 swatches stand beside the text' ($w.n -eq 11 -and $w.beside) "inner $inner; $($w | ConvertTo-Json -Compress)"
 PageClick 'nav a[data-page=general]'; Start-Sleep -Milliseconds 500
@@ -156,12 +156,12 @@ $bad = Js "(() => { const t = document.querySelector('main').textContent; return
 Check 'one kind of quotation mark and one word for a switch that is off' (-not $bad) "still on the page: $bad"
 $titles = @(Js "[...document.querySelectorAll('main .card .t')].map(e => e.textContent.trim())")
 Check 'one card is named Windows 桌面图标, the other 修复 Windows 桌面图标' (@($titles | Where-Object { $_ -eq 'Windows 桌面图标' }).Count -eq 1 -and $titles -contains '修复 Windows 桌面图标') ''
-$opts = @(Js "[...document.getElementById('fenceSel').options].map(o => o.text)")
+$opts = @(Js "[...document.querySelectorAll('#fenceSel [data-fence-pick] .name')].map(o => o.textContent)")
 Check 'the fence list says 桌面 and marks the folder fence' ($opts -contains '桌面' -and @($opts | Where-Object { $_ -match '（文件夹栅栏）$' }).Count -eq 1) ($opts -join ' | ')
 
 Case '栅栏: 视图 and 排序方式'
 PageClick 'nav a[data-page=fences]'; Start-Sleep -Milliseconds 500
-PageSet '#fenceSel' (FenceGet '工作文档').id
+PagePickFence (FenceGet '工作文档').id
 $has = Js "!!document.getElementById('fenceLayout') && !!document.getElementById('fenceSort')"
 Check 'the page has 视图 and 排序方式' $has ''
 Js "(() => { const s = document.getElementById('fenceLayout'); s.scrollIntoView({ block: 'center' }); s.focus(); return true; })()" | Out-Null
