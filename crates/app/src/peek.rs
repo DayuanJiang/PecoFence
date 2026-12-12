@@ -88,7 +88,7 @@ pub fn keeps_peek(other: HWND) -> bool {
 
 /// A key that types a character (letters, digits, the number pad, punctuation): the keys an
 /// input method starts a word with. Space, Backspace, Enter and the arrows are not.
-fn typing_key(vk: u32) -> bool {
+pub(crate) fn typing_key(vk: u32) -> bool {
     matches!(vk, 0x30..=0x39 | 0x41..=0x5A | 0x60..=0x6F | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2)
 }
 
