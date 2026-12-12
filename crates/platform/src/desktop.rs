@@ -258,11 +258,11 @@ pub fn windows_of_class(class: &str) -> Vec<HWND> {
 /// Peek, and while Windows shows the desktop, the fences are above the other windows and the
 /// list is empty.
 ///
-/// A window that shows nothing is left out as well (`shows_nothing`): it hides no fence.
-/// (No program is known to have one that covers a monitor: NVIDIA's overlay waits with such a
-/// window that is one pixel narrower than the screen and never counted, measured on the
-/// owner's PC on 2026-12-12. GitHub #327, a stream that stays closed after a game, is not
-/// explained by it.)
+/// A window that shows nothing is left out as well (`shows_nothing`): it hides no fence. On a
+/// PC with a graphics card 0.5.6 never showed the stream beside a stand-in for such a window
+/// (2026-12-12). No program is known to have one: NVIDIA's overlay has it one pixel narrower
+/// than the screen, where it never counted. GitHub #327, a stream that stays closed after a
+/// game, is not explained by it.
 pub fn windows_above(fences: &[HWND]) -> Vec<RECT> {
     (above(fences).into_iter())
         .map(crate::window::window_rect)
@@ -916,7 +916,7 @@ mod anchor_tests {
         Ok(())
     }
 
-    /// GitHub #327: an overlay's window with a whole-window alpha of 0 covers no fence.
+    /// A window with a whole-window alpha of 0 covers no fence (the cover of #327 is not known).
     #[test]
     fn a_layered_window_with_alpha_0_shows_nothing() -> Result<()> {
         let class = WindowClass::register("PecoFence.Test.ShowsNothing", ClassOptions::default())?;
