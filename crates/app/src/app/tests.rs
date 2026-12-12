@@ -540,6 +540,11 @@ mod ipc {
             let err = patch_settings_path(&Settings::default(), path, value).unwrap_err();
             assert_eq!(err.code, ErrorCode::ValidationFailed, "{path}");
         }
+        let half =
+            patch_settings_path(&Settings::default(), "snapping.gapHalf", json!(true)).unwrap();
+        assert!(half.snapping.gap_half);
+        let integer = patch_settings_path(&half, "snapping.gapPx", json!(2)).unwrap();
+        assert_eq!(integer.snapping.gap_dip(), 2.0);
         let patched = patch_settings_path(&Settings::default(), "snapping.gapPx", json!(64));
         assert_eq!(patched.unwrap().snapping.gap_px, 64);
         // One already stored outside them does not block other paths.

@@ -562,8 +562,14 @@ pub fn intersects(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
-/// The rect for a placed `fence create`, and the titles of fences it would overlap. The gap is
-/// `snapping.gapPx` (DIPs) at the anchor monitor's DPI; the rect must fit that work area.
+fn placement_gap(snapping: Value, dpi: f32) -> i32 {
+    let settings: pecofence_core::SnappingSettings =
+        serde_json::from_value(snapping).unwrap_or_default();
+    (settings.gap_dip() * (dpi / 96.0)).round() as i32
+}
+
+/// Relative placement uses the global gap at the anchor monitor's DPI.
+/// The new fence must fit the work area.
 fn placed_rect(
     ctx: &Ctx,
     side: Side,
@@ -585,15 +591,13 @@ fn placed_rect(
         .unwrap_or(Value::Null);
     let work: Option<Rect> = serde_json::from_value(monitor["workArea"].clone()).ok();
     let dpi = monitor["dpi"].as_u64().unwrap_or(96).max(96) as f32;
-    let gap_dip = ctx
+    let snapping = ctx
         .call(Method::SettingsGet {
-            path: Some("snapping.gapPx".into()),
+            path: Some("snapping".into()),
         })
-        .ok()
-        .and_then(|r| r.result.as_i64())
-        .unwrap_or(8)
-        .clamp(0, 64) as f32;
-    let gap = (gap_dip * dpi / 96.0).round() as i32;
+        .map(|r| r.result)
+        .unwrap_or_default();
+    let gap = placement_gap(snapping, dpi);
     let (w, h) = size.unwrap_or((anchor_rect.w, anchor_rect.h));
     let rect = place(side, anchor_rect, w, h, gap);
     if let Some(work) = work
@@ -965,6 +969,18 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+
+    #[test]
+    fn placement_gap_rounds_once_and_accepts_older_settings() {
+        let mut snapping = json!({
+            "enabled": true, "gapPx": 2, "sizeToCells": false, "guideLines": true
+        });
+        assert_eq!(placement_gap(snapping.clone(), 144.), 3);
+        snapping["gapHalf"] = json!(true);
+        assert_eq!(placement_gap(snapping.clone(), 96.), 3);
+        assert_eq!(placement_gap(snapping.clone(), 120.), 3);
+        assert_eq!(placement_gap(snapping, 144.), 4);
+    }
 
     #[test]
     fn placement_aligns_edges_and_keeps_the_gap() {

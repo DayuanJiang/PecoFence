@@ -7,14 +7,14 @@ pub const MIN_H_DIP: f32 = 36.0;
 pub const MAX_DIP: f32 = 8192.0;
 /// The widest gap to a screen edge that a fence cut to fit a smaller work area keeps, and
 /// that still counts as "at the edge" for the anchor: 16 DIPs, or the snapping gap the user
-/// set when that is wider (`set_edge_gap_max`; the setting goes up to 64).
+/// set when that is wider (`set_edge_gap_max`; the screen margin goes up to 128).
 const EDGE_GAP_MAX_DIP: f32 = 16.0;
 static EDGE_GAP_MAX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(16);
 
 /// The snapping gap changed (`snapping.gapPx`, DIPs): a fence that stands that far from both
 /// screen edges is a fence as tall (or wide) as the screen, as one within 16 DIPs is.
 pub fn set_edge_gap_max(gap_dip: i32) {
-    let gap = gap_dip.clamp(EDGE_GAP_MAX_DIP as i32, 64) as u32;
+    let gap = gap_dip.clamp(EDGE_GAP_MAX_DIP as i32, 128) as u32;
     EDGE_GAP_MAX.store(gap, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -273,6 +273,10 @@ pub fn keep_groups_together(
 ) -> usize {
     // Half a pixel at 150 % and the rounding of a fractional gap.
     const TOLERANCE: f32 = 0.75;
+    let global = crate::model::ResolvedSpacing {
+        gap: [gap; 2],
+        padding: None,
+    };
     let members: Vec<usize> = fences
         .iter()
         .enumerate()
@@ -289,20 +293,38 @@ pub fn keep_groups_together(
             && (a.work_w - b.work_w).abs() < 1.0
             && (a.work_h - b.work_h).abs() < 1.0
     };
-    let beside = |a: &NormGeometry, b: &NormGeometry| {
+    let beside = |a: &NormGeometry, b: &NormGeometry, gap: f32| {
         (b.x - (a.x + a.w) - gap).abs() <= TOLERANCE && a.y < b.y + b.h && b.y < a.y + a.h
     };
-    let above = |a: &NormGeometry, b: &NormGeometry| {
+    let above = |a: &NormGeometry, b: &NormGeometry, gap: f32| {
         (b.y - (a.y + a.h) - gap).abs() <= TOLERANCE && a.x < b.x + b.w && b.x < a.x + a.w
     };
     // Group label per member: snapped pairs take the same one.
     let mut label: Vec<usize> = (0..members.len()).collect();
+    let mut links = [Vec::new(), Vec::new()];
     for i in 0..members.len() {
         for j in i + 1..members.len() {
             let (a, b) = (&fences[members[i]].geometry, &fences[members[j]].geometry);
-            let snapped =
-                same_work(a, b) && (beside(a, b) || beside(b, a) || above(a, b) || above(b, a));
-            if snapped && label[i] != label[j] {
+            let [x, y] = fences[members[i]]
+                .fence_spacing
+                .resolve(global, None)
+                .pair_dip(fences[members[j]].fence_spacing.resolve(global, None));
+            if !same_work(a, b) {
+                continue;
+            }
+            let (left, right) = (members[i], members[j]);
+            if beside(a, b, x) {
+                links[0].push((left, right, x));
+            } else if beside(b, a, x) {
+                links[0].push((right, left, x));
+            } else if above(a, b, y) {
+                links[1].push((left, right, y));
+            } else if above(b, a, y) {
+                links[1].push((right, left, y));
+            } else {
+                continue;
+            }
+            if label[i] != label[j] {
                 let (keep, drop) = (label[i], label[j]);
                 for l in &mut label {
                     if *l == drop {
@@ -352,11 +374,85 @@ pub fn keep_groups_together(
             g.y += dy;
             g.work_w = new_w;
             g.work_h = new_h;
+        }
+        for (axis, side) in [h_side, v_side].into_iter().enumerate() {
+            align_snapped_axis(fences, &of_group, &links[axis], axis, side == 2, work);
+        }
+        for i in of_group {
+            let g = &mut fences[i].geometry;
             g.anchor = pick_anchor(g.x, g.y, g.w, g.h, new_w, new_h, edge_gap_max());
             moved += 1;
         }
     }
     moved
+}
+
+// Rounding both origins independently can lose a pixel on each row at 125%.
+// Start at the anchored side and use the same rounded size as denormalize.
+fn align_snapped_axis(
+    fences: &mut [Fence],
+    group: &[usize],
+    links: &[(usize, usize, f32)],
+    axis: usize,
+    reverse: bool,
+    work: &WorkArea,
+) {
+    let scale = work.scale();
+    let px = |dip: f32| (dip * scale).round() as i32;
+    let limit = if axis == 0 {
+        work.right - work.left
+    } else {
+        work.bottom - work.top
+    };
+    let bounds = |g: &NormGeometry| {
+        if axis == 0 {
+            (px(g.x), px(g.w))
+        } else {
+            (px(g.y), px(g.h))
+        }
+    };
+    // A right/bottom anchored row also has a gutter to the screen. Preserve
+    // that gutter first, then work inwards from the anchored member.
+    if reverse {
+        for &i in group {
+            let g = &mut fences[i].geometry;
+            let (start, size) = if axis == 0 {
+                (&mut g.x, g.w)
+            } else {
+                (&mut g.y, g.h)
+            };
+            let margin = limit as f32 / scale - (*start + size);
+            *start = (limit - px(margin) - px(size)) as f32 / scale;
+        }
+    }
+    let mut pairs: Vec<_> = links
+        .iter()
+        .filter(|(i, _, _)| group.contains(i))
+        .map(|&(a, b, gap)| if reverse { (b, a, gap) } else { (a, b, gap) })
+        .collect();
+    pairs.sort_by_key(|&(_, to, _)| {
+        let x = bounds(&fences[to].geometry).0;
+        if reverse { -x } else { x }
+    });
+    let mut fixed = std::collections::HashSet::new();
+    for (from, to, gap) in pairs {
+        if fixed.contains(&to) {
+            continue;
+        }
+        let (start, size) = bounds(&fences[from].geometry);
+        let g = &mut fences[to].geometry;
+        let (_, next_size) = bounds(g);
+        let next = if reverse {
+            start - next_size - px(gap)
+        } else {
+            start + size + px(gap)
+        };
+        if next >= 0 && next + next_size <= limit {
+            let origin = if axis == 0 { &mut g.x } else { &mut g.y };
+            *origin = next as f32 / scale;
+            fixed.insert(to);
+        }
+    }
 }
 
 /// Chooses the work area to place `geo` on: exact device path, else the primary/first.
@@ -477,6 +573,38 @@ mod tests {
                 r
             })
             .collect()
+    }
+
+    #[test]
+    fn custom_horizontal_spacing_follows_the_right_anchor() {
+        let wa = work(96, 1600, 852);
+        let mut fences = vec![
+            fence_at(&wa, 1272, 8, 150, 150),
+            fence_at(&wa, 1442, 8, 150, 150),
+        ];
+        fences[1].fence_spacing = crate::model::FenceSpacing::Custom {
+            gap: [20., 1.],
+            padding: [0.; 4],
+        };
+        let r = carry_to(&mut fences, &work(120, 1600, 828));
+        assert_eq!(r[1].left - r[0].right, 25);
+        assert_eq!(1600 - r[1].right, 10);
+    }
+    #[test]
+    fn custom_pair_spacing_survives_monitor_scale_changes() {
+        let wa = work(96, 1600, 852);
+        let mut fences = vec![
+            fence_at(&wa, 1352, 8, 240, 150),
+            fence_at(&wa, 1352, 178, 240, 150),
+        ];
+        fences[0].fence_spacing = crate::model::FenceSpacing::Custom {
+            gap: [1., 20.],
+            padding: [0.; 4],
+        };
+        for (dpi, expected) in [(144, 30), (120, 25), (96, 20)] {
+            let r = carry_to(&mut fences, &work(dpi, 1600, 828));
+            assert_eq!(r[1].top - r[0].bottom, expected);
+        }
     }
 
     /// The first-run column (two fences one above the other at the right edge) at 100 %, then

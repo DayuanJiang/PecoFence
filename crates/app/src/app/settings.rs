@@ -876,6 +876,7 @@ impl App {
             "backups": backups,
             "monitors": monitors,
             "tintPalette": fence_options::tint_palette_json(),
+            "spacingDefaults":pecofence_core::SmartSpacing::default(),
             "themeCornerRadius": self.ctx.theme.borrow().corner_radius,
             // 在哪个虚拟桌面显示: the desktops in Task View order.
             "virtualDesktops": self
@@ -1687,6 +1688,9 @@ impl App {
     /// `by`: where the change came from (`settings`, `cli`, `import`), for the log.
     pub(super) fn apply_settings(&mut self, mut new: pecofence_core::Settings, by: &'static str) {
         let old = self.state.config.settings.clone();
+        if !new.snapping.smart.valid() {
+            new.snapping.smart = old.snapping.smart;
+        }
         if new == old {
             return;
         }

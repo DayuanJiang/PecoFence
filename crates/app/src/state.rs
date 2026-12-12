@@ -469,7 +469,9 @@ impl AppState {
         );
         // Before any fence is placed: a snapping gap wider than 16 counts as "at the screen
         // edge" for a fence as tall as the screen (`geometry::set_edge_gap_max`).
-        pecofence_core::geometry::set_edge_gap_max(config.settings.snapping.gap_px);
+        pecofence_core::geometry::set_edge_gap_max(
+            config.settings.snapping.margin_dip().ceil() as i32
+        );
         let mut state = Self {
             config,
             saver: saver_for(&store),
@@ -1113,7 +1115,7 @@ impl AppState {
             self.stayed = carried.stayed;
             // Fences snapped together go to the new work area as one piece: placed one by
             // one, each by its own anchor, a column or a pair comes apart.
-            let gap = self.config.settings.snapping.gap_px.clamp(0, 64) as f32;
+            let gap = self.config.settings.snapping.gap_dip();
             let kept = pecofence_core::geometry::keep_groups_together(
                 &mut self.config.layouts[target].fences,
                 &unplaced,
@@ -1160,7 +1162,7 @@ impl AppState {
         let Some(work) = self.work_areas.first().cloned() else {
             return;
         };
-        let gap = self.config.settings.snapping.gap_px.clamp(0, 64);
+        let gap = (self.config.settings.snapping.margin_dip() * work.scale()).round() as i32;
         let (w, h) = ((240.0 * work.scale()) as i32, (200.0 * work.scale()) as i32);
         let geo = geometry::normalize(
             PxRect {
@@ -1224,7 +1226,6 @@ impl AppState {
             mon_right: 1920,
             mon_bottom: 1040,
         });
-        let ww = work.width_dip();
         let wh = work.height_dip();
         // Exactly three icon columns at the default icon size, so the column snap applied by
         // sync_fence_windows is a no-op and the right edge stays `gap` inside the work area.
@@ -1234,27 +1235,31 @@ impl AppState {
             pecofence_core::FenceView::default().label_lines,
         )
         .width_for_columns(3);
-        // The snapping gap (`snapping.gapPx`, clamped as `app::settings::snap_gap_dip` does):
-        // the first-run fences stand as far apart as fences the user snaps together later.
-        let gap = self.config.settings.snapping.gap_px.clamp(0, 64) as f32;
-        let x = ww - gap - col_w;
+        // Round differences separately so successive half-DIP gaps stay identical.
+        let scale = work.scale();
+        let gap = (self.config.settings.snapping.gap_dip() * scale).round() as i32;
+        let margin = self.config.settings.snapping.margin_dip();
+        let edge = (margin * scale).round() as i32;
+        let right = work.right - edge;
+        let left = right - (col_w * scale).round() as i32;
         let heights = [240.0f32, 200.0, 240.0];
         let titles = [
             pecofence_core::i18n::text("程序"),
             pecofence_core::i18n::text("文件夹"),
             pecofence_core::i18n::text("文件与文档"),
         ];
-        let mut y = gap;
+        let mut y = work.top + edge;
         let mut fences = Vec::new();
         let mut ids = Vec::new();
         for (title, h) in titles.iter().zip(heights) {
-            let h = h.min((wh - gap * 2.0) / 4.0).max(120.0);
+            let h = h.min((wh - margin * 2.0) / 4.0).max(120.0);
+            let h = (h * scale).round() as i32;
             let geo = geometry::normalize(
                 PxRect {
-                    left: work.left + (x * work.scale()) as i32,
-                    top: work.top + (y * work.scale()) as i32,
-                    right: work.left + ((x + col_w) * work.scale()) as i32,
-                    bottom: work.top + ((y + h) * work.scale()) as i32,
+                    left,
+                    top: y,
+                    right,
+                    bottom: y + h,
                 },
                 &work,
             );
@@ -1264,13 +1269,12 @@ impl AppState {
             fences.push(f);
             y += h + gap;
         }
-        let inbox_h = (wh - gap - y).max(160.0);
         let inbox_geo = geometry::normalize(
             PxRect {
-                left: work.left + (x * work.scale()) as i32,
-                top: work.top + (y * work.scale()) as i32,
-                right: work.left + ((x + col_w) * work.scale()) as i32,
-                bottom: work.top + ((y + inbox_h) * work.scale()) as i32,
+                left,
+                top: y,
+                right,
+                bottom: (work.bottom - edge).max(y + (160. * scale).round() as i32),
             },
             &work,
         );

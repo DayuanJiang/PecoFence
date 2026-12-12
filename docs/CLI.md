@@ -156,7 +156,7 @@ unique id prefix, or a name (only while that name is unique).
 `fence create --portal <DIR>` shows a folder as a fence; `--title` is optional there and defaults to
 the folder name. `--below`, `--above`, `--right-of` and `--left-of <FENCE>` place the new fence next
 to an existing one: the near edges aligned (left edges for above/below, top edges for left/right),
-the snapping gap (`snapping.gapPx` DIPs at that monitor's DPI) between the two, and the size of the
+the global snapping gap rounded once at that monitor's DPI, and the size of the
 other fence unless `--size w,h` says otherwise. A rect that would leave that monitor's work area is
 `invalid_value` with `details.rect` / `details.workArea`; overlapping other fences only adds a
 `warning` naming them.
@@ -387,8 +387,9 @@ pointer is over the fence; for every fence whose `titleOnHover` is `default`),
 `rollUp.hideCountAndChevron` (no item count on a rolled title and no roll-up chevron, so the title
 bar shows the name only; double-clicking the title and the fence menu still roll up; default off),
 `rollUp.compactRolled` (a rolled fence is only as wide as its name, or its tabs, with the count and
-chevron; it opens to its own width, which `rect` keeps; default off), `snapping.enabled`, `snapping.gapPx` (the gap, in DIPs,
-fences keep to each other and the screen edges while snapping; 0 to 64, default 8),
+chevron; it opens to its own width, which `rect` keeps; default off), `snapping.enabled`, `snapping.gapPx` (the whole DIP part of the global gap,
+0 to 64, default 8), `snapping.gapHalf` (adds 0.5 DIP up to a total of 64 DIP,
+default off, cleared when you set `snapping.gapPx`),
 `snapping.sizeToCells` (resizing keeps whole icon columns and rows), `snapping.guideLines`
 (alignment guides while dragging, default on), `icons.chameleon`,
 `icons.shortcutArrows` (Windows' shortcut arrow on the icons of shortcuts, default on), `peek.customHotkey` (the Peek

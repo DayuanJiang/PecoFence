@@ -882,7 +882,129 @@ impl Default for RollUpSettings {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum EqualSpacing {
+    Off,
+    #[default]
+    Shortcut,
+    Automatic,
+}
+
+/// All distances are in DIPs. The monitor scale is applied once at placement time.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default, rename_all = "camelCase")]
+pub struct SmartSpacing {
+    /// None follows the global gap.
+    pub screen_margin: Option<f32>,
+    /// None keeps the original icon-aware inset for old layouts.
+    pub padding: Option<f32>,
+    pub capture: u8,
+    pub release: u8,
+    pub guide_distance: u16,
+    pub equal_tolerance: u8,
+    pub edges: bool,
+    pub centers: bool,
+    pub icons: bool,
+    pub gaps: bool,
+    pub distances: bool,
+    pub equal: EqualSpacing,
+}
+
+impl Default for SmartSpacing {
+    fn default() -> Self {
+        Self {
+            screen_margin: None,
+            padding: None,
+            capture: 3,
+            release: 6,
+            guide_distance: 64,
+            equal_tolerance: 12,
+            edges: true,
+            centers: true,
+            icons: true,
+            gaps: true,
+            distances: true,
+            equal: EqualSpacing::Shortcut,
+        }
+    }
+}
+
+fn valid_dip(n: f32, max: f32) -> bool {
+    (0.0..=max).contains(&n) && (n * 2.).fract() == 0.
+}
+
+impl SmartSpacing {
+    pub fn valid(self) -> bool {
+        self.screen_margin.is_none_or(|v| valid_dip(v, 128.))
+            && self.padding.is_none_or(|v| valid_dip(v, 64.))
+            && self.capture <= 32
+            && (self.capture..=64).contains(&self.release)
+            && self.guide_distance <= 256
+            && self.equal_tolerance <= 64
+    }
+}
+
+/// The parent of a top-level window is the desktop. Tabs share their host's choice.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "mode", rename_all = "camelCase", deny_unknown_fields)]
+pub enum FenceSpacing {
+    #[default]
+    Parent,
+    Global,
+    Custom {
+        gap: [f32; 2],
+        padding: [f32; 4],
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ResolvedSpacing {
+    pub gap: [f32; 2],
+    /// Top, right, bottom, left.
+    pub padding: Option<[f32; 4]>,
+}
+impl ResolvedSpacing {
+    pub fn pair_dip(self, other: Self) -> [f32; 2] {
+        [0, 1].map(|i| self.gap[i].max(other.gap[i]))
+    }
+    pub fn pair(self, other: Self, scale: f32) -> [i32; 2] {
+        self.pair_dip(other).map(|v| (v * scale).round() as i32)
+    }
+}
+
+impl FenceSpacing {
+    pub fn valid(self) -> bool {
+        match self {
+            Self::Custom { gap, padding } => {
+                gap.into_iter().chain(padding).all(|v| valid_dip(v, 64.))
+            }
+            _ => true,
+        }
+    }
+    pub fn resolve(
+        self,
+        global: ResolvedSpacing,
+        parent: Option<ResolvedSpacing>,
+    ) -> ResolvedSpacing {
+        match self {
+            Self::Parent => parent.unwrap_or(global),
+            Self::Custom { gap, padding } if self.valid() => ResolvedSpacing {
+                gap,
+                padding: Some(padding),
+            },
+            _ => global,
+        }
+    }
+}
+fn spacing_inherited(value: &FenceSpacing) -> bool {
+    *value == FenceSpacing::Parent
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SnappingSettings {
@@ -891,6 +1013,11 @@ pub struct SnappingSettings {
     pub enabled: bool,
     /// Gap, in DIPs, fences keep to each other and the screen edges while snapping.
     pub gap_px: i32,
+    /// Fractional part, kept separate so older versions can still read gapPx.
+    #[serde(default)]
+    pub gap_half: bool,
+    #[serde(default)]
+    pub smart: SmartSpacing,
     /// Resizing keeps whole icon columns and rows.
     pub size_to_cells: bool,
     /// While snapping, guide lines along the edges a dragged or resized fence lines up with
@@ -898,11 +1025,31 @@ pub struct SnappingSettings {
     pub guide_lines: bool,
 }
 
+impl SnappingSettings {
+    pub fn gap_dip(&self) -> f32 {
+        (self.gap_px as f32 + if self.gap_half { 0.5 } else { 0. }).clamp(0., 64.)
+    }
+    pub fn margin_dip(&self) -> f32 {
+        self.smart
+            .screen_margin
+            .unwrap_or_else(|| self.gap_dip())
+            .clamp(0., 128.)
+    }
+    pub fn global_spacing(&self) -> ResolvedSpacing {
+        ResolvedSpacing {
+            gap: [self.gap_dip(); 2],
+            padding: self.smart.padding.map(|n| [n.clamp(0., 64.); 4]),
+        }
+    }
+}
+
 impl Default for SnappingSettings {
     fn default() -> Self {
         Self {
             enabled: true,
             gap_px: 8,
+            gap_half: false,
+            smart: SmartSpacing::default(),
             size_to_cells: false,
             guide_lines: true,
         }
@@ -1428,6 +1575,8 @@ pub struct Fence {
     pub kind: FenceKind,
     pub source: ItemSourceSpec,
     pub geometry: NormGeometry,
+    #[serde(default, skip_serializing_if = "spacing_inherited")]
+    pub fence_spacing: FenceSpacing,
     pub rolled_up: bool,
     /// Height (DIPs) to restore when un-rolling.
     pub expanded_h: f32,
@@ -1524,6 +1673,7 @@ impl Fence {
             source: ItemSourceSpec::Desktop,
             expanded_h: geometry.h,
             geometry,
+            fence_spacing: FenceSpacing::default(),
             rolled_up: false,
             view: FenceView::default(),
             appearance: None,
@@ -3806,6 +3956,57 @@ mod tests {
         for px in [-16, 36, 6, -2] {
             assert!(!Spacing::is_valid_px(px), "{px}");
         }
+    }
+
+    #[test]
+    fn smart_spacing_inheritance_and_legacy_config() {
+        let mut s: SnappingSettings = serde_json::from_str(
+            r#"{"gapPx":8,"enabled":true,"sizeToCells":false,"guideLines":true}"#,
+        )
+        .unwrap();
+        assert_eq!(s, SnappingSettings::default());
+        s.gap_half = true;
+        assert_eq!(s.margin_dip(), 8.5);
+        s.smart.screen_margin = Some(12.);
+        let global = s.global_spacing();
+        let custom = FenceSpacing::Custom {
+            gap: [12., 3.5],
+            padding: [1., 2., 3., 4.],
+        };
+        let first = custom.resolve(global, None);
+        let mut nested = first;
+        for _ in 0..5 {
+            nested = FenceSpacing::Parent.resolve(global, Some(nested));
+        }
+        assert_eq!(nested, first);
+        assert_eq!(FenceSpacing::Global.resolve(global, Some(nested)), global);
+        assert_eq!(nested.pair(global, 1.5), [18, 13]);
+        assert_eq!(global.pair(nested, 1.5), [18, 13]);
+        assert_eq!(s.margin_dip(), 12.);
+        assert_eq!(
+            serde_json::from_value::<SnappingSettings>(serde_json::to_value(s).unwrap()).unwrap(),
+            s
+        );
+        assert_eq!(
+            serde_json::from_value::<FenceSpacing>(serde_json::to_value(custom).unwrap()).unwrap(),
+            custom
+        );
+        assert!(
+            !FenceSpacing::Custom {
+                gap: [64.5, 0.],
+                padding: [0.; 4]
+            }
+            .valid()
+        );
+        assert!(
+            !FenceSpacing::Custom {
+                gap: [0., 0.],
+                padding: [0.25; 4]
+            }
+            .valid()
+        );
+        s.smart.release = 1;
+        assert!(!s.smart.valid());
     }
 
     #[test]
