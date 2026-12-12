@@ -355,6 +355,31 @@ fn download(
     if manifest != entry.manifest {
         return Err((true, "plugin.json differs from the index".into()));
     }
+    if let Some(icon) = &entry.pictures.icon {
+        let urls = match test {
+            Some(index) => vec![list::test_file_url(index, commit, id, &icon.name)],
+            None => list::file_urls(commit, id, &icon.name).to_vec(),
+        };
+        let wanted = icon.size as usize;
+        let saved = get_first(&urls, wanted, super::updates::wait_for(icon.size))
+            .ok()
+            .filter(|bytes| {
+                bytes.len() == wanted
+                    && list::valid_icon_png(bytes)
+                    && pecofence_platform::http::sha256_hex(bytes) == icon.sha256
+            })
+            .is_some_and(|bytes| {
+                let path = dir.join(&icon.name);
+                path.parent().is_some_and(|parent| {
+                    std::fs::create_dir_all(parent)
+                        .and_then(|()| std::fs::write(&path, bytes))
+                        .is_ok()
+                })
+            });
+        if !saved {
+            tracing::warn!(plugin = id, "optional desktop icon unavailable");
+        }
+    }
     Ok(manifest.version)
 }
 
