@@ -67,7 +67,9 @@ impl App {
         if self.state.tabs_of(source).len() < 2 {
             return None;
         }
-        if let Some(window) = self.fences.get(&source) {
+        if self.widget_parent(source).is_none()
+            && let Some(window) = self.fences.get(&source)
+        {
             let (rect, rolled, expanded) = (
                 window.rect(),
                 window.is_rolled(),
@@ -257,6 +259,7 @@ impl App {
         if let Some(w) = self.fences.get(&host) {
             w.focus_after_tab_keys();
         }
+        self.sync_widget_windows();
         self.schedule_save();
     }
 }

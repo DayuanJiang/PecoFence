@@ -283,6 +283,7 @@ pub enum Command {
         target: HWND,
         at: (i32, i32),
     },
+    RefreshCaptionPreview,
     /// A fence window was dropped on another fence's title or tab column at pointer screen
     /// point `at`: merge it there as a tab, inserted at the slot under the pointer
     /// (`i32::MIN` = no pointer: appended).

@@ -1251,6 +1251,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::MarqueeOffer(crate::marquee_offer::OfferEvent::Fading(_))
             // Many during one drag or one turn of the wheel.
             | Command::MergeHint { .. }
+            | Command::RefreshCaptionPreview
             | Command::DesktopMarquee(_)
             | Command::PeekSearchScroll(_)
             | Command::PluginWheel { .. }
@@ -4340,6 +4341,7 @@ impl App {
                 self.state.set_column_widths(fence, widths);
                 self.schedule_save();
             }
+            Command::RefreshCaptionPreview => self.refresh_caption_preview(),
             Command::MergeHint { target, at } => {
                 for w in self.fences.values() {
                     w.set_merge_hint(!target.0.is_null() && w.hwnd() == target, at);

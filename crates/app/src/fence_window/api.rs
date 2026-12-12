@@ -1934,6 +1934,12 @@ impl FenceWindow {
         });
     }
 
+    pub(crate) fn merge_preview_rect(&self) -> Option<(RECT, bool)> {
+        let slot = self.view.borrow();
+        let view = slot.as_ref()?;
+        Some((view.merge_preview_rect()?, view.tabs_on_rail()))
+    }
+
     /// Where a fence dropped on this title at pointer screen point `at` lands in the strip (the
     /// slot the merge gap sits at); `tabs.len()` = append.
     pub fn merge_slot_at(&self, at: (i32, i32)) -> usize {

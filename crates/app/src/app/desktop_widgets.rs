@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::commands::WidgetDropTarget;
+use crate::drop_preview::{CardKind, PreviewCard};
 use crate::fence_window::WidgetWindow;
 use crate::fence_window::hosted::{Canvas, GroupBasis, locate_panel};
 use crate::fence_window::panel_layout::{Panel, PanelLayout};
@@ -349,6 +350,227 @@ impl App {
             group,
             create,
         })
+    }
+
+    pub(super) fn refresh_caption_preview(&mut self) {
+        use crate::commands::CaptionTarget;
+        let behavior = self.ctx.behavior.clone();
+        let intent = behavior.caption_preview.get();
+        let tab = intent.and_then(|intent| match intent.target {
+            CaptionTarget::Tabs(hwnd) => Some((hwnd, intent.at)),
+            CaptionTarget::Nest(_) => None,
+        });
+        for w in self.fences.values() {
+            let match_tab = tab.filter(|(hwnd, _)| *hwnd == w.hwnd());
+            w.set_merge_hint(match_tab.is_some(), match_tab.map_or((0, 0), |(_, at)| at));
+        }
+        let Some(intent) = intent else {
+            if let Some(layer) = behavior.drop_preview.borrow_mut().as_mut() {
+                layer.clear_structure();
+            }
+            return;
+        };
+        let Some(source) = self.fence_of_hwnd(intent.source) else {
+            return;
+        };
+        let (picture, receiver) = match intent.target {
+            CaptionTarget::Tabs(hwnd) => (self.tab_preview(source, hwnd), Some(hwnd)),
+            CaptionTarget::Nest(target) => (
+                self.group_preview(source, target, intent.at),
+                target.window(),
+            ),
+        };
+        let underneath = desktop::top_level_windows()
+            .into_iter()
+            .find(|&hwnd| hwnd == intent.source || Some(hwnd) == receiver)
+            .unwrap_or(intent.source);
+        if let Some(layer) = behavior.drop_preview.borrow_mut().as_mut() {
+            match picture {
+                Some((cards, dpi)) => layer.show_structure(
+                    cards,
+                    dpi,
+                    &self.ctx.theme.borrow(),
+                    &self.ctx.stack,
+                    underneath,
+                ),
+                None => layer.clear_structure(),
+            }
+        };
+    }
+
+    fn tab_preview(&self, source: FenceId, target: HWND) -> Option<(Vec<PreviewCard>, u32)> {
+        let window = self.window_for(self.fence_of_hwnd(target)?)?;
+        let (rect, rail) = window.merge_preview_rect()?;
+        let dpi = window.dpi();
+        let span = if rail {
+            rect.bottom - rect.top
+        } else {
+            rect.right - rect.left
+        };
+        let minimum = if rail { 18 } else { 32 } * dpi as i32 / 96;
+        let mut names: Vec<_> = self
+            .state
+            .tabs_of(source)
+            .into_iter()
+            .filter_map(|id| self.state.fence(id).map(|fence| fence.title.clone()))
+            .collect();
+        let available = (span / minimum.max(1)).max(1) as usize;
+        if names.len() > available {
+            let hidden = names.len() - available + 1;
+            names.truncate(available);
+            if let Some(last) = names.last_mut() {
+                last.push_str(&format!(" +{hidden}"));
+            }
+        }
+        let total = names.len() as i32;
+        let cards = names
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let index = index as i32;
+                let rect = if rail {
+                    RECT {
+                        top: rect.top + span * index / total,
+                        bottom: rect.top + span * (index + 1) / total,
+                        ..rect
+                    }
+                } else {
+                    RECT {
+                        left: rect.left + span * index / total,
+                        right: rect.left + span * (index + 1) / total,
+                        ..rect
+                    }
+                };
+                PreviewCard {
+                    rect,
+                    name,
+                    kind: CardKind::Tab,
+                }
+            })
+            .collect();
+        Some((cards, dpi))
+    }
+
+    fn group_preview(
+        &self,
+        source: FenceId,
+        target: WidgetDropTarget,
+        at: (i32, i32),
+    ) -> Option<(Vec<PreviewCard>, u32)> {
+        let plan = self.plan_widget_drop(source, target, at)?;
+        let group = plan.group?;
+        let host = self.window_for(group)?;
+        let dpi = host.dpi();
+        let scale = dpi.max(96) as f32 / 96.0;
+        let name = |id| {
+            self.state
+                .fence(id)
+                .map(|fence| fence.title.clone())
+                .unwrap_or_default()
+        };
+        let make = |id, rect| PreviewCard {
+            rect,
+            name: name(id),
+            kind: CardKind::Child,
+        };
+        let frame = host.rect();
+        let content = host.content_screen_rect();
+        if plan.create {
+            let mut cards = vec![PreviewCard {
+                rect: frame,
+                name: self.next_widget_group_title(),
+                kind: CardKind::Group,
+            }];
+            let header = (pecofence_render::theme::TITLE_HEIGHT * scale).round() as i32;
+            let content = RECT {
+                top: (frame.top + header).min(frame.bottom),
+                ..frame
+            };
+            let metrics =
+                crate::layout::GridMetrics::for_icon_size(self.state.config.settings.icon_size, 2);
+            let global = self.state.config.settings.snapping.global_spacing();
+            let area = crate::fence_window::hosted::padded_area(
+                content,
+                metrics,
+                scale,
+                &[],
+                global.padding,
+            );
+            let gaps = [group, plan.widget].map(|id| {
+                self.state
+                    .fence(id)
+                    .map_or(global, |f| f.fence_spacing.resolve(global, None))
+            });
+            cards.extend(
+                [group, plan.widget]
+                    .into_iter()
+                    .zip(spaced_rects(area, &gaps, false, dpi))
+                    .map(|(id, rect)| make(id, rect)),
+            );
+            return Some((cards, dpi));
+        }
+
+        let group = self.state.fence(group)?;
+        let mut ordinary = group.group_fences.clone();
+        let mut widgets = group.widgets.clone();
+        ordinary.retain(|id| *id != plan.widget);
+        widgets.retain(|id| *id != plan.widget);
+        let list = if plan.is_plugin {
+            &mut widgets
+        } else {
+            &mut ordinary
+        };
+        let insert = plan
+            .target
+            .and_then(|id| list.iter().position(|member| *member == id))
+            .unwrap_or(list.len());
+        list.insert(insert, plan.widget);
+        let widget = self.state.fence(plan.widget)?;
+        let canvas = Canvas::new(host, group.id, group.locked);
+        let has_items = host.item_count() > 0;
+        if plan.is_plugin && widget.widget_display_in(group) != WidgetDisplay::Expanded {
+            // Icons use the item's grid, not the hosted rectangles. Indicate the
+            // membership with a compact card within the receiving content area.
+            let width = (140.0 * scale).round() as i32;
+            let height = (30.0 * scale).round() as i32;
+            let right = canvas.area.right;
+            let bottom = canvas.area.bottom;
+            let rect = RECT {
+                left: (right - width).max(canvas.area.left),
+                top: (bottom - height).max(canvas.area.top),
+                right,
+                bottom,
+            };
+            return (rect.left < right && rect.top < bottom)
+                .then(|| (vec![make(plan.widget, rect)], dpi));
+        }
+        let members = ordinary
+            .into_iter()
+            .map(|id| (id, true))
+            .chain(widgets.into_iter().map(|id| (id, false)))
+            .filter_map(|(id, ordinary)| {
+                let fence = self.state.fence(id)?;
+                (ordinary || fence.widget_display_in(group) == WidgetDisplay::Expanded).then_some(
+                    PanelPlacement {
+                        id,
+                        spacing: fence.fence_spacing.resolve(
+                            self.state.config.settings.snapping.global_spacing(),
+                            Some(self.ctx.behavior.magnets.spacing(host.hwnd())),
+                        ),
+                        size: fence.widget_hosted_size,
+                        position: (id != plan.widget || plan.from == plan.group)
+                            .then_some(fence.widget_hosted_position)
+                            .flatten(),
+                    },
+                )
+            })
+            .collect();
+        let rect = plan_panels(&canvas, members, has_items)
+            .into_iter()
+            .find_map(|(id, rect)| (id == plan.widget).then_some(rect))
+            .unwrap_or(content);
+        (rect.left < rect.right && rect.top < rect.bottom)
+            .then(|| (vec![make(plan.widget, rect)], dpi))
     }
 
     pub(super) fn drop_widget(

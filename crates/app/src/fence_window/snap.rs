@@ -246,7 +246,7 @@ impl TitleDragTarget {
 
 pub(super) fn queue_caption_preview(
     behavior: &Behavior,
-    _queue: &CommandQueue,
+    queue: &CommandQueue,
     source: HWND,
     at: (i32, i32),
     target: &TitleDragTarget,
@@ -261,7 +261,9 @@ pub(super) fn queue_caption_preview(
                 .map(CaptionTarget::Nest)
         })
         .map(|target| CaptionPreview { source, target, at });
-    behavior.caption_preview.set(intent);
+    if behavior.caption_preview.replace(intent) != intent {
+        queue.push(Command::RefreshCaptionPreview);
+    }
 }
 
 /// A dragged panel or tile can already press into a fence while its grab point
