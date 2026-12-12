@@ -6,7 +6,7 @@ function FWin($t) { return [G]::FindWindowW('PecoFence.Fence', $t) }
 function SaveCrop($name, $x, $y, $w, $h) { $b = Crop $name $x $y $w $h; $b.Dispose() }
 function WinCrop($name, $h) { $r = Rect $h; SaveCrop $name $r.L $r.T ($r.R - $r.L) ($r.B - $r.T) }
 function Pick($title) {
-  $id = Js "(() => { const s = document.getElementById('fenceSel'); const o = [...s.options].find(o => o.textContent.includes('$title')); if (!o) return null; s.value = o.value; s.dispatchEvent(new Event('change')); return o.value; })()"
+  $id = Js "(() => { const card = [...document.querySelectorAll('[data-fence-pick]')].find(e => e.textContent.includes('$title')); if (!card) return null; card.click(); return card.dataset.fencePick; })()"
   Start-Sleep -Milliseconds 900
   return $id
 }

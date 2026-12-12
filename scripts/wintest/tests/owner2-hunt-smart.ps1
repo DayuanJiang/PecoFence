@@ -324,9 +324,8 @@ function PartG {
   PfSettings | Out-Null
   Js "(() => { document.querySelector('[data-page=fences]')?.click(); return true; })()" | Out-Null
   Start-Sleep -Milliseconds 800
-  $opts = Js "[...document.getElementById('fenceSel').options].map(o => o.textContent).join(' | ')"
-  # The open list, for the picture.
-  PageClick '#fenceSel' | Out-Null; Start-Sleep -Milliseconds 900
+  $opts = Js "[...document.querySelectorAll('#fenceSel [data-fence-pick] .name')].map(o => o.textContent).join(' | ')"
+  PageClick '#fenceAll' | Out-Null; Start-Sleep -Milliseconds 900
   Shot 'g-picker'
   [G]::Press(0x1B); Start-Sleep -Milliseconds 400
   Check 'G the picker says which fence shows on one desktop only' ($opts -match '游戏存档（只在“游戏”上显示）') "$opts"

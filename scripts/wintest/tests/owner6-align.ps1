@@ -594,9 +594,9 @@ if ($Part -match 'P') {
   Check 'P the settings page is reached' (PfSettings)
   Js "document.querySelector('a[data-page=fences]').click()" | Out-Null
   Start-Sleep -Milliseconds 800
-  $id = (FenceGet 'OaP').id | ConvertTo-Json
+  $id = (FenceGet 'OaP').id
   $set = "(id, v) => { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event('change', { bubbles: true })); return e.value; }"
-  Js "($set)('fenceSel', $id)" | Out-Null
+  PagePickFence $id
   Start-Sleep -Milliseconds 800
   $row = "document.getElementById('fenceTransparentOnHover')"
   $h0 = Js "$row.hidden"

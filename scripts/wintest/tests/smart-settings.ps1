@@ -27,15 +27,15 @@ function GroupState() { return Js "(() => ({ shown: document.getElementById('fen
 Case 'the group shows the search in one line'
 Check 'settings open over CDP' (PfSettings)
 PageClick 'nav a[data-page=fences]'; Start-Sleep -Milliseconds 600
-PageSet 'fenceSel' $id
+PagePickFence $id
 $g = GroupState
 Check 'shown for the smart fence: folder, subfolders, time and files only in one line' ($g.shown -and $g.summary -eq 'Downloads folder (with subfolders) · Last 7 days · Files only' -and -not $g.old) ($g | ConvertTo-Json -Compress)
 Check 'the status says what the last run found' ($g.status -match '^Showing 7 files now · Searched by Everything' -and -not $g.evBtn) ($g | ConvertTo-Json -Compress)
 Shot 'p01-group'
 $plain = (@(PfJson fence list) | Where-Object { $_ -and -not $_.smart -and $_.kind -eq 'virtual' } | Select-Object -First 1).id
-PageSet 'fenceSel' $plain
+PagePickFence $plain
 Check 'hidden for a fence of icons' (-not (GroupState).shown) ''
-PageSet 'fenceSel' $id
+PagePickFence $id
 
 Case 'the line follows a change made elsewhere'
 Pf fence set $D smartWithinDays 30 | Out-Null

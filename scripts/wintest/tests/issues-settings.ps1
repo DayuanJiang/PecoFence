@@ -118,7 +118,7 @@ if (-not $Part -or $Part -match 'A') {
 }
 
 if (-not $Part -or $Part -match 'B') {
-  Case '应用到所有栅栏 on the 栅栏 page'
+  Case 'All edits alignment on the 栅栏 page'
   PfStart -Lang zh-CN
   # Icons in every fence, so the pictures show what changed: files and folders the first-run
   # rules sort into 文件与文档 and 文件夹.
@@ -145,14 +145,15 @@ if (-not $Part -or $Part -match 'B') {
   Shot 'desktop-before'
   $ok = PfSettings
   Check 'settings page open' $ok ''
-  Js "(() => { document.querySelector('[data-page=fences]').click(); const s = document.getElementById('fenceSel'); s.value = '$($src.id)'; s.dispatchEvent(new Event('change')); return true; })()" | Out-Null
+  Js "document.querySelector('[data-page=fences]').click()" | Out-Null
+  PagePickFence $src.id
   Start-Sleep -Milliseconds 900
-  $card = PageRect '#fenceLayoutAll'
-  Check 'the 布局 group ends with 应用到所有栅栏' ([bool]$card -and (Js "!document.getElementById('fenceLayoutAll').hidden")) ''
+  Check 'a single fence no longer has the legacy layout copy button' ([bool](Js "!document.getElementById('fenceLayoutAll')")) ''
+  PagePickFence 'all'
   $anchor = PageRect '[data-fence=iconAlign]'
   if ($anchor) { Crop 'page-layout-end' ($anchor.x - 640) ($anchor.y - 30) 860 200 | Out-Null }
-  if ($card) {
-    PageClick '#fenceLayoutAllBtn'
+  if ($anchor) {
+    Js "(() => { const s = document.getElementById('fenceIconAlign'); s.value = 'center'; s.dispatchEvent(new Event('change')); })()" | Out-Null
     Start-Sleep -Milliseconds 1200
     $t = PageToast
     Check 'the notice says how many fences took it and offers 撤销' ($t.on -and "$($t.text)" -match "$($others.Count)" -and (Js "!document.getElementById('toastUndo').hidden")) "$($t.text)"
@@ -162,7 +163,7 @@ if (-not $Part -or $Part -match 'B') {
     $bad = @()
     foreach ($o in $others) {
       $g = FenceGet "$($o.id)"
-      if ($g.iconAlign -ne 'center' -or $g.iconSize -ne 64) { $bad += "$($o.title): $($g.iconAlign) $($g.iconSize)" }
+      if ($g.iconAlign -ne 'center' -or $g.iconSize -ne $before["$($o.id)"].iconSize) { $bad += "$($o.title): $($g.iconAlign) $($g.iconSize)" }
       if ((NoHash $g.tint) -ne (NoHash $before["$($o.id)"].tint) -or $g.opacity -ne $before["$($o.id)"].opacity) { $bad += "$($o.title) looks changed: $($g.tint) $($g.opacity)" }
     }
     Check 'every other fence took the layout and kept its looks' ($bad.Count -eq 0) ($bad -join '; ')
@@ -184,24 +185,22 @@ if (-not $Part -or $Part -match 'B') {
     }
     Check '撤销 sets every fence back to its own layout' ($bad.Count -eq 0) ($bad -join '; ')
   }
-  $card = PageRect '#fenceLooksAll'
-  Check 'the 外观 group ends with 应用到所有栅栏' ([bool]$card -and (Js "!document.getElementById('fenceLooksAll').hidden")) ''
+  PagePickFence 'all'
+  Check 'All shows mixed opacity' ((Js "document.getElementById('fenceOpacity').value") -eq '__mixed') ''
+  $card = PageRect '#fenceOpacity'
   if ($card) {
-    PageClick '#fenceLooksAllBtn'
+    Js "(() => { const s = document.getElementById('fenceOpacity'); s.value = 'clear'; s.dispatchEvent(new Event('change')); })()" | Out-Null
     Start-Sleep -Milliseconds 1200
     $bad = @()
     foreach ($o in $others) {
       $g = FenceGet "$($o.id)"
-      if ((NoHash $g.tint) -ne 'E74856' -or $g.opacity -ne 'clear') { $bad += "$($o.title): $($g.tint) $($g.opacity)" }
+      if ((NoHash $g.tint) -ne (NoHash $before["$($o.id)"].tint) -or $g.opacity -ne 'clear') { $bad += "$($o.title): $($g.tint) $($g.opacity)" }
       if ($g.iconSize -ne $before["$($o.id)"].iconSize) { $bad += "$($o.title) layout changed: $($g.iconSize)" }
     }
-    Check 'every other fence took the looks and kept its layout' ($bad.Count -eq 0) ($bad -join '; ')
+    Check 'every other fence took the opacity and kept its tint and layout' ($bad.Count -eq 0) ($bad -join '; ')
     $ib = FenceGet "$($inbox.id)"
     Check '「桌面」 arranged like the desktop kept its looks' ((NoHash $ib.tint) -eq (NoHash $inboxBefore.tint) -and $ib.opacity -eq $inboxBefore.opacity) "$($ib.tint) $($ib.opacity)"
-    PageClick '#fenceLooksAllBtn'
-    Start-Sleep -Milliseconds 900
-    $t = PageToast
-    Check 'a second click says the others are already so' ($t.on -and (Js "document.getElementById('toastUndo').hidden")) "$($t.text)"
+    Check 'All shows the new common opacity' ((Js "document.getElementById('fenceOpacity').value") -eq 'clear') ''
     [SW]::ShowWindow([G]::FindWindowW('PecoFence.Settings', [NullString]::Value), 6) | Out-Null
     Start-Sleep -Milliseconds 900
     Shot 'desktop-looks-applied'
@@ -213,7 +212,7 @@ if (-not $Part -or $Part -match 'B') {
 
 # C: what a review of the merged round found. 撤销 gives every fence back its place and height
 # (spacing and name lines fit a fence's height to its icons, a cell snap can move it left);
-# with 「桌面」 arranged like the desktop picked, the two rows are not offered; a tab whose title
+# with 「桌面」 arranged like the desktop picked, copying the layout is unavailable; a tab whose title
 # follows the tint keeps following it when its window takes the looks.
 function RectText($f) { $r = $f.rect; return "$($r.x),$($r.y),$($r.w),$($r.h)" }
 if (-not $Part -or $Part -match 'C') {
@@ -241,9 +240,10 @@ if (-not $Part -or $Part -match 'C') {
   Log "before: B $($before["$($b.id)"]) C $($before["$($c.id)"])"
   $ok = PfSettings
   Check 'settings page open' $ok ''
-  Js "(() => { document.querySelector('[data-page=fences]').click(); const s = document.getElementById('fenceSel'); s.value = '$($a.id)'; s.dispatchEvent(new Event('change')); return true; })()" | Out-Null
+  Js "document.querySelector('[data-page=fences]').click()" | Out-Null
+  PagePickFence 'all'
   Start-Sleep -Milliseconds 900
-  PageClick '#fenceLayoutAllBtn'
+  Js "(() => { const s = document.querySelector('[data-fence=spacingPx]'); s.value = '-12'; s.dispatchEvent(new Event('input')); s.dispatchEvent(new Event('change')); })()" | Out-Null
   Start-Sleep -Milliseconds 1500
   $mid = @{}
   foreach ($o in @($b, $c)) { $mid["$($o.id)"] = RectText (FenceGet "$($o.id)") }
@@ -255,11 +255,11 @@ if (-not $Part -or $Part -match 'C') {
   foreach ($o in @($b, $c)) { $now = RectText (FenceGet "$($o.id)"); if ($now -ne $before["$($o.id)"]) { $bad += "$($o.title): $now, was $($before["$($o.id)"]) (after apply $($mid["$($o.id)"]))" } }
   Check '撤销 puts every fence back at its place and height (B sized by hand too)' ($bad.Count -eq 0) ($bad -join '; ')
 
-  Case 'with 「桌面」 arranged like the desktop picked, 应用到所有栅栏 is not offered'
-  Js "(() => { const s = document.getElementById('fenceSel'); s.value = '$($inbox.id)'; s.dispatchEvent(new Event('change')); return true; })()" | Out-Null
+  Case 'the old copy button is absent when 「桌面」 is picked'
+  PagePickFence $inbox.id
   Start-Sleep -Milliseconds 900
-  $hidden = Js "document.getElementById('fenceLooksAll').hidden && document.getElementById('fenceLayoutAll').hidden"
-  Check 'both rows hidden for 「桌面」 arranged like the desktop' ([bool]$hidden) ''
+  $absent = Js "!document.getElementById('fenceLayoutAll')"
+  Check 'the old layout copy is absent for 「桌面」' ([bool]$absent) ''
   [SW]::PostMessageW([G]::FindWindowW('PecoFence.Settings', [NullString]::Value), 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
 
@@ -274,9 +274,10 @@ if (-not $Part -or $Part -match 'C') {
   Start-Sleep -Milliseconds 600
   Check 'the tab follows the tint before' ((FenceGet "$($c.id)").titleColor -eq 'tint') "$((FenceGet "$($c.id)").titleColor)"
   $ok = PfSettings
-  Js "(() => { document.querySelector('[data-page=fences]').click(); const s = document.getElementById('fenceSel'); s.value = '$($a.id)'; s.dispatchEvent(new Event('change')); return true; })()" | Out-Null
+  Js "document.querySelector('[data-page=fences]').click()" | Out-Null
+  PagePickFence 'all'
   Start-Sleep -Milliseconds 900
-  PageClick '#fenceLooksAllBtn'
+  Js "(() => { const s = document.getElementById('fenceTint'); s.value = 'E74856'; s.dispatchEvent(new Event('change')); })()" | Out-Null
   Start-Sleep -Milliseconds 1500
   $gc = FenceGet "$($c.id)"
   Check 'the window took the new tint' ((NoHash $gc.tint) -eq 'E74856') "$($gc.tint)"

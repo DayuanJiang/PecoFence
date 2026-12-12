@@ -486,12 +486,35 @@
   .re-head .s { color: var(--text2); font-size: 12px; line-height: 16px; }
   .redit .newrule-foot { gap: 8px; }
 
-  /* Fences page: the fence picker frames the page instead of posing as a setting. */
-  .picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 2px 6px; }
-  .picker[hidden] { display: none; }
-  .picker select { min-width: min(260px, 100%); max-width: min(100%, 460px); }
-  .fence-dot { width: 14px; height: 14px; flex: none; border-radius: 50%; border: 1px solid var(--control-strong); }
+  .fence-organizer { margin-bottom: 12px; }
+  .fence-order { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 4px 2px; }
+  .fence-card { display: flex; position: relative; max-width: 100%; min-width: 0; }
+  .fence-card > button { min-width: 0; touch-action: none; }
+  .fence-card > button[data-fence-pick] { display: flex; align-items: center; gap: 6px; }
+  .fence-card > button[aria-pressed=true] { outline: 1px solid var(--accent); outline-offset: -1px; }
+  .fence-card .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fence-organizer.dragging { user-select: none; cursor: grabbing; }
+  .fence-organizer.dragging button { cursor: grabbing; }
+  .fence-card[data-drop=inside], .fence-order[data-drop=inside] {
+    outline: 2px solid var(--accent); outline-offset: -1px; border-radius: 5px;
+  }
+  .fence-card[data-drop=before]::before, .fence-card[data-drop=after]::after {
+    content: ""; position: absolute; width: 2px; inset-block: 0; background: var(--accent);
+    pointer-events: none; z-index: 1;
+  }
+  .fence-card[data-drop=before]::before { inset-inline-start: -5px; }
+  .fence-card[data-drop=after]::after { inset-inline-end: -5px; }
+  .fence-members { border: 1px solid var(--card-stroke); border-radius: var(--r-card); padding: 8px; }
+  .fence-members .fence-order { padding-top: 8px; }
+  .fence-group-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .fence-group-actions input { flex: 1; min-width: 100px; }
+  .fence-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 2px; }
+  .fence-tabs[hidden] { display: none; }
   .picker-count { margin-left: auto; color: var(--text3); font-size: 12px; }
+  #fenceBody .scope-hidden, #fenceBody[data-scope=batch] .single-fence-only { display: none; }
+  .fence-mixed-indicator { margin-inline-end: 8px; color: var(--text2); }
+  .toggle.mixed::after { width: 8px; height: 2px; left: 12px; top: 8px; }
+  .toggle.mixed ~ .switch-label { display: none; }
   .picker-note { margin: 0 2px 20px; color: var(--text2); font-size: 12px; line-height: 16px; }
 
   /* Feedback form (on 关于). */
@@ -911,7 +934,17 @@
 
     <section class="page" id="page-fences">
       <header class="page-header"><h2>栅栏</h2></header>
-      <div class="picker"><span class="fence-dot" id="fenceDot" aria-hidden="true"></span><select id="fenceSel" aria-label="选择栅栏"></select><span class="picker-count" id="fenceBadge"></span></div>
+      <div class="fence-organizer" id="fenceOrganizer">
+        <div class="fence-order" id="fenceSel" data-fence-zone="root" role="group" aria-label="选择栅栏"></div>
+        <div class="fence-members" id="fenceMembers" hidden>
+          <div class="fence-group-actions">
+            <input id="fenceGroupName" type="text" maxlength="120" aria-label="分组名称">
+            <button type="button" id="fenceDissolveGroup">解散分组</button>
+          </div>
+          <div class="fence-order" id="fenceGroupMembers" role="group" aria-label="分组成员"></div>
+        </div>
+        <div class="fence-tabs" id="fencePickerTabs" role="group" aria-label="标签页"></div>
+      </div>
       <p class="picker-note" id="fenceHostNote">外观、锁定和自动高度对整组标签页生效</p>
       <div class="card" id="fenceEmpty" style="display:none"><div class="s" id="fenceEmptyText">桌面上还没有栅栏。可以从托盘菜单新建，或在桌面空白处拖出一个矩形。</div></div>
       <div id="fenceBody">
@@ -943,9 +976,8 @@
         <select id="fenceTextSizeSel" data-fence="textSize"><option value="small">小</option><option value="normal">标准</option><option value="large">大</option><option value="extraLarge">特大</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE737;</span><div><div class="t">显示标题栏</div><div class="s">鼠标悬停时显示：平时隐藏标题栏，鼠标移到栅栏上才出现。不显示：栅栏没有标题栏，按住上边缘可以拖动栅栏；标签页排在顶部时，鼠标移上去仍会出现</div></div></div>
         <select id="fenceTitleOnHover" data-fence="titleOnHover"><option value="default">跟随常规设置</option><option value="always">始终显示</option><option value="hover">鼠标悬停时显示</option><option value="never">不显示</option></select></div>
-      <div class="card" id="fenceLooksAll"><div class="l"><span class="ic">&#xE8C8;</span><div><div class="t">所有栅栏用同样的外观</div><div class="s">把上面的不透明度、色调、标题颜色、标题字号和标题栏设置用到其他栅栏</div></div></div><button id="fenceLooksAllBtn">应用到所有栅栏</button></div>
-      <div id="fenceLayoutGroup">
       <h3>布局</h3>
+      <div id="fenceLayoutGroup">
       <div class="card"><div class="l"><span class="ic">&#xE8A9;</span><div><div class="t">视图</div></div></div>
         <select id="fenceLayout" data-fence="layout"><option value="icons">图标</option><option value="list">列表</option><option value="details">详细信息</option></select></div>
       <div class="group">
@@ -962,9 +994,8 @@
         <select id="fenceLabelLines" data-fence="labelLines"><option value="0"></option><option value="1"></option><option value="2"></option><option value="3"></option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE8E3;</span><div><div class="t">图标对齐</div><div class="s">一行排不满时，居中把空出的宽度平分到左右两边；右对齐让每一行从右边排起；只用于图标视图</div></div></div>
         <select id="fenceIconAlign" data-fence="iconAlign"><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select></div>
-      <div class="card" id="fenceLayoutAll"><div class="l"><span class="ic">&#xE8C8;</span><div><div class="t">所有栅栏用同样的布局</div><div class="s">把上面的视图、排序、图标大小、间距、名称和对齐用到其他栅栏</div></div></div><button id="fenceLayoutAllBtn">应用到所有栅栏</button></div>
       </div>
-      <h3>行为</h3>
+      <h3 class="single-fence-only">行为</h3>
       <div class="card"><div class="l"><span class="ic">&#xE72E;</span><div><div class="t">锁定位置和大小</div><div class="s">边框不再可拖动缩放；标题仍可点击、右键、双击。鼠标移到栅栏上时，标题栏里会显示一个锁的图标</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="locked"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE70E;</span><div><div class="t">向上展开</div><div class="s">上方放得下时向上展开，放不下就向下展开；标题栏留在原处。适合放在任务栏上方的栅栏</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="expandUpward"></div></div>
       <div class="card" id="fenceVdCard"><div class="l"><span class="ic">&#xE7C4;</span><div><div class="t">在哪个虚拟桌面显示</div><div class="s">按 Win+Ctrl+左右键切换虚拟桌面时，不属于那个桌面的栅栏会淡出</div></div></div>
@@ -1575,7 +1606,13 @@
   const navRows = [...document.querySelectorAll('nav a')];
   navRows.forEach((a, i) => {
     a.tabIndex = a.classList.contains('sel') ? 0 : -1;
-    a.addEventListener('click', e => { e.preventDefault(); showPage(a.dataset.page); });
+    a.addEventListener('click', e => {
+      e.preventDefault();
+      // Only sidebar navigation resets the scope. A fence's context menu
+      // supplies its own selection, and state refreshes retain that choice.
+      if (a.dataset.page === 'fences' && state && fenceSel !== 'all') changeFenceSelection('all');
+      showPage(a.dataset.page);
+    });
     a.addEventListener('keydown', e => {
       const to = { ArrowDown: navRows[i + 1], ArrowUp: navRows[i - 1], Home: navRows[0], End: navRows.at(-1) }[e.key];
       if (to) { e.preventDefault(); to.focus(); }
@@ -2646,7 +2683,7 @@
   // dialog and stands for the select's custom option (a colour outside the palette).
   const pickRows = {}, lastCustom = {};
   function renderSwatches(group, select, pick) {
-    const options = [...select.options].filter(o => !(pick && o.dataset.custom));
+    const options = [...select.options].filter(o => !o.dataset.mixed && !(pick && o.dataset.custom));
     const existing = new Map([...group.children].filter(b => !b.classList.contains('custom')).map(b => [b.dataset.value, b]));
     const values = new Set(options.map(o => o.value));
     for (const [value, b] of existing) if (!values.has(value)) b.remove();
@@ -2727,6 +2764,7 @@
       b.setAttribute('aria-checked', String(on));
       b.tabIndex = on ? 0 : -1;
     }
+    if (select.value === '__mixed' && group.firstElementChild) group.firstElementChild.tabIndex = 0;
   }
   function bindIconTint() {
     const sel = document.getElementById('iconTint'), str = document.getElementById('iconTintStrength');
@@ -2752,10 +2790,224 @@
     else send({ type: 'patchSettings', settings: state.settings });
   }
 
-  // 「栅栏」 page: one fence at a time; every control posts a single setFence and the host
-  // answers with a fresh state, so nothing here mutates `state` itself.
-  let fenceSel = null;
-  const fenceById = (id) => (state.fences || []).find(f => f.id === id);
+  let fenceSel = 'all';
+  let openFenceGroup = null, openFenceTabs = null;
+  const fenceOrganizer = document.getElementById('fenceOrganizer');
+  const organizerMarkup = new WeakMap();
+  const fenceById = (id) => (state?.fences || []).find(f => f.id === id);
+  const windowOfFence = f => f.hostId || f.id;
+  function fenceOrder(fences) {
+    const hosts = new Map(fences.map(f => [f.id, windowOfFence(f)]));
+    const seen = new Set(), order = [];
+    const take = id => {
+      const host = hosts.get(id);
+      if (!host || seen.has(host)) return null;
+      seen.add(host);
+      return host;
+    };
+    for (const entry of state?.fenceOrder || []) {
+      if (entry.kind === 'group') {
+        const members = entry.members.map(take).filter(Boolean);
+        if (members.length) order.push({ ...entry, members });
+      } else {
+        const id = take(entry.id);
+        if (id) order.push({ kind: 'fence', id });
+      }
+    }
+    for (const f of fences) {
+      const id = take(f.id);
+      if (id) order.push({ kind: 'fence', id });
+    }
+    return order;
+  }
+  function setFenceOrder(entries) {
+    const previous = state.fenceOrder || [];
+    state.fenceOrder = entries;
+    send({ type: 'setFenceOrder', previous, entries });
+    renderFences();
+  }
+  const fencePick = id => fenceOrganizer.querySelector('[data-fence-pick="' + CSS.escape(id) + '"]');
+  function refreshOrganizerMarkup(el, markup) {
+    if (organizerMarkup.get(el) === markup) return;
+    // A host update that changes the cards invalidates the drop target for this gesture.
+    if (fenceDrag?.active) endFenceDrag();
+    const active = el.contains(document.activeElement) ? document.activeElement : null;
+    const key = active && ['fencePick', 'fenceExpand'].find(k => active.dataset[k]);
+    const value = key && active.dataset[key];
+    organizerMarkup.set(el, markup);
+    el.innerHTML = markup;
+    if (key) [...el.querySelectorAll('button')].find(b => b.dataset[key] === value)?.focus({ preventScroll: true });
+  }
+  function fenceCard(entry, expandable, expanded, label) {
+    const id = esc(entry.id);
+    const icon = entry.kind === 'group' ? '&#xE8B7;' : entry.kind === 'all' ? '&#xE8A9;' : '&#xE71D;';
+    const drag = entry.kind === 'group' || entry.kind === 'fence';
+    return '<div class="fence-card"' + (drag ? ' data-fence-card="' + id + '" data-fence-kind="' + entry.kind + '"' : '') + '>'
+      + '<button type="button"' + (entry.kind === 'all' ? ' id="fenceAll"' : '') + ' data-fence-pick="' + id
+      + '" aria-pressed="' + (fenceSel === entry.id) + '" title="' + esc(label) + '">'
+      + '<span class="ic" aria-hidden="true">' + icon + '</span><span class="name">' + esc(label) + '</span></button>'
+      + (expandable ? '<button type="button" data-fence-expand="' + id + '" aria-label="' + esc(label)
+        + '" aria-expanded="' + expanded + '"><span class="ic" aria-hidden="true">'
+        + (expanded ? '&#xE70E;' : '&#xE70D;') + '</span></button>' : '') + '</div>';
+  }
+  function changeFenceSelection(id) {
+    fenceSel = id;
+    document.documentElement.classList.remove('ready');
+    renderFences();
+    const body = document.getElementById('fenceBody');
+    body.classList.remove('swap'); void body.offsetWidth; body.classList.add('swap');
+    drawnSoon();
+  }
+  function renderFenceOrganizer(fences, order) {
+    const group = order.find(e => e.kind === 'group' && e.id === openFenceGroup);
+    const tabs = id => fences.filter(f => windowOfFence(f) === id);
+    const hostCard = id => fenceCard({ kind: 'fence', id }, tabs(id).length > 1, openFenceTabs === id, fenceOption(fenceById(id)));
+    const all = fenceCard({ kind: 'all', id: 'all' }, false, false, t("所有栅栏"));
+    refreshOrganizerMarkup(document.getElementById('fenceSel'), all + order.map(entry => entry.kind === 'fence'
+      ? hostCard(entry.id) : fenceCard(entry, true, group?.id === entry.id, entry.name)).join('')
+      + '<span class="picker-count" id="fenceBadge">' + esc(tf("{0} 个栅栏", fences.length)) + '</span>');
+    const panel = document.getElementById('fenceMembers');
+    const members = document.getElementById('fenceGroupMembers');
+    const name = document.getElementById('fenceGroupName');
+    panel.hidden = !group;
+    if (group) {
+      members.dataset.fenceZone = group.id;
+      refreshOrganizerMarkup(members, group.members.map(hostCard).join(''));
+      if (name.dataset.group !== group.id || name !== document.activeElement) name.value = group.name;
+      name.dataset.group = group.id;
+      name.onchange = () => {
+        const value = name.value.trim();
+        if (!value) { name.value = group.name; return; }
+        if (value !== group.name) setFenceOrder(order.map(e => e.id === group.id ? { ...e, name: value } : e));
+      };
+      name.onkeydown = e => {
+        if (e.key === 'Escape') name.value = group.name;
+        if (e.key === 'Escape' || e.key === 'Enter') name.blur();
+      };
+      document.getElementById('fenceDissolveGroup').onclick = () => {
+        openFenceGroup = null;
+        if (fenceSel === group.id) fenceSel = group.members[0];
+        setFenceOrder(order.flatMap(e => e.id === group.id ? group.members.map(id => ({ kind: 'fence', id })) : [e]));
+        fencePick(fenceSel)?.focus({ preventScroll: true });
+      };
+    } else {
+      members.removeAttribute('data-fence-zone');
+      refreshOrganizerMarkup(members, '');
+    }
+    const strip = document.getElementById('fencePickerTabs');
+    const shownTabs = openFenceTabs ? tabs(openFenceTabs).filter(f => f.id !== openFenceTabs) : [];
+    strip.hidden = !shownTabs.length;
+    refreshOrganizerMarkup(strip, shownTabs
+      .map(f => fenceCard({ kind: 'tab', id: f.id }, false, false, fenceOption(f))).join(''));
+  }
+
+  // A pointer belongs to the organizer until it releases, cancels or loses capture.
+  let fenceDrag = null, fenceDropMark = null, ignoreFenceClick = false;
+  function endFenceDrag() {
+    if (fenceDropMark) delete fenceDropMark.dataset.drop;
+    fenceDropMark = null;
+    const pointerId = fenceDrag?.pointerId;
+    ignoreFenceClick ||= !!fenceDrag?.active;
+    fenceDrag = null;
+    fenceOrganizer.classList.remove('dragging');
+    if (pointerId != null && fenceOrganizer.hasPointerCapture(pointerId)) fenceOrganizer.releasePointerCapture(pointerId);
+  }
+  function fenceDropAt(event) {
+    const hit = document.elementFromPoint(event.clientX, event.clientY);
+    const zone = hit?.closest('[data-fence-zone]');
+    if (!zone || !fenceOrganizer.contains(zone)) return null;
+    const parent = zone.dataset.fenceZone;
+    if (parent !== 'root' && fenceDrag.kind === 'group') return null;
+    const card = hit.closest('[data-fence-card]');
+    if (!card || card.dataset.fenceCard === fenceDrag.id) return card ? null : { mark: zone, parent, placement: 'inside' };
+    const rect = card.getBoundingClientRect();
+    const x = (event.clientX - rect.left) / rect.width;
+    const placement = x < .22 ? 'before' : x > .78 || parent !== 'root' || fenceDrag.kind === 'group' ? 'after' : 'inside';
+    return { mark: card, parent, target: card.dataset.fenceCard, placement };
+  }
+  function moveFenceCard(source, dest) {
+    const order = fenceOrder(state.fences || []);
+    const original = JSON.stringify(order);
+    if (source.kind === 'fence' && !order.some(e => e.id === source.id || e.members?.includes(source.id))) return;
+    const moving = source.kind === 'group' ? order.find(e => e.id === source.id) : { kind: 'fence', id: source.id };
+    if (!moving) return;
+    const next = order.filter(e => e.id !== source.id).map(e => e.kind === 'group'
+      ? { ...e, members: e.members.filter(id => id !== source.id) } : e);
+    if (dest.parent !== 'root') {
+      const group = next.find(e => e.id === dest.parent && e.kind === 'group');
+      if (!group) return;
+      const index = group.members.indexOf(dest.target);
+      group.members.splice(index < 0 ? group.members.length : index + Number(dest.placement === 'after'), 0, source.id);
+    } else {
+      const index = next.findIndex(e => e.id === dest.target);
+      const target = next[index];
+      if (dest.placement === 'inside' && target) {
+        if (target.kind === 'group') target.members.push(source.id);
+        else {
+          const name = tf("分组 {0}", next.filter(e => e.kind === 'group').length + 1);
+          const group = { kind: 'group', id: newId(), name, members: [target.id, source.id] };
+          next[index] = group;
+          fenceSel = openFenceGroup = group.id;
+        }
+      } else {
+        next.splice(index < 0 ? next.length : index + Number(dest.placement === 'after'), 0, moving);
+      }
+    }
+    const entries = next.filter(e => e.kind === 'fence' || e.members.length);
+    if (JSON.stringify(entries) !== original) setFenceOrder(entries);
+  }
+  fenceOrganizer.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    if (fenceDrag) endFenceDrag();
+    ignoreFenceClick = false;
+    const card = event.target.closest('[data-fence-pick]')?.closest('[data-fence-card]');
+    if (card) fenceDrag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+      id: card.dataset.fenceCard, kind: card.dataset.fenceKind, active: false };
+  });
+  window.addEventListener('pointermove', event => {
+    if (fenceDrag?.pointerId !== event.pointerId) return;
+    if (!(event.buttons & 1)) { endFenceDrag(); return; }
+    if (!fenceDrag.active) {
+      if (Math.hypot(event.clientX - fenceDrag.x, event.clientY - fenceDrag.y) < 6) return;
+      if (event.isTrusted) {
+        try { fenceOrganizer.setPointerCapture(event.pointerId); }
+        catch (_) { endFenceDrag(); return; }
+      }
+      fenceDrag.active = true;
+      fenceOrganizer.classList.add('dragging');
+    }
+    const drop = fenceDropAt(event);
+    if (fenceDropMark) delete fenceDropMark.dataset.drop;
+    fenceDropMark = drop?.mark;
+    if (drop) drop.mark.dataset.drop = drop.placement;
+  });
+  window.addEventListener('pointerup', event => {
+    if (fenceDrag?.pointerId !== event.pointerId || event.button !== 0) return;
+    const source = fenceDrag, target = source.active && fenceDropAt(event);
+    endFenceDrag();
+    if (target) moveFenceCard(source, target);
+  });
+  for (const type of ['pointercancel', 'lostpointercapture']) window.addEventListener(type, event => {
+    if (fenceDrag?.pointerId === event.pointerId) endFenceDrag();
+  }, true);
+  window.addEventListener('blur', endFenceDrag);
+  document.documentElement.addEventListener('pointerleave', event => {
+    if (fenceDrag?.pointerId === event.pointerId && !fenceDrag.active) endFenceDrag();
+  });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) endFenceDrag(); });
+  window.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && fenceDrag) { event.preventDefault(); endFenceDrag(); }
+  }, true);
+  fenceOrganizer.addEventListener('click', event => {
+    if (ignoreFenceClick && event.detail) { ignoreFenceClick = false; return; }
+    const pick = event.target.closest('[data-fence-pick]');
+    if (pick) { changeFenceSelection(pick.dataset.fencePick); return; }
+    const id = event.target.closest('[data-fence-expand]')?.dataset.fenceExpand;
+    if (!id) return;
+    if (fenceById(id)) openFenceTabs = openFenceTabs === id ? null : id;
+    else openFenceGroup = openFenceGroup === id ? null : id;
+    renderFences();
+  });
   // The desktops of a fence that shows only on some of them (nothing with a single desktop,
   // where the page hides that choice too).
   const fenceDesktops = (f) => {
@@ -2774,33 +3026,27 @@
     }
   }
   function renderFences() {
-    const sel = document.getElementById('fenceSel');
     const fences = state.fences || [];
-    const options = fences.map(f => `<option value="${esc(f.id)}">${esc(fenceOption(f))}</option>`).join('');
-    if (sel.innerHTML !== options) sel.innerHTML = options;
-    if (!fences.some(f => f.id === fenceSel)) fenceSel = fences.length ? fences[0].id : null;
-    sel.value = fenceSel || '';
-    sel.onchange = () => {
-      fenceSel = sel.value;
-      // Another fence: its values are drawn at once (a switch that differs must not slide as if
-      // it were being changed), and the body of the page comes in again like a page does.
-      document.documentElement.classList.remove('ready');
-      renderFences();
-      const body = document.getElementById('fenceBody');
-      body.classList.remove('swap'); void body.offsetWidth; body.classList.add('swap');
-      drawnSoon();
-    };
+    const order = fenceOrder(fences);
+    if (fenceSel !== 'all' && !fenceById(fenceSel) && !order.some(e => e.id === fenceSel)) {
+      fenceSel = 'all';
+    }
+    const scope = fenceScope(order, fences);
     const f = fenceById(fenceSel);
-    document.getElementById('fenceBadge').textContent = tf("{0} 个栅栏", fences.length);
-    // No fence: nothing to pick, the card under the title says how to make one.
-    sel.closest('.picker').hidden = !fences.length;
-    document.getElementById('fenceEmpty').style.display = f ? 'none' : '';
-    document.getElementById('fenceBody').style.display = f ? '' : 'none';
+    fenceOrganizer.hidden = !fences.length;
+    renderFenceOrganizer(fences, order);
+    document.getElementById('fenceEmpty').style.display = fences.length ? 'none' : '';
+    const body = document.getElementById('fenceBody');
+    body.style.display = fences.length ? '' : 'none';
+    body.dataset.scope = f ? 'single' : 'batch';
     document.getElementById('fenceHostNote').style.display = f && (f.host || f.tabbed) ? '' : 'none';
-    const dot = document.getElementById('fenceDot');
-    dot.hidden = !(f && f.tint);
-    if (f && f.tint) dot.style.background = '#' + f.tint;
-    if (!f) return;
+    if (!f) {
+      if (scope.length) renderBatchFenceOptions(scope);
+      ringFence(scope);
+      return;
+    }
+    for (const card of body.querySelectorAll('.scope-hidden')) card.classList.remove('scope-hidden');
+    for (const marker of body.querySelectorAll('.fence-mixed-indicator')) marker.remove();
     document.getElementById('fenceHostNote').textContent = f.host
       ? tf("这是“{0}”中的一个标签页，外观、锁定和自动高度对整组标签页生效", f.host)
       : t("外观、锁定和自动高度对整组标签页生效");
@@ -2825,8 +3071,7 @@
     reveal(document.getElementById('fenceFreePlacement'), f.kind === 'inbox' && !!f.desktopLayout && !f.tabbed);
     // List and Details rows keep the name on one line, so the setting does nothing there and is
     // greyed. 像桌面一样排列 shows icons whatever the fence's view (a 「桌面」 with tabs stays a fence).
-    const nameLines = [t("图标名称\x04不显示"), t("图标名称\x04一行"), t("图标名称\x04两行"), t("图标名称\x04三行")];
-    [...document.getElementById('fenceLabelLines').options].forEach((o, i) => { if (o.textContent !== nameLines[i]) o.textContent = nameLines[i]; });
+    localizeFenceNameLines();
     const iconsShown = !(f.layout === 'list' || f.layout === 'details') || (!!f.desktopLayout && !f.tabbed);
     const nameCard = document.getElementById('fenceNameLines');
     nameCard.classList.toggle('disabled', !iconsShown);
@@ -2836,8 +3081,7 @@
     nameCard.querySelector('.s').classList.toggle('more', iconsShown);
     document.getElementById('fencePortalHeading').textContent = t("栅栏页\x04文件夹");
     const tintSel = document.querySelector('[data-fence=tint]');
-    const palette = `<option value="">${esc(t("无"))}</option>` + (state.tintPalette || []).map(c => `<option value="${esc(c.hex)}">${esc(t(c.name))}</option>`).join('');
-    if (tintSel.innerHTML !== palette) tintSel.innerHTML = palette;
+    const palette = fenceTintOptions(tintSel);
     const tabSel = document.querySelector('[data-fence=tabColor]');
     const tabPalette = `<option value="">${esc(t("跟随色调"))}</option>` + palette.slice(palette.indexOf('</option>') + 9);
     if (tabSel.innerHTML !== tabPalette) tabSel.innerHTML = tabPalette;
@@ -2849,15 +3093,21 @@
       const prop = el.dataset.fence;
       const cur = prop === 'portalNavigate' ? !!(f.portal && f.portal.navigate) : prop === 'portalTitleIcon' ? !!((f.portal || f.smart || {}).titleIcon) : f[prop];
       if (el.classList.contains('toggle')) {
+        el.classList.remove('mixed');
+        el.setAttribute('role', 'switch');
         el.classList.toggle('on', !!cur); el.setAttribute('aria-checked', String(!!cur));
         el.onclick = () => { const on = !el.classList.contains('on'); el.classList.toggle('on', on); el.setAttribute('aria-checked', String(on)); setFence(f.id, prop, on); };
         keyToggle(el);
       } else if (el.tagName === 'SELECT') {
+        el.querySelector('[data-mixed]')?.remove();
         const value = cur == null ? '' : String(cur);
         if (prop === 'tint' || prop === 'tabColor') ensureOption(el, value, t("自定义 #") + value);
         if (prop === 'titleColor') { ensureOption(el, /^[0-9A-F]{6}$/i.test(value) ? value : '', t("自定义 #") + value); el.querySelector('[value=tint]').disabled = !f.tint; el.closest('.card').querySelector('.s').hidden = !!f.tint; }
         el.value = value;
-        el.onchange = () => setFence(f.id, prop, prop === 'labelLines' ? Number(el.value) : prop === 'tint' || prop === 'tabColor' ? (el.value || null) : el.value);
+        el.onchange = () => {
+          const nullable = prop === 'tint' || prop === 'tabColor';
+          setFence(f.id, prop, prop === 'labelLines' ? Number(el.value) : nullable ? (el.value || null) : el.value);
+        };
       } else if (fenceSliders.has(el)) {
         // Another fence's value replaces whatever the slider still holds.
         const s = fenceSliders.get(el);
@@ -2873,13 +3123,6 @@
     });
     renderSwatches(fenceTintSwatches, tintSel, 'fenceTint');
     renderSwatches(fenceTabColorSwatches, tabSel, 'tabColor');
-    // 应用到所有栅栏: shown while another fence would take something, and not for 「桌面」
-    // arranged like the desktop, whose plate, title and view nothing shows.
-    const deskLike = f.kind === 'inbox' && f.desktopLayout && !f.tabbed;
-    for (const [card, props] of [['fenceLooksAll', LOOKS_PROPS], ['fenceLayoutAll', LAYOUT_PROPS]]) {
-      document.getElementById(card).hidden = deskLike || !applyTargets(f, props).length;
-      document.getElementById(card + 'Btn').onclick = () => applyToAll(f, props);
-    }
     document.getElementById('fenceDock').onclick = () => { setFence(f.id, 'dockTop', null); toast(t("已停靠到屏幕顶部")); };
     // 在哪个虚拟桌面显示: once there is more than one desktop; 「桌面」 shows on every one.
     const desktops = state.virtualDesktops || [];
@@ -2891,26 +3134,111 @@
     const vdOn = desktops.find(d => bound.some(b => b.toUpperCase() === d.id.toUpperCase()));
     vdSel.value = vdOn ? vdOn.id : '';
     vdSel.onchange = () => setFence(f.id, 'virtualDesktops', vdSel.value || 'all');
-    ringFence();
+    ringFence(scope);
   }
-  // 「应用到所有栅栏」: the options of one group of this fence go to every other fence, as
-  // Explorer's 「应用到文件夹」 gives one folder's view to all; the notice's 撤销 sets back what
-  // each fence had. The tint comes before the title colour, which can follow it. 「桌面」 while
-  // arranged like the desktop has no plate, title or view of its own and is left out; tool
-  // fences take the looks only.
-  const LOOKS_PROPS = ['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleColor', 'titleSize', 'titleOnHover'];
+  const LOOKS_PROPS = ['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleColor', 'titleSize', 'titleOnHover', 'textSize'];
   const LAYOUT_PROPS = ['layout', 'sort', 'reverse', 'foldersFirst', 'iconSize', 'spacingPx', 'labelLines', 'iconAlign'];
-  const applyTargets = (src, props) => (state.fences || []).filter(x => x.id !== src.id
-    && !(x.kind === 'inbox' && x.desktopLayout && !x.tabbed) && !(props === LAYOUT_PROPS && x.tool));
-  const applyToAllChanges = (src, props) => applyTargets(src, props).flatMap(x => props
-    .filter(p => JSON.stringify(x[p] ?? null) !== JSON.stringify(src[p] ?? null))
-    .map(p => ({ id: x.id, prop: p, value: src[p] ?? null, old: x[p] ?? null })));
-  function applyToAll(src, props) {
-    const changes = applyToAllChanges(src, props);
-    const fences = new Set(changes.map(c => c.id)).size;
-    if (!fences) { toast(t("其他栅栏已经和它一样")); return; }
+  const SHARED_FENCE_PROPS = new Set(['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleOnHover']);
+  const desktopIconsFence = f => f.kind === 'inbox' && f.desktopLayout && !f.tabbed;
+  function fenceScope(order, fences) {
+    if (fenceSel === 'all') return fences;
+    const group = order.find(e => e.kind === 'group' && e.id === fenceSel);
+    return group ? fences.filter(f => group.members.includes(windowOfFence(f))) : fences.filter(f => f.id === fenceSel);
+  }
+  function batchFenceTargets(scope, prop) {
+    const layout = LAYOUT_PROPS.includes(prop);
+    if (!layout && !LOOKS_PROPS.includes(prop)) return [];
+    const eligible = scope.filter(f => (!desktopIconsFence(f)) && (!layout || !f.tool)
+      && (prop !== 'textSize' || ['note', 'script'].includes(f.tool?.kind))
+      && (prop !== 'tintTitleOnly' || f.tint)
+      && (prop !== 'transparentOnHover' || f.opacity === 'transparent'));
+    return SHARED_FENCE_PROPS.has(prop) ? [...new Map(eligible.map(f => [windowOfFence(f), f])).values()] : eligible;
+  }
+  function localizeFenceNameLines() {
+    const labels = [t("图标名称\x04不显示"), t("图标名称\x04一行"), t("图标名称\x04两行"), t("图标名称\x04三行")];
+    const sel = document.getElementById('fenceLabelLines');
+    for (const [value, label] of labels.entries()) {
+      const option = [...sel.options].find(o => o.value === String(value));
+      if (option.textContent !== label) option.textContent = label;
+    }
+  }
+  function fenceTintOptions(sel) {
+    const palette = '<option value="">' + esc(t("无")) + '</option>'
+      + (state.tintPalette || []).map(c => '<option value="' + esc(c.hex) + '">' + esc(t(c.name)) + '</option>').join('');
+    const key = (state.locale || '') + palette;
+    if (sel.dataset.palette !== key) { sel.innerHTML = palette; sel.dataset.palette = key; }
+    return palette;
+  }
+  function renderBatchFenceOptions(scope) {
+    const body = document.getElementById('fenceBody');
+    const tint = document.getElementById('fenceTint');
+    localizeFenceNameLines();
+    fenceTintOptions(tint);
+    for (const id of ['fenceSmartGroup', 'fencePortalGroup', 'fenceVdCard']) {
+      document.getElementById(id).classList.add('scope-hidden');
+    }
+    document.getElementById('fenceLayoutGroup').style.display = batchFenceTargets(scope, 'layout').length ? '' : 'none';
+    document.getElementById('fenceDock').closest('.card').classList.add('scope-hidden');
+    for (const el of body.querySelectorAll('[data-fence]')) {
+      const prop = el.dataset.fence, targets = batchFenceTargets(scope, prop), card = el.closest('.card');
+      card.classList.toggle('scope-hidden', !targets.length);
+      if (!targets.length) continue;
+      card.hidden = false;
+      card.style.display = '';
+      card.classList.remove('disabled');
+      const value = targets[0][prop] ?? null;
+      const mixed = targets.some(f => (f[prop] ?? null) !== value);
+      const apply = next => sendFenceBatch(targets.filter(f => (f[prop] ?? null) !== next).map(f => ({
+        id: SHARED_FENCE_PROPS.has(prop) ? windowOfFence(f) : f.id, prop, value: next, old: f[prop] ?? null
+      })));
+      card.querySelector('.fence-mixed-indicator')?.remove();
+      if (el.classList.contains('toggle')) {
+        el.classList.toggle('on', !mixed && !!value);
+        el.classList.toggle('mixed', mixed);
+        el.setAttribute('role', mixed ? 'checkbox' : 'switch');
+        el.setAttribute('aria-checked', mixed ? 'mixed' : String(!!value));
+        el.onclick = () => apply(mixed || !value);
+        keyToggle(el);
+      } else if (el.tagName === 'SELECT') {
+        el.disabled = false;
+        el.querySelector('[data-mixed]')?.remove();
+        if (prop === 'tint') ensureOption(el, value, t("自定义 #") + value);
+        if (prop === 'titleColor') {
+          ensureOption(el, /^[0-9A-F]{6}$/i.test(value || '') ? value : '', t("自定义 #") + value);
+          el.querySelector('[value=tint]').disabled = targets.some(f => !f.tint);
+          card.querySelector('.s').hidden = targets.every(f => !!f.tint);
+        }
+        if (mixed) {
+          const option = new Option(t("不同设置"), '__mixed');
+          option.dataset.mixed = 'true';
+          option.disabled = true;
+          el.prepend(option);
+        }
+        el.value = mixed ? '__mixed' : value ?? '';
+        el.onchange = () => {
+          if (el.value !== '__mixed') apply(prop === 'labelLines' ? Number(el.value) : prop === 'tint' ? el.value || null : el.value);
+        };
+      } else {
+        const slider = fenceSliders.get(el);
+        slider.set(value, slider.fence !== fenceSel);
+        slider.fence = fenceSel;
+        slider.onInput = null;
+        slider.onChange = apply;
+      }
+      if (mixed && (el.tagName !== 'SELECT' || el === tint)) {
+        const label = document.createElement('span');
+        label.className = 'fence-mixed-indicator';
+        label.textContent = t("不同设置");
+        card.querySelector('.l').after(label);
+      }
+    }
+    renderSwatches(fenceTintSwatches, tint, 'fenceTint');
+  }
+  function sendFenceBatch(changes) {
+    if (!changes.length) return;
     send({ type: 'setFences', what: 'apply_to_all', changes: changes.map(({ id, prop, value }) => ({ id, prop, value })) });
-    toast(tf("已用到其他 {0} 个栅栏", fences), false, () => send({ type: 'setFences', what: 'apply_to_all_undo', changes: changes.map(({ id, prop, old }) => ({ id, prop, value: old })) }));
+    toast(tf("已应用到 {0} 个栅栏", new Set(changes.map(c => c.id)).size), false,
+      () => send({ type: 'setFences', what: 'apply_to_all_undo', changes: changes.map(({ id, prop, old }) => ({ id, prop, value: old })) }));
   }
   // 智能栅栏: the 「搜索条件」 group of the selected fence: the search in one line, what the last
   // run found, and 编辑条件… (the smart fence editor's window), 立即刷新 and Everything's button.
@@ -2953,14 +3281,24 @@
     return [where, ...rest];
   }
   // While 「栅栏」 is open, the fence it edits wears the desktop's selection ring.
-  function ringFence() {
-    send({ type: 'ringFence', id: document.getElementById('page-fences').classList.contains('on') ? fenceSel : null });
+  function ringFence(scope) {
+    const onPage = document.getElementById('page-fences').classList.contains('on');
+    if (!onPage) endFenceDrag();
+    const fences = state?.fences || [];
+    const selected = onPage ? scope || fenceScope(fenceOrder(fences), fences) : [];
+    send({ type: 'ringFence', ids: [...new Set(selected.map(windowOfFence))] });
   }
   function showFence(id) {
     fenceSel = id;
+    const f = fenceById(id);
+    if (f) {
+      const host = windowOfFence(f);
+      openFenceGroup = fenceOrder(state.fences || []).find(e => e.members?.includes(host))?.id ?? null;
+      openFenceTabs = host === id ? null : host;
+    }
     showPage('fences');
     if (state) renderFences();
-    document.getElementById('fenceSel').focus({ preventScroll: true });
+    fencePick(id)?.focus({ preventScroll: true });
   }
 
   function inboxTitle() { const f = (state.fences || []).find(f => f.kind === 'inbox'); return f ? f.title : t("桌面"); }

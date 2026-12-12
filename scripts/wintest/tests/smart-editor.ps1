@@ -34,7 +34,7 @@ function OpenEditor($entry, $fence) {
       if ([G]::FindWindowW('PecoFence.Settings', [NullString]::Value) -eq [IntPtr]::Zero) { PfSettings | Out-Null } else { CdpOpen | Out-Null }
       PageClick 'nav a[data-page=fences]'; Start-Sleep -Milliseconds 400
       $id = (FenceGet $fence).id
-      Js "(() => { const e = document.getElementById('fenceSel'); e.value = '$id'; e.dispatchEvent(new Event('change', { bubbles: true })); return true; })()" | Out-Null
+      PagePickFence $id
       Start-Sleep -Milliseconds 500
       PageClick '#smartEdit'
     }

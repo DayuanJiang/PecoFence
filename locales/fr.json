@@ -1055,13 +1055,7 @@
   "高对比度主题下，菜单都是紧凑样式": "Avec un thème à contraste élevé, tous les menus sont compacts",
   "设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式": "La variable d’environnement PECOFENCE_CLASSIC_MENUS est définie : tous les menus sont compacts",
   "跟随颜色模式": "Suivre le mode de couleur",
-  "所有栅栏用同样的外观": "Même apparence pour tous les groupes",
   "把上面的不透明度、色调、标题颜色、标题字号和标题栏设置用到其他栅栏": "Donne aux autres groupes l’opacité, la teinte, la couleur et la taille du titre et les réglages de la barre de titre ci-dessus",
-  "应用到所有栅栏": "Appliquer à tous les groupes",
-  "所有栅栏用同样的布局": "Même disposition pour tous les groupes",
-  "把上面的视图、排序、图标大小、间距、名称和对齐用到其他栅栏": "Donne aux autres groupes l’affichage, le tri, la taille des icônes, l’espacement, les noms et l’alignement ci-dessus",
-  "其他栅栏已经和它一样": "Les autres groupes sont déjà ainsi",
-  "已用到其他 {0} 个栅栏": "Appliqué à {0} autres groupes",
   "它会做的事": "Ce qu’il fait",
   "安装后会打开“小工具”开关。": "L’installation active l’interrupteur « Outils ».",
   "联网": "Réseau",
@@ -1215,5 +1209,12 @@
   "文件对话框意外关闭了，请再试一次。": "La boîte de dialogue de fichiers s’est fermée de façon inattendue. Veuillez réessayer.",
   "无法打开属性。": "Impossible d’ouvrir les propriétés.",
   "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Une version précédente a enregistré une disposition dans le dossier temporaire. Groupes : {0}. Dernier enregistrement : {1}.\n{2}\nLa reprendre ici ? Le dossier d’origine reste tel quel.",
-  "文件操作没有完成，请检查文件。": "L’opération sur les fichiers ne s’est pas terminée. Veuillez vérifier les fichiers."
+  "文件操作没有完成，请检查文件。": "L’opération sur les fichiers ne s’est pas terminée. Veuillez vérifier les fichiers.",
+  "所有栅栏": "Tous",
+  "分组名称": "Nom du groupe",
+  "解散分组": "Dissoudre le groupe",
+  "分组成员": "Membres du groupe",
+  "不同设置": "Valeurs mixtes",
+  "分组 {0}": "Groupe {0}",
+  "已应用到 {0} 个栅栏": "Appliqué à {0} groupes"
 }

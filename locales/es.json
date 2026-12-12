@@ -1055,13 +1055,7 @@
   "高对比度主题下，菜单都是紧凑样式": "Con un tema de contraste alto todos los menús son compactos",
   "设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式": "La variable de entorno PECOFENCE_CLASSIC_MENUS está definida, así que todos los menús son compactos",
   "跟随颜色模式": "Usar el modo de color",
-  "所有栅栏用同样的外观": "La misma apariencia para todos los grupos",
   "把上面的不透明度、色调、标题颜色、标题字号和标题栏设置用到其他栅栏": "Da a los demás grupos la opacidad, el tinte, el color y el tamaño del título y los ajustes de la barra de título de arriba",
-  "应用到所有栅栏": "Aplicar a todos los grupos",
-  "所有栅栏用同样的布局": "La misma distribución para todos los grupos",
-  "把上面的视图、排序、图标大小、间距、名称和对齐用到其他栅栏": "Da a los demás grupos la vista, el orden, el tamaño de los iconos, el espaciado, las etiquetas y la alineación de arriba",
-  "其他栅栏已经和它一样": "Los demás grupos ya están así",
-  "已用到其他 {0} 个栅栏": "Aplicado a otros {0} grupos",
   "它会做的事": "Lo que hace",
   "安装后会打开“小工具”开关。": "Al instalar se activa el interruptor «Herramientas».",
   "联网": "Red",
@@ -1215,5 +1209,12 @@
   "文件对话框意外关闭了，请再试一次。": "El cuadro de diálogo de archivos se cerró inesperadamente. Inténtalo de nuevo.",
   "无法打开属性。": "No se pudieron abrir las propiedades.",
   "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Una versión anterior guardó una distribución en la carpeta temporal. Grupos: {0}. Guardada por última vez: {1}.\n{2}\n¿Seguir usándola aquí? La carpeta original queda como está.",
-  "文件操作没有完成，请检查文件。": "La operación con los archivos no terminó. Comprueba los archivos."
+  "文件操作没有完成，请检查文件。": "La operación con los archivos no terminó. Comprueba los archivos.",
+  "所有栅栏": "Todos",
+  "分组名称": "Nombre del grupo",
+  "解散分组": "Desagrupar",
+  "分组成员": "Miembros del grupo",
+  "不同设置": "Valores mixtos",
+  "分组 {0}": "Grupo {0}",
+  "已应用到 {0} 个栅栏": "Aplicado a {0} grupos"
 }

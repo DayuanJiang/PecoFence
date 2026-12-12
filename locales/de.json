@@ -1055,13 +1055,7 @@
   "高对比度主题下，菜单都是紧凑样式": "Bei einem Design mit hohem Kontrast sind alle Menüs kompakt",
   "设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式": "Die Umgebungsvariable PECOFENCE_CLASSIC_MENUS ist gesetzt, daher sind alle Menüs kompakt",
   "跟随颜色模式": "Farbmodus übernehmen",
-  "所有栅栏用同样的外观": "Gleiche Darstellung für alle Bereiche",
   "把上面的不透明度、色调、标题颜色、标题字号和标题栏设置用到其他栅栏": "Gibt den anderen Bereichen die Deckkraft, den Farbton, die Titelfarbe, die Titelschriftgröße und die Titelleiste von oben",
-  "应用到所有栅栏": "Auf alle Bereiche anwenden",
-  "所有栅栏用同样的布局": "Gleiche Anordnung für alle Bereiche",
-  "把上面的视图、排序、图标大小、间距、名称和对齐用到其他栅栏": "Gibt den anderen Bereichen die Ansicht, Sortierung, Symbolgröße, Abstände, Unterschriften und Ausrichtung von oben",
-  "其他栅栏已经和它一样": "Die anderen Bereiche sind schon so",
-  "已用到其他 {0} 个栅栏": "Auf {0} weitere Bereiche angewendet",
   "它会做的事": "Was es tut",
   "安装后会打开“小工具”开关。": "Beim Installieren wird der Schalter „Werkzeuge“ eingeschaltet.",
   "联网": "Netzwerk",
@@ -1215,5 +1209,12 @@
   "文件对话框意外关闭了，请再试一次。": "Der Dateidialog wurde unerwartet geschlossen. Bitte noch einmal versuchen.",
   "无法打开属性。": "Die Eigenschaften konnten nicht geöffnet werden.",
   "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Eine frühere Version hat ein Layout im temporären Ordner abgelegt. Bereiche: {0}. Zuletzt gespeichert: {1}.\n{2}\nHier weiterverwenden? Der ursprüngliche Ordner bleibt unverändert.",
-  "文件操作没有完成，请检查文件。": "Der Dateivorgang wurde nicht abgeschlossen. Bitte die Dateien prüfen."
+  "文件操作没有完成，请检查文件。": "Der Dateivorgang wurde nicht abgeschlossen. Bitte die Dateien prüfen.",
+  "所有栅栏": "Alle",
+  "分组名称": "Gruppenname",
+  "解散分组": "Gruppe auflösen",
+  "分组成员": "Gruppenmitglieder",
+  "不同设置": "Gemischt",
+  "分组 {0}": "Gruppe {0}",
+  "已应用到 {0} 个栅栏": "Auf {0} Bereiche angewendet"
 }

@@ -1200,8 +1200,7 @@ impl App {
                 }
             }
             Some("ringFence") => {
-                let ids = v.get("ids").cloned().unwrap_or_else(|| serde_json::json!([v["id"]]));
-                let hosts = ids
+                let hosts = v["ids"]
                     .as_array()
                     .into_iter()
                     .flatten()

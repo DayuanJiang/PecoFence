@@ -1055,13 +1055,7 @@
   "高对比度主题下，菜单都是紧凑样式": "Con un tema a contrasto elevato tutti i menu sono compatti",
   "设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式": "La variabile di ambiente PECOFENCE_CLASSIC_MENUS è impostata, quindi tutti i menu sono compatti",
   "跟随颜色模式": "Segui la modalità colore",
-  "所有栅栏用同样的外观": "Stesso aspetto per tutti i riquadri",
   "把上面的不透明度、色调、标题颜色、标题字号和标题栏设置用到其他栅栏": "Dà agli altri riquadri l’opacità, la tonalità, il colore e la dimensione del titolo e le impostazioni della barra del titolo qui sopra",
-  "应用到所有栅栏": "Applica a tutti i riquadri",
-  "所有栅栏用同样的布局": "Stessa disposizione per tutti i riquadri",
-  "把上面的视图、排序、图标大小、间距、名称和对齐用到其他栅栏": "Dà agli altri riquadri la visualizzazione, l’ordine, la dimensione delle icone, la spaziatura, le etichette e l’allineamento qui sopra",
-  "其他栅栏已经和它一样": "Gli altri riquadri sono già così",
-  "已用到其他 {0} 个栅栏": "Applicato ad altri {0} riquadri",
   "它会做的事": "Cosa fa",
   "安装后会打开“小工具”开关。": "L’installazione attiva l’interruttore «Strumenti».",
   "联网": "Rete",
@@ -1215,5 +1209,12 @@
   "文件对话框意外关闭了，请再试一次。": "La finestra di dialogo dei file si è chiusa in modo imprevisto. Riprova.",
   "无法打开属性。": "Impossibile aprire le proprietà.",
   "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Una versione precedente ha salvato una disposizione nella cartella temporanea. Riquadri: {0}. Ultimo salvataggio: {1}.\n{2}\nContinuare a usarla qui? La cartella originale resta com’è.",
-  "文件操作没有完成，请检查文件。": "L’operazione sui file non è stata completata. Controlla i file."
+  "文件操作没有完成，请检查文件。": "L’operazione sui file non è stata completata. Controlla i file.",
+  "所有栅栏": "Tutti",
+  "分组名称": "Nome del gruppo",
+  "解散分组": "Sciogli gruppo",
+  "分组成员": "Membri del gruppo",
+  "不同设置": "Valori diversi",
+  "分组 {0}": "Gruppo {0}",
+  "已应用到 {0} 个栅栏": "Applicato a {0} riquadri"
 }

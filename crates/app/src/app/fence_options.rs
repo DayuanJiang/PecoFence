@@ -1162,6 +1162,7 @@ impl App {
             "titleColor",
             "titleSize",
             "titleOnHover",
+            "textSize",
             "layout",
             "sort",
             "reverse",
