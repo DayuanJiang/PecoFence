@@ -60,6 +60,9 @@ pub struct Config {
     pub items: HashMap<ItemId, Item>,
     /// One layout per monitor configuration.
     pub layouts: Vec<Layout>,
+    /// The order and groups in Settings → Fences, shared across monitor layouts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fence_order: Vec<FenceOrderEntry>,
     #[serde(with = "crate::rules::saved")]
     #[cfg_attr(feature = "schema", schemars(with = "crate::rules::RuleSet"))]
     pub rules: crate::rules::RuleSet,
@@ -98,6 +101,7 @@ impl Default for Config {
             settings: Settings::default(),
             items: HashMap::new(),
             layouts: Vec::new(),
+            fence_order: Vec::new(),
             rules: crate::rules::RuleSet::default(),
             undo_log: Vec::new(),
             snapshots: Vec::new(),
@@ -108,6 +112,21 @@ impl Default for Config {
             virtual_desktops: Vec::new(),
         }
     }
+}
+
+/// The settings organizer refers to existing fences by ID.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FenceOrderEntry {
+    Fence {
+        id: FenceId,
+    },
+    Group {
+        id: uuid::Uuid,
+        name: String,
+        members: Vec<FenceId>,
+    },
 }
 
 /// The local plugins (Settings › 小工具 › 加载本地插件…), by plugin id. What was approved is not

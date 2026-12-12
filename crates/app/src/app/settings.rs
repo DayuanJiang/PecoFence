@@ -871,6 +871,7 @@ impl App {
             "desktopIconsHidden": pecofence_platform::shell_icons::desktop_icons_hidden(),
             "rules": self.state.config.rules,
             "fences": fences,
+            "fenceOrder": self.state.config.fence_order,
             "snapshots": snapshots,
             "backups": backups,
             "monitors": monitors,
@@ -1187,6 +1188,7 @@ impl App {
             }
             Some("setFence") => self.on_set_fence(&v),
             Some("setFences") => self.on_set_fences(&v),
+            Some("setFenceOrder") => self.on_set_fence_order(&v),
             // Usage statistics: a page of the navigation was shown.
             Some("page") => {
                 let name = v.get("name").and_then(|n| n.as_str());
@@ -1198,12 +1200,16 @@ impl App {
                 }
             }
             Some("ringFence") => {
-                let host = v
-                    .get("id")
-                    .and_then(|i| i.as_str())
-                    .and_then(|i| uuid::Uuid::parse_str(i).ok())
-                    .map(|id| self.state.host_of(id));
-                self.set_settings_ring(host);
+                let ids = v.get("ids").cloned().unwrap_or_else(|| serde_json::json!([v["id"]]));
+                let hosts = ids
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| id.as_str().and_then(|id| uuid::Uuid::parse_str(id).ok()))
+                    .filter(|id| self.state.fence(*id).is_some())
+                    .map(|id| self.state.host_of(id))
+                    .collect();
+                self.set_settings_rings(hosts);
             }
             Some("patchSettings") => {
                 let Some(new_settings) = v.get("settings").cloned() else {

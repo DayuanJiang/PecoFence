@@ -1003,8 +1003,9 @@ impl App {
                 "titleIcon": !f.hide_title_icon,
             })
         });
-        serde_json::json!({
+        let options = serde_json::json!({
             "id": f.id,
+            "hostId": host_id,
             "title": f.title,
             "kind": match f.kind {
                 FenceKind::Inbox => "inbox",
@@ -1059,7 +1060,52 @@ impl App {
                 s["titleIcon"] = serde_json::Value::Bool(!f.hide_title_icon);
                 s
             }),
-        })
+        });
+        options
+    }
+
+    pub(super) fn on_set_fence_order(&mut self, v: &serde_json::Value) {
+        use pecofence_core::model::FenceOrderEntry;
+
+        let Ok(previous) = serde_json::from_value::<Vec<FenceOrderEntry>>(v["previous"].clone())
+        else {
+            return;
+        };
+        let Ok(mut next) = serde_json::from_value::<Vec<FenceOrderEntry>>(v["entries"].clone())
+        else {
+            return;
+        };
+        let hosts: HashSet<_> = self
+            .state
+            .fences()
+            .iter()
+            .filter(|f| f.tab_host.is_none())
+            .map(|f| f.id)
+            .collect();
+        let mut seen = HashSet::new();
+        let valid = next.iter_mut().all(|entry| match entry {
+            FenceOrderEntry::Fence { id } => hosts.contains(id) && seen.insert(*id),
+            FenceOrderEntry::Group { id, name, members } => {
+                *name = name.trim().to_owned();
+                !hosts.contains(id)
+                    && seen.insert(*id)
+                    && !name.is_empty()
+                    && name.chars().count() <= 120
+                    && !members.is_empty()
+                    && members
+                        .iter()
+                        .all(|id| hosts.contains(id) && seen.insert(*id))
+            }
+        });
+        if valid
+            && previous == self.state.config.fence_order
+            && seen.is_superset(&hosts)
+            && next != previous
+        {
+            self.state.config.fence_order = next;
+            self.schedule_save();
+        }
+        self.push_settings_state();
     }
 
     /// `{"type":"setFence","id":…,"prop":…,"value":…}` from the page.
