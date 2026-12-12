@@ -80,6 +80,8 @@ impl App {
         // hundreds of milliseconds before the new window appeared.
         self.ensure_portal_watchers();
         self.state.normalize_tabs();
+        self.normalize_widget_groups();
+        self.prune_empty_desktop_groups();
         // Only host fences own a window; fences hosted as tabs live inside their host's. An
         // empty fence set to 为空时自动隐藏 has none until something lands in it, and an inbox
         // hidden beside the Windows icons none until they are hidden again.

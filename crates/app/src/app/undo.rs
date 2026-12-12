@@ -31,6 +31,7 @@ pub(super) enum UndoStep {
     Items {
         to: FenceId,
         places: Vec<(FenceId, pecofence_core::ItemRef)>,
+        closed_groups: Vec<super::desktop_widgets::ClosedGroup>,
     },
     /// Icons dragged to another place of their own fence: the 手动 place every icon of the
     /// fence had before, and, on a 「桌面」 that places its icons freely, the grid cells the
@@ -364,7 +365,15 @@ impl App {
     ) {
         let places: Vec<_> = places.into_iter().filter(|(f, _)| *f != to).collect();
         if !places.is_empty() {
-            self.push_undo(UndoStep::Items { to, places });
+            let closed_groups = self.prune_empty_desktop_groups();
+            if !closed_groups.is_empty() {
+                self.resync_windows();
+            }
+            self.push_undo(UndoStep::Items {
+                to,
+                places,
+                closed_groups,
+            });
         }
     }
 
@@ -611,8 +620,17 @@ impl App {
                 }
                 n
             }
-            UndoStep::Items { to, places } => {
+            UndoStep::Items {
+                to,
+                places,
+                closed_groups,
+            } => {
+                let restored = !closed_groups.is_empty();
+                self.restore_desktop_groups(closed_groups);
                 let moved = self.state.put_items_back(&places, to);
+                if restored {
+                    self.resync_windows();
+                }
                 if moved > 0 {
                     let mut fences: Vec<FenceId> = places.iter().map(|(f, _)| *f).collect();
                     fences.push(to);

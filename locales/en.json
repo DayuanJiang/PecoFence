@@ -69,6 +69,7 @@
   "{0} 已经是“{1}”的快捷键，请换一个": "{0} is already the shortcut for “{1}”. Choose another one.",
   "请在设置里给“临时显示 Windows 桌面”换一个快捷键：{0} 已被系统或其他程序占用。": "Pick another shortcut for “Show the Windows desktop temporarily” in Settings: {0} is in use.",
   "新建栅栏": "New fence",
+  "新栅栏": "New Fence",
   "新标签页": "New tab",
   "速览所有栅栏": "Peek at all fences",
   "立即应用整理规则": "Apply sorting rules now",

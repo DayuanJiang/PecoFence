@@ -1575,8 +1575,35 @@ pub struct Fence {
     pub kind: FenceKind,
     pub source: ItemSourceSpec,
     pub geometry: NormGeometry,
+    /// The order of the plugin fences hosted in this desktop fence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widgets: Vec<FenceId>,
+    /// Ordinary fences hosted side by side with plugin fences.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_fences: Vec<FenceId>,
+    /// The desktop group was created by dropping one fence onto another.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drag_created_group: bool,
+    /// How this fence displays its hosted plugins.
+    #[serde(default, skip_serializing_if = "WidgetDisplay::is_icons")]
+    pub widget_display: WidgetDisplay,
     #[serde(default, skip_serializing_if = "spacing_inherited")]
     pub fence_spacing: FenceSpacing,
+    /// This plugin instance's presentation inside a group. None follows the group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_display_override: Option<WidgetDisplay>,
+    /// The optional fallback tile color of this plugin instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_icon_rgb: Option<[u8; 3]>,
+    /// The last independent width and height in DIPs, before fitting to a group or screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_standalone_size: Option<[f32; 2]>,
+    /// The user's panel size and offset within its slot, in DIPs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_hosted_size: Option<WidgetHostedSize>,
+    /// Explicit position relative to the group's content origin, in DIPs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_hosted_position: Option<[f32; 2]>,
     pub rolled_up: bool,
     /// Height (DIPs) to restore when un-rolling.
     pub expanded_h: f32,
@@ -1673,7 +1700,16 @@ impl Fence {
             source: ItemSourceSpec::Desktop,
             expanded_h: geometry.h,
             geometry,
+            widgets: Vec::new(),
+            group_fences: Vec::new(),
+            drag_created_group: false,
+            widget_display: WidgetDisplay::Icons,
             fence_spacing: FenceSpacing::default(),
+            widget_display_override: None,
+            widget_icon_rgb: None,
+            widget_standalone_size: None,
+            widget_hosted_size: None,
+            widget_hosted_position: None,
             rolled_up: false,
             view: FenceView::default(),
             appearance: None,
@@ -1773,6 +1809,14 @@ impl Fence {
         self.kind != FenceKind::FolderPortal && self.tool.is_none() && self.smart.is_none()
     }
 
+    pub fn widget_display_in(&self, group: &Fence) -> WidgetDisplay {
+        self.widget_display_override.unwrap_or(group.widget_display)
+    }
+
+    pub fn desktop_members(&self) -> impl Iterator<Item = FenceId> + '_ {
+        self.group_fences.iter().chain(&self.widgets).copied()
+    }
+
     pub fn contains_item(&self, id: ItemId) -> bool {
         self.items.iter().any(|r| r.item_id == id)
     }
@@ -1794,6 +1838,28 @@ impl Fence {
         } else {
             self.open_folders_inside
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum WidgetDisplay {
+    #[default]
+    Icons,
+    Expanded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WidgetHostedSize {
+    pub size: [f32; 2],
+    pub offset: [f32; 2],
+}
+
+impl WidgetDisplay {
+    fn is_icons(&self) -> bool {
+        *self == Self::Icons
     }
 }
 
@@ -1946,6 +2012,7 @@ pub struct TabDetach {
     pub source_host: FenceId,
     pub remaining_host: FenceId,
     before: Vec<TabPlacement>,
+    desktop_owner: Option<FenceId>,
 }
 
 #[derive(Clone, Debug)]
@@ -1962,6 +2029,9 @@ struct TabPlacement {
     expand_upward: bool,
     bottom_anchored: bool,
     raise_on_hover: bool,
+    widget_hosted_size: Option<WidgetHostedSize>,
+    widget_hosted_position: Option<[f32; 2]>,
+    widget_standalone_size: Option<[f32; 2]>,
 }
 
 impl TabPlacement {
@@ -1978,6 +2048,9 @@ impl TabPlacement {
             expand_upward: fence.expand_upward,
             bottom_anchored: fence.bottom_anchored,
             raise_on_hover: fence.raise_on_hover,
+            widget_hosted_size: fence.widget_hosted_size,
+            widget_hosted_position: fence.widget_hosted_position,
+            widget_standalone_size: fence.widget_standalone_size,
         }
     }
 
@@ -1992,6 +2065,9 @@ impl TabPlacement {
         fence.expand_upward = self.expand_upward;
         fence.bottom_anchored = self.bottom_anchored;
         fence.raise_on_hover = self.raise_on_hover;
+        fence.widget_hosted_size = self.widget_hosted_size;
+        fence.widget_hosted_position = self.widget_hosted_position;
+        fence.widget_standalone_size = self.widget_standalone_size;
     }
 }
 
@@ -2025,11 +2101,28 @@ impl Layout {
             .map(TabPlacement::capture)
             .collect();
         let group = before.iter().find(|p| p.id == source_host)?.clone();
+        let desktop_owner = (tab == source_host)
+            .then(|| {
+                self.fences.iter_mut().find_map(|fence| {
+                    let member = fence
+                        .group_fences
+                        .iter_mut()
+                        .find(|member| **member == source_host)?;
+                    *member = remaining_host;
+                    Some(fence.id)
+                })
+            })
+            .flatten();
         for fence in &mut self.fences {
             if fence.id == tab {
                 fence.tab_host = None;
                 fence.active_tab = None;
                 fence.tab_order.clear();
+                if desktop_owner.is_some() {
+                    fence.widget_hosted_size = None;
+                    fence.widget_hosted_position = None;
+                    fence.widget_standalone_size = None;
+                }
             } else if remaining.contains(&fence.id) {
                 if fence.id == remaining_host {
                     fence.tab_host = None;
@@ -2043,6 +2136,11 @@ impl Layout {
                         fence.expand_upward = group.expand_upward;
                         fence.bottom_anchored = group.bottom_anchored;
                         fence.raise_on_hover = group.raise_on_hover;
+                        if desktop_owner.is_some() {
+                            fence.widget_hosted_size = group.widget_hosted_size;
+                            fence.widget_hosted_position = group.widget_hosted_position;
+                            fence.widget_standalone_size = group.widget_standalone_size;
+                        }
                     }
                 } else {
                     fence.tab_host = Some(remaining_host);
@@ -2056,6 +2154,7 @@ impl Layout {
             source_host,
             remaining_host,
             before,
+            desktop_owner,
         })
     }
 
@@ -2079,6 +2178,29 @@ impl Layout {
                 .any(|p| !remaining.contains(&p.id))
         {
             return false;
+        }
+        if let Some(owner) = change.desktop_owner {
+            if self
+                .fences
+                .iter()
+                .any(|fence| fence.group_fences.contains(&change.source_host))
+            {
+                return false;
+            }
+            let Some(member) = self
+                .fences
+                .iter_mut()
+                .find(|fence| fence.id == owner)
+                .and_then(|fence| {
+                    fence
+                        .group_fences
+                        .iter_mut()
+                        .find(|member| **member == change.remaining_host)
+                })
+            else {
+                return false;
+            };
+            *member = change.source_host;
         }
         for placement in &change.before {
             if let Some(fence) = self.fences.iter_mut().find(|f| f.id == placement.id) {
@@ -2963,6 +3085,54 @@ pub fn now_unix() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_instances_choose_their_display_without_changing_group_membership() {
+        let mut group = Fence::new("Group", FenceKind::Virtual, geo());
+        let first = Fence::new("First instance", FenceKind::Virtual, geo());
+        let mut second = Fence::new("Second instance", FenceKind::Virtual, geo());
+        group.widgets = vec![first.id, second.id];
+
+        let old = serde_json::to_value(&first).unwrap();
+        assert!(old.get("widgetDisplayOverride").is_none());
+        let first: Fence = serde_json::from_value(old).unwrap();
+        assert_eq!(first.widget_display_in(&group), WidgetDisplay::Icons);
+
+        second.widget_display_override = Some(WidgetDisplay::Expanded);
+        let saved = serde_json::to_value(&second).unwrap();
+        assert_eq!(saved["widgetDisplayOverride"], "expanded");
+        let mut second: Fence = serde_json::from_value(saved).unwrap();
+        assert_eq!(second.widget_display_in(&group), WidgetDisplay::Expanded);
+        assert_eq!(first.widget_display_in(&group), WidgetDisplay::Icons);
+
+        group.widget_display = WidgetDisplay::Expanded;
+        second.widget_display_override = Some(WidgetDisplay::Icons);
+        assert_eq!(first.widget_display_in(&group), WidgetDisplay::Expanded);
+        assert_eq!(second.widget_display_in(&group), WidgetDisplay::Icons);
+        assert_eq!(group.widgets, [first.id, second.id]);
+    }
+
+    #[test]
+    fn desktop_fence_members_and_drag_origin_are_additive_config_fields() {
+        let mut group = Fence::new("Group", FenceKind::Virtual, geo());
+        let widget = uuid::Uuid::new_v4();
+        let child = uuid::Uuid::new_v4();
+        group.widgets.push(widget);
+        let legacy = serde_json::to_value(&group).unwrap();
+        assert_eq!(legacy["widgets"][0], widget.to_string());
+        assert!(legacy.get("groupFences").is_none());
+        assert!(legacy.get("dragCreatedGroup").is_none());
+        let mut group: Fence = serde_json::from_value(legacy).unwrap();
+        assert!(!group.drag_created_group);
+        group.drag_created_group = true;
+        group.group_fences.push(child);
+        let loaded: Fence = serde_json::from_value(serde_json::to_value(&group).unwrap()).unwrap();
+        assert_eq!(
+            loaded.desktop_members().collect::<Vec<_>>(),
+            [child, widget]
+        );
+        assert!(loaded.drag_created_group);
+    }
 
     /// A folder fence keeps view and sort order per folder (feedback #131): a folder whose
     /// view was changed gets it back, a folder never changed takes the fence's own, and the
@@ -4426,6 +4596,42 @@ mod tests {
         assert_eq!(l.host_of(cid), bid);
         assert_eq!(l.tabs_of(bid), vec![bid, cid]);
         assert!(!l.normalize_tabs());
+    }
+
+    #[test]
+    fn a_nested_tab_host_passes_its_slot_to_the_remaining_tabs_until_cancelled() {
+        let mut group = Fence::new("Group", FenceKind::Virtual, geo());
+        let mut host = Fence::new("Programs", FenceKind::Virtual, geo());
+        let mut next = Fence::new("Files", FenceKind::Virtual, geo());
+        let (group_id, host_id, next_id) = (group.id, host.id, next.id);
+        let panel = WidgetHostedSize {
+            size: [180.0, 150.0],
+            offset: [0.0, 12.0],
+        };
+        group.group_fences = vec![host_id];
+        host.widget_hosted_size = Some(panel);
+        host.widget_standalone_size = Some([600.0, 500.0]);
+        host.active_tab = Some(next_id);
+        next.tab_host = Some(host_id);
+        let mut layout = Layout {
+            shown: 0,
+            fingerprint: vec![],
+            fences: vec![group, host, next],
+        };
+
+        let before = layout.fences.clone();
+        let change = layout.detach_tab(host_id).unwrap();
+        assert_eq!(change.remaining_host, next_id);
+        assert_eq!(layout.fences[0].id, group_id);
+        assert_eq!(layout.fences[0].group_fences, [next_id]);
+        assert_eq!(layout.fences[1].widget_hosted_size, None);
+        assert_eq!(layout.fences[2].widget_hosted_size, Some(panel));
+        assert_eq!(
+            layout.fences[2].widget_standalone_size,
+            Some([600.0, 500.0])
+        );
+        assert!(layout.cancel_tab_detach(&change));
+        assert_eq!(layout.fences, before);
     }
 
     #[test]

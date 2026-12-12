@@ -59,6 +59,7 @@ use windows_core::Result;
 mod arrange;
 mod busy;
 mod desktop_import;
+mod desktop_widgets;
 mod dnd;
 mod everything_setup;
 mod ext_rule;
@@ -1893,6 +1894,9 @@ impl App {
                                     {
                                         window::kill_timer(hwnd, TIMER_SAVE);
                                         app.notice_save_failure();
+                                        if !app.prune_empty_desktop_groups().is_empty() {
+                                            app.resync_windows();
+                                        }
                                         app.state.save_if_dirty();
                                     } else {
                                         // Busy (modal loop): retry shortly instead of dropping.

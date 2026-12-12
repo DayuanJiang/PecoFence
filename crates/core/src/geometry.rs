@@ -273,6 +273,8 @@ pub fn keep_groups_together(
 ) -> usize {
     // Half a pixel at 150 % and the rounding of a fractional gap.
     const TOLERANCE: f32 = 0.75;
+    let nested: std::collections::HashSet<_> =
+        fences.iter().flat_map(Fence::desktop_members).collect();
     let global = crate::model::ResolvedSpacing {
         gap: [gap; 2],
         padding: None,
@@ -282,6 +284,7 @@ pub fn keep_groups_together(
         .enumerate()
         .filter(|(_, f)| {
             ids.contains(&f.id)
+                && !nested.contains(&f.id)
                 && f.tab_host.is_none()
                 && !f.desktop_layout
                 && areas.iter().any(|a| a.device_path == f.geometry.monitor)

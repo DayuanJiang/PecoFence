@@ -1299,7 +1299,7 @@ impl AppState {
         &self.config.layouts[self.layout].fences
     }
 
-    fn layout_ref(&self) -> &Layout {
+    pub(crate) fn layout_ref(&self) -> &Layout {
         &self.config.layouts[self.layout]
     }
 
@@ -1480,6 +1480,7 @@ impl AppState {
             .filter(|f| {
                 let empty = f.hide_when_empty
                     && f.tool.is_none()
+                    && f.desktop_members().next().is_none()
                     && !self.can_go_up(f.id)
                     && self.unsorted_held_items_of(f).next().is_none();
                 let beside_windows_icons = for_windows_icons
