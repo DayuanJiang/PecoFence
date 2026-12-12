@@ -940,6 +940,9 @@ pub struct App {
     live_serial: u64,
     live_shown: Vec<isize>,
     live_covers: Option<(Instant, Vec<RECT>)>,
+    /// A stream that stays closed with its player there: the player's window, when the reason
+    /// was looked up last, and the reason as told (`tick_live_streams`).
+    live_kept_closed: Option<(isize, Instant, String)>,
     /// The worker of a given-up capture that has not returned yet (one at most).
     live_abandoned: Option<std::thread::JoinHandle<()>>,
     /// The card that says why Liquid Glass fences are frosted panes over a live wallpaper
@@ -3057,6 +3060,7 @@ impl App {
             live_serial: 0,
             live_shown: Vec::new(),
             live_covers: None,
+            live_kept_closed: None,
             live_abandoned: None,
             live_card_told: None,
             live_card_waits: "",

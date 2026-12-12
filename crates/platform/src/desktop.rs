@@ -258,19 +258,21 @@ pub fn windows_of_class(class: &str) -> Vec<HWND> {
 /// Peek, and while Windows shows the desktop, the fences are above the other windows and the
 /// list is empty.
 ///
-/// A window that shows nothing is left out as well (`shows_nothing`): an overlay that waits
-/// with a window as large as the screen (NVIDIA's has one that takes the mouse) hid no fence,
-/// and counted as a cover it kept the live wallpaper's stream closed for as long as it was
-/// there (GitHub #327: after a game, until the PC was started again).
+/// A window that shows nothing is left out as well (`shows_nothing`): it hides no fence.
+/// (No program is known to have one that covers a monitor: NVIDIA's overlay waits with such a
+/// window that is one pixel narrower than the screen and never counted, measured on the
+/// owner's PC on 2026-12-12. GitHub #327, a stream that stays closed after a game, is not
+/// explained by it.)
 pub fn windows_above(fences: &[HWND]) -> Vec<RECT> {
     (above(fences).into_iter())
         .map(crate::window::window_rect)
         .collect()
 }
 
-/// The first window of [`windows_above`] that covers `area` whole: its class and its program's
-/// file name, for the log line of a live wallpaper stream that closes because nothing shows.
-pub fn cover_above(fences: &[HWND], area: &RECT) -> Option<(String, String)> {
+/// The first window of [`windows_above`] that covers `area` whole: its class, its program's
+/// file name and its rectangle, for the log lines of a live wallpaper stream that closes or
+/// stays closed because nothing shows.
+pub fn cover_above(fences: &[HWND], area: &RECT) -> Option<(String, String, RECT)> {
     let cover = above(fences).into_iter().find(|&hwnd| {
         let c = crate::window::window_rect(hwnd);
         c.left <= area.left && c.top <= area.top && c.right >= area.right && c.bottom >= area.bottom
@@ -278,7 +280,7 @@ pub fn cover_above(fences: &[HWND], area: &RECT) -> Option<(String, String)> {
     let module = crate::process::image_path(window_pid(cover))
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_default();
-    Some((class_name(cover), module))
+    Some((class_name(cover), module, crate::window::window_rect(cover)))
 }
 
 fn above(fences: &[HWND]) -> Vec<HWND> {

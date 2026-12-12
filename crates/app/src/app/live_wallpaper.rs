@@ -115,6 +115,9 @@ const LIVE_STILL_MS: u32 = 100;
 const LIVE_UNSEEN_MS: u32 = 250;
 /// Which windows cover a monitor is looked up this often at most (`App::covered_monitors`).
 const LIVE_COVER_EVERY: Duration = Duration::from_millis(200);
+/// What keeps a stream closed is looked up again this often while it stays closed, and told
+/// when it is another thing than before (a game that covered, then what covers after it).
+const LIVE_KEPT_CLOSED_EVERY: Duration = Duration::from_secs(5);
 
 /// Why the streams stand still (bits): the session is locked, the display is off (Windows
 /// goes on composing the desktop then and a session goes on giving frames, so the sessions
@@ -1226,21 +1229,10 @@ impl App {
                     };
                     // What hides the fences there, when another program's window does: a
                     // stream that stays closed with the desktop in sight names its cover.
-                    let fence_windows: Vec<HWND> = fences.iter().map(|f| f.0).collect();
                     let cover = (players.iter().filter(mine))
                         .filter(|p| hidden(&p.monitor))
-                        .find_map(|p| {
-                            let area = (self.state.work_areas.iter())
-                                .map(|w| RECT {
-                                    left: w.left,
-                                    top: w.top,
-                                    right: w.right,
-                                    bottom: w.bottom,
-                                })
-                                .find(|w| overlap(w, &p.monitor))?;
-                            desktop::cover_above(&fence_windows, &area)
-                        });
-                    let (by, module) = cover.unwrap_or_default();
+                        .find_map(|p| cover_of(&self.state.work_areas, &fences, &p.monitor));
+                    let (by, module, _) = cover.unwrap_or_default();
                     tracing::info!(
                         %class,
                         reason,
@@ -1282,6 +1274,38 @@ impl App {
             let retry = self.live_retry.iter().find(|r| r.0 == hwnd);
             let retry_in = retry.map(|r| r.1.saturating_duration_since(now));
             let refused = self.live_refused.contains(&hwnd);
+            // Windows hands the window out, the player is there, and no session runs because
+            // no fence shows a plate over it: the log says once what hides the fences.
+            if known && !refused && !open && !seen && player.root != 0 {
+                let due = (self.live_kept_closed.as_ref())
+                    .is_none_or(|(h, at, _)| *h != hwnd || at.elapsed() >= LIVE_KEPT_CLOSED_EVERY);
+                if due {
+                    let plates = (fences.iter())
+                        .filter(|(_, f, p)| *p && overlap(f, &player.monitor))
+                        .count();
+                    let cover = hidden(&player.monitor)
+                        .then(|| cover_of(&self.state.work_areas, &fences, &player.monitor))
+                        .flatten();
+                    let (by, module, rect) = cover.unwrap_or_default();
+                    let state = format!("{away} {plates} {by} {module} {rect:?}");
+                    let news = kept_closed_news(self.live_kept_closed.as_ref(), hwnd, &state);
+                    self.live_kept_closed = Some((hwnd, now, state));
+                    if news {
+                        tracing::info!(
+                            away,
+                            fences = fences.len(),
+                            plates,
+                            covered = !by.is_empty(),
+                            by = %by,
+                            %module,
+                            ?rect,
+                            "live wallpaper stream stays closed: no fence shows a plate over its player (away: locked or the display off; plates: fences that draw one there; by, module, rect: the window of another program that covers the monitor)"
+                        );
+                    }
+                }
+            } else if self.live_kept_closed.as_ref().is_some_and(|k| k.0 == hwnd) {
+                self.live_kept_closed = None;
+            }
             if !ask_now(seen, known, refused, open, player.root != 0, retry_in) {
                 continue;
             }
@@ -1400,6 +1424,31 @@ impl LiveStream {
 }
 
 /// Whether the rectangles `a` and `b` share an area.
+/// Whether what keeps a stream closed is told now: the first time for this player's window, and
+/// when it is another thing than was told last (`state`: the reason as one text).
+fn kept_closed_news(told: Option<&(isize, Instant, String)>, player: isize, state: &str) -> bool {
+    told.is_none_or(|(window, _, before)| *window != player || before != state)
+}
+
+/// The window of another program that covers the work area of `monitor` whole, above the
+/// fences (`desktop::cover_above`): its class, its program's file name and its rectangle.
+fn cover_of(
+    work_areas: &[pecofence_core::geometry::WorkArea],
+    fences: &[(HWND, RECT, bool)],
+    monitor: &RECT,
+) -> Option<(String, String, RECT)> {
+    let area = (work_areas.iter())
+        .map(|w| RECT {
+            left: w.left,
+            top: w.top,
+            right: w.right,
+            bottom: w.bottom,
+        })
+        .find(|w| overlap(w, monitor))?;
+    let fence_windows: Vec<HWND> = fences.iter().map(|f| f.0).collect();
+    desktop::cover_above(&fence_windows, &area)
+}
+
 fn overlap(a: &RECT, b: &RECT) -> bool {
     a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
 }
@@ -1407,6 +1456,30 @@ fn overlap(a: &RECT, b: &RECT) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_keeps_a_stream_closed_is_told_once_and_again_when_it_is_another_thing() {
+        let at = Instant::now();
+        let game =
+            "false 3 UnrealWindow game.exe RECT { left: 0, top: 0, right: 3840, bottom: 2160 }";
+        let other =
+            "false 3 SomeOverlay overlay.exe RECT { left: 0, top: 0, right: 3840, bottom: 2160 }";
+        // Nothing told yet: told.
+        assert!(kept_closed_news(None, 7, game));
+        // The same cover at the next look, five seconds later: no second line.
+        let told = (7, at, game.to_string());
+        assert!(!kept_closed_news(Some(&told), 7, game));
+        // The game is gone and another window covers: told (GitHub #327 needs this line).
+        assert!(kept_closed_news(Some(&told), 7, other));
+        // No cover any more and no fence that draws a plate: told too.
+        assert!(kept_closed_news(
+            Some(&told),
+            7,
+            "false 0   RECT { left: 0, top: 0, right: 0, bottom: 0 }"
+        ));
+        // Another player's window (the wallpaper program started anew): told.
+        assert!(kept_closed_news(Some(&told), 9, game));
+    }
 
     #[test]
     fn status_tells_each_monitor_s_live_wallpaper_state() {
