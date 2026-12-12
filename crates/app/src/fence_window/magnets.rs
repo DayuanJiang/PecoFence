@@ -391,9 +391,9 @@ impl Plan<'_> {
         if self.equal {
             let before = *rect;
             spacing::equalize_with(rect, peers, edges, self.dpi, prefs, &fits);
-            for axis in 0..2 {
+            for (axis, target) in held.target.iter_mut().enumerate() {
                 if bounds(before, axis) != bounds(*rect, axis) {
-                    held.target[axis] = None;
+                    *target = None;
                     lines.retain(|line| line.vertical != (axis == 0));
                 }
             }
