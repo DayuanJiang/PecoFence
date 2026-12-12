@@ -1,4 +1,7 @@
 {
+  "圆角半径": "Corner radius",
+  "直角": "Square",
+  "圆角": "Rounded",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，源文件夹会保留。": "Remove “{0}” from PecoFence? Its fences and saved data will be deleted. The source folder will be kept.",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，包括 {1} 个便签里的文字。源文件夹会保留。": "Remove “{0}” from PecoFence? Its fences and saved data will be deleted, including the text of {1} note(s). The source folder will be kept.",
   "闲置时的不透明度": "Idle opacity",

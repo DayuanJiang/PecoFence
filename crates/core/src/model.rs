@@ -1205,10 +1205,22 @@ pub enum IconAlign {
     Right,
 }
 
+fn read_corner_radius<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    Ok(Option::<i64>::deserialize(d)?.map(|n| n.clamp(0, 32) as u8))
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AppearanceOverride {
+    /// Fence corner radius in DIPs. Omitted follows the theme; zero gives square corners.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_corner_radius"
+    )]
+    #[cfg_attr(feature = "schema", schemars(range(min = 0, max = 32)))]
+    pub corner_radius: Option<u8>,
     /// Colour wash over the glass (Fences per-fence colour).
     pub tint_rgb: Option<[u8; 3]>,
     /// Glass opacity multiplier (None = 1): 0.55 更透明, 1.6 更厚实, 0 全透明 — no plate at all
@@ -3793,6 +3805,28 @@ mod tests {
         }
         for px in [-16, 36, 6, -2] {
             assert!(!Spacing::is_valid_px(px), "{px}");
+        }
+    }
+
+    #[test]
+    fn corner_radius_reads_legacy_and_round_trips_square() {
+        let old = serde_json::to_value(AppearanceOverride::default()).unwrap();
+        assert!(old.get("cornerRadius").is_none());
+        assert_eq!(
+            serde_json::from_value::<AppearanceOverride>(old.clone())
+                .unwrap()
+                .corner_radius,
+            None
+        );
+        for (stored, expected) in [(-1, 0), (0, 0), (8, 8), (31, 31), (40, 32)] {
+            let mut json = old.clone();
+            json["cornerRadius"] = stored.into();
+            let loaded: AppearanceOverride = serde_json::from_value(json).unwrap();
+            assert_eq!(loaded.corner_radius, Some(expected));
+            assert_eq!(
+                serde_json::to_value(loaded).unwrap()["cornerRadius"],
+                expected
+            );
         }
     }
 

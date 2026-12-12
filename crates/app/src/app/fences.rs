@@ -296,6 +296,13 @@ impl App {
         }
     }
 
+    pub(super) fn apply_fence_corners(&self, id: FenceId) {
+        if let Some(w) = self.fences.get(&id) {
+            let theme = super::visuals::fence_theme(*self.ctx.theme.borrow(), self.state.fence(id));
+            w.set_corner_radius(theme.corner_radius, shadow_style_for(&theme));
+        }
+    }
+
     /// Pushes the persisted per-fence flags (lock, expand upward, quick-hide exclusion,
     /// appearance override, title on hover) into the window and the anchor. No geometry: the
     /// window keeps its rect.
@@ -317,6 +324,7 @@ impl App {
             .map(|a| (a.backdrop.map(backdrop_mode_for), a.opacity.unwrap_or(1.0)))
             .unwrap_or((None, 1.0));
         w.set_appearance(bd, op);
+        self.apply_fence_corners(id);
         w.set_title_on_hover(f.appearance.as_ref().and_then(|a| a.title_on_hover));
         w.set_title_hidden(f.appearance.as_ref().is_some_and(|a| a.title_hidden));
         w.set_transparent_on_hover(

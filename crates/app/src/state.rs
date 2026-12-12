@@ -3638,6 +3638,10 @@ impl AppState {
         }
     }
 
+    pub fn set_corner_radius(&mut self, id: FenceId, radius: Option<u8>) {
+        self.edit_appearance(id, |a| a.corner_radius = radius);
+    }
+
     /// Per-fence appearance override (None = follow the global settings).
     pub fn set_appearance(
         &mut self,

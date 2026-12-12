@@ -1,4 +1,7 @@
 {
+  "圆角半径": "Eckenradius",
+  "直角": "Eckig",
+  "圆角": "Abgerundet",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，源文件夹会保留。": "„{0}“ aus PecoFence entfernen? Die Zäune und gespeicherten Daten werden gelöscht. Der Quellordner bleibt erhalten.",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，包括 {1} 个便签里的文字。源文件夹会保留。": "„{0}“ aus PecoFence entfernen? Die Zäune und gespeicherten Daten werden gelöscht, einschließlich des Texts von {1} Notiz(en). Der Quellordner bleibt erhalten.",
   "闲置时的不透明度": "Deckkraft im Ruhezustand",

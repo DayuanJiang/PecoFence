@@ -650,6 +650,37 @@ mod ipc {
     }
 
     #[test]
+    fn corner_radius_is_scoped_and_survives_theme_changes() {
+        use super::super::visuals::{fence_theme, shadow_style_for};
+        use pecofence_render::Theme;
+
+        let mut fences = layout(&["display"], 2).fences;
+        for radius in [None, Some(0), Some(8), Some(19), Some(32)] {
+            assert_eq!(
+                parse_fence_prop("cornerRadius", &json!(radius)).unwrap(),
+                FenceProp::CornerRadius(radius)
+            );
+            fences[0]
+                .appearance
+                .get_or_insert_with(Default::default)
+                .corner_radius = radius;
+            for theme in [Theme::light(), Theme::dark().with_liquid_glass()] {
+                let expected = radius.map_or(theme.corner_radius, f32::from);
+                let resolved = fence_theme(theme, Some(&fences[0]));
+                assert_eq!(resolved.corner_radius, expected);
+                assert_eq!(shadow_style_for(&resolved).radius, expected);
+                assert_eq!(
+                    fence_theme(theme, Some(&fences[1])).corner_radius,
+                    theme.corner_radius
+                );
+            }
+        }
+        for value in [json!(-1), json!(33), json!(1.5), json!("8")] {
+            assert!(parse_fence_prop("cornerRadius", &value).is_err());
+        }
+    }
+
+    #[test]
     fn fence_props_are_validated() {
         let err = parse_fence_prop("nope", &json!(1)).unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidValue);

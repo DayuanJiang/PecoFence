@@ -2828,6 +2828,24 @@ impl FenceWindow {
         changed
     }
 
+    pub fn set_corner_radius(&self, radius: f32, shadow: ShadowStyle) {
+        self.with_view(|v| {
+            if v.theme.corner_radius == radius {
+                return;
+            }
+            v.theme.corner_radius = radius;
+            v.shadow.set_style(shadow);
+            if v.shadow.ring().is_some() {
+                v.shadow.set_ring(Some(selection_ring(&v.theme)));
+            }
+            v.update_shadow();
+            let (w, h) = v.chrome_panel.size_px();
+            let _ = v.update_shape_clip(w, h);
+            v.invalidate_backdrop();
+            let _ = v.redraw();
+        });
+    }
+
     /// Per-fence material/opacity override (None = follow the global setting).
     pub fn set_appearance(&self, backdrop: Option<BackdropMode>, opacity: f32) {
         self.with_view(|v| {

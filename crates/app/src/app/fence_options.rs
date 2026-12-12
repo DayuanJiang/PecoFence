@@ -67,6 +67,7 @@ pub(super) const FENCE_PROPS: &[&str] = &[
     "raiseOnHover",
     "excludeFromQuickHide",
     "opacity",
+    "cornerRadius",
     "tint",
     "tintTitleOnly",
     "tabColor",
@@ -195,6 +196,7 @@ pub(super) enum FenceProp {
     ExcludeFromQuickHide(bool),
     /// None = the global default; otherwise a preset (`OPACITY_CLEAR` / `_SOLID` / `_NONE`).
     Opacity(Option<f32>),
+    CornerRadius(Option<u8>),
     Tint(Option<[u8; 3]>),
     TintTitleOnly(bool),
     /// None = the tab's tint.
@@ -349,6 +351,15 @@ pub(super) fn parse_fence_prop(
                 _ => return Err(bad(ALLOWED)),
             })
         }
+        "cornerRadius" => FenceProp::CornerRadius(if value.is_null() {
+            None
+        } else {
+            let n = value
+                .as_u64()
+                .filter(|&n| n <= 32)
+                .ok_or_else(|| bad(&["null or an integer from 0 to 32"]))?;
+            Some(n as u8)
+        }),
         "tint" | "tabColor" => {
             const ALLOWED: &[&str] = &["#RRGGBB", "null"];
             let rgb = match value {
@@ -1038,6 +1049,7 @@ impl App {
             "dockedTop": self.docked_top(host_id),
             "excludeFromQuickHide": h.exclude_from_quick_hide,
             "opacity": opacity,
+            "cornerRadius": h.appearance.as_ref().and_then(|a| a.corner_radius),
             "tint": tint.map(hex),
             "tintTitleOnly": h.appearance.as_ref().is_some_and(|a| a.tint_title_only),
             "tabColor": f.appearance.as_ref().and_then(|a| a.tab_rgb).map(hex),
@@ -1156,6 +1168,7 @@ impl App {
     pub(super) fn on_set_fences(&mut self, v: &serde_json::Value) {
         const PROPS: &[&str] = &[
             "opacity",
+            "cornerRadius",
             "transparentOnHover",
             "tint",
             "tintTitleOnly",
@@ -1177,6 +1190,11 @@ impl App {
             _ => "apply_to_all",
         };
         let changes = v.get("changes").and_then(|c| c.as_array());
+        let geometry_neutral = changes.is_some_and(|changes| {
+            changes
+                .iter()
+                .all(|c| matches!(c["prop"].as_str(), Some("cornerRadius")))
+        });
         // 撤销 gives each window back its place and height too: spacing, name lines and icon
         // size fit a fence's height to its icons, the cell snap can move it left. A window moved
         // or sized since the apply keeps where the user put it.
@@ -1184,10 +1202,10 @@ impl App {
             .state
             .fences()
             .iter()
-            .filter(|f| f.tab_host.is_none())
+            .filter(|f| !geometry_neutral && f.tab_host.is_none())
             .map(|f| f.id)
             .collect();
-        let put_back: Vec<(FenceId, RECT)> = if what == "apply_to_all_undo" {
+        let put_back: Vec<(FenceId, RECT)> = if !geometry_neutral && what == "apply_to_all_undo" {
             std::mem::take(&mut self.apply_to_all_rects)
                 .into_iter()
                 .filter(|(id, before, after)| {
@@ -1229,7 +1247,9 @@ impl App {
                     // As after one change of the CLI: the fences below make room for this one
                     // (its final height, see `fits_at_once`) before the next grows, so the last
                     // one in a column is the one kept short.
-                    self.reflow_pushed();
+                    if !matches!(prop, "cornerRadius") {
+                        self.reflow_pushed();
+                    }
                 }
                 Ok(_) => skipped += 1,
                 Err(error) => {
@@ -1260,7 +1280,9 @@ impl App {
             placed,
             "settings: options set on several fences"
         );
-        pecofence_core::usage::event_named("settings.fence", what);
+        if !is_live_tick(v) {
+            pecofence_core::usage::event_named("settings.fence", what);
+        }
         self.push_settings_state();
     }
 
@@ -1330,6 +1352,11 @@ impl App {
             }
             FenceProp::ExcludeFromQuickHide(on) => self.set_fence_quick_hide_excluded(fence, on),
             FenceProp::Opacity(op) => self.set_fence_opacity(fence, op),
+            FenceProp::CornerRadius(radius) => {
+                self.state.set_corner_radius(host, radius);
+                self.apply_fence_corners(host);
+                self.schedule_save();
+            }
             FenceProp::Tint(tint) => self.set_fence_tint(fence, tint),
             FenceProp::TintTitleOnly(on) => self.set_fence_tint_title_only(fence, on),
             FenceProp::TabColor(rgb) => self.set_fence_tab_color(fence, rgb),

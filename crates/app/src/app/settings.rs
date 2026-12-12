@@ -876,6 +876,7 @@ impl App {
             "backups": backups,
             "monitors": monitors,
             "tintPalette": fence_options::tint_palette_json(),
+            "themeCornerRadius": self.ctx.theme.borrow().corner_radius,
             // 在哪个虚拟桌面显示: the desktops in Task View order.
             "virtualDesktops": self
                 .desktop_labels()

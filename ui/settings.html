@@ -243,6 +243,11 @@
      the thumb's centre, whose travel stops 10 px short of either end. The labelled ticks and
      the value bubble are positioned out of the flow, so a drag never moves the row. */
   .slider { max-width: 100%; }
+  #fenceCorners { flex-wrap: wrap; }
+  #cornerEditor:not([hidden]) { display: flex; flex-basis: 100%; align-items: center; justify-content: flex-end; gap: 8px; }
+  #cornerEditor .slider { flex: 0 1 200px; min-width: 0; }
+  #cornerEditor .slider-track { padding-bottom: 0; }
+  #cornerNumber { width: 64px; }
   .slider-track { position: relative; width: 300px; max-width: 100%; padding-bottom: 14px; }
   .slider input { position: relative; z-index: 1; display: block; width: 100%; height: 32px; margin: 0; appearance: none; background: transparent; cursor: pointer; }
   .slider input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent) var(--fill, 0), var(--control-strong) var(--fill, 0)); }
@@ -965,6 +970,10 @@
         <div class="swatches" id="fenceTintSwatches" role="radiogroup"></div>
         <select id="fenceTint" data-fence="tint" hidden><option value="">无</option></select></div>
       <div class="card" id="fenceTintTitleOnly"><div class="l"><span class="ic">&#xE737;</span><div><div class="t">只给标题栏上色</div><div class="s">关闭后，整个栅栏都会染上色调</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="tintTitleOnly"></div></div>
+      <div class="card" id="fenceCorners"><div class="l"><span class="ic">&#xE91B;</span><label class="t" for="cornerPreset">圆角半径</label></div>
+        <select id="cornerPreset"><option value="theme">跟随主题</option><option value="0">直角</option><option value="8">圆角</option><option value="custom">自定义…</option></select>
+        <div id="cornerEditor" hidden><div class="slider"><input type="range" id="cornerRange" aria-label="圆角半径"></div>
+          <input type="number" id="cornerNumber" aria-label="圆角半径" aria-describedby="cornerUnit" min="0" max="32" step="1"><span id="cornerUnit">DIP</span></div></div>
       <div class="card" id="fenceTabColor"><div class="l"><span class="ic">&#xE7C3;</span><div><div class="t">标签页颜色</div><div class="s">标签页文字下方那条色条的颜色，方便区分同一个栅栏里的标签页</div></div></div>
         <div class="swatches" id="fenceTabColorSwatches" role="radiogroup"></div>
         <select id="fenceTabColorSel" data-fence="tabColor" hidden><option value="">跟随色调</option></select></div>
@@ -1201,7 +1210,7 @@
   // gesture, nor for half a second after one when the host repeats a value the gesture sent.
   // set(value, true) switches subject (another fence) and drops a gesture. A gesture that already
   // sent values first gets its onChange, which still belongs to the old subject.
-  function slider(input, { min, max, step = 1, ticks = [], snap = 0, liveMs = 0, value = String, name = () => '', tick = name }) {
+  function slider(input, { min, max, step = 1, ticks = [], snap = 0, liveMs = 0, value = String, name = () => '', tick = name, unit = v => tf("{0} px", v) }) {
     const track = document.createElement('div'), marks = document.createElement('div'), bubble = document.createElement('span');
     track.className = 'slider-track'; marks.className = 'slider-ticks'; bubble.className = 'slider-bubble';
     bubble.setAttribute('aria-hidden', 'true');
@@ -1244,7 +1253,7 @@
       input.value = v;
       input.style.setProperty('--fill', at(v));
       bubble.style.left = at(v);
-      const px = tf("{0} px", value(v)), preset = name(v);
+      const px = unit(value(v)), preset = name(v);
       const b = document.createElement('b'), small = document.createElement('small');
       b.textContent = px; small.textContent = preset;
       bubble.replaceChildren(b, ...(preset ? [small] : []));
@@ -1337,6 +1346,10 @@
     name: v => ({ [-12]: t("图标间距\x04紧凑"), 0: t("图标间距\x04标准"), 16: t("图标间距\x04宽松") })[v],
   });
   const fenceSliders = new Map([fenceIconSize, fenceSpacing].map(s => [s.input, s]));
+  const cornerSlider = slider(document.getElementById('cornerRange'), { min: 0, max: 32, liveMs: 100, unit: v => v + ' DIP' });
+  const cornerNumber = document.getElementById('cornerNumber');
+  cornerSlider.input.addEventListener('input', () => { cornerNumber.value = cornerSlider.value; });
+  let cornerEditorScope = null, cornerDragStart = null;
   // Preview icon edge (px) for an icon size: the four menu sizes map to 21 / 26 / 31 / 36, and
   // other sizes interpolate between their neighbours.
   const PREVIEW_ICON = [[24, 18], [32, 21], [48, 26], [64, 31], [96, 36], [128, 40]];
@@ -3039,6 +3052,7 @@
     const body = document.getElementById('fenceBody');
     body.style.display = fences.length ? '' : 'none';
     body.dataset.scope = f ? 'single' : 'batch';
+    renderCornerRadius(f ? [f] : scope, !!f);
     document.getElementById('fenceHostNote').style.display = f && (f.host || f.tabbed) ? '' : 'none';
     if (!f) {
       if (scope.length) renderBatchFenceOptions(scope);
@@ -3136,9 +3150,9 @@
     vdSel.onchange = () => setFence(f.id, 'virtualDesktops', vdSel.value || 'all');
     ringFence(scope);
   }
-  const LOOKS_PROPS = ['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleColor', 'titleSize', 'titleOnHover', 'textSize'];
+  const LOOKS_PROPS = ['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'cornerRadius', 'titleColor', 'titleSize', 'titleOnHover', 'textSize'];
   const LAYOUT_PROPS = ['layout', 'sort', 'reverse', 'foldersFirst', 'iconSize', 'spacingPx', 'labelLines', 'iconAlign'];
-  const SHARED_FENCE_PROPS = new Set(['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleOnHover']);
+  const SHARED_FENCE_PROPS = new Set(['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'cornerRadius', 'titleOnHover']);
   const desktopIconsFence = f => f.kind === 'inbox' && f.desktopLayout && !f.tabbed;
   function fenceScope(order, fences) {
     if (fenceSel === 'all') return fences;
@@ -3148,12 +3162,85 @@
   function batchFenceTargets(scope, prop) {
     const layout = LAYOUT_PROPS.includes(prop);
     if (!layout && !LOOKS_PROPS.includes(prop)) return [];
-    const eligible = scope.filter(f => (!desktopIconsFence(f)) && (!layout || !f.tool)
+    const eligible = scope.filter(f => (prop === 'cornerRadius' || !desktopIconsFence(f)) && (!layout || !f.tool)
       && (prop !== 'textSize' || ['note', 'script'].includes(f.tool?.kind))
       && (prop !== 'tintTitleOnly' || f.tint)
       && (prop !== 'transparentOnHover' || f.opacity === 'transparent'));
     return SHARED_FENCE_PROPS.has(prop) ? [...new Map(eligible.map(f => [windowOfFence(f), f])).values()] : eligible;
   }
+  function renderCornerRadius(scope, single) {
+    const targets = batchFenceTargets(scope, 'cornerRadius');
+    const preset = document.getElementById('cornerPreset'), editor = document.getElementById('cornerEditor');
+    const entries = targets.map(f => {
+      const id = windowOfFence(f), host = fenceById(id) || f;
+      return { id, prop: 'cornerRadius', old: host.cornerRadius ?? null };
+    });
+    const scopeKey = JSON.stringify([fenceSel, ...entries.map(e => e.id)]);
+    const switched = cornerSlider.fence !== scopeKey;
+    const first = entries[0]?.old ?? null, mixed = entries.some(e => e.old !== first);
+    const initial = Math.round((mixed ? null : first) ?? state.themeCornerRadius ?? 8);
+    // Flush a gesture in its original scope before binding the controls to the next one.
+    cornerSlider.set(initial, switched);
+    cornerSlider.fence = scopeKey;
+    if (switched) cornerEditorScope = null;
+    preset.closest('.card').hidden = !entries.length;
+    if (!entries.length) return;
+    const mode = mixed ? '__mixed' : first === null ? 'theme' : first === 0 || first === 8 ? String(first) : 'custom';
+    preset.querySelector('[data-mixed]')?.remove();
+    if (mixed) {
+      const option = new Option(t("不同设置"), '__mixed');
+      option.dataset.mixed = 'true'; option.disabled = true; preset.prepend(option);
+    }
+    preset.value = cornerEditorScope === scopeKey ? 'custom' : mode;
+    editor.hidden = preset.value !== 'custom';
+    if (switched || document.activeElement !== cornerNumber) cornerNumber.value = cornerSlider.value;
+
+    const apply = (value, live = false) => {
+      // Keep the values before the first live tick for batch undo, including theme inheritance.
+      if (live) cornerDragStart ??= entries;
+      const before = cornerDragStart;
+      if (!live) {
+        cornerDragStart = null;
+        cornerEditorScope = null;
+      }
+      if (single) {
+        setFence(entries[0].id, 'cornerRadius', value, live);
+      } else {
+        const changes = (before || entries).filter(e => before || e.old !== value).map(e => ({ ...e, value }));
+        if (live) send({ type: 'setFences', live: true, changes });
+        else sendFenceBatch(changes);
+      }
+    };
+    preset.onchange = () => {
+      editor.hidden = preset.value !== 'custom';
+      if (!editor.hidden) {
+        cornerEditorScope = scopeKey;
+        cornerNumber.focus();
+        cornerNumber.select();
+      } else {
+        apply(preset.value === 'theme' ? null : Number(preset.value));
+      }
+    };
+    cornerSlider.onInput = value => {
+      cornerEditorScope = scopeKey;
+      cornerNumber.value = value;
+      apply(value, true);
+    };
+    cornerSlider.onChange = value => apply(value);
+    cornerNumber.onchange = () => {
+      const n = cornerNumber.valueAsNumber;
+      if (Number.isInteger(n) && cornerNumber.validity.valid) {
+        cornerSlider.set(n, true);
+        apply(n);
+      } else {
+        cornerNumber.value = cornerSlider.value;
+      }
+    };
+    cornerNumber.onkeydown = e => {
+      if (e.key === 'Enter') cornerNumber.blur();
+    };
+  }
+
   function localizeFenceNameLines() {
     const labels = [t("图标名称\x04不显示"), t("图标名称\x04一行"), t("图标名称\x04两行"), t("图标名称\x04三行")];
     const sel = document.getElementById('fenceLabelLines');

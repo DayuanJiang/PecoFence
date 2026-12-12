@@ -1,4 +1,7 @@
 {
+  "圆角半径": "Radio de las esquinas",
+  "直角": "Rectas",
+  "圆角": "Redondeadas",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，源文件夹会保留。": "¿Quitar «{0}» de PecoFence? Se eliminarán sus cercas y sus datos guardados. Se conservará la carpeta de origen.",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，包括 {1} 个便签里的文字。源文件夹会保留。": "¿Quitar «{0}» de PecoFence? Se eliminarán sus cercas y sus datos guardados, incluido el texto de {1} nota(s). Se conservará la carpeta de origen.",
   "闲置时的不透明度": "Opacidad en reposo",

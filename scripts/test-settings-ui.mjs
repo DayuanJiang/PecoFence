@@ -1268,6 +1268,56 @@ async function runTests() {
     change(doc, 'fenceSel', 'inbox'); await settle();
     assert(!doc.getElementById('fenceLayoutAll'), 'The legacy copy button is still present on Desktop');
   });
+  await test('Corner radius presets, exact input, and theme inheritance on a single fence', async () => {
+    doc = await reset();
+    const win = frame.contentWindow, [a, b] = win.testState.fences;
+    win.testState.themeCornerRadius = 16;
+    win.testRefresh();
+    doc.querySelector('[data-page=fences]').click();
+    change(doc, 'fenceSel', a.id);
+    const preset = doc.getElementById('cornerPreset'), editor = doc.getElementById('cornerEditor');
+    assert(preset.value === 'theme' && editor.hidden, 'An older fence should follow its theme');
+    change(doc, 'cornerPreset', 'custom');
+    assert(!editor.hidden && doc.getElementById('cornerNumber').value === '16', 'Custom should start at the theme radius');
+    change(doc, 'cornerNumber', '31'); await settle();
+    assert(a.cornerRadius === 31 && b.cornerRadius == null && preset.value === 'custom', 'Exact value affected the wrong fence');
+    change(doc, 'cornerNumber', '33'); await settle();
+    assert(a.cornerRadius === 31, 'Out-of-range number was applied');
+    change(doc, 'cornerNumber', '0'); await settle();
+    assert(a.cornerRadius === 0 && preset.value === '0' && editor.hidden, 'Zero should resolve to square');
+    change(doc, 'cornerPreset', '8'); await settle();
+    assert(a.cornerRadius === 8 && preset.value === '8', 'Rounded should be a fixed eight DIPs');
+    change(doc, 'cornerPreset', 'theme'); await settle();
+    assert(a.cornerRadius === null && preset.value === 'theme', 'Theme inheritance was not restored');
+  });
+  await test('Corner radius mixed groups, live drag, batch undo and All', async () => {
+    doc = await reset();
+    const win = frame.contentWindow, [a, tab, desktop, b] = win.testState.fences;
+    tab.hostId = a.id;
+    b.cornerRadius = 12;
+    win.testState.fenceOrder = [{ kind: 'group', id: 'corners', title: 'Corners', members: [a.id, b.id] }];
+    win.testRefresh();
+    doc.querySelector('[data-page=fences]').click();
+    change(doc, 'fenceSel', 'corners');
+    const preset = doc.getElementById('cornerPreset'), range = doc.getElementById('cornerRange');
+    assert(preset.value === '__mixed', 'Mixed radii should be visible');
+    change(doc, 'cornerPreset', 'custom');
+    assert(a.cornerRadius == null && b.cornerRadius === 12, 'Opening Custom changed mixed values');
+    for (const n of [17, 24]) {
+      range.value = n;
+      range.dispatchEvent(new win.Event('input', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 135));
+      assert(a.cornerRadius === n && b.cornerRadius === n && preset.value === 'custom', 'Live preview did not reach both group members');
+    }
+    change(doc, 'cornerRange', '24'); await settle();
+    assert(desktop.cornerRadius == null && tab.cornerRadius == null, 'Group drag updated a nonmember or duplicated a tab');
+    doc.getElementById('toastUndo').click(); await settle();
+    assert(a.cornerRadius === null && b.cornerRadius === 12 && preset.value === '__mixed', 'Undo lost the original mixed overrides');
+    change(doc, 'fenceSel', 'all');
+    change(doc, 'cornerPreset', '0'); await settle();
+    assert([a, desktop, b].every(f => f.cornerRadius === 0), 'All missed a fence');
+    assert(preset.value === '0', 'All did not show its shared override');
+  });
   await test('Fence cards group only on release and discard cancelled gestures', async () => {
     doc = await reset();
     const w = frame.contentWindow, organizer = doc.getElementById('fenceOrganizer');

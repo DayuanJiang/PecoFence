@@ -1,4 +1,7 @@
 {
+  "圆角半径": "Köşe yarıçapı",
+  "直角": "Köşeli",
+  "圆角": "Yuvarlatılmış",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，源文件夹会保留。": "“{0}” PecoFence'ten kaldırılsın mı? Kutuları ve kayıtlı verileri silinecek. Kaynak klasör korunacak.",
   "从 PecoFence 移除“{0}”？它的栅栏和保存的数据会被删除，包括 {1} 个便签里的文字。源文件夹会保留。": "“{0}” PecoFence'ten kaldırılsın mı? Kutuları ve kayıtlı verileri, {1} notun yazısı dahil silinecek. Kaynak klasör korunacak.",
   "闲置时的不透明度": "Boştayken saydamlık",
