@@ -116,6 +116,7 @@ fn own_file_op_running() -> bool {
 }
 
 mod api;
+mod collision;
 mod consts;
 mod desktop_layout;
 mod dnd;
@@ -198,6 +199,7 @@ pub struct Behavior {
     pub(crate) group_resize: RefCell<HashMap<isize, Rc<hosted::GroupBasis>>>,
     pub(crate) fence_views: RefCell<HashMap<isize, std::rc::Weak<RefCell<Option<FenceViewState>>>>>,
     /// Geometry survives feedback changes throughout a drag, including capture loss.
+    pub(crate) drag_contacts: RefCell<collision::DragSession>,
     /// Only views that received spring pressures need a visual reset.
     pub(crate) hosted_drag: std::cell::Cell<hosted::DragState>,
     /// Open in icon activation order, so Esc on a group closes its latest popup.

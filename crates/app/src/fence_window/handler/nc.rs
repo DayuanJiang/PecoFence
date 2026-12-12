@@ -937,7 +937,7 @@ pub(super) fn on_exitsizemove(
         .size_move
         .replace(None)
         .is_some_and(|m| m.moving && m.hwnd == hwnd);
-    let rebound: Option<RECT> = None;
+    let rebound = super::super::collision::rebound_position(&h.behavior, hwnd);
     hide_drag_feedback(&h.behavior);
     if let Ok(mut guard) = view.try_borrow_mut()
         && let Some(v) = guard.as_mut()
@@ -1433,7 +1433,8 @@ pub(super) fn on_moving(
         ),
         (pt.x, pt.y),
     ));
-    let feedback = if group.is_empty() {
+    let raw = *rect;
+    let mut feedback = if group.is_empty() {
         title_drag_target(view, behavior, &h.anchor, hwnd, (pt.x, pt.y), false)
     } else {
         TitleDragTarget::default()
@@ -1443,6 +1444,15 @@ pub(super) fn on_moving(
         && !enter_panel_target
         && let Some(mut feedback) = snap_hosted_drag(view, behavior, hwnd, (pt.x, pt.y), rect)
     {
+        let response = resolve_drag_contacts(
+            behavior,
+            hwnd,
+            raw,
+            rect_at_enter.get(),
+            &group,
+            (pt.x, pt.y),
+        );
+        response.follow_hosted(behavior, hwnd, (pt.x, pt.y), raw, rect, &mut feedback.lines);
         queue_caption_preview(
             behavior,
             queue,
@@ -1465,6 +1475,17 @@ pub(super) fn on_moving(
         }
         return Some(1);
     }
+    let response = resolve_drag_contacts(
+        behavior,
+        hwnd,
+        raw,
+        rect_at_enter.get(),
+        &group,
+        (pt.x, pt.y),
+    );
+    if !enter_panel_target {
+        response.correct(rect);
+    }
     if !group.is_empty() {
         let windows = other_windows(behavior, hwnd, &group);
         let others: Vec<_> = windows.iter().copied().map(window::window_rect).collect();
@@ -1486,7 +1507,7 @@ pub(super) fn on_moving(
             &others,
             work_area_under,
             snap,
-            [false; 2],
+            response.axes(),
         );
         move_members(&group, &placed);
         show_distances(
@@ -1500,6 +1521,7 @@ pub(super) fn on_moving(
         );
         return Some(1);
     }
+    feedback.contact = response.touching.is_some();
     let grouping = feedback.group().is_some();
     let merging = feedback.tabs.is_some();
     let target = feedback.tabs.map_or(0, |hwnd| hwnd.0 as isize);
@@ -1509,7 +1531,9 @@ pub(super) fn on_moving(
     let mut guides = Vec::new();
     if behavior.snapping.get() && !merging && !grouping && !snap_paused() {
         // Use the same capture and release distances as the caption loop.
+        let before = *rect;
         guides = snap_rect(behavior, rect, hwnd, monitors::dpi_for_window(hwnd));
+        response.free_snap(before, rect, &mut guides);
     } else {
         behavior.magnets.reset();
     }

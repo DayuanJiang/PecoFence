@@ -276,7 +276,12 @@ fn edge_contact(
     carried: &RECT,
     at: (i32, i32),
 ) -> (Option<HWND>, (i32, i32)) {
-    let previous: Option<HWND> = None;
+    let previous = behavior
+        .drag_contacts
+        .borrow()
+        .tile_target
+        .filter(|(owner, _)| Some(*owner) == source.or(origin))
+        .map(|(_, target)| target);
     let windows = desktop::top_level_windows();
     let mut candidates = {
         let entries = behavior.widget_windows.borrow();
@@ -453,6 +458,7 @@ pub(super) fn widget_drop_feedback(
     let receiver =
         target.map(|hwnd| grouping_visual_target(&behavior.widget_windows.borrow(), hwnd));
     // Keep the same edge hysteresis even with no animated tile.
+    behavior.drag_contacts.borrow_mut().tile_target = receiver.map(|hwnd| (source, hwnd));
     if let Ok(mut preview) = behavior.drop_preview.try_borrow_mut()
         && let Some(preview) = preview.as_mut()
     {
@@ -759,11 +765,25 @@ pub(super) fn show_guide_feedback(
     });
 }
 
+/// Both the native move loop and captured title drags use this path.
+/// The response is complete before the optional visual pass sees it.
+pub(super) fn resolve_drag_contacts(
+    behavior: &Behavior,
+    hwnd: HWND,
+    rect: RECT,
+    start: RECT,
+    members: &[GroupMember],
+    point: (i32, i32),
+) -> super::collision::DragResponse {
+    let response = super::collision::drag_selection(behavior, hwnd, rect, start, members, point);
+    response
+}
+
 /// Drag or resize over: outline and guides go away (and the next Alt press is masked again).
 pub(super) fn hide_drag_feedback(behavior: &Behavior) {
     behavior.magnets.reset();
     behavior.group_resize_grip.set(None);
-
+    behavior.drag_contacts.take();
     behavior.hosted_drag.set(Default::default());
     behavior.caption_preview.set(None);
     ALT_SEEN.with(|s| s.set(false));

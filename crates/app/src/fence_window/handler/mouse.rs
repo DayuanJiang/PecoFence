@@ -646,7 +646,7 @@ pub(super) fn on_lbuttonup(
             applied = drag.applied,
             "title drag released"
         );
-        let rebound: Option<RECT> = None;
+        let rebound = super::super::collision::rebound_position(&h.behavior, drag.hwnd);
         window::release_capture();
         hide_drag_feedback(&h.behavior);
         if !drag.started {
@@ -1002,7 +1002,7 @@ pub(super) fn on_capturechanged(
         v.detach_pending = false;
         v.merge_carry(false);
         if let Some(rd) = v.remote_drag.take() {
-            let rebound: Option<RECT> = None;
+            let rebound = super::super::collision::rebound_position(&v.behavior, rd.hwnd);
             hide_drag_feedback(&v.behavior);
             for (fence, hwnd) in std::iter::once((rd.fence, rd.hwnd))
                 .chain(rd.group.iter().map(|m| (m.fence, m.hwnd)))

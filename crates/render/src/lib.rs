@@ -16,6 +16,7 @@
     unused_imports
 )]
 pub mod comp;
+pub mod contour;
 
 pub mod backdrop;
 pub mod bitmaps;

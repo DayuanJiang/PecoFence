@@ -2725,6 +2725,7 @@ impl App {
                 group_resize: RefCell::default(),
                 group_resize_grip: Cell::default(),
                 fence_views: RefCell::new(HashMap::new()),
+                drag_contacts: RefCell::new(Default::default()),
                 hosted_drag: std::cell::Cell::default(),
                 widget_popups: Default::default(),
                 floating: std::cell::Cell::new(false),

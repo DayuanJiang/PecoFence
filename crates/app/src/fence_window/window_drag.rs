@@ -131,7 +131,8 @@ pub(super) fn flush_window_drag(
     behavior
         .hosted_drag
         .set(hosted::DragState::moving(controller, press, point));
-    let feedback = if group.is_some() {
+    let raw = rect;
+    let mut feedback = if group.is_some() {
         TitleDragTarget::default()
     } else if own_caption {
         title_drag_target(view, &behavior, &anchor, target_hwnd, point, false)
@@ -147,6 +148,27 @@ pub(super) fn flush_window_drag(
     } else {
         None
     };
+    let response = if own_caption {
+        let (start, members) = group.as_ref().map_or((old, &[][..]), |(start, members)| {
+            (*start, members.as_slice())
+        });
+        resolve_drag_contacts(&behavior, target_hwnd, raw, start, members, point)
+    } else {
+        super::collision::DragResponse::default()
+    };
+    if let Some(feedback) = &mut hosted {
+        response.follow_hosted(
+            &behavior,
+            target_hwnd,
+            point,
+            raw,
+            &mut rect,
+            &mut feedback.lines,
+        );
+    } else if !enter_panel_target {
+        response.correct(&mut rect);
+    }
+    feedback.contact = response.touching.is_some();
     let target = feedback.tabs.map_or(0, |h| h.0 as isize);
     let target_done = Instant::now();
     let mut guides = Vec::new();
@@ -174,7 +196,7 @@ pub(super) fn flush_window_drag(
             &others,
             work_area_under,
             snap,
-            [false; 2],
+            response.axes(),
         );
         group_measure = Some((bounds, others));
     } else if snapping
@@ -183,12 +205,14 @@ pub(super) fn flush_window_drag(
         && hosted.is_none()
         && !snap_paused()
     {
+        let before = rect;
         guides = snap_rect(
             &behavior,
             &mut rect,
             target_hwnd,
             monitors::dpi_for_window(target_hwnd),
         );
+        response.free_snap(before, &mut rect, &mut guides);
     } else {
         behavior.magnets.reset();
     }
