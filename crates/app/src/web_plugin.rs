@@ -237,6 +237,10 @@ pub struct WebFence {
     /// The page's place in the window's client area (px) and the fence's scale.
     bounds: Cell<(i32, i32, i32, i32, f64)>,
     shown: Cell<bool>,
+    /// Whether the fence is covered by another program's maximised/full-screen window. Only
+    /// the transition is sent to the page, which keeps its clock ticking but stops its visual
+    /// effects while covered (no catch-up jump when it is uncovered).
+    occluded: Cell<bool>,
     /// Looks left for the browser's window over the page (`TIMER_WEB_INPUT`).
     input_tries: Cell<u32>,
     /// The pointer is over the page (it was sent a move and no leave since).
@@ -353,6 +357,7 @@ impl WebFence {
             started: std::time::Instant::now(),
             bounds: Cell::new((0, 0, 1, 1, 1.0)),
             shown: Cell::new(true),
+            occluded: Cell::new(false),
             input_tries: Cell::new(0),
             inside: Cell::new(false),
             captured: Cell::new(false),
@@ -1167,6 +1172,20 @@ impl WebFence {
             window::set_timer(self.hwnd, TIMER_WEB_SUSPEND, SUSPEND_AFTER_MS);
         }
         tracing::info!(plugin = %self.plugin.id, fence = %self.fence, shown, "web plugin: page shown or hidden");
+    }
+
+    /// The fence got covered / uncovered by another program's maximised window. The page keeps
+    /// its clock ticking but pauses its visual effects while covered, so uncovering shows the
+    /// right time at once with no catch-up jump. Only the transition is sent.
+    pub fn set_occluded(&self, occluded: bool) {
+        if self.occluded.replace(occluded) == occluded {
+            return;
+        }
+        self.event(
+            "occluded",
+            &serde_json::json!({ "occluded": occluded }),
+        );
+        tracing::info!(plugin = %self.plugin.id, fence = %self.fence, occluded, "web plugin: page occlusion changed");
     }
 
     /// `TIMER_WEB_SUSPEND`: the page has been hidden for 30 s.

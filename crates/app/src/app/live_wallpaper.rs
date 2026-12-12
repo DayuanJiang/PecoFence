@@ -955,6 +955,48 @@ impl App {
         live.blind && !self.live_streamable(live.hwnd)
     }
 
+    /// A maximised/full-screen window of another program covers a fence when its rectangle
+    /// holds the fence's whole rectangle. `windows_above` already filters to windows above all
+    /// fences that are visible, not iconic, not cloaked, not click-through.
+    fn fence_is_covered(fence: &RECT, above: &[RECT]) -> bool {
+        above.iter().any(|c| {
+            c.left <= fence.left
+                && c.top <= fence.top
+                && c.right >= fence.right
+                && c.bottom >= fence.bottom
+        })
+    }
+
+    /// Tells each web plugin page whether the fence showing it is covered by another program's
+    /// window. A covered page keeps its clock running but stops its visual effects, so nothing
+    /// has to catch up when it is uncovered. Called on foreground changes (never every frame):
+    /// only real transitions are sent to the page (`WebFence::set_occluded` de-duplicates).
+    pub(super) fn sync_web_occlusion(&self) {
+        // Fences that draw a page, with their window and rectangle. An away screen (locked,
+        // monitor off) has nothing to see: treat those pages as covered.
+        let pages: Vec<(HWND, RECT)> = (self.fences.values())
+            .filter_map(|w| {
+                w.web()?;
+                let hwnd = w.hwnd();
+                let rect = window::window_rect(hwnd);
+                Some((hwnd, rect))
+            })
+            .collect();
+        if pages.is_empty() {
+            return;
+        }
+        let fence_hwnds: Vec<HWND> = pages.iter().map(|p| p.0).collect();
+        let above = desktop::windows_above(&fence_hwnds);
+        for w in self.fences.values() {
+            let Some(web) = w.web() else { continue };
+            let hwnd = w.hwnd();
+            let visible = desktop::is_visible(hwnd) && !desktop::is_cloaked(hwnd);
+            let rect = window::window_rect(hwnd);
+            let covered = !visible || Self::fence_is_covered(&rect, &above);
+            web.set_occluded(covered);
+        }
+    }
+
     /// The fence windows that are shown and on this virtual desktop, with each its rectangle
     /// and whether it draws its plate (`FenceWindow::shows_plate`).
     fn visible_fences(&self) -> Vec<(HWND, RECT, bool)> {

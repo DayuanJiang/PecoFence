@@ -2362,6 +2362,10 @@ impl App {
                                     "registry"
                                 });
                                 if wparam == 1 {
+                                    // A window came to the front: a web plugin's page may now be
+                                    // covered by a maximised window. Its clock keeps ticking, but
+                                    // visual effects pause until the fence is visible again.
+                                    app.sync_web_occlusion();
                                     app.name_wait_front(HWND(lparam as *mut core::ffi::c_void));
                                     app.notices_below(HWND(lparam as *mut core::ffi::c_void));
                                     app.follow_desktop_paste(HWND(
@@ -4213,7 +4217,11 @@ impl App {
                 self.arrange_desktop_fence();
                 self.sync_light();
             }
-            Command::ToolShownChanged => self.sync_light(),
+            Command::ToolShownChanged => {
+                self.sync_light();
+                // A page coming back from hidden may now sit under a maximised window again.
+                self.sync_web_occlusion();
+            }
             Command::FenceDropped(fence) => self.move_out_of_overlap(fence),
             Command::GlideEnded(fence) => {
                 tracing::debug!(%fence, "glide ended: auto height fits the fence where it stands");
