@@ -1776,6 +1776,15 @@
     for (let el = card; el && !el.classList.contains('page'); el = el.parentElement) if (el.hidden || el.style.display === 'none') return false;
     return true;
   }
+  // Single-fence rows can still be reached from search while editing All or a group.
+  // Resolve the target inside the current selection, both when listing and when opening.
+  function searchFenceFor(card) {
+    const fences = state?.fences || [];
+    const prop = card.querySelector('[data-fence]')?.dataset.fence;
+    const accepts = singleFenceOptions.get(prop);
+    if (!accepts && !card.querySelector('#fenceDock')) return null;
+    return fenceScope(fenceOrder(fences), fences).find(accepts || (() => true));
+  }
   function searchSettings(query) {
     const terms = query.trim().split(/\s+/).filter(Boolean).map(foldChars);
     if (!terms.length) return [];
@@ -1787,7 +1796,7 @@
     const hits = [];
     document.querySelectorAll('main section.page .card').forEach((card, order) => {
       const title = card.querySelector('.t')?.textContent.trim();
-      if (!title || !shownOnItsPage(card) || card.matches('.rows > .card, #ruleList .card, .pl-detail')) return;
+      if (!title || (card.closest('.scope-hidden') ? !searchFenceFor(card) : !shownOnItsPage(card)) || card.matches('.rows > .card, #ruleList .card, .pl-detail')) return;
       const page = card.closest('section.page');
       let heading = '';
       for (let el = card.closest('.group') || card; el && !heading; el = el.previousElementSibling) if (el.tagName === 'H3') heading = el.textContent;
@@ -1880,7 +1889,11 @@
   function openSearchHit(hit) {
     if (!hit) return;
     closeSearch(false);
-    showPage(hit.page);
+    if (hit.card.closest('.scope-hidden')) {
+      const fence = searchFenceFor(hit.card);
+      if (!fence) return;
+      showFence(fence.id);
+    } else showPage(hit.page);
     // A plugin's card is drawn anew with every state: the one of that plugin now.
     const card = hit.card.isConnected ? hit.card : document.querySelector(`#pluginsPart .pl-row[data-plugin="${CSS.escape(hit.card.dataset.plugin || '')}"]`) || hit.card;
     card.scrollIntoView({ block: 'center' });
@@ -3065,6 +3078,15 @@
       option.dataset.custom = 'true'; sel.add(option);
     }
   }
+  const singleFenceOptions = new Map([
+    ['title', () => true], ['locked', () => true], ['expandUpward', () => true], ['excludeFromQuickHide', () => true],
+    ['autoHeight', f => !f.tool], ['hideWhenEmpty', f => !f.tool],
+    ['openFoldersInside', f => !f.portal && !f.tool && !f.smart],
+    ['desktopLayout', f => f.kind === 'inbox'], ['freePlacement', f => desktopIconsFence(f)],
+    ['raiseOnHover', f => !!f.dockedTop], ['tabColor', f => !!(f.host || f.tabbed)],
+    ['portalNavigate', f => !!f.portal], ['portalTitleIcon', f => !!f.portal],
+    ['widgetDisplayOverride', f => !!f.widgetTile]
+  ]);
   function renderFences() {
     const fences = state.fences || [];
     const order = fenceOrder(fences);
@@ -3104,21 +3126,21 @@
     document.querySelector('#fenceHideEmpty .s').textContent = f.kind === 'inbox'
       ? t("里面没有图标时就不显示；桌面上一出现新图标，它会自己回来")
       : t("里面没有图标时就不显示；有图标归到这里时，它会自己回来");
-    document.getElementById('fenceOpenFolders').style.display = f.portal || f.tool || f.smart ? 'none' : '';
+    document.getElementById('fenceOpenFolders').style.display = singleFenceOptions.get('openFoldersInside')(f) ? '' : 'none';
     renderSmart(f);
     // A tool fence (小工具) never holds icons: hiding it while empty would hide it for good.
-    document.getElementById('fenceHideEmpty').style.display = f.tool ? 'none' : '';
+    document.getElementById('fenceHideEmpty').style.display = singleFenceOptions.get('hideWhenEmpty')(f) ? '' : 'none';
     // View, order, icon size, spacing, names, alignment and auto height are about icons.
     document.getElementById('fenceLayoutGroup').style.display = f.tool ? 'none' : '';
-    document.getElementById('fenceAutoHeight').style.display = f.tool ? 'none' : '';
+    document.getElementById('fenceAutoHeight').style.display = singleFenceOptions.get('autoHeight')(f) ? '' : 'none';
     // 文字大小: notes and script fences (a clock's text follows the fence size).
     document.getElementById('fenceTextSize').style.display = f.tool && (f.tool.kind === 'note' || f.tool.kind === 'script') ? '' : 'none';
     // 悬停展开时显示在窗口前面 is about a fence docked at the top of the screen: it comes in under
     // 停靠到屏幕顶部 when the fence is docked and goes when it is opened for good or moved away.
-    reveal(document.getElementById('fenceRaiseOnHover'), !!f.dockedTop);
-    document.getElementById('fenceDesktopLayout').style.display = f.kind === 'inbox' ? '' : 'none';
+    reveal(document.getElementById('fenceRaiseOnHover'), singleFenceOptions.get('raiseOnHover')(f));
+    document.getElementById('fenceDesktopLayout').style.display = singleFenceOptions.get('desktopLayout')(f) ? '' : 'none';
     // 自由摆放 is a way of 像桌面一样排列 (a 「桌面」 with tabs stays a fence).
-    reveal(document.getElementById('fenceFreePlacement'), f.kind === 'inbox' && !!f.desktopLayout && !f.tabbed);
+    reveal(document.getElementById('fenceFreePlacement'), singleFenceOptions.get('freePlacement')(f));
     // List and Details rows keep the name on one line, so the setting does nothing there and is
     // greyed. 像桌面一样排列 shows icons whatever the fence's view (a 「桌面」 with tabs stays a fence).
     localizeFenceNameLines();
@@ -3138,7 +3160,7 @@
     reveal(document.getElementById('fenceTintTitleOnly'), !!f.tint);
     // 鼠标移入时保持透明 is about the plate that 全透明 shows under the pointer.
     reveal(document.getElementById('fenceTransparentOnHover'), f.opacity === 'transparent');
-    document.getElementById('fenceTabColor').style.display = f.host || f.tabbed ? '' : 'none';
+    document.getElementById('fenceTabColor').style.display = singleFenceOptions.get('tabColor')(f) ? '' : 'none';
     document.querySelectorAll('[data-fence]').forEach(el => {
       const prop = el.dataset.fence;
       const cur = prop === 'portalNavigate' ? !!(f.portal && f.portal.navigate) : prop === 'portalTitleIcon' ? !!((f.portal || f.smart || {}).titleIcon) : f[prop];

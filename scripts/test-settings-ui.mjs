@@ -2504,6 +2504,25 @@ async function runTests() {
     assert(firstCard.querySelector('[data-bind=language]'), 'The language is not the first card');
   });
   const key = (target, k, keyCode) => target.dispatchEvent(new frame.contentWindow.KeyboardEvent('keydown', { key: k, keyCode, bubbles: true, cancelable: true }));
+  await test('Fence search opens an eligible member within the selected group without editing it', async () => {
+    doc = await reset();
+    const win = frame.contentWindow, [outside, tool, desktop] = win.testState.fences;
+    Object.assign(tool, { host: null, tool: { kind: 'script' } });
+    win.testState.fenceOrder = [{ kind: 'group', id: 'work', name: 'Work', members: [tool.id, desktop.id] }];
+    win.testRefresh();
+    doc.querySelector('[data-page=fences]').click();
+    assert(activeFence(doc) === 'all', 'Opening the page should still select All');
+    change(doc, 'fenceSel', 'work');
+    const box = doc.getElementById('settingsSearch');
+    box.focus(); box.value = 'Backspace'; box.dispatchEvent(new win.Event('input', { bubbles: true }));
+    const hit = [...doc.querySelectorAll('#settingsSearchList [role=option]')].find(el => el.textContent.includes('双击文件夹'));
+    assert(hit && activeFence(doc) === 'work', 'Searching changed the current scope or missed the row');
+    win.testMessages.length = 0;
+    hit.click(); await settle();
+    assert(activeFence(doc) === desktop.id && activeFence(doc) !== outside.id, 'Search selected an ineligible fence or left the group');
+    assert(doc.getElementById('fenceOpenFolders').contains(doc.activeElement), 'The selected row should take focus');
+    assert(!win.testMessages.some(m => m.type === 'setFence' || m.type === 'setFences'), 'Search wrote an option');
+  });
   await test('查找设置 lists matching cards of every page and opens the one picked', async () => {
     doc = await reset();
     const box = doc.getElementById('settingsSearch'), list = doc.getElementById('settingsSearchList');
