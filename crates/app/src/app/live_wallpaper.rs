@@ -1423,7 +1423,6 @@ impl LiveStream {
     }
 }
 
-/// Whether the rectangles `a` and `b` share an area.
 /// Whether what keeps a stream closed is told now: the first time for this player's window, and
 /// when it is another thing than was told last (`state`: the reason as one text).
 fn kept_closed_news(told: Option<&(isize, Instant, String)>, player: isize, state: &str) -> bool {
@@ -1449,6 +1448,7 @@ fn cover_of(
     desktop::cover_above(&fence_windows, &area)
 }
 
+/// Whether the rectangles `a` and `b` share an area.
 fn overlap(a: &RECT, b: &RECT) -> bool {
     a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
 }
