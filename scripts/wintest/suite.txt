@@ -165,6 +165,8 @@ web-perms-S        1   ec2    debug   plugin-web-perms.ps1           --var Part=
 # Part O needs 0.5.0's debug build as --extra (run.sh --extra <dir>): not in the suite's own runs.
 plugin-migrate     3   ec2    release plugin-migrate.ps1
 plugin-view        3   ec2    debug   plugin-view.ps1
+# Rows side by side in a light plugin's view (a row's beside, PecoFence-plugins#43): two text boxes in one line, the editor over the box that was clicked, a line of three, a line in the scrolling rows, a narrow fence that stacks them as a PecoFence before 0.5.7 does (on 0.5.6, 10 of its checks fail).
+plugin-beside      2   ec2    debug   plugin-beside.ps1
 plugin-launcher    5   ec2    debug   plugin-launcher.ps1
 plugin-seeing      4   ec2    debug   plugin-seeing.ps1
 # pf.caret through UI Automation text patterns (PR #288): Explorer's address box, Windows Terminal, the search box of Settings; the caret follows the typing, also after a rest.
