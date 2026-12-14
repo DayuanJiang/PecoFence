@@ -517,7 +517,16 @@ while ($true) { $c = $l.AcceptTcpClient(); try { $s = $c.GetStream(); $r = New-O
   if ($log) { $a += '-log', $log }
   if ($Slow) { $a += '-slow' }
   Log "feed on port $port from $dir log='$log' slow=$Slow"
-  return Start-Process powershell.exe -ArgumentList $a -WindowStyle Hidden -PassThru
+  $server = Start-Process powershell.exe -ArgumentList $a -WindowStyle Hidden -PassThru
+  # The stand-in listens when this returns. PecoFence asks for the plugin list in its first seconds (its two
+  # tries had failed 2.6 and 5.1 s after its start); a PowerShell that starts slowly (a busy box, a box without .NET's native
+  # images: ngen.ps1) was not listening by then, and plugin-migrate's four moves never came.
+  for ($i = 0; $i -lt 150; $i++) {
+    if ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object { $_.Port -eq $port }) { break }
+    Start-Sleep -Milliseconds 100
+  }
+  if ($i -ge 150) { Log "feed on port $port does not listen after 15 s" } elseif ($i -ge 10) { Log "feed on port $port listens after $($i / 10) s" }
+  return $server
 }
 
 # The process `id` and every process it started (as Task Manager groups them under the app),
