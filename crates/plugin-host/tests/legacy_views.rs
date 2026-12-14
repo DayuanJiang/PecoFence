@@ -59,6 +59,8 @@ fn recorded_views_read_as_before() {
         let json = std::fs::read_to_string(path).expect("a recorded view");
         let (view, dropped) = view::read(&json).expect("a view that reads");
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let plain = |r: &Row| r.children.is_none() && r.style.is_none() && r.refused.is_none();
+        assert!(view.rows.iter().all(plain), "{name}: no container in it");
         let _ = writeln!(
             lines,
             "{name} {} {:016x}",

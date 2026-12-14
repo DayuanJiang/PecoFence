@@ -335,6 +335,65 @@ pub fn color_rgb(color: &str, dark: bool) -> Option<[u8; 3]> {
     Some(if dark { on_dark } else { light })
 }
 
+/// The system colours a plugin row's `style` may name (in small letters): they are the theme's,
+/// so the drawing resolves them.
+pub const SYSTEM_COLORS: [&str; 5] = [
+    "buttonface",
+    "buttonborder",
+    "canvastext",
+    "graytext",
+    "accentcolor",
+];
+
+/// A CSS colour of a plugin row's `style` as red, green, blue and alpha: `#rgb`, `#rgba`,
+/// `#rrggbb`, `#rrggbbaa`, `rgb()` and `rgba()` with commas or with spaces and `/`,
+/// `transparent`, or one of the names of [`color_rgb`] in the shade for the plate. Keywords in
+/// any case. None for what it does not know ([`SYSTEM_COLORS`] among it).
+pub fn css_rgba(color: &str, dark: bool) -> Option<[u8; 4]> {
+    let c = color.trim().to_ascii_lowercase();
+    if c == "transparent" {
+        return Some([0, 0, 0, 0]);
+    }
+    if let Some(hex) = c.strip_prefix('#') {
+        let d: Vec<u8> = (hex.chars())
+            .map(|c| c.to_digit(16).map(|d| d as u8))
+            .collect::<Option<_>>()?;
+        return match d[..] {
+            [r, g, b] => Some([r * 17, g * 17, b * 17, 255]),
+            [r, g, b, a] => Some([r * 17, g * 17, b * 17, a * 17]),
+            [r, r2, g, g2, b, b2] => Some([r * 16 + r2, g * 16 + g2, b * 16 + b2, 255]),
+            [r, r2, g, g2, b, b2, a, a2] => {
+                Some([r * 16 + r2, g * 16 + g2, b * 16 + b2, a * 16 + a2])
+            }
+            _ => None,
+        };
+    }
+    if let Some(inside) =
+        (c.strip_prefix("rgba(").or(c.strip_prefix("rgb("))).and_then(|rest| rest.strip_suffix(')'))
+    {
+        // A number, or a percentage of `whole`.
+        let part = |p: &str, whole: f32| match p.strip_suffix('%') {
+            Some(pc) => pc.trim().parse::<f32>().ok().map(|v| v / 100.0 * whole),
+            None => p.parse::<f32>().ok(),
+        };
+        let parts: Vec<&str> = (inside.split([',', ' ', '/']))
+            .filter(|p| !p.is_empty())
+            .collect();
+        if !(3..=4).contains(&parts.len()) {
+            return None;
+        }
+        let rgb: Vec<u8> = (parts[..3].iter())
+            .map(|p| part(p, 255.0).map(|v| v.clamp(0.0, 255.0).round() as u8))
+            .collect::<Option<_>>()?;
+        let alpha = match parts.get(3) {
+            Some(a) => part(a, 1.0)?.clamp(0.0, 1.0),
+            None => 1.0,
+        };
+        return Some([rgb[0], rgb[1], rgb[2], (alpha * 255.0).round() as u8]);
+    }
+    color_rgb(&c, dark).map(|[r, g, b]| [r, g, b, 255])
+}
+
 /// The line of a failed script's error text that says what went wrong: the first line with
 /// text (PowerShell, cmd and most programs start with the message; the lines after it say
 /// where), or the last one of a Python traceback, whose first line only announces it.
@@ -425,6 +484,47 @@ pub fn click_allowed(action: &RowAction, target: TargetKind, script_allows_run: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn css_colours_are_read_in_every_form() {
+        assert_eq!(css_rgba("#1e90ff", false), Some([0x1e, 0x90, 0xff, 255]));
+        assert_eq!(css_rgba("#1E90FF80", false), Some([0x1e, 0x90, 0xff, 0x80]));
+        assert_eq!(css_rgba("#fa0", false), Some([0xff, 0xaa, 0x00, 255]));
+        assert_eq!(css_rgba("#fa08", false), Some([0xff, 0xaa, 0x00, 0x88]));
+        assert_eq!(css_rgba("rgb(10, 20, 30)", false), Some([10, 20, 30, 255]));
+        assert_eq!(
+            css_rgba("rgba(10, 20, 30, 0.5)", false),
+            Some([10, 20, 30, 128])
+        );
+        assert_eq!(
+            css_rgba("RGB(10 20 30 / 50%)", false),
+            Some([10, 20, 30, 128])
+        );
+        assert_eq!(
+            css_rgba("rgb(100% 0% 50%)", false),
+            Some([255, 0, 128, 255])
+        );
+        assert_eq!(css_rgba(" Transparent ", false), Some([0, 0, 0, 0]));
+        // The seven names are the theme's own shades, as a row's `color`.
+        assert_eq!(
+            css_rgba("Red", false),
+            color_rgb("red", false).map(|[r, g, b]| [r, g, b, 255])
+        );
+        assert_ne!(css_rgba("red", true), css_rgba("red", false));
+        // What it does not know: other names, hsl(), a broken form, a system colour (the theme's).
+        for no in [
+            "teal",
+            "hsl(10 20% 30%)",
+            "#12345",
+            "rgb(1, 2)",
+            "rgb(1, 2, 3",
+            "rgb(a, 2, 3)",
+            "ButtonFace",
+            "",
+        ] {
+            assert_eq!(css_rgba(no, false), None, "{no}");
+        }
+    }
 
     fn row(line: &str) -> ScriptRow {
         match parse_one(line) {
