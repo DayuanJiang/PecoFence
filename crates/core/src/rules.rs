@@ -209,9 +209,11 @@ pub struct ItemFacts {
     pub age_secs: Option<u64>,
 }
 
-/// Extensions that are never routed (downloads in flight).
+/// Extensions that are never routed (downloads in flight). `.~` is Yandex Browser's: it downloads
+/// into `Unconfirmed 82135.~` and renames that to the file's own name at the end (GitHub #330).
 pub const TEMPORARY_EXTS: &[&str] = &[
     ".crdownload",
+    ".~",
     ".part",
     ".partial",
     ".download",
@@ -858,6 +860,17 @@ mod tests {
     fn temp_files_are_skipped() {
         let rs = RuleSet::default();
         assert_eq!(rs.evaluate(&facts("setup.exe.crdownload")), Decision::Skip);
+        // Yandex Browser's name of a download in flight, in English and in Russian.
+        assert_eq!(rs.evaluate(&facts("Unconfirmed 82135.~")), Decision::Skip);
+        assert_eq!(
+            rs.evaluate(&facts("Не подтверждено 980261.~")),
+            Decision::Skip
+        );
+        // A name that only ends in a tilde (an editor's backup copy) is a file like any other.
+        assert_eq!(
+            rs.evaluate(&facts("notes.txt~")),
+            Decision::Default(Target::Inbox)
+        );
         assert_eq!(rs.evaluate(&facts("~$report.docx")), Decision::Skip);
         assert_eq!(rs.evaluate(&facts("desktop.ini")), Decision::Skip);
     }

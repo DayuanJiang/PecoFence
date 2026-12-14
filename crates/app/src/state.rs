@@ -5844,6 +5844,76 @@ mod tests {
         assert_eq!(state.config.fence_of_item(0, bak), Some(inbox));
     }
 
+    /// GitHub #330: a browser downloads under a temporary name and renames the file at the end.
+    /// The names and their order are the ones Chrome 159, Edge 158, Yandex Browser 26.11 and
+    /// Firefox 162 gave on a test box. The download in flight is in no fence and the rules file
+    /// the finished file. Yandex Browser's `Unconfirmed 82135.~` was filed like a finished file
+    /// (no rule matched: 「桌面」), and its rename kept it there.
+    #[test]
+    fn a_finished_download_is_filed_by_the_rules() {
+        use pecofence_core::rules::Rule;
+        let desk = |name: &str| PathBuf::from(format!("C:/Users/Me/Desktop/{name}"));
+        let fresh = |name: &str| {
+            let mut e = desktop_entry(name);
+            e.created = pecofence_core::now_unix();
+            e
+        };
+        let mut state = test_state();
+        let docs = state.fences()[1].id;
+        state.config.rules.list = vec![Rule::new(
+            "pdf",
+            Target::Fence(docs),
+            vec![Cond::Ext(vec!["pdf".into()])],
+        )];
+        let mut there: Vec<DesktopEntry> = Vec::new();
+        // Chrome, Edge and Yandex Browser: a `.tmp` for a moment, then the name of the download
+        // in flight, then the file's own name.
+        for (flight, done) in [
+            ("Unconfirmed 352014.crdownload", "chrome.pdf"),
+            ("edge.pdf.crdownload", "edge.pdf"),
+            ("Unconfirmed 82135.~", "yandex.pdf"),
+        ] {
+            let tmp = "e97e3856-52c8-41c6-b21e-fc3d53774aba.tmp";
+            there.push(fresh(tmp));
+            state.sync_desktop(&there);
+            assert!(!state.rename_item(&desk(tmp), &desk(flight)));
+            *there.last_mut().unwrap() = fresh(flight);
+            state.sync_desktop(&there);
+            let id = state.item_id_for_path(&desk(flight)).unwrap();
+            assert_eq!(state.config.fence_of_item(0, id), None, "{flight}");
+            assert!(state.rename_item(&desk(flight), &desk(done)));
+            *there.last_mut().unwrap() = fresh(done);
+            state.sync_desktop(&there);
+            assert_eq!(state.item_id_for_path(&desk(done)), Some(id));
+            assert_eq!(state.config.fence_of_item(0, id), Some(docs), "{done}");
+        }
+        // Firefox: the file's own name is there from the start, empty, beside the `.part`; at
+        // the end it is deleted and the `.part` renamed to it. In one batch the name is still
+        // catalogued when the rename comes; with a sync between the two the `.part` is filed.
+        for (done, sync_between) in [("firefox.pdf", false), ("firefox2.pdf", true)] {
+            let part = "1EQrzQAX.pdf.part";
+            there.extend([fresh(part), fresh(done)]);
+            state.sync_desktop(&there);
+            let id = |state: &AppState, name: &str| state.item_id_for_path(&desk(name)).unwrap();
+            assert_eq!(state.config.fence_of_item(0, id(&state, part)), None);
+            assert_eq!(state.config.fence_of_item(0, id(&state, done)), Some(docs));
+            there.truncate(there.len() - 2);
+            if sync_between {
+                there.push(fresh(part));
+                state.sync_desktop(&there);
+                there.pop();
+            }
+            assert_eq!(state.rename_item(&desk(part), &desk(done)), sync_between);
+            there.push(fresh(done));
+            state.sync_desktop(&there);
+            assert_eq!(
+                state.config.fence_of_item(0, id(&state, done)),
+                Some(docs),
+                "{done}"
+            );
+            assert!(state.item_id_for_path(&desk(part)).is_none());
+        }
+    }
     /// Feedback #125: Send To › 桌面快捷方式 makes the `.lnk` empty and writes the link a
     /// moment later. A sync in between leaves it in no fence; the sync after the write routes
     /// it, and one still empty is routed like a `.tmp` once it has lasted a minute.
