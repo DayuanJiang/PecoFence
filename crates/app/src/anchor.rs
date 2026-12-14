@@ -540,6 +540,9 @@ pub struct DesktopAnchor {
     placed_above: Option<isize>,
     /// The last window found covering the fences (`note_covered`), logged once.
     covered_by: Option<isize>,
+    /// The window in front that a fence was found standing above (`note_fence_over_front`),
+    /// since when, and whether the log has said so.
+    over_front: Option<(isize, Instant, bool)>,
     /// The desktop stands above the fences without having the foreground
     /// (`check_show_desktop`): logged once until that ends.
     raised_not_front: bool,
@@ -861,6 +864,7 @@ impl DesktopAnchor {
             band_logged: false,
             placed_above: None,
             covered_by: None,
+            over_front: None,
             raised_not_front: false,
             parked_over_raised: false,
             last_foreground: 0,
@@ -1831,6 +1835,77 @@ impl DesktopAnchor {
         );
     }
 
+    /// A fence stands above the window in front, another program's, where both are on screen,
+    /// and nothing of ours floats it there (no Peek, no show desktop, not the docked fence a
+    /// hover brought to the front). GitHub #329 is a picture of that after a switch between
+    /// windows, and no line of the log could tell why: every way into it that the checks know
+    /// they also end at once. So each check looks before it moves anything, and one that finds
+    /// it a second time for the same window says what the anchor sees: that window, where the
+    /// desktop's window stands, and the lowest window of another program above the desktop,
+    /// which is the one the fences are placed under. When it is over, how long it lasted.
+    fn note_fence_over_front(&mut self, reason: &'static str) {
+        let front = desktop::root_ancestor(desktop::foreground_window());
+        let windows = desktop::top_level_windows();
+        let at = |w: HWND| windows.iter().position(|&x| x == w);
+        let own = std::process::id();
+        let program = desktop::window_pid(front) != own && !is_explorer_window(front);
+        let fences_above = match at(front) {
+            Some(front_at) if program && !self.show_desktop_active => {
+                let rect = window::window_rect(front);
+                let over = |f: HWND| {
+                    desktop::is_visible(f)
+                        && !self.is_hover_front_window(f)
+                        && at(f).is_some_and(|i| i < front_at)
+                        && crate::layout::clearance::overlaps(&window::window_rect(f), &rect, 0)
+                };
+                self.fences.iter().filter(|(f, _)| over(*f)).count()
+            }
+            _ => 0,
+        };
+        let key = front.0 as isize;
+        let seen = self
+            .over_front
+            .filter(|(w, ..)| *w == key && fences_above > 0);
+        if let Some((_, since, true)) = self.over_front.filter(|_| seen.is_none()) {
+            let lasted_ms = since.elapsed().as_millis() as u64;
+            tracing::info!(
+                reason,
+                lasted_ms,
+                "no fence stands above the window in front any more"
+            );
+        }
+        self.over_front = match seen {
+            _ if fences_above == 0 => None,
+            None => Some((key, Instant::now(), false)),
+            Some((_, since, true)) => Some((key, since, true)),
+            Some((_, since, false)) => {
+                let host_at = self.host.and_then(|h| at(h.host));
+                let under = (windows[..host_at.unwrap_or(0)].iter().rev().copied())
+                    .find(|&w| desktop::window_pid(w) != own && desktop::has_visible_surface(w));
+                let by = under.map(desktop::class_name).unwrap_or_default();
+                let host_kind = self.host.map(|h| h.kind);
+                tracing::info!(
+                    reason,
+                    class = %desktop::class_name(front),
+                    since_ms = since.elapsed().as_millis() as u64,
+                    fences_above,
+                    fences_always_on_top = self.fences.iter().filter(|(f, _)| desktop::is_topmost(*f)).count(),
+                    front_always_on_top = desktop::is_topmost(front),
+                    front_cloaked = desktop::is_cloaked(front),
+                    front_elevated = ?pecofence_platform::process::is_elevated(desktop::window_pid(front)),
+                    desktop_above_front = host_at < at(front) && host_at.is_some(),
+                    ?host_kind,
+                    by = %by,
+                    by_always_on_top = under.is_some_and(desktop::is_topmost),
+                    parked = self.parked_over_raised,
+                    layers = %desktop::describe_desktop_windows(),
+                    "a fence stands above the window in front"
+                );
+                Some((key, since, true))
+            }
+        };
+    }
+
     /// Are all our windows directly above the host (contiguous block ending at host)?
     fn is_anchored(&self) -> bool {
         let Some(h) = self.host else { return false };
@@ -2217,6 +2292,7 @@ impl DesktopAnchor {
         if self.peeking {
             return;
         }
+        self.note_fence_over_front(reason);
         // Windows 11 can cancel a sign-out without sending us WM_ENDSESSION(0)
         // (`shutdown_cancelled`): once the session goes on, take back the icons it left hidden.
         if self.icons.left_hidden && !window::session_ending() && !window::quit_posted() {

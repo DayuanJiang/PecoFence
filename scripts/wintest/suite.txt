@@ -67,6 +67,9 @@ folder-sort-menu   1   ec2    release fb294-folder-sort-menu.ps1
 # Feedback #316 and #318: the strips outside a fence's edges do not stay above the other programs'
 # windows after the fences floated there (show desktop, a Peek, a docked fence's hover).
 strips-over-programs 5 ec2    release fb318-strips-over-programs.ps1
+# GitHub #329: a fence that stands above the window in front outside a Peek, show desktop or a
+# docked fence's hover is named in the log by the second check that finds it, and when it is over.
+fence-over-front   2   ec2    release gh329-fence-over-front.ps1
 # Feedback #310: a rectangle that is a row or a column of icons offers a fence of the smallest size.
 offer-rectangle    2   ec2    release fb310-offer-rectangle.ps1
 showdesk-dblclick  1   vm     release owner-showdesktop-dblclick.ps1
