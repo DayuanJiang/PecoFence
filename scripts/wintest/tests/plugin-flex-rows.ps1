@@ -66,7 +66,9 @@ foreach ($lk in 'fluent-light', 'fluent-dark', 'glass-light', 'glass-dark') {
   Pf settings set themeStyle $(if ($p[0] -eq 'glass') { 'liquidGlass' } else { 'fluent' }) | Out-Null
   Pf settings set theme $p[1] | Out-Null
   ClearFences | Out-Null; Start-Sleep -Seconds 2
-  foreach ($w in 420, 260) {
+  # Wide, and narrow enough for the long text to wrap; in both the rows fit the fence (a fence
+  # that scrolls shows its thumb, whose place follows the wheel's stops, not the rows).
+  foreach ($w in 420, 320) {
     $fid = PfPluginFence 'Rows' "60,20,$([int]($w * $K)),$([int](560 * $K))" 'flexrows-boxed'
     ParkMouse; Start-Sleep -Seconds 3
     $top = Shown $fid 'flexrows' "$lk-$Scale-$w-top"

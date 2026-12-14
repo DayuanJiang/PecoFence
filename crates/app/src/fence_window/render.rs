@@ -2353,10 +2353,13 @@ impl FenceViewState {
         // The pictures first: decoding changes `self`, and the rows then borrow what it decoded.
         // A blurred one is sharp while the pointer is on it.
         let hovered = self.script_hover;
+        // In a container the row under the pointer may be another than the one a click goes
+        // to: its blur lifts too.
+        let pointed = self.script_node.filter(|n| Some(*n) != hovered);
         let image_keys: Vec<Option<String>> = (0..script.rows.len())
             .map(|i| {
                 let r = &script.rows[i];
-                let blur = r.blur && hovered != Some((i, 0));
+                let blur = r.blur && hovered != Some((i, 0)) && pointed != Some((i, 0));
                 let path = r.image.as_deref()?;
                 Some(self.script_image_key(path, r.image_height, scale, r.plugin, blur))
             })
@@ -2522,11 +2525,12 @@ impl FenceViewState {
         // others out.
         let now = Instant::now();
         let animate = self.motion.enabled();
-        if let Some(at) = hovered {
+        for at in hovered.into_iter().chain(pointed) {
             self.script_fades.set(animate, at, 1.0, now);
         }
-        self.script_fades
-            .release_unless(animate, now, |at| hovered == Some(*at));
+        self.script_fades.release_unless(animate, now, |at| {
+            hovered == Some(*at) || pointed == Some(*at)
+        });
         let hover: Vec<((usize, usize), f32)> = rows
             .iter()
             .enumerate()

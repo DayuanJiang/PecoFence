@@ -1243,6 +1243,8 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::HostBrowserGone(_)
             // One for every row of a plugin fence the pointer goes onto or off.
             | Command::PluginHover { .. }
+            // Queued by the fence's own drawing when its width changed under an open text box.
+            | Command::PluginLineMoved { .. }
             // One for every frame while the 「新建栅栏」 button fades away by itself.
             | Command::MarqueeOffer(crate::marquee_offer::OfferEvent::Fading(_))
             // Many during one drag or one turn of the wheel.

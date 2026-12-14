@@ -717,10 +717,6 @@ fn refused_field(r: &Row) -> Option<&'static str> {
     [
         (!r.cells.is_empty(), "cells"),
         (note, "a note"),
-        (r.blur, "blur"),
-        (r.todo.is_some(), "todo"),
-        (r.progress.is_some(), "progress"),
-        (!r.spans.is_empty(), "spans"),
         (hover, "hover"),
         (r.wheel, "wheel"),
         (r.drag.is_some(), "drag"),
@@ -734,6 +730,8 @@ impl Row {
     /// What decides the boxes of this row and the rows in it.
     fn hash_layout(&self, h: &mut DefaultHasher) {
         (&self.text, &self.icon, self.bold, &self.size).hash(h);
+        (self.todo.is_some(), self.progress.is_some()).hash(h);
+        self.spans.iter().for_each(|s| (&s.text, s.bold).hash(h));
         (&self.image, self.height.map(f32::to_bits)).hash(h);
         let chart = self.chart.as_ref().map(|c| c.height.map(f32::to_bits));
         let canvas = self.canvas.as_ref().map(|c| c.height.to_bits());
@@ -1409,10 +1407,6 @@ mod tests {
         for (field, name) in [
             (r#""cells":[{"text":"b"}]"#, "cells"),
             (r#""input":{"type":"note"}"#, "a note"),
-            (r#""blur":true"#, "blur"),
-            (r#""todo":false"#, "todo"),
-            (r#""progress":0.5"#, "progress"),
-            (r#""spans":[{"text":"s"}]"#, "spans"),
             (r#""hover":{"color":"red"}"#, "hover"),
             (r#""id":"x","hover":"event""#, "hover"),
             (r#""wheel":true"#, "wheel"),
@@ -1433,6 +1427,14 @@ mod tests {
                 ("before", "after")
             );
         }
+        // A text in a container may be blurred, a to-do, have a bar under it or be pieces.
+        let (r, dropped) = rows(
+            r#"{"rows":[{"children":[{"text":"a","blur":true,"id":"t","todo":false,"progress":0.5},{"spans":[{"text":"s","bold":true}]}]}]}"#,
+        );
+        let kids = r[0].children.as_ref().expect("its rows");
+        assert!(r[0].refused.is_none() && dropped.is_empty());
+        assert!(kids[0].blur && kids[0].todo == Some(false) && kids[0].progress == Some(0.5));
+        assert_eq!(kids[1].spans.len(), 1);
         // A picture and a drawing have the width their style says.
         let (r, _) = rows(
             r#"{"rows":[{"children":[{"image":"a.png"}]},{"children":[{"canvas":{"height":20},"style":{"width":46}}]}]}"#,

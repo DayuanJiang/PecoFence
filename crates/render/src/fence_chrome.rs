@@ -7849,16 +7849,51 @@ mod tests {
         let column = css(serde_json::json!({ "flexDirection": "column" }));
         let long = "a long text that wraps onto several lines in a fence that is this narrow, as a row does";
         let texts = ["one", long, "three"];
+        // And a to-do, a text with a bar under it, pieces of one line and a blurred text.
+        let pieces = [
+            Span {
+                text: "CPU ".into(),
+                ..Span::default()
+            },
+            Span {
+                text: "23%".into(),
+                bold: true,
+                ..Span::default()
+            },
+        ];
+        let more = |parent: Option<usize>| {
+            let row = |text: &'static str| in_container(text, true, parent, None);
+            [
+                ScriptRowDraw {
+                    todo: Some(false),
+                    ..row("a to-do")
+                },
+                ScriptRowDraw {
+                    progress: Some(0.4),
+                    ..row("a bar under it")
+                },
+                ScriptRowDraw {
+                    spans: &pieces,
+                    ..row("")
+                },
+                ScriptRowDraw {
+                    blur: true,
+                    ..row("a secret")
+                },
+            ]
+        };
         let mut plain = vec![script_row("first", false)];
         plain.extend(texts.iter().map(|t| script_row(t, true)));
+        plain.extend(more(None));
         let mut boxed = vec![
             script_row("first", false),
             container(None, false, Some(&column)),
         ];
         boxed.extend(texts.iter().map(|t| in_container(t, true, Some(1), None)));
+        boxed.extend(more(Some(1)));
         let (a, _) = drawn_scrolled(300.0, 400.0, &plain, 0, 0.0, None);
         let (b, _) = drawn_scrolled(300.0, 400.0, &boxed, 0, 0.0, None);
-        for i in 1..=3 {
+        for i in 1..=7 {
             let (top, inside) = (area(&a, i), area(&b, i + 1));
             let same = |x: f32, y: f32| (x - y).abs() < 0.01;
             assert!(

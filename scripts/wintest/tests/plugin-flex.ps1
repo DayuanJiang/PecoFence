@@ -60,7 +60,12 @@ function HitPt($title, $row, $fx = 0.5, $fy = 0.5) {
   if (-not $r) { Log "no area of row $row in $title"; return $null }
   return Pt $title ($r.l + ($r.r - $r.l) * $fx) ($r.t + ($r.b - $r.t) * $fy)
 }
+# A click on row row: the pointer goes there first and the row is looked up again (a view that
+# says where the pointer is may move its rows when the pointer arrives).
 function ClickHit($title, $row, $fx = 0.5, $fy = 0.5) {
+  $p = HitPt $title $row $fx $fy
+  if (-not $p) { return $false }
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 600
   $p = HitPt $title $row $fx $fy
   if (-not $p) { return $false }
   [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 700
@@ -113,7 +118,7 @@ if ($Part -eq 'demo') {
   FenceShot $script:D 'demo'
 
   Case 'where the rows stand'
-  $card = Hit 'Flex' 2; $tip = Hit 'Flex' 3; $btn = Hit 'Flex' 4; $box = Hit 'Flex' 5; $left = Hit 'Flex' 8; $right = Hit 'Flex' 9
+  $card = Hit 'Flex' 2; $tip = Hit 'Flex' 3; $btn = Hit 'Flex' 4; $box = Hit 'Flex' 5; $left = Hit 'Flex' 10; $right = Hit 'Flex' 11
   Check 'the card, the text with a tip, the button, the box and the line of two are drawn' ($card -and $tip -and $btn -and $box -and $left -and $right) (($(Hits 'Flex') | ForEach-Object { "$($_.i)=$($_.l),$($_.t),$($_.r),$($_.b)" }) -join ' ')
   Check 'the card spans the fence''s rows (10 DIPs at each side) and holds its rows' ((Near $card.l 10) -and $tip.l -gt $card.l -and $tip.r -lt $card.r -and $box.b -lt $card.b -and $tip.t -gt $card.t) "card $($card.l),$($card.t),$($card.r),$($card.b); text $($tip.l),$($tip.t),$($tip.r),$($tip.b)"
   Check 'the button is as wide as its text and its padding, not as the card' (($btn.r - $btn.l) -lt 140 -and ($btn.r - $btn.l) -gt 50) "button $($btn.l) to $($btn.r)"
@@ -125,10 +130,10 @@ if ($Part -eq 'demo') {
   ClickHit 'Flex' 4 | Out-Null
   Check 'a click on the button: the button' (WaitOut $script:D 'event: click own') (Ev $script:D)
   # The plain text has no area of its own: a point of the card under the box.
-  $p = Pt 'Flex' (($card.l + $card.r) / 2) ($card.b - 14)
+  $p = Pt 'Flex' (($card.l + $card.r) / 2) ($box.b + 16)
   [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 700
   Check 'a click on the plain text of the card: the card' (WaitOut $script:D 'event: click card') (Ev $script:D)
-  ClickHit 'Flex' 9 | Out-Null
+  ClickHit 'Flex' 11 | Out-Null
   Check 'a click on "right": right' (WaitOut $script:D 'event: click right') (Ev $script:D)
 
   Case 'a click on the box opens its editor over it'
@@ -149,7 +154,7 @@ if ($Part -eq 'demo') {
   $p = HitPt 'Flex' 3 0.8; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 450
   $overTip = [PxHash]::Of([Px]::Grab($c0[0], $c0[1], $cw, $ch))
   Check 'hover: "event" on the card: the plugin hears enter with the card''s id' (WaitOut $script:D 'hover: enter card') (Ev $script:D)
-  $q = Pt 'Flex' ($card.r - 30) ($card.b - 14); [G]::MoveTo($q[0], $q[1]); Start-Sleep -Milliseconds 450
+  $q = Pt 'Flex' ($card.r - 30) ($box.b + 16); [G]::MoveTo($q[0], $q[1]); Start-Sleep -Milliseconds 450
   $overPlain = [PxHash]::Of([Px]::Grab($c0[0], $c0[1], $cw, $ch))
   Check 'the pointer on a text without an id: the card wears the plate, the same over the text with a tip and over the plain text' ($overTip -ne $rest -and $overTip -eq $overPlain) "rest $($rest.Substring(0, 8)) over the tip text $($overTip.Substring(0, 8)) over the plain text $($overPlain.Substring(0, 8))"
   Check 'no leave while the pointer stays in the card' ((FenceOut $script:D) -match 'hover: enter card') (Ev $script:D)
@@ -166,6 +171,21 @@ if ($Part -eq 'demo') {
   if ($m -ne [IntPtr]::Zero) { MenuPick "The card.s entry" $m | Out-Null; Start-Sleep -Milliseconds 800 }
   Check 'the entry sends command with the card''s id as its row' (WaitOut $script:D 'event: command entry via menu row card') (Ev $script:D)
   CloseMenus
+
+  Case 'a to-do and a blurred text in the card'
+  ParkMouse; Start-Sleep -Milliseconds 600
+  $secret = Hit 'Flex' 8
+  $s0 = Pt 'Flex' $secret.l $secret.t; $sw = [int](($secret.r - $secret.l) * $K); $sh = [int](($secret.b - $secret.t) * $K)
+  $hidden = [PxHash]::Of([Px]::Grab($s0[0], $s0[1], $sw, $sh))
+  $sp = HitPt 'Flex' 8 0.9; [G]::MoveTo($sp[0], $sp[1]); Start-Sleep -Milliseconds 700
+  $sharp = [PxHash]::Of([Px]::Grab($s0[0], $s0[1], $sw, $sh))
+  (Crop 'secret-under-the-pointer' $s0[0] $s0[1] $sw $sh).Dispose()
+  ParkMouse; Start-Sleep -Milliseconds 900
+  $again = [PxHash]::Of([Px]::Grab($s0[0], $s0[1], $sw, $sh))
+  (Crop 'secret-blurred' $s0[0] $s0[1] $sw $sh).Dispose()
+  Check 'the blurred text is sharp only while the pointer is on it' ($hidden -ne $sharp -and $hidden -eq $again) "blurred $($hidden.Substring(0, 8)) under the pointer $($sharp.Substring(0, 8)) after $($again.Substring(0, 8))"
+  ClickHit 'Flex' 7 | Out-Null
+  Check 'a click on the to-do ticks it and the plugin gets change with its id' (WaitOut $script:D 'event: change todo=True|event: change todo=true') (Ev $script:D)
 
   Case 'frames of hovering compute no boxes'
   ParkMouse; Start-Sleep -Seconds 1
@@ -186,12 +206,12 @@ if ($Part -eq 'demo') {
   Check 'the log says why it closed' ([bool](PfWaitLog "the fence's width or scale changed, the text box in a container closes" 5)) ''
   FenceShot $script:D 'demo-narrow'
   Pf fence move $script:D --rect "60,20,$(Size 420 520)" | Out-Null; Start-Sleep -Seconds 2
-  ClickHit 'Flex' 8 | Out-Null
-  Check 'a click on "left" (the box leaves the view in three seconds)' (WaitOut $script:D 'event: click left') (Ev $script:D)
+  ClickHit 'Flex' 10 | Out-Null
+  Check 'a click on "left" (the box leaves the view in six seconds)' (WaitOut $script:D 'event: click left') (Ev $script:D)
   ClickHit 'Flex' 5 | Out-Null
   $ed = WaitWin 'PecoFence.Rename' 3
   [G]::Type('the third text'); Start-Sleep -Milliseconds 300
-  Check 'the view without the box: the editor closes and the plugin has the text' ($ed -ne [IntPtr]::Zero -and (WaitGoneWin 'PecoFence.Rename' 6) -and (WaitOut $script:D 'box=the third text')) (Ev $script:D)
+  Check 'the view without the box: the editor closes and the plugin has the text' ($ed -ne [IntPtr]::Zero -and (WaitGoneWin 'PecoFence.Rename' 9) -and (WaitOut $script:D 'box=the third text')) (Ev $script:D)
   Check 'the view shows that the box is gone' ((FenceOut $script:D) -match 'the box is gone') ''
 
   Case 'the two lines of text'

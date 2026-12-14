@@ -14,6 +14,11 @@ const rows = [
   { input: { type: "line", id: "line", value: "", placeholder: "A one-line box" } },
   { input: { type: "line", id: "line2", value: "typed text in the box" } },
   { input: { type: "text", id: "text", lines: 3, value: "first line\nsecond line\nthird line\nfourth line", placeholder: "A box of three lines" } },
+  { text: "a to-do", todo: false, id: "t1" },
+  { text: "a done to-do", todo: true, id: "t2" },
+  { text: "Disk C: 62%", progress: 0.62 },
+  { spans: [{ text: "CPU " }, { text: "23%", color: "green", bold: true }, { text: " and " }, { text: "warm", color: "orange" }] },
+  { text: "secret 1234", blur: true },
   { text: "the last row", id: "last" },
 ];
 pf.on("start", () => {
