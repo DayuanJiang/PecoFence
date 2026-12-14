@@ -824,3 +824,45 @@ pub(super) fn stops(tops: &mut Vec<f32>, from: usize, to_offset: f32) {
     });
     tops.extend(stops);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_is_as_narrow_as_its_widest_piece_that_cannot_break() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let chrome = FenceChrome::new().unwrap();
+        let body = chrome.tool_text(1).body.clone();
+        let mut leaves = HashMap::new();
+        // The narrowest and the natural width of a text, and its height on one line.
+        let mut sizes = |text: &str| {
+            let key = chrome.flex_leaf(&mut leaves, text, &body, 0, 1.0).unwrap();
+            let leaf = leaves.get_mut(&key).unwrap();
+            (leaf.min_w(1.0), leaf.max_w, leaf.line_h)
+        };
+        // Words: as narrow as the widest word.
+        let (min, max, line) = sizes("a wordsworthian piece of text");
+        let (_, word, _) = sizes("wordsworthian");
+        assert!(
+            (min - word).abs() <= 1.0 && max > 1.5 * word,
+            "{min} {word} {max}"
+        );
+        // One piece that cannot break: as narrow as it is wide.
+        let (min, max, _) = sizes("unbreakable_token_without_spaces");
+        assert!((min - max).abs() <= 1.0, "{min} {max}");
+        // Chinese breaks between any two characters.
+        let (min, max, _) = sizes("一行比较长的中文，没有空格");
+        assert!(min < max / 5.0, "{min} {max}");
+        // Wrapped in place to half its width: more lines; back on one line: its line's height.
+        let key = chrome.flex_leaf(&mut leaves, "a wordsworthian piece of text", &body, 0, 1.0);
+        let leaf = leaves.get_mut(&key.unwrap()).unwrap();
+        let half = leaf.height_at(leaf.max_w / 2.0);
+        assert!(
+            half >= 2.0 * line - 0.5 && half <= 3.0 * line + 0.5,
+            "{half} {line}"
+        );
+        assert_eq!(leaf.height_at(leaf.max_w), line);
+        assert_eq!(leaf.width, whole(leaf.max_w / 2.0));
+    }
+}
