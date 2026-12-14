@@ -1036,19 +1036,23 @@ impl App {
         // Copies a paste is still making go into the fence pasted into, before the sync below
         // would file them by the rules.
         self.claim_pasted_duplicates(None);
-        // Pair RENAMED_OLD/RENAMED_NEW so the item keeps its fence membership.
+        // Pair rename events to keep desktop membership and hand-placed folder positions.
         let mut pending_old: Option<PathBuf> = None;
         let mut renamed = 0usize;
+        let mut folder_order_changed = false;
+        let mut dirs: Vec<PathBuf> = Vec::new();
         for ev in &events {
             match ev {
                 FsEvent::RenamedOld(p) => pending_old = Some(p.clone()),
                 FsEvent::RenamedNew(new) => {
-                    if let Some(old) = pending_old.take()
-                        && self.state.rename_item(&old, new)
-                    {
-                        renamed += 1;
-                        tracing::info!(from = %old.display(), to = %new.display(), "item renamed in place");
-                        self.state.refile_after_rename(&old, new);
+                    if let Some(old) = pending_old.take() {
+                        folder_order_changed |=
+                            self.track_folder_rename(&old, new, true, &mut dirs);
+                        if self.state.rename_item(&old, new) {
+                            renamed += 1;
+                            tracing::info!(from = %old.display(), to = %new.display(), "item renamed in place");
+                            self.state.refile_after_rename(&old, new);
+                        }
                     }
                 }
                 _ => pending_old = None,
@@ -1056,7 +1060,6 @@ impl App {
         }
         // Only the portals showing a folder this batch touched are re-read (each re-read asks
         // the shell for the names of new entries; a buffer overflow re-reads everything).
-        let mut dirs: Vec<PathBuf> = Vec::new();
         let mut all = false;
         for ev in &events {
             match ev {
@@ -1177,6 +1180,8 @@ impl App {
                 refresh_all_ms = t1.elapsed().as_secs_f32() * 1000.0,
                 "fs change refresh timing"
             );
+        }
+        if report.changed() || renamed > 0 || folder_order_changed {
             self.schedule_save();
         }
         // Files of a paste that this batch brought in are selected in their fence.

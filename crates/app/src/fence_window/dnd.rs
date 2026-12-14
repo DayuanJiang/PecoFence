@@ -565,7 +565,7 @@ impl FenceDropHandler {
                 let guard = self.view.try_borrow().ok()?;
                 let v = guard.as_ref().filter(|v| !v.takes_no_drops())?;
                 let rect = window::window_rect(v.hwnd);
-                let i = v.drop_onto_item(pt.x - rect.left, pt.y - rect.top, internal.is_some())?;
+                let i = v.drop_onto_item(pt.x - rect.left, pt.y - rect.top, internal.as_ref())?;
                 let item = v.items.get(i)?;
                 // A shortcut, a program file itself (a portable app's .exe), or a compressed
                 // folder (.zip), which takes what is dropped on it.
@@ -777,10 +777,10 @@ impl FenceDropHandler {
                 if spot.self_drop {
                     // Same-folder drag: Explorer shows "not allowed" too.
                     DropEffect::None
-                } else if internal.is_some() && v.drop_folder(&spot).is_none() {
-                    // Fence membership has no copy / link; only a folder target (a folder
-                    // item, or a portal's folder) honours the modifiers (our own source offers
-                    // every effect, so no clipping needed).
+                } else if internal.is_some()
+                    && (spot.insert.is_some() || v.drop_folder(&spot).is_none())
+                {
+                    // Rearranging icons or changing fence membership honours no modifiers.
                     DropEffect::Move
                 } else {
                     let folder = spot
@@ -1599,7 +1599,12 @@ impl FenceViewState {
     /// it). None on a tab pill, on a folder or program that takes them, in a sorted or folder
     /// fence and on a 「桌面」 that places its icons freely: there they go after the others.
     pub(super) fn external_insertion(&self, spot: &DropSpot, sx: i32, sy: i32) -> Option<usize> {
-        if spot.tab.is_some() || spot.folder.is_some() || spot.self_drop || self.places_freely() {
+        if self.is_portal
+            || spot.tab.is_some()
+            || spot.folder.is_some()
+            || spot.self_drop
+            || self.places_freely()
+        {
             return None;
         }
         let r = window::window_rect(self.hwnd);
@@ -1713,8 +1718,7 @@ impl FenceViewState {
         gliding > 0
     }
 
-    /// Insertion index for reordering at a client-pixel point: only in a 手动-sorted virtual
-    /// fence and only inside the item area.
+    /// Insertion index for reordering at a client-pixel point inside a 手动 fence's item area.
     pub(super) fn insertion_at(&self, x_px: i32, y_px: i32) -> Option<usize> {
         if !self.takes_insertion(x_px, y_px) {
             return None;
@@ -1748,19 +1752,17 @@ impl FenceViewState {
         ))
     }
 
-    /// A folder item under a client-pixel point that is not one of `exclude` (the items being
-    /// dragged): Explorer moves dropped files into it. The Recycle Bin item counts too (a drop
-    /// on it recycles), and so does a shortcut to a local folder (`item_drop_folder`).
-    pub(super) fn folder_drop_target(
+    /// A folder item under a client-pixel point, excluding any icons being dragged. The
+    /// Recycle Bin and a shortcut to a local folder count too (`item_drop_folder`).
+    fn folder_drop_target(
         &self,
         x_px: i32,
         y_px: i32,
-        exclude: &[ItemId],
-        internal: bool,
+        internal: Option<&InternalDrag>,
     ) -> Option<usize> {
         let i = self.drop_onto_item(x_px, y_px, internal)?;
         let it = self.items.get(i)?;
-        if exclude.contains(&it.id) {
+        if internal.is_some_and(|d| d.items.contains(&it.id)) {
             return None;
         }
         self.item_drop_folder(i).map(|_| i)
@@ -1772,11 +1774,21 @@ impl FenceViewState {
     /// in the order (手动), or into the fence where its sorting puts them. With the whole cell
     /// taking them, a fence of program shortcuts could hardly be reordered, and nothing could
     /// be moved into a full sorted one: every drop opened the dragged file with the program
-    /// under it (feedback #162, then the same for sorted fences). A folder fence and the
-    /// freely placed 「桌面」 keep the whole cell.
-    pub(super) fn drop_onto_item(&self, x_px: i32, y_px: i32, internal: bool) -> Option<usize> {
+    /// under it (feedback #162, then the same for sorted fences). Files being reordered
+    /// within their folder use the icon too. Other drops into folders use the whole cell.
+    fn drop_onto_item(
+        &self,
+        x_px: i32,
+        y_px: i32,
+        internal: Option<&InternalDrag>,
+    ) -> Option<usize> {
         let i = self.hit_item(x_px, y_px)?;
-        if !internal || self.places_freely() || self.is_portal {
+        let Some(d) = internal else {
+            return Some(i);
+        };
+        if self.places_freely()
+            || self.is_portal && (d.from != self.active || self.sort != SortMode::Manual)
+        {
             return Some(i);
         }
         self.on_item_icon(i, x_px, y_px).then_some(i)
@@ -1816,13 +1828,13 @@ impl FenceViewState {
         if spot.tab.is_some() {
             return spot;
         }
-        let exclude: &[ItemId] = internal.map(|d| d.items.as_slice()).unwrap_or(&[]);
-        spot.folder = self.folder_drop_target(cx, cy, exclude, internal.is_some());
+        spot.folder = self.folder_drop_target(cx, cy, internal);
         if spot.folder.is_some() {
             return spot;
         }
         if let Some(d) = internal
             && !self.places_freely()
+            && (!self.is_portal || d.from == self.active)
         {
             match self.room_insertion(cx, cy, d) {
                 Some(i) => spot.insert = Some(i),
@@ -1852,10 +1864,9 @@ impl FenceViewState {
         !self.bare() && !self.rolled_up && self.group_spans().is_empty()
     }
 
-    /// Is a client-pixel point in the item area of a 手动-sorted virtual fence, where dragged
-    /// icons can be put between the others?
+    /// Is a client-pixel point in a 手动 fence's item area, where icons can be reordered?
     fn takes_insertion(&self, x_px: i32, y_px: i32) -> bool {
-        if self.rolled_up || self.sort != SortMode::Manual || self.is_portal {
+        if self.rolled_up || self.sort != SortMode::Manual {
             return false;
         }
         let title_h = self.content_y;
