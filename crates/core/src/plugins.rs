@@ -47,6 +47,9 @@ pub const MAX_INDEX: usize = 16 * 1024 * 1024;
 /// The first release that knows interface 3: a plugin using what interface 3 brought says
 /// `api: 3` and at least this `minPecoFence` (the plugin repository's checks).
 pub const API3_RELEASE: &str = "0.5.1";
+/// The first release that shows containers (a row's `children`, a `style`): a plugin whose view
+/// has one says at least this `minPecoFence`, so that an older PecoFence refuses the plugin.
+pub const CONTAINERS_RELEASE: &str = "0.5.8";
 
 /// What a plugin may do with the clipboard: reading and writing are two separate rights.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

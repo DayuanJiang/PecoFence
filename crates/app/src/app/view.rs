@@ -75,8 +75,9 @@ impl App {
         // 0.5.8: an older PecoFence then refuses the plugin, where it would show the view
         // without what is in its containers.
         let floor = manifest.as_ref().map(|m| m.min_pecofence.clone());
+        let first = pecofence_core::plugins::CONTAINERS_RELEASE;
         let below =
-            (floor.as_deref()).is_some_and(|min| pecofence_core::updates::is_newer("0.5.8", min));
+            (floor.as_deref()).is_some_and(|min| pecofence_core::updates::is_newer(first, min));
         if below && view.rows.iter().any(|r| r.children.is_some()) {
             tracing::warn!(%fence, ?floor, "plugin view: it has a container and the plugin declares less than 0.5.8: not shown");
             let text = pecofence_core::i18n::text(
