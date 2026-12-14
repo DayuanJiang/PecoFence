@@ -1048,6 +1048,7 @@ impl App {
                     {
                         renamed += 1;
                         tracing::info!(from = %old.display(), to = %new.display(), "item renamed in place");
+                        self.state.refile_after_rename(&old, new);
                     }
                 }
                 _ => pending_old = None,

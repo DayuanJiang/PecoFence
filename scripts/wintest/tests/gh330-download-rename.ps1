@@ -10,12 +10,14 @@
 #                   empty file is deleted and the .part renamed to its name
 # On 0.5.6 the two Yandex cases fail: "Unconfirmed 82135.~" was filed as a finished file (no rule
 # matched, 「桌面」) and the rename kept it there. Then the renames that are no download: a file put
-# into a fence by hand, one renamed in PecoFence and one the rules filed keep their fence.
-# --var Any=1 (not in the suite; for the question whether every rename to another extension
-# should bring the rules): a temporary name PecoFence does not know, a .tmp that lasted more than
-# a minute, and the rules' own file renamed to another extension are expected in the rule's fence.
+# into a fence by hand and one renamed in PecoFence keep their fence. Last, the renames to another
+# extension that another program makes: a file the rules filed, a download under a temporary name
+# PecoFence does not know, and a .tmp that lasted more than a minute go to the fence the rule for
+# the new name names (on 0.5.6 they stayed where the old name had been put).
+# --var Any=0 expects what the builds before that change did (the first of the three stays, the
+# other two are not run).
 
-if (-not $Any) { $Any = '0' }
+if (-not $Any) { $Any = '1' }
 function Desk($n) { return (Join-Path $PfDesk $n) }
 function Empty($n) { [IO.File]::WriteAllBytes((Desk $n), (New-Object byte[] 0)) }
 # The download's bytes arrive for $ms through one open handle, as a browser writes them.

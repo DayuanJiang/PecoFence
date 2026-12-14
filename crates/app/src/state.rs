@@ -79,6 +79,9 @@ pub struct AppState {
     /// Fences that new desktop files of these paths go to at once, whatever the rules say: the
     /// files a paste or a drop is bringing (`set_routes_for_new`).
     routes_for_new: HashMap<ItemKey, FenceId>,
+    /// Items whose file another program renamed to another extension since the last sync
+    /// (`refile_after_rename`): that sync asks the rules about them, as about a returned file.
+    refile: HashSet<ItemId>,
     /// The names Explorer shows for the desktop's files, per folder, as a thread listed them
     /// for the next sync (`set_names_read`): that sync asks the shell for no folder's names.
     names_read: Option<HashMap<PathBuf, HashMap<String, String>>>,
@@ -489,6 +492,7 @@ impl AppState {
             on_disk: Default::default(),
             tmp_settle_at: std::cell::Cell::new(None),
             routes_for_new: HashMap::new(),
+            refile: HashSet::new(),
             names_read: None,
             arrived: Vec::new(),
             work_areas,
@@ -888,6 +892,7 @@ impl AppState {
             on_disk: Default::default(),
             tmp_settle_at: std::cell::Cell::new(None),
             routes_for_new: HashMap::new(),
+            refile: HashSet::new(),
             names_read: None,
             arrived: Vec::new(),
             work_areas: self.work_areas.clone(),
@@ -1984,7 +1989,10 @@ impl AppState {
                 // (see the orphans below), where the default or a rule had put it: the rules
                 // place it as they place a new file. Where that is the fence it is in, it
                 // stands in its cell again.
-                if returned && in_fence.contains(&id) && !self.placed_by_user(id) {
+                // So is a file that another program renamed to another extension
+                // (`refile_after_rename`): where the rules want it elsewhere, it goes there.
+                let renamed = self.refile.remove(&id);
+                if (returned || renamed) && in_fence.contains(&id) && !self.placed_by_user(id) {
                     let (decision, facts) = self.route_decision(entry);
                     let from = self.config.fence_of_item(self.layout, id);
                     let target = self.target_fence(decision);
@@ -1993,7 +2001,11 @@ impl AppState {
                     // a shortcut made again under the name of one deleted before left no
                     // line that said why it stood where it stood.
                     self.log_route(
-                        "returned file",
+                        if renamed {
+                            "renamed file"
+                        } else {
+                            "returned file"
+                        },
                         facts.as_ref(),
                         decision,
                         target.as_ref(),
@@ -2003,7 +2015,7 @@ impl AppState {
                         && from != Some(fence)
                         && self.config.assign(self.layout, id, fence, by).is_some()
                     {
-                        tracing::info!(%fence, "a returned desktop file is placed by the rules again");
+                        tracing::info!(%fence, renamed, "a returned desktop file is placed by the rules again");
                         report.updated += 1;
                         if shown.contains(&fence) {
                             arrived.push((fence, id));
@@ -3082,6 +3094,22 @@ impl AppState {
         self.catalog.insert(new_key, id);
         self.dirty = true;
         true
+    }
+
+    /// A rename seen on disk, which `rename_item` took, gave the file another extension: a
+    /// download that is done, under a temporary name PecoFence does not know (GitHub #330), a
+    /// `.tmp` that had lasted its minute, a file renamed in File Explorer. The sync that follows
+    /// asks the rules about it again. An item the user put into its fence stays there, and a
+    /// rename of PecoFence's own (the name box, the command line) does not come here.
+    pub fn refile_after_rename(&mut self, old: &Path, new: &Path) {
+        let ext = |p: &Path| {
+            pecofence_core::rules::ext_of(&p.file_name().unwrap_or_default().to_string_lossy())
+        };
+        if ext(old) != ext(new)
+            && let Some(id) = self.item_by_path(new)
+        {
+            self.refile.insert(id);
+        }
     }
 
     /// The folder that moving items into fence `to` puts their files in: what a folder portal
@@ -4484,6 +4512,7 @@ mod tests {
             on_disk: Default::default(),
             tmp_settle_at: std::cell::Cell::new(None),
             routes_for_new: HashMap::new(),
+            refile: HashSet::new(),
             names_read: None,
             arrived: Vec::new(),
             work_areas,
@@ -5913,6 +5942,59 @@ mod tests {
             );
             assert!(state.item_id_for_path(&desk(part)).is_none());
         }
+    }
+    /// GitHub #330, the names PecoFence does not know: a download in flight under such a name is
+    /// filed like a finished file, and so is a `.tmp` that has lasted its minute. When another
+    /// program renames the file to another extension, the rules place it again. A file the user
+    /// put into its fence stays, and so does one whose rename keeps the extension or was made
+    /// by PecoFence itself.
+    #[test]
+    fn a_rename_to_another_extension_seen_on_disk_brings_the_rules() {
+        use pecofence_core::rules::Rule;
+        let desk = |name: &str| PathBuf::from(format!("C:/Users/Me/Desktop/{name}"));
+        let mut state = test_state();
+        let inbox = state.inbox_id().unwrap();
+        let docs = state.new_fence("Docs", rect(20, 20, 200, 200)).unwrap();
+        let hand = state.new_fence("Hand", rect(250, 20, 200, 200)).unwrap();
+        state.config.rules.list = vec![Rule::new(
+            "pdf",
+            Target::Fence(docs),
+            vec![Cond::Ext(vec!["pdf".into()])],
+        )];
+        let fence_of = |state: &AppState, name: &str| {
+            let id = state.item_id_for_path(&desk(name)).unwrap();
+            state.config.fence_of_item(0, id)
+        };
+        let names = ["a.pdf.fdmdownload", "old.tmp", "mine.txt", "same.txt"];
+        let mut there: Vec<DesktopEntry> = names.iter().map(|n| desktop_entry(n)).collect();
+        state.sync_desktop(&there);
+        for name in names {
+            assert_eq!(fence_of(&state, name), Some(inbox), "{name}");
+        }
+        let mine = state.item_id_for_path(&desk("mine.txt")).unwrap();
+        state.move_items(&[mine], hand);
+        // The watcher's pass: the renames are taken, then the desktop is synced.
+        let renames = [
+            ("a.pdf.fdmdownload", "a.pdf"),
+            ("old.tmp", "old.pdf"),
+            ("mine.txt", "mine.pdf"),
+            ("same.txt", "other.txt"),
+        ];
+        for (i, (old, new)) in renames.into_iter().enumerate() {
+            assert!(state.rename_item(&desk(old), &desk(new)));
+            state.refile_after_rename(&desk(old), &desk(new));
+            there[i] = desktop_entry(new);
+        }
+        state.sync_desktop(&there);
+        assert_eq!(fence_of(&state, "a.pdf"), Some(docs));
+        assert_eq!(fence_of(&state, "old.pdf"), Some(docs));
+        assert_eq!(fence_of(&state, "mine.pdf"), Some(hand));
+        assert_eq!(fence_of(&state, "other.txt"), Some(inbox));
+        // PecoFence's own rename takes the item to its new name and does not ask the rules.
+        assert!(state.rename_item(&desk("other.txt"), &desk("other.pdf")));
+        there[3] = desktop_entry("other.pdf");
+        state.sync_desktop(&there);
+        assert_eq!(fence_of(&state, "other.pdf"), Some(inbox));
     }
     /// Feedback #125: Send To › 桌面快捷方式 makes the `.lnk` empty and writes the link a
     /// moment later. A sync in between leaves it in no fence; the sync after the write routes
