@@ -171,6 +171,12 @@ plugin-seeing      4   ec2    debug   plugin-seeing.ps1
 plugin-caret-text  3   ec2    debug   plugin-caret-text.ps1
 plugin-media       2   ec2    debug   plugin-media.ps1
 plugin-ui          3   ec2    debug   plugin-ui.ps1
+# Containers in a light plugin's view (CSS flexbox, PecoFence 0.5.8): 16 kinds of row in a column container against the same rows at top level, pixel for pixel at 100 %, at two widths in four looks; a card with a button, a text box, a to-do and a blurred text: clicks, tips, the menu, hover "event", the editor's two closes, the two lines of a container that cannot be shown.
+plugin-flex-rows   3   ec2    debug   plugin-flex-rows.ps1
+plugin-flex        3   ec2    debug   plugin-flex.ps1                --var Part=demo
+# Manual: the three examples (the Translator, the calendar, the cards of plugin pull request #53) need copies of their plugins beside the kit (--extra <folder>, the steps file's header); the recorded views of the store's 20 light plugins are compared with pixels-diff.sh against runs of the build before a change.
+plugin-flex-examples 3 manual debug   plugin-flex.ps1                --var Part=examples
+legacy-pixels      4   manual debug   legacy-pixels.ps1
 # The pictures of the plugin cards (the index's screenshot.png) against a local feed: which pictures show and which are refused and why, the kept files, a second opening with the feed stopped, a picture that changes while the page is open, a changed kept file, the settings window closed during a job, the details by mouse and keyboard.
 plugin-pictures    4   ec2    debug   plugin-pictures.ps1
 # A plugin's Chinese picture (screenshot.zh.png, the entry's pictures.zh): a Chinese interface shows it, the others screenshot.png, a plugin with one of the two shows that one; a language switch with the page open; both kept in the folder.
