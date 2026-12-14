@@ -414,7 +414,7 @@ Boxes for one run come from an image. `box.sh image <name>` stops a ready box (w
 1.4 installed, see `smart.ps1`) and makes an image of it, about 15 minutes, and writes
 `WINTEST_IMAGE` into `config.sh`. `box.sh fleet <n>` launches n boxes from it, waits until pf's
 desktop is there on each (a minute and a half), reads the programs' files ahead (`warm.ps1`, 4
-minutes) and prints their names, `ec2-` plus the end of the instance id; `box.sh drop <name> ...`
+minutes) while Windows' queue of .NET native images is compiled (`ngen.ps1`, see below), and prints their names, `ec2-` plus the end of the instance id; `box.sh drop <name> ...`
 terminates them. A fleet box that nobody drops
 turns itself off 3 hours after its launch (`WINTEST_FLEET_HOURS`), and that terminates it. A
 session that wants a box of its own for a round takes one this way (`box.sh fleet 1`) and drops
@@ -456,7 +456,15 @@ Windows components for a quarter of an hour, in the middle of the lines. Two thi
   `box.sh patch <name>`, `box.sh image <name>`, and `box.sh patch <name>` for every standing box.
   `patch` puts the updaters back, installs what Windows Update offers as SYSTEM (`patch.ps1`: the
   installer refuses an ssh session), restarts the box and goes on until nothing is offered; it writes
-  the tag `Patched` on the instance. `fleet` refuses an image older than 35 days
+  the tag `Patched` on the instance. A .NET update leaves the native images of the framework's own
+  assemblies for Windows to compile in a later idle hour; an image made before that hour gives every box
+  the invalid ones, and each .NET program there, Windows PowerShell among them, starts without native
+  images (2026-12-15, image of 2026-12-12: 1.4 to 2.0 s for a start of powershell.exe that takes 0.2 s;
+  a script fence's run then passes the second after which its footer says that it runs, and a stand-in
+  server in PowerShell is late: o2-tools D1 and plugin-migrate failed on every new box). So `patch` ends
+  with `ngen.ps1` (ngen.exe executeQueuedItems for both frameworks), and `fleet` runs it on every box
+  beside `warm.ps1`: about 330 s on a new box from such an image (a fleet was ready after 491 to 495 s
+  for 385 s), no time when nothing waits; `fleet` prints what each box compiled. `fleet` refuses an image older than 35 days
   (`WINTEST_OLD_IMAGE=1` for the box that makes the new one), and `up` refuses to start a stopped box
   whose `Patched` tag is older than that.
 

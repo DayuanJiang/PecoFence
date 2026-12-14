@@ -239,6 +239,11 @@ case "${1:-}" in
     done
     ssh_box "$name" 'Unregister-ScheduledTask -TaskName PFPatch -Confirm:$false; exit 0'
     [[ "$line" == *"found 0,"* ]] || { echo "box $name: updates are still offered after six rounds"; exit 1; }
+    # A .NET update leaves the framework's native images for Windows to compile in an idle hour: they are
+    # compiled now, so that an image made of this box does not hand every box the invalid ones (ngen.ps1).
+    scp -q -i "$CONF/pfwin" -o IdentitiesOnly=yes -o UserKnownHostsFile="$CONF/known_hosts" -o ControlPath="$STATE/ssh-$name" \
+      "$(dirname "$0")/ngen.ps1" "Administrator@$(box_ip "$name"):C:/pf/ngen.ps1" || exit 1
+    ssh_box "$name" 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\pf\ngen.ps1; exit 0' | tr -d '\r'
     aws ec2 create-tags --resources "$iid" --tags "Key=Patched,Value=$(date +%F)"
     echo "box $name has every update Windows Update offers (${line#done: })"
     ;;
@@ -267,17 +272,21 @@ case "${1:-}" in
     # A fleet box lives for one run. If nobody drops it (the dev box restarted mid-run), it turns
     # itself off after WINTEST_FLEET_HOURS (3) and is gone. warm.ps1 reads the programs' files
     # ahead: a new box's disk is filled from the image as it is read.
+    # ngen.ps1 compiles, at the same time, the .NET native images an image made right after a .NET
+    # update left in Windows' queue: without them PowerShell starts in 1.4 to 2 s on every box.
     expire="Register-ScheduledTask -TaskName PFExpire -User SYSTEM -Force -Action (New-ScheduledTaskAction -Execute shutdown.exe -Argument '/s /f /t 0') -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date).AddHours(${WINTEST_FLEET_HOURS:-3})) | Out-Null; exit 0"
     ready=
     for name in $names; do
       { "$0" up "$name" >/dev/null &&
         ssh_box "$name" "$expire" &&
         scp -q -i "$CONF/pfwin" -o IdentitiesOnly=yes -o UserKnownHostsFile="$CONF/known_hosts" -o ControlPath="$STATE/ssh-$name" \
-          "$(dirname "$0")/warm.ps1" "Administrator@$(box_ip "$name"):C:/pf/warm.ps1" &&
-        ssh_box "$name" 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\pf\warm.ps1; exit 0' >/dev/null &&
+          "$(dirname "$0")/warm.ps1" "$(dirname "$0")/ngen.ps1" "Administrator@$(box_ip "$name"):C:/pf/" &&
+        ssh_box "$name" '$n = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File C:\pf\ngen.ps1" -WindowStyle Hidden -PassThru -RedirectStandardOutput C:\pf\ngen.txt; powershell -NoProfile -ExecutionPolicy Bypass -File C:\pf\warm.ps1 | Out-Null; $n.WaitForExit(); Get-Content C:\pf\ngen.txt; exit 0' > "$STATE/ngen-$name.txt" &&
         echo "$name" >> "$STATE/fleet-$$"; } &
     done
     wait
+    # What ngen.ps1 compiled on each box (nothing, when the image was made after Windows' own run).
+    for name in $names; do sed -n "s/^ngen:/$name ngen:/p" "$STATE/ngen-$name.txt" 2>/dev/null | tr -d '\r' >&2; rm -f "$STATE/ngen-$name.txt"; done
     ready=$(sort "$STATE/fleet-$$" 2>/dev/null | paste -sd,); rm -f "$STATE/fleet-$$"
     for name in $names; do
       [[ ",$ready," == *",$name,"* ]] || { echo "box $name did not get ready: dropped" >&2; "$0" drop "$name" >&2; }
