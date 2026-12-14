@@ -2355,7 +2355,10 @@ impl FenceViewState {
         let hovered = self.script_hover;
         // In a container the row under the pointer may be another than the one a click goes
         // to: its blur lifts too.
-        let pointed = self.script_node.filter(|n| Some(*n) != hovered);
+        // Only beside a hovered row: a row the pointer has left wears no plate and stays blurred.
+        let pointed = hovered
+            .and(self.script_node)
+            .filter(|n| Some(*n) != hovered);
         let image_keys: Vec<Option<String>> = (0..script.rows.len())
             .map(|i| {
                 let r = &script.rows[i];

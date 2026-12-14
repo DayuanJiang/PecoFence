@@ -651,7 +651,7 @@ pub(super) fn on_mousemove(
             let (fence, id) = (v.active, r.id.clone());
             v.pressed = None;
             v.press_inside = false;
-            v.script_hover = None;
+            (v.script_hover, v.script_node) = (None, None);
             v.hide_tip();
             let _ = v.redraw_content();
             drop(guard);
@@ -714,7 +714,11 @@ pub(super) fn on_mousemove(
                 PressTarget::Header(c) => v.header_hover = inside.then_some(c),
                 PressTarget::NoteBox(l) => v.note_box_hover = inside.then_some(l),
                 PressTarget::NoteLink(l, s) => v.note_link_hover = inside.then_some((l, s)),
-                PressTarget::ScriptRow(r, c) => v.script_hover = inside.then_some((r, c)),
+                PressTarget::ScriptRow(r, c) => {
+                    v.script_hover = inside.then_some((r, c));
+                    // Off the pressed row, no row is under the pointer either.
+                    v.script_node = v.script_node.filter(|_| inside);
+                }
                 _ => {}
             }
             v.redraw_for_press(p);

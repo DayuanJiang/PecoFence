@@ -2210,7 +2210,7 @@ impl FenceWindow {
             if v.script != script {
                 if script.is_none() {
                     v.script_rows.clear();
-                    v.script_hover = None;
+                    (v.script_hover, v.script_node) = (None, None);
                     v.slider_drag = None;
                     v.script_scroll = ScriptScrollState::default();
                 }

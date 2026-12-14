@@ -820,3 +820,96 @@ fn check(a: Args) -> Result<bool, String> {
     println!("RESULT: {}", if fails.is_empty() { "PASS" } else { "FAIL" });
     Ok(fails.is_empty())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the checker for five seconds (its shortest run) on a plugin with this
+    /// `minPecoFence` and `main.js`: whether it passed, and its run.json.
+    fn run(case: &str, min: &str, main: &str) -> (bool, Value) {
+        let dir = std::env::temp_dir().join(format!("pf-check-{}-{case}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = json!({
+            "id": "probe", "version": "1.0.0", "api": 1, "layer": "light", "name": { "en": "Probe" },
+            "description": { "en": "A test." }, "author": "someone", "minPecoFence": min,
+            "permissions": {},
+        });
+        std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+        std::fs::write(dir.join("main.js"), main).unwrap();
+        let json = dir.join("run.json");
+        let passed = check(Args {
+            dir: dir.clone(),
+            seconds: 5.0,
+            fixture: None,
+            lang: "en".into(),
+            settings: serde_json::Map::new(),
+            json: Some(json.clone()),
+        });
+        let result = std::fs::read_to_string(&json).unwrap_or_default();
+        std::fs::remove_dir_all(&dir).unwrap();
+        (
+            passed.unwrap(),
+            serde_json::from_str(&result).unwrap_or_default(),
+        )
+    }
+
+    const CARD: &str = "{ id: 'card', style: { flexDirection: 'column', padding: 8 }, \
+                        children: [{ text: 'in the card' }, { text: 'a button', id: 'inner' }] }";
+
+    #[test]
+    fn a_container_shown_for_a_moment_under_the_floor_fails() {
+        // The plain view comes at once after it: only the calls as they are made tell.
+        let main = format!(
+            "pf.on('start', () => {{ pf.show({{ rows: [{CARD}] }}); pf.show({{ rows: [{{ text: 'plain' }}] }}); }});"
+        );
+        let (passed, json) = run("floor", "0.5.7", &main);
+        let fails = json["failures"].to_string();
+        assert!(
+            !passed && fails.contains("minPecoFence must say 0.5.8 (it says 0.5.7)"),
+            "{fails}"
+        );
+        assert_eq!(json["viewsWithContainer"], 1, "{json}");
+    }
+
+    #[test]
+    fn a_container_at_the_floor_passes_and_the_rows_inside_it_are_clicked() {
+        let main = format!(
+            "let last = 'none';
+             const view = () => pf.show({{ rows: [{{ text: last }}, {CARD}] }});
+             pf.on('start', view);
+             pf.on('click', (e) => {{ if (e.id === 'inner') {{ last = 'clicked inner'; view(); }} }});"
+        );
+        let (passed, json) = run("clicks", "0.5.8", &main);
+        assert!(passed, "{json}");
+        assert_eq!(
+            json["lastView"]["rows"][0]["text"], "clicked inner",
+            "{json}"
+        );
+        assert_eq!(json["containersNotShown"], json!({}), "{json}");
+        assert!(json["viewsWithContainer"].as_u64() >= Some(1), "{json}");
+    }
+
+    #[test]
+    fn a_container_that_pecofence_would_not_show_fails() {
+        let main = "pf.on('start', () => pf.show({ rows: [{ style: { gap: 4 }, children: [
+                        { cells: [{ text: 'a', id: 'a' }] }] }] }));";
+        let (passed, json) = run("refused", "0.5.8", main);
+        let fails = json["failures"].to_string();
+        assert!(
+            !passed && fails.contains("a container is not shown: cells inside a container"),
+            "{fails}"
+        );
+    }
+
+    #[test]
+    fn a_plain_view_under_the_floor_passes_as_before() {
+        let main = "pf.on('start', () => pf.show({ rows: [{ text: 'plain', id: 'a' }] }));";
+        let (passed, json) = run("plain", "0.5.0", main);
+        assert!(passed && json["viewsWithContainer"] == 0, "{json}");
+        assert!(
+            !json["failures"].to_string().contains("container"),
+            "{json}"
+        );
+    }
+}
