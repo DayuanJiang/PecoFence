@@ -1144,6 +1144,23 @@ mod tests {
 
     use super::*;
 
+    /// Midnight uses white text even in light mode. A notice draws it on the solid card
+    /// and, for the plain button, on a layer over that card (feedback #324).
+    #[test]
+    fn midnight_notice_text_reads_in_both_modes() {
+        let midnight =
+            crate::CustomTheme::parse(include_str!("../../../ui/themes/midnight.json")).unwrap();
+        for base in [Theme::light(), Theme::dark()] {
+            let theme = midnight.apply(base);
+            let card = theme.solid_fill;
+            let button = lerp(card, theme.layer_fill, theme.layer_fill.a);
+            let rgb = |c: ColorF| [c.r, c.g, c.b];
+            assert!(contrast_over(theme.text_primary, rgb(card)) >= SECONDARY_BAR);
+            assert!(contrast_over(theme.text_secondary, rgb(card)) >= SECONDARY_BAR);
+            assert!(contrast_over(theme.text_primary, rgb(button)) >= SECONDARY_BAR);
+        }
+    }
+
     #[test]
     fn liquid_style_keeps_mode_accent_and_uses_its_own_material() {
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
