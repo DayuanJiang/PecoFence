@@ -5,6 +5,13 @@
 # as top-level rows, flexrows-boxed as the rows of one column container. One fence shows one
 # after the other on a plain grey wallpaper; the two pictures are equal pixel for pixel, wide and
 # narrow, in Fluent and Liquid Glass, light and dark.
+# At a scale that is not whole (--var Scale=150 on a box whose session has that scale) the
+# program draws the left corners of a hairline frame (a text box, an open to-do's box) in one
+# of two ways from one fence to the next, in the row loop too and in the build before the
+# containers: up to 10 of 255 levels in 8 pixels a frame, with the same numbers given to
+# Direct2D. There the two pictures may differ by such pixels: at most 100 of them, none by more
+# than 12 levels. The screen is tall enough for a fence of 560 DIPs (WINTEST_SIZE=1600x1200 at
+# 150 %).
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-flex-rows.ps1
 $Assets = 'C:\pf\kit\assets\plugin-flex'
 if (-not "$Scale") { $Scale = '100' }
@@ -17,6 +24,24 @@ public static class PxHash {
     var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
     var a = new byte[b.Width * b.Height * 4]; Marshal.Copy(d.Scan0, a, 0, a.Length); b.UnlockBits(d);
     using (var s = SHA256.Create()) return BitConverter.ToString(s.ComputeHash(a)).Replace("-", "").ToLower();
+  }
+  static byte[] Bytes(string path) {
+    using (var b = new Bitmap(path)) {
+      var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+      var a = new byte[b.Width * b.Height * 4]; Marshal.Copy(d.Scan0, a, 0, a.Length); b.UnlockBits(d);
+      return a;
+    }
+  }
+  // "pixels that differ, largest difference of a channel" of two pictures of one size ("-1 255" otherwise).
+  public static string Diff(string pa, string pb) {
+    byte[] x = Bytes(pa), y = Bytes(pb);
+    if (x.Length != y.Length) return "-1 255";
+    int n = 0, max = 0;
+    for (int i = 0; i < x.Length; i += 4) {
+      int d = Math.Max(Math.Abs(x[i] - y[i]), Math.Max(Math.Abs(x[i + 1] - y[i + 1]), Math.Abs(x[i + 2] - y[i + 2])));
+      if (d > 0) { n++; if (d > max) max = d; }
+    }
+    return n + " " + max;
   }
 }
 '@
@@ -71,10 +96,19 @@ foreach ($lk in 'fluent-light', 'fluent-dark', 'glass-light', 'glass-dark') {
   foreach ($w in 420, 320) {
     $fid = PfPluginFence 'Rows' "60,20,$([int]($w * $K)),$([int](560 * $K))" 'flexrows-boxed'
     ParkMouse; Start-Sleep -Seconds 3
+    $tall = (FenceGet $fid).windowRect.h
+    Check "$lk, $w wide: the fence is as tall as asked (the screen has room for it)" ($tall -ge [int](560 * $K) - 2) "$tall of $([int](560 * $K)) pixels"
     $top = Shown $fid 'flexrows' "$lk-$Scale-$w-top"
     $boxed = Shown $fid 'flexrows-boxed' "$lk-$Scale-$w-boxed"
     $again = Shown $fid 'flexrows' "$lk-$Scale-$w-top-again"
-    Check "$lk, $w wide: the rows in a column container are the top-level rows, pixel for pixel" ($top -eq $boxed -and $top -eq $again -and $top) "top $($top.Substring(0, 12)) boxed $($boxed.Substring(0, 12)) top again $($again.Substring(0, 12)); out: $("$(FenceOut $fid)".Substring(0, 40))"
+    $same = ($top -eq $boxed); $how = 'pixel for pixel'; $note = ''
+    if ($Scale -ne '100') {
+      $how = 'but for faint corner pixels of hairline frames'
+      $d = [PxHash]::Diff("$PfShots\$lk-$Scale-$w-top.png", "$PfShots\$lk-$Scale-$w-boxed.png") -split ' '
+      $same = ([int]$d[0] -ge 0 -and [int]$d[0] -le 100 -and [int]$d[1] -le 12)
+      $note = "; $($d[0]) pixels differ, by at most $($d[1]) of 255 levels"
+    }
+    Check "$lk, $w wide: the rows in a column container are the top-level rows, $how" ($same -and $top -eq $again -and $top) "top $($top.Substring(0, 12)) boxed $($boxed.Substring(0, 12)) top again $($again.Substring(0, 12))$note; out: $("$(FenceOut $fid)".Substring(0, 40))"
     Pf fence delete $fid | Out-Null; Start-Sleep -Seconds 1
   }
 }

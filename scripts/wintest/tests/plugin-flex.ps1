@@ -248,7 +248,7 @@ if ($Part -eq 'examples') {
   $fr = @{}
   # The frames of fence fid (titled title, w wide) while the pointer glides over it and while
   # its right edge is dragged 150 px narrower and back.
-  function Moving([string]$name, [string]$title, [string]$fid) {
+  function Moving([string]$name, [string]$title, [string]$fid, [switch]$Before) {
     ParkMouse; Start-Sleep -Seconds 1
     $r = (FenceGet $fid).windowRect
     $pos = StepPos
@@ -265,8 +265,14 @@ if ($Part -eq 'examples') {
     Nap 300; MUp; Start-Sleep -Seconds 1; ParkMouse
     $e = Frames $pos $fid
     $p95 = { param($l) $a = @($l | Sort-Object); if ($a.Count) { $a[[int][math]::Floor(($a.Count - 1) * 0.95)] } else { 99 } }
-    Check "$name frames, the pointer gliding over it: the 95th percentile under 1.7 ms, no boxes computed but for the plugin's own new views" ((& $p95 $h.ms) -lt 1.7) "$(Stat $h.ms); boxes computed $($h.computed)"
-    Check "$name frames, its edge dragged: the 95th percentile under 1.7 ms" ((& $p95 $e.ms) -lt 1.7 -and $e.ms.Count -gt 20) "$(Stat $e.ms); boxes computed $($e.computed)"
+    $w2 = (FenceGet $fid).windowRect.w
+    if ($Before) {
+      # The plugin as it is without containers, for comparison: its numbers only.
+      Check "$name frames (for comparison), the pointer gliding over it and its edge dragged" ($h.ms.Count -gt 5 -and $e.ms.Count -gt 20) "gliding $(Stat $h.ms); edge $(Stat $e.ms); width $($r.w) then $w2"
+      return
+    }
+    Check "$name frames, the pointer gliding over it: the 95th percentile under 1.7 ms" ((& $p95 $h.ms) -lt 1.7 -and $h.ms.Count -gt 5) "$(Stat $h.ms); boxes computed $($h.computed)"
+    Check "$name frames, its edge dragged: the 95th percentile under 1.7 ms, the boxes computed as the width changed" ((& $p95 $e.ms) -lt 1.7 -and $e.ms.Count -gt 20 -and $e.computed -gt 20) "$(Stat $e.ms); boxes computed $($e.computed); width $($r.w) then $w2"
   }
 
   Case 'the Translator: two boxes side by side'
@@ -290,7 +296,7 @@ if ($Part -eq 'examples') {
   $p = HitPt 'Translator before' 1
   if ($p) { [G]::Click($p[0], $p[1]); WaitWin 'PecoFence.Rename' 5 | Out-Null; [G]::Type('Good morning. The two boxes of the translator now stand side by side.'); Start-Sleep -Milliseconds 300; Chord 0x11 0x0D; WaitOut $script:TB 'Auto-detect \(English\)' 30 | Out-Null }
   FenceShot $script:TB 'translator-before'; FenceShot $script:TA 'translator-after'
-  if ($Frames) { Moving 'Translator' 'Translator after' $script:TA }
+  if ($Frames) { Moving 'Translator as it is' 'Translator before' $script:TB -Before; Moving 'Translator' 'Translator after' $script:TA }
   Pf fence move $script:TA --rect "$([int](600 * $K)),20,$(Size 420 620)" | Out-Null; Start-Sleep -Seconds 2
   $s2 = Hit 'Translator after' 2; $r2 = Hit 'Translator after' 3
   Check 'in a fence 420 wide the result box stands under the source box, each as wide as the fence allows' ($s2 -and $r2 -and $r2.t -ge $s2.b -and (Near $r2.l $s2.l 0.1) -and (Near ($s2.r - $s2.l) (420 - 32) 1.0)) "source $($s2.l),$($s2.t),$($s2.r),$($s2.b) result $($r2.l),$($r2.t),$($r2.r),$($r2.b)"
@@ -320,7 +326,7 @@ if ($Part -eq 'examples') {
   $f = Frames $pos $script:CA
   Check 'a click on a day: the plugin shows the view again with that day marked' ($before -ne $after -and [bool](PfWaitLog 'plugin fence: row clicked.*name="?click' 3)) "the day's picture $($before.Substring(0, 8)) then $($after.Substring(0, 8)); frames $(Stat $f.ms), boxes computed $($f.computed)"
   FenceShot $script:CA 'calendar-after-day'
-  if ($Frames) { Moving 'Calendar' 'Calendar after' $script:CA }
+  if ($Frames) { Moving 'Calendar as it is' 'Calendar before' $script:CB -Before; Moving 'Calendar' 'Calendar after' $script:CA }
 
   Case 'the calendar in a fence 150 DIPs tall: the wheel and the thumb rest on a week''s top'
   Pf fence move $script:CA --rect "$([int](440 * $K)),20,$(Size 360 150)" | Out-Null; Start-Sleep -Seconds 2
@@ -361,11 +367,18 @@ if ($Part -eq 'examples') {
   # The cards are the wide areas, in order.
   $cards = @(Hits 'Cards after' | Where-Object { ($_.r - $_.l) -gt 150 -and ($_.b - $_.t) -gt 60 } | Sort-Object t, l)
   Check 'five cards, two in a line' ($cards.Count -ge 4 -and (Near $cards[0].t $cards[1].t 0.1) -and $cards[1].l -gt $cards[0].r) "$($cards.Count) cards; first $($cards[0].l),$($cards[0].t),$($cards[0].r),$($cards[0].b) second $($cards[1].l),$($cards[1].t)"
+  if ($Frames) { Moving 'Cards as they are' 'Cards before' $script:KB -Before; Moving 'Cards' 'Cards after' $script:KA }
   $second = Pt 'Cards after' (($cards[1].l + $cards[1].r) / 2) (($cards[1].t + $cards[1].b) / 2)
   [G]::MoveTo($second[0], $second[1]); Start-Sleep -Seconds 2
   Check 'the pointer over a card: the plugin hears it and shows its top bar' (WaitOut $script:KA '●' 4) ((FenceOut $script:KA) -split "`n" | Select-Object -First 1)
   FenceShot $script:KA 'cards-after-hover'
   [G]::MoveTo($second[0], $second[1]); Start-Sleep -Seconds 1
+  $cards = @(Hits 'Cards after' | Where-Object { ($_.r - $_.l) -gt 150 -and ($_.b - $_.t) -gt 60 } | Sort-Object t, l)
+  $second = Pt 'Cards after' (($cards[1].l + $cards[1].r) / 2) (($cards[1].t + $cards[1].b) / 2)
+  # The cards went down under the pointer when the top bar came. The pointer goes to the card's
+  # new middle first: the card's tip, moved left to stay on the screen, may lie there, and it
+  # leaves as the pointer comes onto it (a click in that moment goes to the tip).
+  [G]::MoveTo($second[0], $second[1]); Start-Sleep -Milliseconds 1500
   $cards = @(Hits 'Cards after' | Where-Object { ($_.r - $_.l) -gt 150 -and ($_.b - $_.t) -gt 60 } | Sort-Object t, l)
   $second = Pt 'Cards after' (($cards[1].l + $cards[1].r) / 2) (($cards[1].t + $cards[1].b) / 2)
   [G]::RClick($second[0], $second[1]); $m = MenuWin 5
@@ -378,10 +391,6 @@ if ($Part -eq 'examples') {
   Check 'a click on the second card opens that device''s details (before: the first card of the row)' ($out1 -ne $out0 -and $out1 -match 'Keychron' -and -not ($out1 -match 'MX Master')) (($out1 -split "`n" | Select-Object -First 3) -join ' / ')
   ParkMouse; Start-Sleep -Seconds 1
   FenceShot $script:KA 'cards-after-detail'
-  if ($Frames) {
-    Pf fence set $script:KA scriptPath 'plugin:cards-after' | Out-Null; WaitOut $script:KA 'MX Master' 20 | Out-Null; Start-Sleep -Seconds 2
-    Moving 'Cards' 'Cards after' $script:KA
-  }
   if ($svc) { Stop-Process -Id $svc.Id -Force -ErrorAction SilentlyContinue }
   [Anim]::Set($AnimWas)
   Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
