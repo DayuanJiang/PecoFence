@@ -31,11 +31,8 @@ kit-viewdemo-2 6 5044ce8baf00a94e
 kit-viewdemo-3 6 1ade783cc0719479
 kit-viewdemo-4 4 d875334a737c2b38
 kit-viewdemo-5 123 4a4e4fafd41ef37d
-kit-viewnote-1 2 248fb8a7f474a608
 launcher-en-1 1 830405c5bc9ff0c9
 launcher-zh-1 1 924fe9381489708a
-notes-en-1 1 e8699997a9caaae5
-notes-zh-1 1 e8699997a9caaae5
 now-playing-en-1 5 b5bb14d83fc1fa18
 now-playing-zh-1 5 f8e6b83f320e93e9
 ollama-en-1 1 0bd22fb4ed692170

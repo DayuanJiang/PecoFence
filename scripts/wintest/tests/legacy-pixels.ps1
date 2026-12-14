@@ -45,10 +45,8 @@ CloseWindows
 GreyWallpaper
 $AnimWas = [Anim]::Get(); [Anim]::Set($false)
 Add-Type -AssemblyName System.Drawing
-# A plugin for each view: its main.js shows the view as recorded. The views with a note go last
-# (a note makes the fence a note).
+# A plugin for each view: its main.js shows the view as recorded.
 $all = @(Get-ChildItem "$Views\*.json" | Sort-Object Name | ForEach-Object { [pscustomobject]@{ name = $_.BaseName; json = (Get-Content $_.FullName -Raw -Encoding UTF8).Trim() } })
-$all = @($all | Where-Object { $_.json -notmatch '"type":"note"' }) + @($all | Where-Object { $_.json -match '"type":"note"' })
 $utf8 = New-Object Text.UTF8Encoding($false)
 $q = [char]34
 foreach ($v in $all) {
@@ -97,7 +95,9 @@ foreach ($lk in $looks) {
   Check "$lk at $Scale %: every view stood still for its picture" ($bad.Count -eq 0) "$($all.Count) views; moving: $($bad -join ', ')"
 
   Case "a script fence with fixed lines, $lk at $Scale %"
-  Copy-Item "$script:Config\plugins-data\lv-kit-viewdemo-1\pic.png" "$PfRun\pic.png" -Force
+  $bmp = New-Object Drawing.Bitmap 200, 80; $g = [Drawing.Graphics]::FromImage($bmp)
+  $g.FillRectangle([Drawing.Brushes]::Red, 0, 0, 100, 80); $g.FillRectangle([Drawing.Brushes]::Blue, 100, 0, 100, 80); $g.Dispose()
+  $bmp.Save("$PfRun\pic.png"); $bmp.Dispose()
   $ps = "$PfRun\legacy-rows.ps1"
   Set-Content $ps -Encoding UTF8 -Value @(
     'Write-Output ":: rows | action=a :: cells | action=a checked=true :: draw | action=a"',
