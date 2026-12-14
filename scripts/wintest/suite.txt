@@ -61,9 +61,14 @@ showdesk-marquee-left 2 ec2   release stress-marquee.ps1             --var Part=
 # A command that keeps the UI thread over a second is written down with its stack (the watch a
 # user has: no PECOFENCE_HANG_MS, so the guard is off for this line).
 slow-command-stack 1 ec2    release slow-command-stack.ps1         --var GuardMs=0
-# Feedback #294: inside a folder shown in a fence the menu ticks the order really used (by name),
-# 手动 is greyed, and a refused drag says why.
+# Feedback #294, GitHub #326: a folder opened in a 手动 fence starts by name and the menu ticks that; 手动 can be
+# chosen for a folder (opened in a fence, a folder fence), a drag then puts the files in an order, an
+# outside rename keeps the place and Ctrl+Z puts the order back; a refused drag in another order says why.
 folder-sort-menu   1   ec2    release fb294-folder-sort-menu.ps1
+# GitHub #326: the order by hand inside a folder: 手动 chosen in a folder shown by size keeps the order on
+# screen, a drag, a new file after the others, a restart, a save by rename, a file that goes and comes back,
+# another order and 手动 again.
+folder-manual-order 2  ec2    release gh326-folder-manual-order.ps1
 # Feedback #316 and #318: the strips outside a fence's edges do not stay above the other programs'
 # windows after the fences floated there (show desktop, a Peek, a docked fence's hover).
 strips-over-programs 5 ec2    release fb318-strips-over-programs.ps1
