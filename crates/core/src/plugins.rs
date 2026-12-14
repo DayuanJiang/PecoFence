@@ -726,10 +726,11 @@ pub fn valid_network_host(host: &str) -> bool {
 
 /// A host of `network` for every name under a domain (interface 3): `*.archive.org` is
 /// `ia800.us.archive.org` and `a.b.archive.org`, not `archive.org` itself. What follows `*.` is an
-/// internet name of two parts or more (no `*.org`), never of this computer or the local network.
+/// internet name of two parts or more (no `*.org`), never of this computer or the local network:
+/// a name under it is asked, so that `*.home.arpa` counts as `x.home.arpa` does.
 pub fn valid_wildcard_host(host: &str) -> bool {
     host.strip_prefix("*.")
-        .is_some_and(|rest| valid_host(rest) && network_local_class(rest).is_none())
+        .is_some_and(|rest| valid_host(rest) && network_local_class(&format!("x.{rest}")).is_none())
 }
 
 /// Whether the `network` host `declared` (a name, an address or a `*.` wildcard) is `host`, a
@@ -1638,6 +1639,7 @@ mod tests {
             "*.local",
             "*.foo.local",
             "*.lan.internal",
+            "*.home.arpa",
             "*.",
             "*.-a.org",
         ] {
