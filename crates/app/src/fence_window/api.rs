@@ -3579,6 +3579,34 @@ impl FenceWindow {
         ring
     }
 
+    /// Direct input selects the first match, up/down move one result at a time.
+    pub fn select_filter_match(&self, step: isize) {
+        self.with_view(|v| {
+            if v.items.is_empty() || v.roll_target() {
+                return;
+            }
+            let next = match (step, v.anchor_index) {
+                (0, _) | (_, None) => 0,
+                (_, Some(i)) => i.saturating_add_signed(step).min(v.items.len() - 1),
+            };
+            v.cursor_to(next, CursorMode::Select);
+            let _ = v.redraw_content();
+        });
+    }
+
+    pub fn open_filter_match(&self, queue: &CommandQueue) -> bool {
+        let view = self.view.borrow();
+        let Some(v) = view.as_ref().filter(|v| !v.roll_target()) else {
+            return false;
+        };
+        let ids = v.selected_ids();
+        if ids.len() != 1 {
+            return false;
+        }
+        handler::open_items(v, queue, ids);
+        true
+    }
+
     /// The icons selected now, in the order shown.
     pub fn selected_items(&self) -> Vec<ItemId> {
         self.view

@@ -1,9 +1,9 @@
-//! The filter box of a folder fence (筛选): a small activatable popup hosting an EDIT control in
+//! The filter box of an icon fence (筛选): a small activatable popup hosting an EDIT control in
 //! the fence's title row, as the inline rename does. It looks like Windows 11's search box:
 //! rounded, a magnifier at the left, the grey hint 筛选“<name>”, then at the right how many
 //! files show ("4 / 31") and × to clear the text, with the accent line of a focused text box
 //! at the bottom. Every change filters the fence at once; Enter or a click elsewhere closes
-//! the box and keeps the filter, Esc clears it.
+//! the box and keeps the filter, Esc clears it. For direct typing Enter opens the match.
 //!
 //! A type as Finder takes it: a text that names one (pdf, 图片) offers 「类型：PDF」 at the right,
 //! Tab makes it a chip before the text (`kind:` or `类型:` words become one too), Backspace in
@@ -36,6 +36,7 @@ thread_local! {
 }
 
 struct FilterSession {
+    quick: bool,
     window: Window,
     edit: edit::EditControl,
     fence: FenceId,
@@ -114,13 +115,13 @@ fn type_change() {
     }
 }
 
-/// Opens (or moves) the filter box over `fence_hwnd`'s title row with `current` in it; `cue`
+/// Opens the filter over the title. None starts quick search, Some edits the current filter. `cue`
 /// is the grey hint while it is empty. `ink` is the colour the fence draws its title in: the
 /// box takes it for its text, on the field that colour reads on, as a name box does.
 pub fn open(
     fence_hwnd: HWND,
     fence: FenceId,
-    current: &str,
+    current: Option<&str>,
     cue: &str,
     queue: CommandQueue,
     ink: ColorF,
@@ -222,7 +223,7 @@ pub fn open(
     let edit_x = px(GLYPH_W);
     let edit_w = (w - edit_x - px(COUNT_W + CLEAR_W + 4.0)).max(px(40.0));
     // A type in the current filter comes back as its chip.
-    let (tokens, typed) = type_filter::split(current);
+    let (tokens, typed) = type_filter::split(current.unwrap_or_default());
     let Ok(mut ctl) = edit::EditControl::create(
         window.hwnd(),
         edit_w,
@@ -243,6 +244,7 @@ pub fn open(
     ctl.focus_at_end();
     ACTIVE.with(|a| {
         *a.borrow_mut() = Some(FilterSession {
+            quick: current.is_none(),
             window,
             edit: ctl,
             fence,
@@ -379,7 +381,49 @@ pub fn set_count(text: &str) {
     }
 }
 
+pub fn has_focus(fence: FenceId) -> bool {
+    ACTIVE.with(|a| {
+        a.borrow()
+            .as_ref()
+            .is_some_and(|s| s.fence == fence && s.edit.has_focus())
+    })
+}
+
+pub fn quick_for(fence: FenceId) -> bool {
+    ACTIVE.with(|a| {
+        a.borrow()
+            .as_ref()
+            .is_some_and(|s| s.fence == fence && s.quick)
+    })
+}
+
+/// Insert the initiating character through the edit so it follows the normal EN_CHANGE path.
+pub fn insert(fence: FenceId, text: &str) {
+    if !text.is_empty() && has_focus(fence) {
+        let edit = ACTIVE.with(|a| a.borrow().as_ref().map(|s| s.edit.handle()));
+        if let Some(edit) = edit {
+            edit.replace_selection(text);
+        }
+    }
+}
+
 fn on_key(vk: u32) -> bool {
+    if ACTIVE.with(|a| {
+        let session = a.borrow();
+        let Some(s) = session.as_ref().filter(|s| s.quick) else {
+            return false;
+        };
+        let cmd = match vk {
+            0x26 => Command::StepFenceFilter(s.fence, -1),
+            0x28 => Command::StepFenceFilter(s.fence, 1),
+            msg::VK_RETURN if !s.combined().is_empty() => Command::AcceptFenceFilter(s.fence),
+            _ => return false,
+        };
+        s.queue.push(cmd);
+        true
+    }) {
+        return true;
+    }
     // Tab takes the type the text names; Backspace in an empty box takes the last chip back.
     let took = ACTIVE.with(|a| {
         let mut a = a.try_borrow_mut().ok()?;
