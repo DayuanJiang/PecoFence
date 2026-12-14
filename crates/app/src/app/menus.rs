@@ -62,6 +62,12 @@ const CMD_ITEM_FREE_PLACEMENT: u32 = 118;
 /// 以后把 .pdf 文件都放到这里: an extension rule to this fence.
 const CMD_ITEM_EXT_RULE: u32 = 110;
 const CMD_FENCE_OPEN_FOLDER: u32 = 332;
+/// 排序方式 in the menu of an icon of a 「桌面」 arranged like the desktop: the rows of the fence
+/// menu's submenu in the same order (`CMD_FENCE_SORT_MANUAL` + n is this + n). Below
+/// `CMD_ITEM_MOVE_BASE`, whose rows go on for a thousand fences.
+const CMD_ITEM_SORT_FIRST: u32 = 130;
+const CMD_ITEM_SORT_LAST: u32 =
+    CMD_ITEM_SORT_FIRST + (CMD_FENCE_SORT_FOLDERS_FIRST - CMD_FENCE_SORT_MANUAL);
 const CMD_ITEM_MOVE_BASE: u32 = 200;
 
 /// Windows' part of an icon menu or of Peek's, built by the shell helper: its name there, the
@@ -841,6 +847,11 @@ impl App {
                     self.add_ext_rule(fence, &ext, owner);
                 }
             }
+            c if (CMD_ITEM_SORT_FIRST..=CMD_ITEM_SORT_LAST).contains(&c) => {
+                let row = c - CMD_ITEM_SORT_FIRST + CMD_FENCE_SORT_MANUAL;
+                self.fence_sort_command(fence, row, "icon menu");
+                self.push_settings_state();
+            }
             c if c >= CMD_ITEM_MOVE_BASE
                 && c < CMD_ITEM_MOVE_BASE + 1000
                 && self.state.smart_spec(fence).is_none() =>
@@ -1226,14 +1237,23 @@ impl App {
                     pecofence_core::i18n::text("自由摆放"),
                     self.state.fence(fence).is_some_and(|f| f.free_placement),
                     false,
+                );
+            // 排序方式 here too (GitHub #331): the menu of 「桌面」 itself opens only from the
+            // empty corner of an icon's cell, and the bare desktop between the icons is Windows'.
+            if let Some(f) = self.state.fence(fence) {
+                menu.submenu(
+                    pecofence_core::i18n::text("排序方式"),
+                    self.sort_submenu(f, CMD_ITEM_SORT_FIRST),
                 )
-                .item(
-                    CMD_ITEM_FENCE_OPTIONS,
-                    pecofence_core::i18n::text("栅栏选项…"),
-                    false,
-                    false,
-                )
-                .icon(glyph::SETTING);
+                .icon(glyph::SORT);
+            }
+            menu.item(
+                CMD_ITEM_FENCE_OPTIONS,
+                pecofence_core::i18n::text("栅栏选项…"),
+                false,
+                false,
+            )
+            .icon(glyph::SETTING);
         }
         menu.separator();
         menu.append_again();
@@ -1312,6 +1332,126 @@ impl App {
             }
         }
         Some((menu, part, paths))
+    }
+
+    /// The rows of 排序方式 for fence `f`, their commands counted from `first` in the order of
+    /// `CMD_FENCE_SORT_MANUAL` and the ones after it: the fence menu's own, or
+    /// `CMD_ITEM_SORT_FIRST` in the menu of a loose icon.
+    fn sort_submenu(&self, f: &pecofence_core::Fence, first: u32) -> PopupMenu {
+        let id = |cmd: u32| first + (cmd - CMD_FENCE_SORT_MANUAL);
+        // The tick follows the displayed order. Smart search results cannot be reordered.
+        let sort = self.state.shown_sort(f);
+        let sort_menu = PopupMenu::new();
+        sort_menu
+            .item(
+                id(CMD_FENCE_SORT_MANUAL),
+                pecofence_core::i18n::text("手动"),
+                sort == SortMode::Manual,
+                !self.state.keeps_manual_order(f),
+            )
+            .radio()
+            .item(
+                id(CMD_FENCE_SORT_NAME),
+                pecofence_core::i18n::text("按名称"),
+                sort == SortMode::Name,
+                false,
+            )
+            .radio()
+            .item(
+                id(CMD_FENCE_SORT_TYPE),
+                pecofence_core::i18n::text("按类型"),
+                sort == SortMode::Type,
+                false,
+            )
+            .radio()
+            .item(
+                id(CMD_FENCE_SORT_DATE),
+                pecofence_core::i18n::text("按修改日期"),
+                sort == SortMode::Date,
+                false,
+            )
+            .radio()
+            .item(
+                id(CMD_FENCE_SORT_SIZE),
+                pecofence_core::i18n::text("按大小"),
+                sort == SortMode::Size,
+                false,
+            )
+            .radio()
+            .item(
+                id(CMD_FENCE_SORT_OPENED),
+                pecofence_core::i18n::text("按打开次数"),
+                sort == SortMode::OpenCount,
+                false,
+            )
+            .radio()
+            .separator()
+            .item(
+                id(CMD_FENCE_SORT_REVERSE),
+                pecofence_core::i18n::text("倒序"),
+                f.view.reverse,
+                false,
+            )
+            .item(
+                id(CMD_FENCE_SORT_FOLDERS_FIRST),
+                pecofence_core::i18n::text("文件夹优先"),
+                f.view.folders_first,
+                false,
+            )
+            .separator()
+            .item(
+                id(CMD_FENCE_SORT_GROUP),
+                pecofence_core::i18n::text("按时间分组"),
+                f.view.group_by_date,
+                false,
+            );
+        sort_menu
+    }
+
+    /// A row of 排序方式 chosen for `fence`, in its own menu or in the menu of a loose icon.
+    /// On a 「桌面」 that places its icons freely every row lines the icons up from the top left,
+    /// also the order that is ticked already (GitHub #331: the way to tidy the icons again
+    /// without leaving 自由摆放), and the cells they stood in are one step of Ctrl+Z.
+    fn fence_sort_command(&mut self, fence: FenceId, cmd: u32, why: &str) {
+        let Some(f) = self.state.fence(fence).cloned() else {
+            return;
+        };
+        let cells: Vec<(ItemId, [u16; 2])> = if f.free_placement {
+            (f.desktop_cells.iter()).map(|(i, c)| (*i, *c)).collect()
+        } else {
+            Vec::new()
+        };
+        match cmd {
+            CMD_FENCE_SORT_REVERSE => self.state.set_reverse(fence, !f.view.reverse),
+            CMD_FENCE_SORT_FOLDERS_FIRST => {
+                self.state.set_folders_first(fence, !f.view.folders_first)
+            }
+            // Also switches to date order; `refresh_fence` pushes the flag, the re-sorted
+            // items, the header indicator and the auto height.
+            CMD_FENCE_SORT_GROUP => self.state.set_group_by_date(fence, !f.view.group_by_date),
+            _ => {
+                let sort = match cmd {
+                    CMD_FENCE_SORT_NAME => SortMode::Name,
+                    CMD_FENCE_SORT_TYPE => SortMode::Type,
+                    CMD_FENCE_SORT_DATE => SortMode::Date,
+                    CMD_FENCE_SORT_SIZE => SortMode::Size,
+                    CMD_FENCE_SORT_OPENED => SortMode::OpenCount,
+                    _ => SortMode::Manual,
+                };
+                self.state.set_sort(fence, sort);
+                // The ticked order chosen again changes nothing above: the icons line up all
+                // the same.
+                self.state.line_up_free_cells(fence);
+            }
+        }
+        let lined_up = !cells.is_empty()
+            && (self.state.fence(fence)).is_some_and(|f| f.desktop_cells.is_empty());
+        tracing::info!(%fence, cmd, why, lined_up, cells = cells.len(), "sort order chosen in a menu");
+        if lined_up {
+            self.note_order_for_undo(fence, Vec::new(), cells);
+        }
+        self.refresh_fence(fence);
+        self.schedule_save();
     }
 
     /// Fence background / title menu. Frequent actions only; per-fence properties (appearance,
@@ -1649,72 +1789,7 @@ impl App {
             menu.submenu(pecofence_core::i18n::text("视图"), view_menu)
                 .icon(glyph::VIEW_ALL)
                 .key('V');
-            // The tick follows the displayed order. Smart search results cannot be reordered.
-            let sort = self.state.shown_sort(&f);
-            let sort_menu = PopupMenu::new();
-            sort_menu
-                .item(
-                    CMD_FENCE_SORT_MANUAL,
-                    pecofence_core::i18n::text("手动"),
-                    sort == SortMode::Manual,
-                    !self.state.keeps_manual_order(&f),
-                )
-                .radio()
-                .item(
-                    CMD_FENCE_SORT_NAME,
-                    pecofence_core::i18n::text("按名称"),
-                    sort == SortMode::Name,
-                    false,
-                )
-                .radio()
-                .item(
-                    CMD_FENCE_SORT_TYPE,
-                    pecofence_core::i18n::text("按类型"),
-                    sort == SortMode::Type,
-                    false,
-                )
-                .radio()
-                .item(
-                    CMD_FENCE_SORT_DATE,
-                    pecofence_core::i18n::text("按修改日期"),
-                    sort == SortMode::Date,
-                    false,
-                )
-                .radio()
-                .item(
-                    CMD_FENCE_SORT_SIZE,
-                    pecofence_core::i18n::text("按大小"),
-                    sort == SortMode::Size,
-                    false,
-                )
-                .radio()
-                .item(
-                    CMD_FENCE_SORT_OPENED,
-                    pecofence_core::i18n::text("按打开次数"),
-                    sort == SortMode::OpenCount,
-                    false,
-                )
-                .radio()
-                .separator()
-                .item(
-                    CMD_FENCE_SORT_REVERSE,
-                    pecofence_core::i18n::text("倒序"),
-                    f.view.reverse,
-                    false,
-                )
-                .item(
-                    CMD_FENCE_SORT_FOLDERS_FIRST,
-                    pecofence_core::i18n::text("文件夹优先"),
-                    f.view.folders_first,
-                    false,
-                )
-                .separator()
-                .item(
-                    CMD_FENCE_SORT_GROUP,
-                    pecofence_core::i18n::text("按时间分组"),
-                    f.view.group_by_date,
-                    false,
-                );
+            let sort_menu = self.sort_submenu(&f, CMD_FENCE_SORT_MANUAL);
             menu.submenu(pecofence_core::i18n::text("排序方式"), sort_menu)
                 .icon(glyph::SORT)
                 .key('O');
@@ -2138,40 +2213,8 @@ impl App {
                 self.apply_auto_height(fence);
                 self.schedule_save();
             }
-            CMD_FENCE_SORT_MANUAL
-            | CMD_FENCE_SORT_NAME
-            | CMD_FENCE_SORT_TYPE
-            | CMD_FENCE_SORT_DATE
-            | CMD_FENCE_SORT_SIZE
-            | CMD_FENCE_SORT_OPENED => {
-                let sort = match cmd {
-                    CMD_FENCE_SORT_NAME => SortMode::Name,
-                    CMD_FENCE_SORT_TYPE => SortMode::Type,
-                    CMD_FENCE_SORT_DATE => SortMode::Date,
-                    CMD_FENCE_SORT_SIZE => SortMode::Size,
-                    CMD_FENCE_SORT_OPENED => SortMode::OpenCount,
-                    _ => SortMode::Manual,
-                };
-                self.state.set_sort(fence, sort);
-                self.refresh_fence(fence);
-                self.schedule_save();
-            }
-            CMD_FENCE_SORT_REVERSE => {
-                self.state.set_reverse(fence, !f.view.reverse);
-                self.refresh_fence(fence);
-                self.schedule_save();
-            }
-            CMD_FENCE_SORT_FOLDERS_FIRST => {
-                self.state.set_folders_first(fence, !f.view.folders_first);
-                self.refresh_fence(fence);
-                self.schedule_save();
-            }
-            CMD_FENCE_SORT_GROUP => {
-                // Also switches to date order; `refresh_fence` pushes the flag, the re-sorted
-                // items, the header indicator and the auto height.
-                self.state.set_group_by_date(fence, !f.view.group_by_date);
-                self.refresh_fence(fence);
-                self.schedule_save();
+            CMD_FENCE_SORT_MANUAL..=CMD_FENCE_SORT_FOLDERS_FIRST => {
+                self.fence_sort_command(fence, cmd, "fence menu")
             }
             CMD_FENCE_LOCK => self.set_fence_locked(host, !h.locked),
             CMD_FENCE_VD_ALL => {

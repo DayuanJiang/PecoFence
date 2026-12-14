@@ -3972,6 +3972,18 @@ impl AppState {
         }
     }
 
+    /// 自由摆放: the icons of fence `id` line up again from the top left in its order, as after
+    /// a new sort order: for the order that is ticked, chosen again in 排序方式. True when
+    /// there were cells to clear.
+    pub fn line_up_free_cells(&mut self, id: FenceId) -> bool {
+        let cells = |s: &Self| s.fence(id).map_or(0, |f| f.desktop_cells.len());
+        let before = cells(self);
+        self.sort_free_cells(id);
+        let cleared = cells(self) < before;
+        self.dirty |= cleared;
+        cleared
+    }
+
     /// Group by date; turning it on also sorts by date and ends Folders first.
     pub fn set_group_by_date(&mut self, id: FenceId, on: bool) {
         let Some(f) = self.fence_mut(id) else {
@@ -5404,6 +5416,25 @@ mod tests {
         assert_ne!(state.fence(inbox).unwrap().view.sort, SortMode::Size);
         state.set_sort(inbox, SortMode::Size);
         assert!(state.fence(inbox).unwrap().desktop_cells.is_empty());
+        // The same order chosen again changes no order and clears nothing by itself; the
+        // menu's rows ask for the line-up (GitHub #331).
+        state.set_desktop_cells(inbox, &[(a, [7, 2])]);
+        state.set_sort(inbox, SortMode::Size);
+        assert_eq!(
+            state.fence(inbox).unwrap().desktop_cells.get(&a),
+            Some(&[7, 2])
+        );
+        assert!(state.line_up_free_cells(inbox));
+        assert!(state.fence(inbox).unwrap().desktop_cells.is_empty());
+        assert!(!state.line_up_free_cells(inbox));
+        // Without 自由摆放 there is nothing to line up.
+        state.set_desktop_cells(inbox, &[(a, [7, 2])]);
+        state.set_free_placement(inbox, false);
+        assert!(!state.line_up_free_cells(inbox));
+        assert_eq!(
+            state.fence(inbox).unwrap().desktop_cells.get(&a),
+            Some(&[7, 2])
+        );
     }
 
     fn add_item(state: &mut AppState, fence: FenceId, name: &str) -> ItemId {
