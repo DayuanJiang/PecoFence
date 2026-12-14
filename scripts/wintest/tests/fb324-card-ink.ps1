@@ -1,7 +1,8 @@
 # GitHub #324: a corner card (the update card, what's new, a tip) is drawn on the opaque ground of
 # the colour mode with the text colours of the theme. A theme file that sets its text for its own
-# plate and leaves that ground alone, as the ready-made midnight does (white text), gave white
-# text on the light ground in light mode. For every look (Fluent, Liquid Glass, the four ready-made
+# plate and leaves that ground alone, as the ready-made midnight did up to 0.5.6 (white text; it
+# has a dark ground of its own since pull request #337), gave white text on the light ground in
+# light mode. For every look (Fluent, Liquid Glass, the four ready-made
 # themes) in light and in dark mode the what's-new card comes up after a start, and its title must
 # read against the card: 4.5 : 1 or more between the title's pixels and the card's ground.
 # Part U (a wait of a minute on a release build): the update card with its two buttons in midnight
