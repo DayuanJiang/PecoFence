@@ -1220,5 +1220,7 @@
   "文件操作没有完成，请检查文件。": "The file operation did not finish. Please check the files.",
   "栅栏圆角": "Fence corners",
   "直角": "Square",
-  "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "“Square” gives every fence square corners, whichever theme is in use"
+  "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "“Square” gives every fence square corners, whichever theme is in use",
+  "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.8": "This view uses containers: plugin.json must say minPecoFence 0.5.8.",
+  "这部分显示不了：{0}": "This part cannot be shown: {0}"
 }

@@ -1220,5 +1220,7 @@
   "文件操作没有完成，请检查文件。": "La operación con los archivos no terminó. Comprueba los archivos.",
   "栅栏圆角": "Esquinas de los grupos",
   "直角": "Rectas",
-  "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "Con «Rectas», todos los grupos tienen esquinas rectas, sea cual sea el tema"
+  "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "Con «Rectas», todos los grupos tienen esquinas rectas, sea cual sea el tema",
+  "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.8": "Esta vista usa contenedores: plugin.json debe indicar minPecoFence 0.5.8.",
+  "这部分显示不了：{0}": "Esta parte no se puede mostrar: {0}"
 }

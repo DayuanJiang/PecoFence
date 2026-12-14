@@ -22,6 +22,9 @@ use windows_canvas::{
 };
 use windows_core::{Interface, Result};
 
+#[path = "flex.rs"]
+mod flex;
+
 /// Icon-label font: the system icon-title font (`SPI_GETICONTITLELOGFONT`, which carries
 /// Settings › Accessibility › Text size, see `sysparams::icon_title_font`) with its
 /// measured line height, so the cell grid grows with the text like the desktop's does. List
@@ -139,6 +142,8 @@ pub struct FenceChrome {
     /// the caret of a note that is being edited redraws it twice a second: a note of 300
     /// lines took 18 ms for each of those draws on the test box.
     note_rows_cache: RefCell<Option<(u64, Rc<(Vec<NoteRow>, f32)>)>>,
+    /// The containers of light plugins' views: their texts and boxes kept between frames.
+    flex: RefCell<flex::FlexCache>,
 }
 
 /// A "按时间分组" section header band in surface DIPs (already scrolled; for rows already
@@ -2603,6 +2608,7 @@ impl FenceChrome {
             name_pictures: RefCell::default(),
             text_layouts: RefCell::default(),
             note_rows_cache: RefCell::default(),
+            flex: RefCell::default(),
         };
         // Labels follow the desktop's icon-title font from the start (12 px / 16 stays the
         // fallback when the system call fails).
@@ -5239,6 +5245,13 @@ pub struct ScriptRowDraw<'a> {
     pub canvas: Option<(&'a Canvas, &'a [Option<ScriptImageDraw<'a>>])>,
     pub line: Option<(&'a str, &'a str, usize)>,
     pub hover: bool,
+    /// A row inside a container (a plugin row with `children`): its container's place in the
+    /// rows. A container's rows follow it. `key`: of a top-level container, a number that
+    /// changes with what places its boxes. `style`: the row's CSS style.
+    pub parent: Option<usize>,
+    pub container: bool,
+    pub key: u64,
+    pub style: Option<&'a pecofence_plugin_host::view::Style>,
 }
 
 /// The picture of an `image=` row: its decoded pixels, their cache key and the height (DIPs) it
@@ -6030,7 +6043,9 @@ impl FenceChrome {
         let mut hits = Vec::new();
         // A `fit` row's text is sized for the room the other rows leave it, as the clock's time
         // is for its fence.
-        let others = rows.iter().filter(|r| !r.hidden && r.fit.is_none()).count();
+        let others = (rows.iter())
+            .filter(|r| !r.hidden && r.fit.is_none() && r.parent.is_none())
+            .count();
         let fit_h =
             (height - NOTE_PAD_TOP - others as f32 * row_step).max(CLOCK_BASE_H * CLOCK_SCALE_MIN);
         // A one-line box's text stands this far in from its frame; a bar under a row's text.
@@ -6065,6 +6080,10 @@ impl FenceChrome {
         let mut band_y0 = NOTE_PAD_TOP;
         let mut tops = Vec::new();
         for (i, row) in rows.iter().enumerate() {
+            // A row inside a container: its container draws it.
+            if row.parent.is_some() {
+                continue;
+            }
             if let Some(start) = follow_open.take() {
                 follow = Some((start - SCRIPT_ROW_PAD_Y + offset - band_top, y - start));
             }
@@ -6110,6 +6129,36 @@ impl FenceChrome {
                 continue;
             }
             if row.hidden {
+                continue;
+            }
+            if row.container {
+                // Where a row's plate stands: from 10 DIPs to the width less 10, and not above
+                // the content's top edge (as the first row's plate).
+                let top = (y - SCRIPT_ROW_PAD_Y).max(if in_band { band_top - offset } else { 0.0 });
+                let from = tops.len();
+                let h = self.draw_container(
+                    session,
+                    theme,
+                    tt,
+                    px,
+                    rows,
+                    i,
+                    (NOTE_PAD_X - SCRIPT_ROW_PAD_X, top),
+                    (w + 2.0 * SCRIPT_ROW_PAD_X, line_h),
+                    (if in_band { band_top } else { 0.0 }, height),
+                    (hover, pressed),
+                    (halo.as_ref(), bitmaps),
+                    &mut hits,
+                    &mut tops,
+                )?;
+                // The wheel rests on the tops of its rows and text lines: a box's top at the
+                // band's top.
+                if in_band {
+                    flex::stops(&mut tops, from, offset - band_top);
+                } else {
+                    tops.truncate(from);
+                }
+                y = top + h + SCRIPT_ROW_PAD_Y;
                 continue;
             }
             if let Some(picture) = &row.image {
@@ -7022,7 +7071,8 @@ impl FenceChrome {
 fn script_is_empty(rows: &[ScriptRowDraw<'_>]) -> bool {
     rows.iter().all(|r| {
         r.hidden
-            || !r.separator
+            || !r.container
+                && !r.separator
                 && r.image.is_none()
                 && r.cells.is_empty()
                 && r.text.trim().is_empty()
@@ -7678,6 +7728,10 @@ mod tests {
             canvas: None,
             line: None,
             hover: false,
+            parent: None,
+            container: false,
+            key: 0,
+            style: None,
         }
     }
 
@@ -7747,6 +7801,231 @@ mod tests {
             })
             .unwrap();
         (drawn.unwrap(), seen.get())
+    }
+
+    /// A style as a plugin writes it.
+    fn css(json: serde_json::Value) -> pecofence_plugin_host::view::Style {
+        serde_json::from_value(json).unwrap()
+    }
+
+    /// A row inside the container at `parent` (None: a container itself, or a top-level row).
+    fn in_container<'a>(
+        text: &'a str,
+        clickable: bool,
+        parent: Option<usize>,
+        style: Option<&'a pecofence_plugin_host::view::Style>,
+    ) -> ScriptRowDraw<'a> {
+        ScriptRowDraw {
+            parent,
+            style,
+            ..script_row(text, clickable)
+        }
+    }
+
+    fn container<'a>(
+        parent: Option<usize>,
+        clickable: bool,
+        style: Option<&'a pecofence_plugin_host::view::Style>,
+    ) -> ScriptRowDraw<'a> {
+        ScriptRowDraw {
+            container: true,
+            key: 7,
+            ..in_container("", clickable, parent, style)
+        }
+    }
+
+    /// The row whose area holds the point, as the app finds it: the first area in the list.
+    fn row_at(drawn: &ScriptDrawn, x: f32, y: f32) -> Option<usize> {
+        let holds = |r: &Rect| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        drawn.hits.iter().find(|h| holds(&h.2)).map(|h| h.0)
+    }
+
+    fn area(drawn: &ScriptDrawn, row: usize) -> Rect {
+        drawn.hits.iter().find(|h| h.0 == row).map(|h| h.2).unwrap()
+    }
+
+    #[test]
+    fn rows_in_a_column_container_stand_where_top_level_rows_stand() {
+        let column = css(serde_json::json!({ "flexDirection": "column" }));
+        let long = "a long text that wraps onto several lines in a fence that is this narrow, as a row does";
+        let texts = ["one", long, "three"];
+        let mut plain = vec![script_row("first", false)];
+        plain.extend(texts.iter().map(|t| script_row(t, true)));
+        let mut boxed = vec![
+            script_row("first", false),
+            container(None, false, Some(&column)),
+        ];
+        boxed.extend(texts.iter().map(|t| in_container(t, true, Some(1), None)));
+        let (a, _) = drawn_scrolled(300.0, 400.0, &plain, 0, 0.0, None);
+        let (b, _) = drawn_scrolled(300.0, 400.0, &boxed, 0, 0.0, None);
+        for i in 1..=3 {
+            let (top, inside) = (area(&a, i), area(&b, i + 1));
+            let same = |x: f32, y: f32| (x - y).abs() < 0.01;
+            assert!(
+                same(top.left, inside.left) && same(top.right, inside.right),
+                "row {i}: {top:?} at top level, {inside:?} in the container"
+            );
+            assert!(
+                same(top.top, inside.top) && same(top.bottom, inside.bottom),
+                "row {i}: {top:?}, {inside:?}"
+            );
+        }
+        assert!((a.band.content - b.band.content).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_containers_areas_are_cut_to_the_boxes_above_and_the_last_painted_is_found_first() {
+        let column = css(serde_json::json!({ "flexDirection": "column" }));
+        let short =
+            css(serde_json::json!({ "height": 40, "flexDirection": "column", "padding": 8 }));
+        let tall = css(serde_json::json!({ "width": 60, "flexShrink": 0 }));
+        let side = css(serde_json::json!({ "flex": 1 }));
+        // 0: the top-level column; 1: a card 40 tall with 8 of padding; 2: a text of several
+        // lines in it, taller than the card; 3: a row under the card; 4: a line of two.
+        let rows = [
+            container(None, false, Some(&column)),
+            container(Some(0), true, Some(&short)),
+            in_container("aaaa bbbb cccc dddd eeee", true, Some(1), Some(&tall)),
+            in_container("under", true, Some(0), None),
+            container(Some(0), false, None),
+            in_container("left", true, Some(4), Some(&side)),
+            in_container("right", true, Some(4), Some(&side)),
+        ];
+        let (d, _) = drawn_scrolled(300.0, 400.0, &rows, 0, 0.0, None);
+        let (card, text, under) = (area(&d, 1), area(&d, 2), area(&d, 3));
+        // The text is painted past the card's bottom; what can be clicked of it ends there.
+        assert!((card.bottom - card.top - 40.0).abs() < 0.01, "{card:?}");
+        assert!(
+            (text.bottom - card.bottom).abs() < 0.01,
+            "{text:?} in {card:?}"
+        );
+        assert!((under.top - card.bottom).abs() < 0.01);
+        // In the card: over the text the text is found, beside it the card.
+        assert_eq!(row_at(&d, text.left + 5.0, text.top + 5.0), Some(2));
+        assert_eq!(row_at(&d, text.right + 20.0, card.top + 20.0), Some(1));
+        // Under the card, where the text's lines are painted over the next row: the row.
+        assert_eq!(row_at(&d, text.left + 5.0, under.top + 5.0), Some(3));
+        // Two side by side share an edge and no pixel.
+        let (left, right) = (area(&d, 5), area(&d, 6));
+        assert!((left.right - right.left).abs() < 0.01 && left.left < right.left);
+        assert_eq!(row_at(&d, left.right - 0.5, left.top + 5.0), Some(5));
+        assert_eq!(row_at(&d, right.left + 0.5, left.top + 5.0), Some(6));
+    }
+
+    #[test]
+    fn a_container_scrolls_with_the_rows_and_gives_the_wheel_its_stops() {
+        let column = css(serde_json::json!({ "flexDirection": "column" }));
+        let names: Vec<String> = (0..30).map(|i| format!("Day {i}")).collect();
+        // Two pinned rows, the pane (row 2) and a container of thirty rows under it, a row after.
+        let mut rows = vec![
+            script_row("pinned", true),
+            script_row("pinned too", true),
+            script_row("pane", true),
+        ];
+        rows.push(container(None, false, Some(&column)));
+        rows.extend(names.iter().map(|n| in_container(n, true, Some(3), None)));
+        rows.push(script_row("after", true));
+        let (top, band) = drawn_scrolled(320.0, 300.0, &rows, 2, 0.0, None);
+        let band = band.unwrap();
+        // The band starts at the pane row and holds the container: 30 rows of 22 and two more.
+        let step = top.row_step;
+        // (The band ends on a line's top: less than a row more.)
+        assert!(
+            (band.content - 32.0 * step).abs() < step,
+            "{band:?}, a row is {step}"
+        );
+        // A stop for each row of the container, a row apart, in order.
+        let inside: Vec<f32> = top
+            .tops
+            .iter()
+            .copied()
+            .filter(|t| *t >= step - 0.5)
+            .collect();
+        assert!(inside.len() >= 31, "{:?}", top.tops);
+        assert!(inside.windows(2).all(|w| w[1] > w[0]));
+        assert!((inside[1] - inside[0] - step).abs() < 0.01, "{inside:?}");
+        // Scrolled by five rows: the rows of the container moved up by that, the pinned stayed,
+        // and only what shows in the band can be clicked.
+        let (moved, _) = drawn_scrolled(320.0, 300.0, &rows, 2, 5.0 * step, None);
+        assert_eq!(area(&moved, 0), area(&top, 0));
+        assert!((area(&moved, 9).top - (area(&top, 9).top - 5.0 * step)).abs() < 0.01);
+        assert!(
+            moved
+                .hits
+                .iter()
+                .all(|h| h.0 < 2 || h.2.top >= band.top - 0.01)
+        );
+        assert!(
+            !moved.hits.iter().any(|h| h.0 == 5),
+            "a row scrolled out has no area"
+        );
+        // The row after a follow marker is the whole container: its place is reported.
+        let (followed, _) = drawn_scrolled(320.0, 300.0, &rows, 2, 0.0, Some(3));
+        let (at, h) = followed.follow.unwrap();
+        assert!(
+            (at - step).abs() < 0.01 && (h - 30.0 * step).abs() < 0.01,
+            "{at} {h}"
+        );
+    }
+
+    #[test]
+    fn a_containers_boxes_are_computed_once_for_the_same_content_and_width() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        let target = gpu.create_render_target(300, 300).unwrap();
+        let chrome = FenceChrome::new().unwrap();
+        let (theme, bitmaps) = (
+            Theme::dark(),
+            RefCell::new(crate::bitmaps::BitmapCache::new()),
+        );
+        let wrap = css(serde_json::json!({ "flexWrap": "wrap", "gap": 8 }));
+        let card = css(
+            serde_json::json!({ "flex": "1 1 120px", "padding": 6, "border": "1px solid ButtonBorder" }),
+        );
+        let one_line = css(
+            serde_json::json!({ "overflow": "hidden", "whiteSpace": "nowrap", "textOverflow": "ellipsis" }),
+        );
+        let rows = [
+            container(None, false, Some(&wrap)),
+            in_container(
+                "a card's text that is longer than its card",
+                true,
+                Some(0),
+                Some(&card),
+            ),
+            in_container(
+                "a name that does not fit its room at all",
+                false,
+                Some(0),
+                Some(&one_line),
+            ),
+        ];
+        let draw = |width: f32, offset: f32, hover: &[((usize, usize), f32)]| {
+            let bar = |_: ScriptBand| None;
+            let scroll = ScriptScroll {
+                pinned_rows: 0,
+                offset,
+                follow_row: None,
+                bar: &bar,
+            };
+            target
+                .draw(|s| {
+                    chrome.draw_script(
+                        s, &theme, 1.0, width, 300.0, 1, &rows, hover, None, &bitmaps, "", "",
+                        &scroll,
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            chrome.flex_computed()
+        };
+        assert_eq!(draw(300.0, 0.0, &[]), 1);
+        // A hover frame and a scrolled frame: nothing is computed.
+        assert_eq!(draw(300.0, 0.0, &[((1, 0), 0.5)]), 1);
+        assert_eq!(draw(300.0, 12.0, &[]), 1);
+        // Another width: once more; back at the first: kept.
+        assert_eq!(draw(260.0, 0.0, &[]), 2);
+        assert_eq!(draw(300.0, 0.0, &[]), 2);
     }
 
     /// A clickable text cell, as a script writes `text | action=x`.

@@ -1220,5 +1220,7 @@
   "文件操作没有完成，请检查文件。": "L’opération sur les fichiers ne s’est pas terminée. Veuillez vérifier les fichiers.",
   "栅栏圆角": "Coins des groupes",
   "直角": "Carrés",
-  "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "Avec « Carrés », tous les groupes ont des coins carrés, quel que soit le thème"
+  "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "Avec « Carrés », tous les groupes ont des coins carrés, quel que soit le thème",
+  "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.8": "Cette vue utilise des conteneurs : plugin.json doit indiquer minPecoFence 0.5.8.",
+  "这部分显示不了：{0}": "Cette partie ne peut pas être affichée : {0}"
 }

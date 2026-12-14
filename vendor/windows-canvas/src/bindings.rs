@@ -2483,7 +2483,8 @@ pub struct IDWriteTextLayout_Vtbl {
     ) -> windows_core::HRESULT,
     GetOverhangMetrics: usize,
     GetClusterMetrics: usize,
-    DetermineMinWidth: usize,
+    pub DetermineMinWidth:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut f32) -> windows_core::HRESULT,
     pub HitTestPoint: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         f32,

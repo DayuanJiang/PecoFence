@@ -71,9 +71,46 @@ impl App {
         if note != was {
             tracing::info!(%fence, note, "plugin fence: its view holds a note now, or no more");
         }
-        view.rows
-            .into_iter()
-            .map(|r| {
+        // A view with a container (PecoFence 0.5.8) is shown only for a plugin that declares
+        // 0.5.8: an older PecoFence then refuses the plugin, where it would show the view
+        // without what is in its containers.
+        let floor = manifest.as_ref().map(|m| m.min_pecofence.clone());
+        let below =
+            (floor.as_deref()).is_some_and(|min| pecofence_core::updates::is_newer("0.5.8", min));
+        if below && view.rows.iter().any(|r| r.children.is_some()) {
+            tracing::warn!(%fence, ?floor, "plugin view: it has a container and the plugin declares less than 0.5.8: not shown");
+            let text = pecofence_core::i18n::text(
+                "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.8",
+            );
+            return ScriptRowView::failed(text, "");
+        }
+        // A container's rows follow it, each with its container's place. A container that is
+        // not shown (a row in it carries what a container cannot hold yet) is one row that
+        // says so.
+        fn flatten(
+            rows: Vec<host::view::Row>,
+            parent: Option<usize>,
+            out: &mut Vec<(host::view::Row, Option<usize>, bool)>,
+        ) {
+            for mut row in rows {
+                let children = row.children.take().filter(|_| row.refused.is_none());
+                let at = out.len();
+                out.push((row, parent, children.is_some()));
+                flatten(children.unwrap_or_default(), Some(at), out);
+            }
+        }
+        let mut flat = Vec::with_capacity(view.rows.len());
+        flatten(view.rows, None, &mut flat);
+        flat.into_iter()
+            .map(|(mut r, parent, container)| {
+                if let Some(why) = r.refused.take() {
+                    tracing::warn!(%fence, why, "plugin view: a container is not shown");
+                    r = host::view::Row {
+                        text: pecofence_core::i18n::format("这部分显示不了：{0}", &[why]),
+                        color: Some("gray".into()),
+                        ..host::view::Row::default()
+                    };
+                }
                 let line = (r.input.as_ref()).is_some_and(|i| i.kind == "line" || i.kind == "text");
                 let canvas = r.canvas.map(|mut c| {
                     for step in &mut c.draw {
@@ -138,6 +175,10 @@ impl App {
                     menu: r.menu,
                     hover: r.hover,
                     wheel: r.wheel,
+                    parent,
+                    container,
+                    key: r.key,
+                    style: r.style,
                     ..ScriptRowView::default()
                 }
             })
@@ -318,7 +359,50 @@ impl App {
             w.label_ink(self.theme_mode),
             font_dip,
         );
+        // A box inside a container: its editor closes when the box may stand elsewhere.
+        let rows = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
+        if rows
+            .and_then(|r| r.get(index))
+            .is_some_and(|r| r.parent.is_some())
+        {
+            w.note_line_opened(index);
+        }
         self.held.lines.insert((fence, index), (id, many, max));
+    }
+
+    /// The open editor of the text box of row `row` of `fence`, a box inside a container,
+    /// closes with its text: the content's width or the scale changed.
+    pub(super) fn plugin_line_moved(&mut self, fence: FenceId, row: usize) {
+        use crate::rename::RenameTarget;
+        if matches!(crate::rename::active_target(), Some(RenameTarget::PluginLine(f, r)) if f == fence && r == row)
+        {
+            tracing::info!(%fence, row, "plugin fence: the fence's width or scale changed, the text box in a container closes with its text");
+            crate::rename::end_active(true);
+        }
+    }
+
+    /// `rows` is the new view of `fence`: the open editor of a text box inside a container
+    /// closes with its text when the view has no text box with its id at its place any more.
+    pub(super) fn plugin_line_gone(&mut self, fence: FenceId, rows: &[ScriptRowView]) {
+        use crate::rename::RenameTarget;
+        let Some(RenameTarget::PluginLine(f, index)) = crate::rename::active_target() else {
+            return;
+        };
+        let Some((id, ..)) = self.held.lines.get(&(fence, index)).filter(|_| f == fence) else {
+            return;
+        };
+        let shown = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
+        let inside = shown
+            .and_then(|r| r.get(index))
+            .is_some_and(|r| r.parent.is_some());
+        let still = rows.get(index).is_some_and(|r| {
+            let input = (r.input.as_ref()).filter(|i| i.kind == "line" || i.kind == "text");
+            r.parent.is_some() && input.is_some_and(|i| i.id == *id)
+        });
+        if inside && !still {
+            tracing::info!(%fence, index, ?id, "plugin fence: the new view has no such text box in its container, its editor closes with its text");
+            crate::rename::end_active(true);
+        }
     }
 
     /// The text box of row `index` closed: with Enter or a click elsewhere its text goes to

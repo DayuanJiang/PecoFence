@@ -1,7 +1,7 @@
 # The rows of today's plugins and scripts, pixel for pixel: every recorded view of
 # assets/legacy-views (the 20 light plugins of the store and the kit's test plugins, fixed text)
-# is shown by a plugin made for it, in one fence on a plain grey wallpaper, and the fence's
-# picture is kept with its SHA-256 (shots/<look>-<scale>-<view>.png, pixels.tsv in the run's
+# is shown by a plugin made for it, in one fence on a plain grey wallpaper, and the picture of
+# the fence's rows is kept with its SHA-256 (shots/<look>-<scale>-<view>.png, pixels.tsv in the run's
 # folder). A script fence with fixed lines (rows, cells, a picture) goes last, without its footer
 # line (it names the time). The same steps on two builds: equal lines in pixels.tsv are equal
 # pixels (scripts/wintest/pixels-diff.sh <run A> <run B>).
@@ -26,12 +26,14 @@ public static class PxHash {
 # The fence's picture once it has stood still: three equal grabs 300 ms apart (at most 10 s).
 # cut: pixels left off at the bottom (a script fence's footer line).
 function Still([string]$fid, [string]$name, [int]$cut = 0) {
-  $r = (FenceGet $fid).windowRect
+  # The rows' area: the window without its title row (36 DIPs) and its frame, which stands over
+  # the desktop (one pixel of its top edge differed by one level between two runs of one build).
+  $r = (FenceGet $fid).windowRect; $top = [int](36 * $K)
   $last = ''; $same = 0; $b = $null
   for ($i = 0; $i -lt 33 -and $same -lt 2; $i++) {
     Start-Sleep -Milliseconds 300
     if ($b) { $b.Dispose() }
-    $b = [Px]::Grab($r.x, $r.y, $r.w, $r.h - $cut)
+    $b = [Px]::Grab($r.x + 2, $r.y + $top, $r.w - 4, $r.h - $top - 2 - $cut)
     $h = [PxHash]::Of($b)
     if ($h -eq $last) { $same++ } else { $same = 0; $last = $h }
   }

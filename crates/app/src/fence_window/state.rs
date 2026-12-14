@@ -435,6 +435,12 @@ pub struct FenceViewState {
     pub(super) script_rows: Vec<(usize, usize, [f32; 4])>,
     /// The clickable row and cell under the pointer (cell 0 for a plain row).
     pub(super) script_hover: Option<(usize, usize)>,
+    /// The row whose own area the pointer is on (in a container: the innermost one), which
+    /// its tip and `hover: "event"` go by.
+    pub(super) script_node: Option<(usize, usize)>,
+    /// A plugin's text box inside a container, open now: its row, and the content width
+    /// (DIPs) and scale it opened at. Its editor closes when one of the two changes.
+    pub(super) line_opened: Option<(usize, f32, f32)>,
     /// The hover plates of its rows and cells fading in and out (as `item_hover`).
     pub(super) script_fades: Fades<(usize, usize)>,
     /// Which form of the footer was drawn last (`FenceChrome::script_footer`), for the log.
@@ -1220,8 +1226,21 @@ impl FenceViewState {
             .map(|&(line, start, _)| (line, start))
     }
 
-    /// 脚本栅栏: the clickable row and cell at client point (`x`, `y`).
+    /// 脚本栅栏: the row and cell a click at client point (`x`, `y`) goes to. In a container
+    /// that is the first row from the one under the pointer upward that takes a click (a text
+    /// box, a row with an id); it also wears the hover and the pressed plate.
     pub(super) fn script_row_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
+        let (row, cell) = self.script_node_at(x, y)?;
+        let rows = &self.script.as_ref()?.rows;
+        match super::row_up(rows, row, |r| r.clickable) {
+            Some(up) if up != row => Some((up, 0)),
+            _ => Some((row, cell)),
+        }
+    }
+
+    /// 脚本栅栏: the row and cell whose own area holds client point (`x`, `y`): the one painted
+    /// last there.
+    pub(super) fn script_node_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
         if self.script.is_none() || self.rolled_up || y < self.content_y || x < self.content_x {
             return None;
         }
@@ -1241,14 +1260,14 @@ impl FenceViewState {
         old: Option<(usize, usize)>,
         new: Option<(usize, usize)>,
     ) -> Option<Command> {
-        let (old, new) = (old.map(|h| h.0), new.map(|h| h.0));
         let rows = &self.script.as_ref()?.rows;
-        let tells = |at: Option<usize>| {
-            let row = at.and_then(|i| rows.get(i));
-            row.and_then(|r| r.hover.as_ref()).is_some_and(|h| h.event)
+        // The row that tells: the one under the pointer, or the first container upward.
+        let telling = |at: Option<(usize, usize)>| {
+            let event = |r: &super::ScriptRowView| r.hover.as_ref().is_some_and(|h| h.event);
+            at.and_then(|h| super::row_up(rows, h.0, event))
         };
-        let row = new.filter(|_| tells(new));
-        (old != new && (tells(old) || row.is_some())).then_some(Command::PluginHover {
+        let (old, row) = (telling(old), telling(new));
+        (old != row).then_some(Command::PluginHover {
             fence: self.active,
             row,
         })
@@ -1256,7 +1275,7 @@ impl FenceViewState {
 
     /// The plugin row or cell at client (x, y) whose wheel is the plugin's (`wheel: true`).
     pub(super) fn plugin_wheel_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
-        let (row, cell) = self.script_row_at(x, y)?;
+        let (row, cell) = self.script_node_at(x, y)?;
         let r = self.script.as_ref()?.rows.get(row)?;
         let on = r.cells.get(cell).map_or(r.wheel, |c| c.wheel);
         on.then_some((row, cell))

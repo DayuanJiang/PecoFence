@@ -774,6 +774,9 @@ pub(super) fn on_mousemove(
     } else {
         v.script_row_at(x, y)
     };
+    // The row the pointer is on itself: its tip and `hover: "event"` go by it (in a container
+    // the click, and with it the plate, may be a row's further up).
+    let script_node = script_row.and_then(|_| v.script_node_at(x, y));
     // A note's check box under the pointer lights up, also while the note is edited: a
     // click ticks it then too.
     let note_box = if sb_hot || on_control {
@@ -787,9 +790,10 @@ pub(super) fn on_mousemove(
     } else {
         v.note_link_at(x, y)
     };
-    if let Some(cmd) = v.plugin_hover_moved(v.script_hover, script_row) {
+    if let Some(cmd) = v.plugin_hover_moved(v.script_node, script_node) {
         queue.push(cmd);
     }
+    v.script_node = script_node;
     let script_changed = (std::mem::replace(&mut v.script_hover, script_row) != script_row)
         | (std::mem::replace(&mut v.note_box_hover, note_box) != note_box)
         | (std::mem::replace(&mut v.note_link_hover, note_link) != note_link)
@@ -802,7 +806,7 @@ pub(super) fn on_mousemove(
         Some(TipTarget::Spill)
     } else {
         v.tip_target_at(x, y, hit.filter(|_| behavior.info_tips.get()))
-            .or(script_row.map(|(row, cell)| TipTarget::ScriptRow(row, cell)))
+            .or(script_node.map(|(row, cell)| TipTarget::ScriptRow(row, cell)))
     };
     v.update_tip_target(tip, x, y);
     let header = if divider.is_some() || on_control {

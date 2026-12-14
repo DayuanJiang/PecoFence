@@ -58,7 +58,9 @@ manual_div_ceil = "allow"
 # wrapper does not expose. Drop the patch once upstream ships an equivalent accessor.
 #
 # windows-canvas: vendored 0.100.0 with `TextFormat::with_locale` (upstream hard-codes `en-us`,
-# which makes DirectWrite draw Chinese file names with the Japanese UI font).
+# which makes DirectWrite draw Chinese file names with the Japanese UI font), and with
+# `TextLayout::min_width` and `TextLayout::set_alignment` (the text of a plugin view's
+# containers: its narrowest width, and the lines of a wrapped text centred or at the right).
 [patch.crates-io]
 windows-composition = { path = "vendor/windows-composition" }
 windows-canvas = { path = "vendor/windows-canvas" }

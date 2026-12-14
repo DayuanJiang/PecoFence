@@ -2152,6 +2152,7 @@ impl FenceViewState {
     /// view's offset says. A second drawing follows when the first one had to move the offset
     /// (the rows shrank under it, a followed line went to its place at once).
     pub(super) fn redraw_script(&mut self) -> Result<()> {
+        let (began, computed) = (Instant::now(), self.chrome.flex_computed());
         for _ in 0..2 {
             let Some((band, follow)) = self.draw_script_rows()? else {
                 return Ok(());
@@ -2160,6 +2161,17 @@ impl FenceViewState {
                 break;
             }
         }
+        // The frame's whole time and how often the boxes of containers were computed in it
+        // (RUST_LOG=pecofence::script_frame=trace: the steps of plugin-flex.ps1 read it).
+        tracing::trace!(
+            target: "pecofence::script_frame",
+            fence = %self.active,
+            ms = (began.elapsed().as_secs_f64() * 100_000.0).round() / 100.0,
+            rows = self.script.as_ref().map_or(0, |s| s.rows.len()),
+            computed = self.chrome.flex_computed() - computed,
+            width = self.content_size_px().0,
+            "script frame"
+        );
         Ok(())
     }
 
@@ -2238,6 +2250,7 @@ impl FenceViewState {
                 && r.icon.is_none()
                 && !r.blur
                 && !r.separator
+                && !r.container
         };
         // A clock's view (a `fit` row first, at most a date under it): drawn as the native
         // clock. A `fit` row in other views is sized among the rows (`draw_script`).
@@ -2283,12 +2296,12 @@ impl FenceViewState {
             .iter()
             .position(|r| r.pane.is_some())
             .unwrap_or(0);
+        // The row after the marker: the next top-level row (a container whole).
         let follow_row = script
             .rows
             .iter()
             .position(|r| r.follow.is_some())
-            .map(|i| i + 1)
-            .filter(|&i| i < script.rows.len());
+            .and_then(|i| (i + 1..script.rows.len()).find(|&j| script.rows[j].parent.is_none()));
         // The scrollbar, as the view's tweens have it now; its thumb is placed once the rows
         // say how tall they are.
         self.sync_scrollbar_alpha();
@@ -2490,6 +2503,10 @@ impl FenceViewState {
                     _ => 1.0,
                 },
                 bold: r.bold,
+                parent: r.parent,
+                container: r.container,
+                key: r.key,
+                style: r.style.as_ref(),
             })
             .collect();
         let chrome = self.chrome.clone();
@@ -2526,6 +2543,17 @@ impl FenceViewState {
         };
         let text_size = self.text_size;
         let width_dip = self.content_size_px().0 as f32 / scale;
+        // A plugin's text box inside a container whose editor is open: at another width or
+        // scale the box may stand elsewhere, so the editor closes (with its text).
+        if let Some((row, _, _)) = (self.line_opened)
+            .filter(|(_, w, s)| (w - width_dip).abs() > 0.01 || (s - scale).abs() > 0.001)
+        {
+            self.line_opened = None;
+            self.queue.push(Command::PluginLineMoved {
+                fence: self.active,
+                row,
+            });
+        }
         // A fence too narrow for the footer's line shows the status without the script's name.
         let (footer, footer_form) =
             chrome.script_footer(&script.footer, &script.footer_short, width_dip);

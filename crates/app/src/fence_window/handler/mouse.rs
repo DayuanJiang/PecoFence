@@ -160,7 +160,8 @@ pub(super) fn on_mouseleave(
         // Leaving the bar starts the 0.5 s contract delay, not an
         // instant collapse.
         v.set_scrollbar_pointer(None);
-        if let Some(cmd) = v.plugin_hover_moved(v.script_hover, None) {
+        let node = v.script_node.take();
+        if let Some(cmd) = v.plugin_hover_moved(node, None) {
             h.queue.push(cmd);
         }
         let content_changed = v.header_hover.take().is_some()

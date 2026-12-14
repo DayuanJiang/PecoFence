@@ -258,6 +258,29 @@ impl TextLayout {
         Rect::from_xywh(x, y, 0.0, m.height)
     }
 
+    /// The narrowest width the text can be wrapped to: its widest piece that cannot break
+    /// (PecoFence: IDWriteTextLayout::DetermineMinWidth).
+    pub fn min_width(&self) -> f32 {
+        let mut width = 0.0f32;
+        unsafe {
+            _ = (windows_core::Interface::vtable(&self.raw).DetermineMinWidth)(
+                windows_core::Interface::as_raw(&self.raw),
+                &mut width,
+            );
+        }
+        width
+    }
+
+    /// Sets how the lines stand in the layout box (PecoFence: a layout is a text format too).
+    pub fn set_alignment(&self, alignment: TextAlignment) {
+        let value = match alignment {
+            TextAlignment::Leading => DWRITE_TEXT_ALIGNMENT_LEADING,
+            TextAlignment::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+            TextAlignment::Trailing => DWRITE_TEXT_ALIGNMENT_TRAILING,
+        };
+        unsafe { _ = self.raw.SetTextAlignment(value) };
+    }
+
     /// Returns the layout box size (`max_width`, `max_height`).
     pub fn max_size(&self) -> (f32, f32) {
         unsafe { (self.raw.GetMaxWidth(), self.raw.GetMaxHeight()) }

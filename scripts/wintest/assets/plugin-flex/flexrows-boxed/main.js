@@ -1,0 +1,22 @@
+// The test plugins of plugin-flex-rows.ps1: the same rows twice. In "flexrows" they are top-level
+// rows; in "flexrows-boxed" (the same file with BOXED true) they are the rows of one column
+// container. A plain row stands first in both: a container that is the
+// first row starts one DIP lower, at the content's top edge.
+const BOXED = true;
+const rows = [
+  { text: "plain text" },
+  { text: "bold text", bold: true },
+  { text: "large text", size: "large" },
+  { text: "small red text", size: "small", color: "red" },
+  { text: "with an emoji", icon: "☀️" },
+  { text: "a Fluent icon and a tip", icon: "\uE768", tip: "tip", id: "icon" },
+  { text: "一行比较长的中文，会在窄的栅栏里折成两行或者三行，后面跟着 English words and 12345", color: "#1e90ff" },
+  { input: { type: "line", id: "line", value: "", placeholder: "A one-line box" } },
+  { input: { type: "line", id: "line2", value: "typed text in the box" } },
+  { input: { type: "text", id: "text", lines: 3, value: "first line\nsecond line\nthird line\nfourth line", placeholder: "A box of three lines" } },
+  { text: "the last row", id: "last" },
+];
+pf.on("start", () => {
+  const first = { text: "the same rows at top level and in a container", color: "gray" };
+  pf.show({ rows: BOXED ? [first, { style: { flexDirection: "column" }, children: rows }] : [first, ...rows] });
+});
