@@ -155,6 +155,8 @@ web-plugin-A       2   ec2    debug   web-plugin.ps1                 --var Part=
 web-plugin-C       3   ec2    debug   web-plugin.ps1                 --var Part=C
 web-plugin-L       2   ec2    debug   web-plugin.ps1                 --var Part=L
 web-plugin-V       1   ec2    debug   web-plugin.ps1                 --var Part=V
+# PR #336: a web plugin's page is told when another program's window covers its fence and when it shows again (the event occluded), also without a change of the front window: the window in front maximised and put back by its title, a Peek over it, the fence moved, the window dragged away, a window over a part of the fence (6 of 15 checks fail on the pull request's head).
+plugin-covered     1   ec2    release plugin-covered.ps1
 # Web plugins' browser permissions (interface 3): screen picker, camera, microphone, location,
 # notifications, WebRTC, inline code by hash; a decision is not kept in the profile.
 web-perms-U        1   ec2    debug   plugin-web-perms.ps1           --var Part=U --var Api=3
