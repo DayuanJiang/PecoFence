@@ -653,10 +653,8 @@ impl FenceWindow {
                 y: r.top,
             },
         );
-        let tab_rects = v.tab_rects();
-        let tab_painted = v.tab_draw_rects(Instant::now());
         format!(
-            "title={:?} idle_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={tab_rects:?} tab_painted={tab_painted:?} merge_gap={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?} empty_text_visible={}",
+            "title={:?} idle_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?} empty_text_visible={}",
             v.title,
             v.idle_layer.opacity(),
             v.title_count,
@@ -692,7 +690,7 @@ impl FenceWindow {
                 .iter()
                 .map(|t| (&t.title, t.title_size))
                 .collect::<Vec<_>>(),
-            v.merge_gap,
+            v.tab_rects(),
             v.content_x,
             v.content_panel.size_px(),
             window::get_capture() == self.hwnd(),
@@ -1309,8 +1307,12 @@ impl FenceWindow {
             let tabs_changed = v.tabs.len() > 1
                 && v.search.as_ref().map(|m| &m.tab_hits) != marks.as_ref().map(|m| &m.tab_hits);
             let now = Instant::now();
-            let prev = if tabs_changed {
-                v.painted_tab_slots(now)
+            let prev: Vec<(FenceId, f32)> = if tabs_changed {
+                v.tabs
+                    .iter()
+                    .map(|t| t.id)
+                    .zip(v.tab_draw_xs(now))
+                    .collect()
             } else {
                 Vec::new()
             };
@@ -1592,8 +1594,14 @@ impl FenceWindow {
             let new_idx = tabs.iter().position(|t| t.id == active);
             let old_pill = old_idx.and_then(|i| v.tab_rects().get(i).copied());
             let now = Instant::now();
-            // Reorders and width changes slide the pills from their painted rectangles.
-            let prev = v.painted_tab_slots(now);
+            // Painted x per tab before the change: a reorder (左移 / 右移, or a width change)
+            // slides the pills from there to their new slots (167 ms point-to-point).
+            let prev: Vec<(FenceId, f32)> = v
+                .tabs
+                .iter()
+                .map(|t| t.id)
+                .zip(v.tab_draw_xs(now))
+                .collect();
             let old_ids: Vec<FenceId> = v.tabs.iter().map(|t| t.id).collect();
             let old_widths: Vec<f32> = v.tab_rects().iter().map(|(_, w)| *w).collect();
             let had_strip = v.tabs.len() > 1;
@@ -1613,14 +1621,7 @@ impl FenceWindow {
             // A strip too wide for its room scrolled to show the new active tab.
             let _ = v.tab_rects();
             let scrolled = (v.tab_scroll.get() - strip_scroll).abs() > 0.5;
-            let added_equal_tab =
-                v.equal_tab_widths() && v.tabs.iter().any(|t| !old_ids.contains(&t.id));
-            if added_equal_tab {
-                // The new tab fades in at its slot. Moving old pills across it would overlap.
-                v.tab_slide.clear();
-                v.tab_settle = None;
-                v.pill_anim = None;
-            } else if !same_titles || scrolled {
+            if !same_titles || scrolled {
                 // Reorder, rename, or a tab added / removed (merge, tear-off, close): the
                 // survivors slide from where they were painted into their new slots (WinUI
                 // TabView neighbours moving into the vacated slot); a drag in progress keeps
@@ -1638,8 +1639,7 @@ impl FenceWindow {
                     // its new width at once, so the neighbour that slid away from it lay over
                     // the end of the new name for the first frames. The strip then stands at
                     // its new places at once; pills that only got narrower still slide.
-                    let grew = !v.equal_tab_widths()
-                        && same_set
+                    let grew = same_set
                         && old_ids.iter().eq(v.tabs.iter().map(|t| &t.id))
                         && v.tab_rects()
                             .iter()
@@ -1722,7 +1722,6 @@ impl FenceWindow {
                         .as_ref()
                         .is_some_and(|d| d.index != d.start_index);
                     if !dragging
-                        && !added_equal_tab
                         && let (Some((ox, ow)), Some(&(nx, nw))) = (old_pill, v.tab_rects().get(n))
                     {
                         let now = Instant::now();
@@ -1762,7 +1761,12 @@ impl FenceWindow {
             // A tab drag or merge gap measured along the old axis ends here (only the CLI can
             // change the setting mid-drag); the dragged tab goes back to its slot and the button
             // release then finds nothing to commit.
-            v.restore_tab_drag();
+            if let Some(td) = v.tab_drag.take()
+                && td.index < v.tabs.len()
+            {
+                let t = v.tabs.remove(td.index);
+                v.tabs.insert(td.start_index.min(v.tabs.len()), t);
+            }
             v.merge_gap = None;
             v.pressed = None;
             v.tab_slide.clear();
@@ -2873,28 +2877,6 @@ impl FenceWindow {
         });
     }
 
-    /// Applies a change to the shared 「标题栏宽度」 setting.
-    pub fn sync_title_width(&self) {
-        let mut cancelled_drag = false;
-        self.with_view(|v| {
-            if v.title_row_strip() {
-                cancelled_drag = v.restore_tab_drag();
-                v.tab_scroll.set(0.0);
-                v.tab_slide.clear();
-                v.tab_settle = None;
-                v.pill_anim = None;
-                let _ = v.redraw_chrome_only();
-                if v.compact_collapsed {
-                    v.queue.push(Command::RolledWidthStale(v.fence_id));
-                }
-            }
-        });
-        if cancelled_drag && window::get_capture() == self.hwnd() {
-            // ReleaseCapture sends WM_CAPTURECHANGED synchronously.
-            window::release_capture();
-        }
-    }
-
     /// 鼠标移入时保持透明: a fully transparent fence shows neither its plate nor a folded
     /// title row while the pointer is over it.
     pub fn set_transparent_on_hover(&self, on: bool) {
@@ -3332,7 +3314,7 @@ impl FenceWindow {
         let (x, size, aligned) = if v.tabs.len() > 1 {
             let i = v.tabs.iter().position(|t| t.id == fence)?;
             let t = &v.tabs[i];
-            let (x, w) = *v.tab_draw_rects(Instant::now()).get(i)?;
+            let (x, w) = *v.tab_rects().get(i)?;
             let size = t.title_size.min(3);
             // As drawn: centred in the pill, after a glyph (a portal's folder, Task View).
             let dx = v.chrome.tab_caption_text_x(
