@@ -155,32 +155,6 @@ impl UndoStep {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn folder_order_regression_undo_follows_renamed_items_and_folders() {
-        let mut step = UndoStep::FolderOrder {
-            fence: FenceId::new_v4(),
-            folder: r"c:\files\old".into(),
-            order: vec!["b.txt".into(), "a.txt".into(), "c.txt".into()],
-        };
-        let old = Path::new(r"C:\Files\Old");
-        let new = Path::new(r"C:\Files\New");
-        let file = old.join("z.txt");
-        let item = FolderRename::new(&old.join("b.txt"), &file, true, false).unwrap();
-        step.folder_item_renamed(&item);
-        let folder = FolderRename::new(old, new, true, true).unwrap();
-        step.folder_item_renamed(&folder);
-        let UndoStep::FolderOrder { folder, order, .. } = step else {
-            unreachable!();
-        };
-        assert_eq!(folder, r"c:\files\new");
-        assert_eq!(order, ["z.txt", "a.txt", "c.txt"]);
-    }
-}
-
 impl App {
     fn push_undo(&mut self, step: UndoStep) {
         tracing::info!(
@@ -1168,5 +1142,31 @@ impl App {
         if event == crate::notice::NoticeEvent::Action {
             self.undo_from_notice(target);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_order_regression_undo_follows_renamed_items_and_folders() {
+        let mut step = UndoStep::FolderOrder {
+            fence: FenceId::new_v4(),
+            folder: r"c:\files\old".into(),
+            order: vec!["b.txt".into(), "a.txt".into(), "c.txt".into()],
+        };
+        let old = Path::new(r"C:\Files\Old");
+        let new = Path::new(r"C:\Files\New");
+        let file = old.join("z.txt");
+        let item = FolderRename::new(&old.join("b.txt"), &file, true, false).unwrap();
+        step.folder_item_renamed(&item);
+        let folder = FolderRename::new(old, new, true, true).unwrap();
+        step.folder_item_renamed(&folder);
+        let UndoStep::FolderOrder { folder, order, .. } = step else {
+            unreachable!();
+        };
+        assert_eq!(folder, r"c:\files\new");
+        assert_eq!(order, ["z.txt", "a.txt", "c.txt"]);
     }
 }
