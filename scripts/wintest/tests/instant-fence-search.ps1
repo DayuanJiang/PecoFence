@@ -52,18 +52,22 @@ Start-Sleep -Milliseconds 600
 $clip = (@(ClipFiles) | ForEach-Object { Split-Path $_ -Leaf }) -join ', '
 Check 'the typed start of a name selects that icon' ($clip -eq 'qa summary.txt') "clipboard: '$clip'"
 
-Case 'an icon dragged among the matches goes where it is let go'
+Case 'icons dragged among the matches go where they are let go'
 # 报告 A, another file, 报告 B in this order: the filter leaves the two reports. The first one
-# dragged behind the second stands behind it, also among all the icons once the filter is gone
-# (the place the window counts is among the shown icons; it went nowhere near before).
+# dragged behind the second changes places with it (the hidden file keeps its place). Then an
+# icon of another fence let go between the two matches stands between them among all the icons
+# too, once the filter is gone (the place the window counts is among the shown icons).
 CloseWindows
 $ra = DeskFile 'zz 报告 A.txt'
 $rx = DeskFile 'zz other.txt'
 $rb = DeskFile 'zz 报告 B.txt'
+$rn = DeskFile 'zz in.txt'
 # The desktop's new files are known a moment later.
 Start-Sleep -Seconds 2
-Pf fence create --title DragSearch --rect '700,140,480,320' | Out-Null
+Pf fence create --title DragSearch --rect '700,140,480,300' | Out-Null
+Pf fence create --title DragFrom --rect '700,480,300,200' | Out-Null
 foreach ($f in $ra, $rx, $rb) { Pf item move $f --to DragSearch | Out-Null }
+Pf item move $rn --to DragFrom | Out-Null
 Start-Sleep -Milliseconds 700
 function DragOrder() { return (@(@(PfJson item list --fence DragSearch) | ForEach-Object { $_.name }) -join ' | ') }
 $was = DragOrder
@@ -77,7 +81,12 @@ $a = CellPt DragSearch 0; $b = CellPt DragSearch 1
 DragTo $a[0] $a[1] ($b[0] + 34) $b[1]
 Start-Sleep -Milliseconds 1000
 Check 'the filter stays after the drag' ((FilterOf DragSearch).shown -eq 2) (FilterOf DragSearch)
+Check 'the two reports changed places, the hidden file kept its own' ((DragOrder) -eq 'zz 报告 B | zz other | zz 报告 A') "was $was, now $(DragOrder)"
+$from = CellPt DragFrom 0
+DragTo $from[0] $from[1] ($b[0] - 40) $b[1]
+Start-Sleep -Milliseconds 1200
+Check 'the icon of the other fence is in this fence now, and the filter still shows the two reports' ((FenceGet DragSearch).itemCount -eq 4 -and (FilterOf DragSearch).shown -eq 2) "items $((FenceGet DragSearch).itemCount) $(FilterOf DragSearch)"
 FocusFence DragSearch
 [G]::Press(0x1B)
 Check 'Esc clears the filter' (WaitFilterGone DragSearch) (FilterOf DragSearch)
-Check 'the dragged report stands behind the other one, the third file before them' ((DragOrder) -eq 'zz other | zz 报告 B | zz 报告 A') "was $was, now $(DragOrder)"
+Check 'it stands between the two reports, where it was let go' ((DragOrder) -eq 'zz 报告 B | zz other | zz in | zz 报告 A') "now $(DragOrder)"

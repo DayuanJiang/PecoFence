@@ -169,9 +169,11 @@ impl App {
     }
 
     /// A drop index of fence `fence` as its window counts it, among the icons its filter
-    /// leaves, as the index among all its icons that `AppState::reorder_items` takes. An
-    /// ordinary fence in 手动 order can be filtered since Ctrl+F works in it: without this an
-    /// icon dragged behind another match went nowhere, or to a place far from it.
+    /// leaves, as the index among all its icons: for icons that come from another fence and
+    /// are let go between the matches (`App::move_items_at` counts among all). An ordinary
+    /// fence in 手动 order can be filtered since Ctrl+F works in it: without this such an icon
+    /// landed far from where it was let go. A drag inside the fence needs none: it changes
+    /// places among the shown icons only (`AppState::reorder_visible_items`).
     pub(super) fn unfiltered_index(&self, fence: FenceId, index: usize) -> usize {
         let (Some(q), Some(f)) = (self.fence_filter(fence), self.state.fence(fence)) else {
             return index;
