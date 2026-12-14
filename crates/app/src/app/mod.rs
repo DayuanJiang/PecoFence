@@ -4281,6 +4281,7 @@ impl App {
             Command::LaunchItems { items, from } => self.launch_many(items, from),
             Command::RunAsAdmin { fence, items } => self.run_as_admin(fence, &items),
             Command::MoveItems { items, to, at } => {
+                let at = at.map(|i| self.unfiltered_index(to, i));
                 let coming = self.dropped_files_paths(&items, to);
                 self.move_items_at(&items, to, at);
                 let selected = self.show_dropped(&items, to);

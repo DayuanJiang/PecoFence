@@ -1,4 +1,4 @@
-//! 筛选 in a folder fence or a smart fence: what the fence shows narrows to the names that match
+//! 筛选 in an icon fence: what the fence shows narrows to the names that match
 //! the typed text, matched as the Peek search matches names (pinyin too, without its loosest
 //! letters-in-order match). The files stay as they are; the filter is not saved, and going
 //! into another folder clears it, as Explorer's search box does.
@@ -74,6 +74,18 @@ pub(super) fn type_fit(
     ))
 }
 
+/// A place among the icons a filtered fence shows, as a place among all its icons. `shown`
+/// says for every icon, in the fence's order, whether the filter leaves it; `index` counts
+/// the shown ones, as the window does. The place is before the shown icon that stands there,
+/// and right behind the last shown one for a place past the end.
+fn place_among_all(shown: &[bool], index: usize) -> usize {
+    let kept: Vec<usize> = (0..shown.len()).filter(|i| shown[*i]).collect();
+    match kept.get(index) {
+        Some(i) => *i,
+        None => kept.last().map_or(shown.len(), |i| i + 1),
+    }
+}
+
 /// The shortest time between two syncs for new shortcuts whose targets are still being read.
 const LNK_FILE_GAP: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -146,9 +158,32 @@ impl App {
         tracing::debug!(asked, "type filter: the fences' shortcut targets asked for");
     }
 
-    /// Fences that can be filtered: those showing a folder, and smart fences.
+    /// Fences that can be filtered: every fence that shows icons in a frame (ordinary, folder
+    /// and smart fences). Not the 「桌面」 arranged like the desktop, and not a tool.
     pub(super) fn filterable(&self, id: FenceId) -> bool {
-        self.state.portal_path(id).is_some() || self.state.smart_spec(id).is_some()
+        self.state.fence(id).is_some_and(|f| f.tool.is_none())
+            && !self
+                .fences
+                .get(&self.state.host_of(id))
+                .is_some_and(|w| w.is_desktop_arranged())
+    }
+
+    /// A drop index of fence `fence` as its window counts it, among the icons its filter
+    /// leaves, as the index among all its icons: for icons that come from another fence and
+    /// are let go between the matches (`App::move_items_at` counts among all). An ordinary
+    /// fence in 手动 order can be filtered since Ctrl+F works in it: without this such an icon
+    /// landed far from where it was let go. A drag inside the fence needs none: it changes
+    /// places among the shown icons only (`AppState::reorder_visible_items`).
+    pub(super) fn unfiltered_index(&self, fence: FenceId, index: usize) -> usize {
+        let (Some(q), Some(f)) = (self.fence_filter(fence), self.state.fence(fence)) else {
+            return index;
+        };
+        let shown: Vec<bool> = (self.state.items_of(f).iter())
+            .map(|it| filter_keeps(it, &q))
+            .collect();
+        let all = place_among_all(&shown, index);
+        tracing::debug!(%fence, index, all, "a drop among a filtered fence's icons: its place among all of them");
+        all
     }
 
     /// The filter of fence `id` for matching (lower case, trimmed); None when it has none.
@@ -162,7 +197,7 @@ impl App {
     /// Ctrl+F or 筛选… in fence `fence`: opens its filter box over the title row.
     pub(super) fn open_fence_filter(&mut self, fence: FenceId, why: &str) {
         if !self.filterable(fence) {
-            tracing::info!(%fence, why, "filter: this fence shows no folder");
+            tracing::info!(%fence, why, "filter: this fence shows no icons of its own to filter");
             return;
         }
         let host = self.state.host_of(fence);
@@ -307,5 +342,24 @@ impl App {
             }
             _ => title,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place_among_all;
+
+    #[test]
+    fn a_drop_among_the_shown_icons_lands_beside_them_among_all() {
+        // Of a b C d E f the filter leaves C and E.
+        let shown = [false, false, true, false, true, false];
+        assert_eq!(place_among_all(&shown, 0), 2, "before C");
+        assert_eq!(place_among_all(&shown, 1), 4, "before E");
+        assert_eq!(place_among_all(&shown, 2), 5, "behind E");
+        assert_eq!(place_among_all(&shown, 9), 5);
+        // Nothing shown: at the end. Everything shown: the same place.
+        assert_eq!(place_among_all(&[false, false], 0), 2);
+        assert_eq!(place_among_all(&[true, true, true], 1), 1);
+        assert_eq!(place_among_all(&[true, true, true], 3), 3);
     }
 }

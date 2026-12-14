@@ -257,7 +257,7 @@ const _: () = assert!(
         && CMD_FENCE_NEW_TOOL + TOOL_MENU_ENTRIES <= CMD_FENCE_NEW_SMART
 );
 const CMD_FENCE_SMART_EDIT: u32 = 546;
-/// 筛选… / 清除筛选 in the menu of a folder fence or a smart fence.
+/// 筛选… / 清除筛选 in the menu of a fence that can be filtered (`App::filterable`).
 const CMD_FENCE_FILTER: u32 = 540;
 const CMD_FENCE_FILTER_CLEAR: u32 = 541;
 /// 把筛选存为智能栅栏 in a filtered fence's menu.
@@ -1369,6 +1369,17 @@ impl App {
             )
             .icon(glyph::SEARCH);
             if self.fence_filter(fence).is_some() {
+                menu.item(
+                    CMD_FENCE_FILTER_CLEAR,
+                    pecofence_core::i18n::text("清除筛选\tEsc"),
+                    false,
+                    false,
+                );
+            }
+            // A virtual collection has no search folder to save.
+            if self.fence_filter(fence).is_some()
+                && (f.smart.is_some() || self.state.portal_path(fence).is_some())
+            {
                 // A 任一 search of two rows or more and the filter cannot be one search: the
                 // filter would be one more 任一 row, and the fence would show far more.
                 let any_rows = f
@@ -1381,12 +1392,6 @@ impl App {
                     tracing::info!(%fence, rows = any_rows, "save filter as smart fence: off for an any search of several rows");
                 }
                 menu.item(
-                    CMD_FENCE_FILTER_CLEAR,
-                    pecofence_core::i18n::text("清除筛选\tEsc"),
-                    false,
-                    false,
-                )
-                .item(
                     CMD_FENCE_SAVE_SMART,
                     pecofence_core::i18n::text("把筛选存为智能栅栏"),
                     false,

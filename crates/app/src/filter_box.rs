@@ -1,4 +1,4 @@
-//! The filter box of a folder fence (筛选): a small activatable popup hosting an EDIT control in
+//! The filter box of an icon fence (筛选): a small activatable popup hosting an EDIT control in
 //! the fence's title row, as the inline rename does. It looks like Windows 11's search box:
 //! rounded, a magnifier at the left, the grey hint 筛选“<name>”, then at the right how many
 //! files show ("4 / 31") and × to clear the text, with the accent line of a focused text box

@@ -526,7 +526,7 @@ pub enum Command {
         kind: usize,
         bytes: Vec<u8>,
     },
-    /// Ctrl+F or 筛选… in a folder fence or a smart fence: open its filter box.
+    /// Ctrl+F or 筛选… in a fence that shows icons in a frame: open its filter box.
     OpenFenceFilter(FenceId),
     /// The filter box's text changed (empty: no filter).
     FenceFilterText {
