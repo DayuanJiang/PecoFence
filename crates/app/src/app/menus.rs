@@ -257,7 +257,7 @@ const _: () = assert!(
         && CMD_FENCE_NEW_TOOL + TOOL_MENU_ENTRIES <= CMD_FENCE_NEW_SMART
 );
 const CMD_FENCE_SMART_EDIT: u32 = 546;
-/// 筛选… / 清除筛选 in the menu of a folder fence or a smart fence.
+/// 筛选… / 清除筛选 in the menu of a fence that can be filtered (`App::filterable`).
 const CMD_FENCE_FILTER: u32 = 540;
 const CMD_FENCE_FILTER_CLEAR: u32 = 541;
 /// 把筛选存为智能栅栏 in a filtered fence's menu.
@@ -2071,7 +2071,7 @@ impl App {
             }
             CMD_FENCE_OPEN_FOLDER => self.open_portal_folder(fence, "fence menu"),
             CMD_PORTAL_UP => self.portal_up(fence),
-            CMD_FENCE_FILTER => self.open_fence_filter(fence, "fence menu", false),
+            CMD_FENCE_FILTER => self.open_fence_filter(fence, "fence menu"),
             CMD_FENCE_FILTER_CLEAR => self.set_fence_filter(fence, String::new(), "fence menu"),
             CMD_FENCE_SAVE_SMART => self.save_filter_as_smart(fence, x, y),
             CMD_FENCE_SMART_REFRESH => self.run_smart(fence, "fence menu"),

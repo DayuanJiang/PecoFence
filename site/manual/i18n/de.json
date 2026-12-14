@@ -402,7 +402,7 @@
   "撤销在栅栏里做的最近一步：拖动栅栏、改大小、移动图标、新建或删除栅栏、合并或拆出标签页、改名、删除文件等": "Den letzten Schritt in einem Bereich rückgängig machen: Bereich verschoben oder in der Größe geändert, Symbol verschoben, Bereich angelegt oder gelöscht, Tabs zusammengeführt oder herausgezogen, Umbenennung, gelöschte Datei und mehr",
   "新建文件夹": "Neuen Ordner erstellen",
   "刷新图标，智能栅栏重新搜索": "Symbole aktualisieren; ein intelligenter Bereich sucht neu",
-  "在文件夹栅栏或智能栅栏里筛选": "Ordnerbereich oder intelligenten Bereich filtern",
+  "在栅栏里筛选": "Bereich filtern",
   "把标题栏拖到另一个栅栏的标题栏上": "Titelleiste auf die Titelleiste eines anderen Bereichs ziehen",
   "合并成标签页": "Zu Tabs zusammenführen",
   "切换到下一个标签页": "Zum nächsten Tab wechseln",

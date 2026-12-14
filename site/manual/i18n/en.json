@@ -402,7 +402,7 @@
   "撤销在栅栏里做的最近一步：拖动栅栏、改大小、移动图标、新建或删除栅栏、合并或拆出标签页、改名、删除文件等": "Undo the latest step in a fence: a fence moved or resized, an icon moved, a fence made or deleted, tabs merged or pulled out, a rename, a deleted file and more",
   "新建文件夹": "Create a new folder",
   "刷新图标，智能栅栏重新搜索": "Refresh icons; a smart fence searches again",
-  "在文件夹栅栏或智能栅栏里筛选": "Filter a folder fence or a smart fence",
+  "在栅栏里筛选": "Filter a fence",
   "把标题栏拖到另一个栅栏的标题栏上": "Drag a title bar onto another fence's title bar",
   "合并成标签页": "Merge into tabs",
   "切换到下一个标签页": "Go to the next tab",

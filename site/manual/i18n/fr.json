@@ -402,7 +402,7 @@
   "撤销在栅栏里做的最近一步：拖动栅栏、改大小、移动图标、新建或删除栅栏、合并或拆出标签页、改名、删除文件等": "Annuler la dernière action faite dans un groupe : groupe déplacé ou redimensionné, icône déplacée, groupe créé ou supprimé, onglets fusionnés ou détachés, renommage, fichier supprimé, etc.",
   "新建文件夹": "Créer un dossier",
   "刷新图标，智能栅栏重新搜索": "Actualiser les icônes ; un groupe intelligent cherche à nouveau",
-  "在文件夹栅栏或智能栅栏里筛选": "Filtrer un groupe de dossier ou un groupe intelligent",
+  "在栅栏里筛选": "Filtrer un groupe",
   "把标题栏拖到另一个栅栏的标题栏上": "Glisser la barre de titre sur celle d’un autre groupe",
   "合并成标签页": "Fusionner en onglets",
   "切换到下一个标签页": "Passer à l’onglet suivant",
