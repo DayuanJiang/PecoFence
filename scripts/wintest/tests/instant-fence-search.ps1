@@ -1,5 +1,9 @@
-# Run in the project's isolated Windows test desktop with the smart.ps1 helpers.
-Case 'ordinary fence search'
+# PR #333 (GitHub #332): Ctrl+F and the menu row 筛选… filter an ordinary fence, as they filter a
+# folder fence and a smart fence: pinyin initials, a part of a name, no filter in other fences,
+# Enter keeps the filter, Esc clears it, nothing moves. Typing without Ctrl+F selects by the start
+# of the name as before (no box, no filter). An icon dragged among the matches of a fence in
+# manual order goes where it is let go. Needs the smart.ps1 helpers (lib.ps1 loads them).
+Case 'Ctrl+F in an ordinary fence'
 $one = DeskFile 'qa 会议记录 A.txt'
 $two = DeskFile 'qa 会议记录 B.txt'
 $other = DeskFile 'qa summary.txt'
@@ -8,31 +12,46 @@ Pf fence create --title LocalSearch --rect '160,140,480,320' | Out-Null
 Pf item move $one $two $other --to LocalSearch | Out-Null
 Start-Sleep -Milliseconds 700
 FocusFence LocalSearch
-[G]::Type('hyjl')
-Check 'initials find both names' (WaitFilterShown LocalSearch 2) (FilterOf LocalSearch)
-Check 'the edit kept the first letter' ((FilterOf LocalSearch).text -eq 'hyjl') (FilterOf LocalSearch)
-Check 'the other fence has no filter' ($null -eq (FilterOf inbox)) (FilterOf inbox)
-[G]::Type('zz999')
-Check 'no matches' (WaitFilterShown LocalSearch 0) (FilterOf LocalSearch)
-[G]::Press(0x0D)
-Start-Sleep -Milliseconds 300
-Check 'no result to open, the box stays up' (FilterBoxOpen) (Fg)
-[G]::Press(0x1B)
-Check 'Esc clears the filter' (WaitFilterGone LocalSearch) (FilterOf LocalSearch)
-Check 'membership is unchanged' ((FenceGet LocalSearch).itemCount -eq 3) (FenceGet LocalSearch).itemCount
-
-Case 'Ctrl+F keeps its original Enter behaviour'
-FocusFence LocalSearch
 Chord 0x11 0x46
 Start-Sleep -Milliseconds 400
+Check 'Ctrl+F opens the filter box' (FilterBoxOpen) (Fg)
+[G]::Type('hyjl')
+Check 'initials find both names' (WaitFilterShown LocalSearch 2) (FilterOf LocalSearch)
+Check 'the other fence has no filter' ($null -eq (FilterOf inbox)) (FilterOf inbox)
+Chord 0x11 0x41
 [G]::Type('umm')
-Check 'substring matches' (WaitFilterShown LocalSearch 1) (FilterOf LocalSearch)
+Check 'a part of a name finds the third file' (WaitFilterShown LocalSearch 1) (FilterOf LocalSearch)
 [G]::Press(0x0D)
 Start-Sleep -Milliseconds 400
 Check 'Enter keeps the filter' (-not (FilterBoxOpen) -and (FilterOf LocalSearch).shown -eq 1) (FilterOf LocalSearch)
 FocusFence LocalSearch
 [G]::Press(0x1B)
 Check 'Esc from the fence clears the filter' (WaitFilterGone LocalSearch) (FilterOf LocalSearch)
+Check 'membership is unchanged' ((FenceGet LocalSearch).itemCount -eq 3) (FenceGet LocalSearch).itemCount
+
+Case 'the menu row'
+$m = FenceMenuOf LocalSearch
+$texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '(no menu)' }
+Check 'the menu of an ordinary fence has Filter…' ($texts -match 'Filter…') "$texts"
+$picked = MenuPick '^Filter…' $m
+Start-Sleep -Milliseconds 600
+Check 'the row opens the filter box' (FilterBoxOpen) "picked '$picked'; $(Fg)"
+[G]::Type('zz999')
+Check 'no matches' (WaitFilterShown LocalSearch 0) (FilterOf LocalSearch)
+[G]::Press(0x1B)
+Check 'Esc in the box clears the filter' (WaitFilterGone LocalSearch) (FilterOf LocalSearch)
+
+Case 'typing without Ctrl+F selects by the start of the name, as before'
+FocusFence LocalSearch
+[Windows.Forms.Clipboard]::Clear()
+[G]::Type('qa s')
+Start-Sleep -Milliseconds 600
+Check 'no filter box and no filter' (-not (FilterBoxOpen) -and $null -eq (FilterOf LocalSearch)) "box=$(FilterBoxOpen) $(FilterOf LocalSearch) $(Fg)"
+Chord 0x11 0x43
+Start-Sleep -Milliseconds 600
+$clip = (@(ClipFiles) | ForEach-Object { Split-Path $_ -Leaf }) -join ', '
+Check 'the typed start of a name selects that icon' ($clip -eq 'qa summary.txt') "clipboard: '$clip'"
+
 Case 'an icon dragged among the matches goes where it is let go'
 # 报告 A, another file, 报告 B in this order: the filter leaves the two reports. The first one
 # dragged behind the second stands behind it, also among all the icons once the filter is gone
@@ -50,6 +69,8 @@ function DragOrder() { return (@(@(PfJson item list --fence DragSearch) | ForEac
 $was = DragOrder
 Check 'the three files are in the fence in the order they were moved' ($was -eq 'zz 报告 A | zz other | zz 报告 B') $was
 FocusFence DragSearch
+Chord 0x11 0x46
+Start-Sleep -Milliseconds 400
 [G]::Type('bg')
 Check 'the initials leave the two reports' (WaitFilterShown DragSearch 2) (FilterOf DragSearch)
 $a = CellPt DragSearch 0; $b = CellPt DragSearch 1

@@ -402,7 +402,7 @@
   "撤销在栅栏里做的最近一步：拖动栅栏、改大小、移动图标、新建或删除栅栏、合并或拆出标签页、改名、删除文件等": "Desfazer o último passo feito em um grupo: mover ou redimensionar um grupo, mover um ícone, criar ou excluir um grupo, mesclar ou separar abas, renomear, excluir um arquivo e outros",
   "新建文件夹": "Criar uma nova pasta",
   "刷新图标，智能栅栏重新搜索": "Atualizar os ícones; um grupo inteligente pesquisa de novo",
-  "在文件夹栅栏或智能栅栏里筛选": "Filtrar um grupo de pasta ou um grupo inteligente",
+  "在栅栏里筛选": "Filtrar um grupo",
   "把标题栏拖到另一个栅栏的标题栏上": "Arrastar a barra de título até a de outro grupo",
   "合并成标签页": "Juntar os grupos em abas",
   "切换到下一个标签页": "Ir para a próxima aba",

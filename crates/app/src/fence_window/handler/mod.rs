@@ -291,7 +291,6 @@ pub(super) fn note_peek_passed(h: &HandlerCtx) {
 /// capture. One instance is moved into the boxed closure; every per-message function receives
 /// it as `h`.
 pub(super) struct HandlerCtx {
-    pub(super) high_surrogate: Cell<Option<u16>>,
     pub(super) fence_id: FenceId,
     pub(super) view: ViewCell,
     pub(super) anchor: AnchorCell,
@@ -358,7 +357,6 @@ impl FenceWindow {
         view: Rc<RefCell<Option<FenceViewState>>>,
     ) -> MessageHandler {
         let ctx = HandlerCtx {
-            high_surrogate: Cell::new(None),
             fence_id,
             view,
             anchor: fctx.anchor.clone(),

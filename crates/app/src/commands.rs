@@ -526,13 +526,8 @@ pub enum Command {
         kind: usize,
         bytes: Vec<u8>,
     },
-    /// Ctrl+F or 筛选… opens the filter box.
+    /// Ctrl+F or 筛选… in a fence that shows icons in a frame: open its filter box.
     OpenFenceFilter(FenceId),
-    /// Direct typing starts a fresh query. An IME needs the empty edit first.
-    TypeFenceFilter(FenceId, String),
-    /// Up/down move through quick search results. Enter opens the highlighted item.
-    StepFenceFilter(FenceId, isize),
-    AcceptFenceFilter(FenceId),
     /// The filter box's text changed (empty: no filter).
     FenceFilterText {
         fence: FenceId,
