@@ -1,0 +1,1 @@
+{"menu":[{"id":"pick","title":"选择文件夹…"},{"disabled":false,"id":"trash","title":"把今天的记录移到回收站"}],"rows":[{"color":"gray","size":"small","text":"Picked","tip":"C:\\Users\\me\\Documents\\Picked"},{"input":{"id":"entry","lines":3,"max":2000,"placeholder":"写下现在在做的事，按 Ctrl+Enter 记下","type":"text","value":""}},{"color":"gray","text":"今天还没有记录。"}]}
