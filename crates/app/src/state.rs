@@ -3898,6 +3898,17 @@ impl AppState {
     /// Any order but by date ends Group by date (sections only make sense in date order), and
     /// manual order ends Folders first.
     pub fn set_sort(&mut self, id: FenceId, sort: SortMode) {
+        // A folder's first 手动 starts from the order on screen, so nothing jumps at the
+        // choice. By name needs no list: files without a place are shown by name.
+        if sort == SortMode::Manual
+            && let Some((folder, shown)) = self.portal_order(id)
+            && let Some(f) = self.fence(id)
+            && !f.folder_orders.contains_key(&folder)
+            && (!matches!(self.shown_sort(f), SortMode::Manual | SortMode::Name)
+                || f.view.folders_first)
+        {
+            self.set_portal_order(id, folder, shown);
+        }
         let Some(f) = self.fence_mut(id) else {
             return;
         };
@@ -5635,6 +5646,80 @@ mod tests {
         let f = restarted.fence(fence).unwrap();
         assert_eq!(restarted.shown_sort(f), SortMode::Manual);
         assert_eq!(restarted.items_of(f)[0].id, b);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A folder's first 手动 starts from the order on screen: chosen in a folder shown by
+    /// size, the files stay where they are and a new file comes after them. Chosen in a folder
+    /// shown by name it writes no list. Another order and 手动 again: the list is still there.
+    #[test]
+    fn the_first_manual_order_of_a_folder_is_the_order_on_screen() {
+        let root = std::env::temp_dir().join(format!("pecofence-browse-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, size) in [("a.txt", 1), ("b.txt", 300), ("c.txt", 20)] {
+            std::fs::write(root.join(name), vec![0u8; size]).unwrap();
+        }
+        let mut state = test_state();
+        let fence = state.fences()[0].id;
+        assert!(state.open_folder(fence, &root));
+        let shown = |state: &AppState| -> Vec<String> {
+            let f = state.fence(fence).unwrap();
+            (state.items_of(f).iter())
+                .map(|it| it.display_name.trim_end_matches(".txt").to_string())
+                .collect()
+        };
+        state.set_sort(fence, SortMode::Manual);
+        assert_eq!(shown(&state), ["a", "b", "c"]);
+        assert!(state.fence(fence).unwrap().folder_orders.is_empty());
+        state.set_sort(fence, SortMode::Size);
+        assert_eq!(shown(&state), ["b", "c", "a"]);
+        state.set_sort(fence, SortMode::Manual);
+        assert_eq!(shown(&state), ["b", "c", "a"]);
+        std::fs::write(root.join("0.txt"), b"").unwrap();
+        assert!(state.refresh_portal(fence));
+        assert_eq!(shown(&state), ["b", "c", "a", "0"]);
+        state.set_sort(fence, SortMode::Name);
+        assert_eq!(shown(&state), ["0", "a", "b", "c"]);
+        state.set_sort(fence, SortMode::Manual);
+        assert_eq!(shown(&state), ["b", "c", "a", "0"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A file that goes and comes back under its name stands where it stood (a save that
+    /// deletes the document and writes it again, a share that was away). A drag while it is
+    /// gone writes the list anew without its name: it then comes back after the others.
+    #[test]
+    fn a_file_that_goes_and_comes_back_keeps_its_place() {
+        let root = std::env::temp_dir().join(format!("pecofence-browse-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(root.join(name), b"").unwrap();
+        }
+        let mut state = test_state();
+        let fence = state.new_portal_fence(&root, RECT::default()).unwrap();
+        let shown = |state: &AppState| -> Vec<String> {
+            let f = state.fence(fence).unwrap();
+            (state.items_of(f).iter())
+                .map(|it| it.display_name.trim_end_matches(".txt").to_string())
+                .collect()
+        };
+        state.set_sort(fence, SortMode::Manual);
+        let c = portal_item_id(&root.join("c.txt").to_string_lossy());
+        assert!(state.reorder_items(fence, &[c], 0));
+        assert_eq!(shown(&state), ["c", "a", "b"]);
+        std::fs::remove_file(root.join("c.txt")).unwrap();
+        assert!(state.refresh_portal(fence));
+        assert_eq!(shown(&state), ["a", "b"]);
+        std::fs::write(root.join("c.txt"), b"again").unwrap();
+        assert!(state.refresh_portal(fence));
+        assert_eq!(shown(&state), ["c", "a", "b"]);
+        std::fs::remove_file(root.join("c.txt")).unwrap();
+        assert!(state.refresh_portal(fence));
+        let b = portal_item_id(&root.join("b.txt").to_string_lossy());
+        assert!(state.reorder_items(fence, &[b], 0));
+        std::fs::write(root.join("c.txt"), b"again").unwrap();
+        assert!(state.refresh_portal(fence));
+        assert_eq!(shown(&state), ["b", "a", "c"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 
