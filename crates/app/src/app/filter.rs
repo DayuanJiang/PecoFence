@@ -74,6 +74,18 @@ pub(super) fn type_fit(
     ))
 }
 
+/// A place among the icons a filtered fence shows, as a place among all its icons. `shown`
+/// says for every icon, in the fence's order, whether the filter leaves it; `index` counts
+/// the shown ones, as the window does. The place is before the shown icon that stands there,
+/// and right behind the last shown one for a place past the end.
+fn place_among_all(shown: &[bool], index: usize) -> usize {
+    let kept: Vec<usize> = (0..shown.len()).filter(|i| shown[*i]).collect();
+    match kept.get(index) {
+        Some(i) => *i,
+        None => kept.last().map_or(shown.len(), |i| i + 1),
+    }
+}
+
 /// The shortest time between two syncs for new shortcuts whose targets are still being read.
 const LNK_FILE_GAP: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -153,6 +165,22 @@ impl App {
                 .fences
                 .get(&self.state.host_of(id))
                 .is_some_and(|w| w.is_desktop_arranged())
+    }
+
+    /// A drop index of fence `fence` as its window counts it, among the icons its filter
+    /// leaves, as the index among all its icons that `AppState::reorder_items` takes. An
+    /// ordinary fence in 手动 order can be filtered since typing filters it: without this an
+    /// icon dragged behind another match went nowhere, or to a place far from it.
+    pub(super) fn unfiltered_index(&self, fence: FenceId, index: usize) -> usize {
+        let (Some(q), Some(f)) = (self.fence_filter(fence), self.state.fence(fence)) else {
+            return index;
+        };
+        let shown: Vec<bool> = (self.state.items_of(f).iter())
+            .map(|it| filter_keeps(it, &q))
+            .collect();
+        let all = place_among_all(&shown, index);
+        tracing::debug!(%fence, index, all, "a drop among a filtered fence's icons: its place among all of them");
+        all
     }
 
     /// The filter of fence `id` for matching (lower case, trimmed); None when it has none.
@@ -352,5 +380,24 @@ impl App {
             }
             _ => title,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place_among_all;
+
+    #[test]
+    fn a_drop_among_the_shown_icons_lands_beside_them_among_all() {
+        // Of a b C d E f the filter leaves C and E.
+        let shown = [false, false, true, false, true, false];
+        assert_eq!(place_among_all(&shown, 0), 2, "before C");
+        assert_eq!(place_among_all(&shown, 1), 4, "before E");
+        assert_eq!(place_among_all(&shown, 2), 5, "behind E");
+        assert_eq!(place_among_all(&shown, 9), 5);
+        // Nothing shown: at the end. Everything shown: the same place.
+        assert_eq!(place_among_all(&[false, false], 0), 2);
+        assert_eq!(place_among_all(&[true, true, true], 1), 1);
+        assert_eq!(place_among_all(&[true, true, true], 3), 3);
     }
 }
