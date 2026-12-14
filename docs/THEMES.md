@@ -125,8 +125,8 @@ colour each.
 | Key | Where it shows |
 |---|---|
 | `glassLayerFill` | The layer over the wallpaper on every fence. With full opacity (`FF`) it is an opaque plate: a Fluent fence shows the wallpaper through its frosting, whatever the `tint`, until this layer covers it. |
-| `solidFill` | The plate where no wallpaper shows: without a wallpaper picture, the 更厚实 opacity, a floating Liquid Glass fence. |
-| `layerFill` | The scrollbar track. |
+| `solidFill` | The plate where no wallpaper shows: without a wallpaper picture, the 更厚实 opacity, a floating Liquid Glass fence. Also the ground of the cards in the corner (the update card, a tip, an undo card) and of the plain button 「在此显示文件夹…」 after a rectangle drawn on the desktop. A theme with light text sets a dark colour here, as the ready-made 夜蓝 does; where a file leaves it out and its text does not read on the colour mode's ground, a card takes the built-in text colours. |
+| `layerFill` | The scrollbar track, and the fill of the plain button on a card. |
 | `glassRimTop`, `glassRimBottom` | Fluent: the edge and its sheen, at the top and at the bottom. Liquid Glass lights its own rim (see `rimLight`). |
 | `stroke` | The outline of a fence with no wallpaper behind it, and the lines in the details view. |
 | `textPrimary` | Titles and item names. |

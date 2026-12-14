@@ -974,8 +974,9 @@ impl Theme {
 
     /// The theme for a card drawn on the opaque ground [`Self::solid_fill`]: a notice card, the
     /// offer after a rectangle. A theme file sets its text colours for its own plate and may
-    /// leave that ground to the colour mode: the ready-made midnight has white text, and in
-    /// light mode the ground is light (GitHub #324: a white title on a white card). Where the
+    /// leave that ground to the colour mode: the ready-made midnight of 0.5.6 had white text
+    /// and no ground of its own, and in light mode the ground is light (GitHub #324: a white
+    /// title on a white card; midnight has its own dark ground since pull request #337). Where the
     /// text has less than `SECONDARY_BAR` : 1 against the ground, the card takes the text and
     /// control-feedback tokens of the built-in style whose ground that is; where it then has
     /// less against the plain button's fill over the ground, that fill too. The ground, the
@@ -1143,6 +1144,23 @@ mod tests {
     }
 
     use super::*;
+
+    /// Midnight uses white text even in light mode. A notice draws it on the solid card
+    /// and, for the plain button, on a layer over that card (feedback #324).
+    #[test]
+    fn midnight_notice_text_reads_in_both_modes() {
+        let midnight =
+            crate::CustomTheme::parse(include_str!("../../../ui/themes/midnight.json")).unwrap();
+        for base in [Theme::light(), Theme::dark()] {
+            let theme = midnight.apply(base);
+            let card = theme.solid_fill;
+            let button = lerp(card, theme.layer_fill, theme.layer_fill.a);
+            let rgb = |c: ColorF| [c.r, c.g, c.b];
+            assert!(contrast_over(theme.text_primary, rgb(card)) >= SECONDARY_BAR);
+            assert!(contrast_over(theme.text_secondary, rgb(card)) >= SECONDARY_BAR);
+            assert!(contrast_over(theme.text_primary, rgb(button)) >= SECONDARY_BAR);
+        }
+    }
 
     #[test]
     fn liquid_style_keeps_mode_accent_and_uses_its_own_material() {
