@@ -2035,6 +2035,7 @@ impl App {
                                 | plugins::TIMER_PLUGINS_CHECK
                                 | light::TIMER_PLUGIN_APPS
                                 | light::TIMER_PLUGIN_POINTER
+                                | live_wallpaper::TIMER_WEB_COVER
                                 | rating::TIMER_RATING_WATCH
                                 | TIMER_PORTAL_BACK
                                 | TIMER_CONFIG_LOCKED
@@ -2048,6 +2049,9 @@ impl App {
                                             TIMER_PREWARM_FINISH => app.finish_prewarm(),
                                             TIMER_LIVE_CAPTURED => app.finish_live_capture(),
                                             TIMER_LIVE_FRAME => app.tick_live_streams(),
+                                            live_wallpaper::TIMER_WEB_COVER => {
+                                                app.sync_web_occlusion()
+                                            }
                                             TIMER_SHELL_WATCH_RETRY => app.renew_shell_watch(),
                                             TIMER_ICON_SOURCES => app.recheck_icon_sources(),
                                             TIMER_STARTUP_TASK => app.finish_store_startup(),
@@ -2573,6 +2577,7 @@ impl App {
                                     wparam == 7,
                                 );
                                 window::set_timer(hwnd, TIMER_LIVE_FRAME, 1);
+                                window::set_timer(hwnd, live_wallpaper::TIMER_WEB_COVER, 1);
                             }
                             None
                         }
@@ -2584,6 +2589,7 @@ impl App {
                                     if let Some(on) = sysparams::display_on(lparam) {
                                         live_wallpaper::screen_away(live_wallpaper::AWAY_DARK, !on);
                                         window::set_timer(hwnd, TIMER_LIVE_FRAME, 1);
+                                        window::set_timer(hwnd, live_wallpaper::TIMER_WEB_COVER, 1);
                                     }
                                 }
                                 PBT_APMRESUMEAUTOMATIC => {

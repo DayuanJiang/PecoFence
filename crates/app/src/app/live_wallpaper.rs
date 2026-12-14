@@ -116,6 +116,16 @@ const LIVE_UNSEEN_MS: u32 = 250;
 /// Which windows cover a monitor is looked up this often at most (`App::covered_monitors`).
 const LIVE_COVER_EVERY: Duration = Duration::from_millis(200);
 
+/// The control window's timer that looks again at what covers the web plugin pages
+/// (`App::sync_web_occlusion`), while a fence shows one. A change of the front window is
+/// not the only way a fence gets covered or shows again: the window in front is maximised or
+/// put back by its title, or dragged away, the fence itself is moved, a Peek brings the
+/// fences to the front after the front window changed. A page told "covered" while it shows
+/// stood still for the user until the next change of the front window (measured on a test
+/// box in each of these ways, 2026-12-14).
+pub(super) const TIMER_WEB_COVER: usize = 138;
+const WEB_COVER_EVERY_MS: u32 = 1000;
+
 /// Why the streams stand still (bits): the session is locked, the display is off (Windows
 /// goes on composing the desktop then and a session goes on giving frames, so the sessions
 /// are closed for that time), or the displays are changing (nothing is drawn and no session
@@ -142,6 +152,11 @@ pub(super) fn screen_away(why: u8, away: bool) {
             "who can see the screen changed; live wallpaper streams follow"
         );
     }
+}
+
+/// Nobody sees the screen: the session is locked or the display is off.
+fn nobody_sees() -> bool {
+    SCREEN_AWAY.load(std::sync::atomic::Ordering::Relaxed) & (AWAY_LOCKED | AWAY_DARK) != 0
 }
 
 /// A fence drew something (the draw hook; the draws of live frames do not count): whether
@@ -955,9 +970,10 @@ impl App {
         live.blind && !self.live_streamable(live.hwnd)
     }
 
-    /// A maximised/full-screen window of another program covers a fence when its rectangle
-    /// holds the fence's whole rectangle. `windows_above` already filters to windows above all
-    /// fences that are visible, not iconic, not cloaked, not click-through.
+    /// A window of another program covers a fence when its rectangle holds the fence's whole
+    /// rectangle (a maximised or full-screen one, or a smaller one that lies over all of it).
+    /// `windows_above` already filters to windows above all fences that are visible, not
+    /// iconic, not cloaked, not click-through. Two windows that cover it together do not count.
     fn fence_is_covered(fence: &RECT, above: &[RECT]) -> bool {
         above.iter().any(|c| {
             c.left <= fence.left
@@ -969,11 +985,12 @@ impl App {
 
     /// Tells each web plugin page whether the fence showing it is covered by another program's
     /// window. A covered page keeps its clock running but stops its visual effects, so nothing
-    /// has to catch up when it is uncovered. Called on foreground changes (never every frame):
-    /// only real transitions are sent to the page (`WebFence::set_occluded` de-duplicates).
+    /// has to catch up when it is uncovered. Called on foreground changes, when a page is
+    /// shown or hidden, when the session is locked or the display goes off, and once a second
+    /// while a fence has a page (`TIMER_WEB_COVER`; never every frame): only real transitions
+    /// are sent to the page (`WebFence::set_occluded` de-duplicates).
     pub(super) fn sync_web_occlusion(&self) {
-        // Fences that draw a page, with their window and rectangle. An away screen (locked,
-        // monitor off) has nothing to see: treat those pages as covered.
+        // Fences that draw a page, with their window and rectangle.
         let pages: Vec<(HWND, RECT)> = (self.fences.values())
             .filter_map(|w| {
                 w.web()?;
@@ -983,16 +1000,24 @@ impl App {
             })
             .collect();
         if pages.is_empty() {
+            window::kill_timer(self.control.hwnd(), TIMER_WEB_COVER);
             return;
         }
+        window::set_timer(self.control.hwnd(), TIMER_WEB_COVER, WEB_COVER_EVERY_MS);
+        // Behind the lock screen and on a display that is off nobody sees a page.
+        let away = nobody_sees();
         let fence_hwnds: Vec<HWND> = pages.iter().map(|p| p.0).collect();
-        let above = desktop::windows_above(&fence_hwnds);
+        let above = if away {
+            Vec::new()
+        } else {
+            desktop::windows_above(&fence_hwnds)
+        };
         for w in self.fences.values() {
             let Some(web) = w.web() else { continue };
             let hwnd = w.hwnd();
             let visible = desktop::is_visible(hwnd) && !desktop::is_cloaked(hwnd);
             let rect = window::window_rect(hwnd);
-            let covered = !visible || Self::fence_is_covered(&rect, &above);
+            let covered = away || !visible || Self::fence_is_covered(&rect, &above);
             web.set_occluded(covered);
         }
     }
@@ -1424,6 +1449,27 @@ fn overlap(a: &RECT, b: &RECT) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fence_is_covered_by_one_window_that_holds_all_of_it() {
+        let r = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let fence = r(200, 150, 560, 450);
+        // A maximised window (its frame lies outside the screen), and a small one over all of it.
+        assert!(App::fence_is_covered(&fence, &[r(-8, -8, 1608, 860)]));
+        assert!(App::fence_is_covered(&fence, &[r(150, 100, 650, 520)]));
+        assert!(App::fence_is_covered(&fence, &[r(200, 150, 560, 450)]));
+        // Beside it, over a part of it, and two windows that cover it only together.
+        assert!(!App::fence_is_covered(&fence, &[r(700, 120, 1300, 540)]));
+        assert!(!App::fence_is_covered(&fence, &[r(300, 100, 900, 600)]));
+        let halves = [r(100, 100, 400, 500), r(400, 100, 700, 500)];
+        assert!(!App::fence_is_covered(&fence, &halves));
+        assert!(!App::fence_is_covered(&fence, &[]));
+    }
 
     #[test]
     fn status_tells_each_monitor_s_live_wallpaper_state() {

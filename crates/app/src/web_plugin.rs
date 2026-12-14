@@ -1178,13 +1178,12 @@ impl WebFence {
     /// its clock ticking but pauses its visual effects while covered, so uncovering shows the
     /// right time at once with no catch-up jump. Only the transition is sent.
     pub fn set_occluded(&self, occluded: bool) {
-        if self.occluded.replace(occluded) == occluded {
+        // A page that is not there yet is told nothing, and what it was not told is not kept:
+        // the next look tells it.
+        if self.live.borrow().is_none() || self.occluded.replace(occluded) == occluded {
             return;
         }
-        self.event(
-            "occluded",
-            &serde_json::json!({ "occluded": occluded }),
-        );
+        self.event("occluded", &serde_json::json!({ "occluded": occluded }));
         tracing::info!(plugin = %self.plugin.id, fence = %self.fence, occluded, "web plugin: page occlusion changed");
     }
 
