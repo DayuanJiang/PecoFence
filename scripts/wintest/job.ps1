@@ -15,6 +15,29 @@ trap {
 # coming up leave it down for the session (2026-11-28: a held Shift made the next job's Delete a
 # permanent delete and its Ctrl+Z no undo).
 foreach ($vk in 0x10, 0x11, 0x12) { [G]::KeyUp($vk) }
+# Explorer's keyboard holder of the Start menu (StartAndCortanaFocusHoldingTank, a window without a size in
+# the shell's own band): on some boxes Explorer has it from the sign-in on, until the Start menu is opened
+# for the first time (3 of 23 boxes fresh from the image on the morning of 2026-12-15, 3 of 4 in each of
+# two fleets the evening before; none after a restart of six boxes). While it
+# is there, Windows gives it the foreground whenever the window in front goes away (a property sheet or a
+# note's editor closed, a fence deleted, PecoFence quit), Search's hidden window takes it from there, and a
+# fence that asks for the keyboard back is refused: desktop-input-A and owner-tools-A failed on such a box,
+# in whatever job came after the first window that closed. A click on the desktop moves the foreground and
+# leaves the holder (the next closed window brings it back); the Start menu opened and closed once takes
+# the holder away for the session, which is why a box that had run jobs before passed. So that is done
+# here, before the check of the foreground below.
+$holder = [G]::FindWindowW('StartAndCortanaFocusHoldingTank', [NullString]::Value)
+if ($holder -ne [IntPtr]::Zero) {
+  [G]::Press(0x5B)
+  for ($i = 0; $i -lt 50 -and (Fg) -notmatch "^Windows\.UI\.Core\.CoreWindow '(Start|Search)'"; $i++) { Start-Sleep -Milliseconds 100 }
+  $opened = Fg
+  Start-Sleep -Milliseconds 500
+  [G]::Press(0x1B)
+  for ($i = 0; $i -lt 30 -and (Fg) -match '^Windows\.UI\.Core\.CoreWindow'; $i++) { Start-Sleep -Milliseconds 100 }
+  Start-Sleep -Milliseconds 300
+  $left = [G]::FindWindowW('StartAndCortanaFocusHoldingTank', [NullString]::Value) -ne [IntPtr]::Zero
+  Log "the Start menu's keyboard holder was there (Explorer's, from the sign-in until Start is opened once): Start was opened ($opened) and closed with Esc; the holder is $(if ($left) { 'still there' } else { 'gone' }); in front now: $(Fg)"
+}
 # And a window that shows has the foreground. After a job in which Windows showed a notification,
 # PecoFence's quit left the foreground with the notifications' window (Windows.UI.Core.CoreWindow
 # 'New notification', visible to IsWindowVisible and cloaked): every job after stress-fileops
