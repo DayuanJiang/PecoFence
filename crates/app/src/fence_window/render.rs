@@ -2451,7 +2451,6 @@ impl FenceViewState {
                 progress: r.progress,
                 chart: r.chart.as_ref(),
                 canvas: r.canvas.as_deref().map(|c| (c, &pictures[..])),
-                beside: r.beside,
                 line: (r.input.as_ref())
                     .filter(|i| i.kind == "line" || i.kind == "text")
                     .map(|l| {

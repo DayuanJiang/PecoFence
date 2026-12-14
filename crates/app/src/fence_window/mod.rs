@@ -819,8 +819,6 @@ pub struct ScriptRowView {
     /// A plugin row's drag, as the app checked it: a press that leaves the drag threshold
     /// starts it, and the plugin hears `dragend`.
     pub drag: Option<RowDrag>,
-    /// A plugin row's `beside`: the row stands to the right of the row before it.
-    pub beside: bool,
 }
 
 /// What a drag of a plugin row carries out.

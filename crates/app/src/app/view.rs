@@ -138,7 +138,6 @@ impl App {
                     menu: r.menu,
                     hover: r.hover,
                     wheel: r.wheel,
-                    beside: r.beside,
                     ..ScriptRowView::default()
                 }
             })

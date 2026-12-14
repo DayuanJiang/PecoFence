@@ -5139,8 +5139,6 @@ pub struct ScriptRowDraw<'a> {
     pub canvas: Option<(&'a Canvas, &'a [Option<ScriptImageDraw<'a>>])>,
     pub line: Option<(&'a str, &'a str, usize)>,
     pub hover: bool,
-    /// A plugin row's `beside`: it stands to the right of the row before it ([`script_columns`]).
-    pub beside: bool,
 }
 
 /// The picture of an `image=` row: its decoded pixels, their cache key and the height (DIPs) it
@@ -5245,62 +5243,6 @@ pub struct ScriptDrawn {
     /// The offsets at which a line of the band's rows is at the band's top, as a note's text
     /// has them: a wheel notch and a thumb let go rest on one, and so does the end.
     pub tops: Vec<f32>,
-}
-
-/// Rows side by side (a plugin row's `beside`): the space between two of them (the plates of
-/// two clickable rows meet in it and do not overlap), and the width under which a line's rows
-/// stack instead (DIPs at the normal text size).
-const SCRIPT_COLUMN_GAP: f32 = 2.0 * SCRIPT_ROW_PAD_X;
-const SCRIPT_COLUMN_MIN_W: f32 = 120.0;
-
-/// Where each row stands in its line: its place from the left and how many rows the line has,
-/// (0, 1) for a row alone. A row marked `beside` joins the line of the row before it, but not
-/// across a separator, a hidden row or the first row that scrolls (`pinned`). A line whose
-/// rows would each get less than `min` of the content's width `w` (`gap` between them) is
-/// stacked: every row alone, as before there were lines.
-fn script_columns(
-    rows: &[ScriptRowDraw<'_>],
-    pinned: usize,
-    w: f32,
-    gap: f32,
-    min: f32,
-) -> Vec<(usize, usize)> {
-    let alone = |r: &ScriptRowDraw<'_>| r.separator || r.hidden;
-    let mut places = vec![(0, 1); rows.len()];
-    let mut start = 0;
-    for i in 1..=rows.len() {
-        if i < rows.len()
-            && rows[i].beside
-            && i != pinned
-            && !alone(&rows[i])
-            && !alone(&rows[i - 1])
-        {
-            continue;
-        }
-        let n = i - start;
-        if n > 1 && (w - (n - 1) as f32 * gap) / n as f32 >= min {
-            for (k, place) in places[start..i].iter_mut().enumerate() {
-                *place = (k, n);
-            }
-        }
-        start = i;
-    }
-    places
-}
-
-/// Ends the column a row was drawn in: the drawing is no longer moved, and the areas the row
-/// recorded (`hits` from `moved.0` on) move with it, by `moved.1`.
-fn end_column(
-    moved: &mut Option<(usize, f32, pecofence_platform::d2d::Shift)>,
-    hits: &mut [ScriptHit],
-) {
-    if let Some((from, dx, shift)) = moved.take() {
-        drop(shift);
-        for hit in &mut hits[from..] {
-            hit.2.left += dx;
-            hit.2.right += dx;
-        }
-    }
 }
 
 /// Whether a row `h` tall at `y` shows: a pinned row always does, a row of the band when it
@@ -6022,25 +5964,9 @@ impl FenceChrome {
         // Where the band's first line stands at offset 0, and the offset of each line's top.
         let mut band_y0 = NOTE_PAD_TOP;
         let mut tops = Vec::new();
-        // Rows side by side: a row of a line is drawn as it would be alone, into its column.
-        // The drawing is moved to the column's left and the column's width stands for the
-        // fence's. The rows of a line start at one top; the next row starts under the tallest.
-        let column_gap = (SCRIPT_COLUMN_GAP * tt.k).round();
-        let columns = script_columns(rows, pinned, w, column_gap, SCRIPT_COLUMN_MIN_W * tt.k);
-        let (mut line_top, mut line_bottom) = (y, y);
-        let mut moved = None;
         for (i, row) in rows.iter().enumerate() {
-            end_column(&mut moved, &mut hits);
-            let (column, of) = columns[i];
-            if column == 0 {
-                y = y.max(line_bottom);
-            }
             if let Some(start) = follow_open.take() {
                 follow = Some((start - SCRIPT_ROW_PAD_Y + offset - band_top, y - start));
-            }
-            if column > 0 {
-                line_bottom = line_bottom.max(y);
-                y = line_top;
             }
             if !in_band && i == pinned {
                 band_top = (y - SCRIPT_ROW_PAD_Y).max(0.0);
@@ -6072,18 +5998,6 @@ impl FenceChrome {
                     height.max(band_top),
                 )?);
             }
-            if column == 0 {
-                (line_top, line_bottom) = (y, y);
-            }
-            let (width, w) = if of > 1 {
-                let column_w = (w - (of - 1) as f32 * column_gap) / of as f32;
-                let dx = px.snap(column as f32 * (column_w + column_gap));
-                let shift = pecofence_platform::d2d::push_shift(session.raw(), dx, 0.0)?;
-                moved = Some((hits.len(), dx, shift));
-                (column_w + 2.0 * NOTE_PAD_X, column_w)
-            } else {
-                (width, w)
-            };
             if scroll.follow_row == Some(i) && !row.hidden {
                 follow_open = Some(y);
             }
@@ -6421,12 +6335,6 @@ impl FenceChrome {
                 hits.push((i, 0, area));
             }
             y += h + 2.0 * SCRIPT_ROW_PAD_Y;
-        }
-        end_column(&mut moved, &mut hits);
-        y = y.max(line_bottom);
-        // The rows of a line gave their line tops one row after the other.
-        if columns.iter().any(|c| c.1 > 1) {
-            tops.sort_by(f32::total_cmp);
         }
         if let Some(start) = follow_open.take() {
             follow = Some((start - SCRIPT_ROW_PAD_Y + offset - band_top, y - start));
@@ -7668,7 +7576,6 @@ mod tests {
             canvas: None,
             line: None,
             hover: false,
-            beside: false,
         }
     }
 
@@ -7825,120 +7732,6 @@ mod tests {
             ((four - one) - 3.0 * (two - one)).abs() < 0.5 && two > one,
             "{one} {two} {four}"
         );
-    }
-
-    /// A plugin's text box of `lines` lines.
-    fn box_row(lines: usize) -> ScriptRowDraw<'static> {
-        let mut row = script_row("", true);
-        row.line = Some(("", "Type here", lines));
-        row
-    }
-
-    /// The rows and cells of `hits` with the four edges of their areas.
-    fn places(hits: &[ScriptHit]) -> Vec<(usize, usize, [f32; 4])> {
-        let edges = |r: &Rect| [r.left, r.top, r.right, r.bottom];
-        hits.iter().map(|h| (h.0, h.1, edges(&h.2))).collect()
-    }
-
-    /// A line is a row and the `beside` rows after it. A separator and the first row that
-    /// scrolls start a new line, and a line too narrow for its rows is stacked.
-    #[test]
-    fn a_line_is_a_row_and_the_beside_rows_after_it() {
-        let mut rows: Vec<_> = (0..7).map(|_| script_row("r", false)).collect();
-        for i in [1, 2, 4, 6] {
-            rows[i].beside = true;
-        }
-        rows[3].separator = true;
-        let lines =
-            |rows: &[ScriptRowDraw<'_>], pinned, w| script_columns(rows, pinned, w, 8.0, 120.0);
-        assert_eq!(
-            lines(&rows, 0, 500.0),
-            [(0, 3), (1, 3), (2, 3), (0, 1), (0, 1), (0, 2), (1, 2)]
-        );
-        // 300 wide: three rows would get 94 each and stack, two get 146.
-        assert_eq!(
-            lines(&rows, 0, 300.0),
-            [(0, 1), (0, 1), (0, 1), (0, 1), (0, 1), (0, 2), (1, 2)]
-        );
-        assert_eq!(lines(&rows, 6, 500.0)[5..], [(0, 1), (0, 1)]);
-        rows[6].hidden = true;
-        assert_eq!(lines(&rows, 0, 500.0)[5..], [(0, 1), (0, 1)]);
-        assert!(script_columns(&[], 0, 500.0, 8.0, 120.0).is_empty());
-    }
-
-    /// Two text boxes side by side: one top, equal widths, a gap between them, from the left
-    /// edge of a row alone to its right edge; the row after them starts under the taller box.
-    #[test]
-    fn rows_beside_each_other_share_the_width_and_the_next_row_starts_under_the_tallest() {
-        let mut rows = vec![box_row(2), box_row(5), script_row("after", true)];
-        let alone = rows_drawn(520.0, &rows).hits;
-        rows[1].beside = true;
-        let hits = rows_drawn(520.0, &rows).hits;
-        assert_eq!(hits.len(), 3, "{hits:?}");
-        let (a, b, after) = (hits[0].2, hits[1].2, hits[2].2);
-        assert_eq!((hits[0].0, hits[1].0, hits[2].0), (0, 1, 2));
-        assert_eq!((a.left, a.top), (alone[0].2.left, alone[0].2.top));
-        assert_eq!(b.top, a.top);
-        assert!((a.width() - b.width()).abs() < 0.01, "{a:?} {b:?}");
-        assert!(
-            (b.left - a.right - SCRIPT_COLUMN_GAP).abs() < 0.01,
-            "{a:?} {b:?}"
-        );
-        assert!((b.right - alone[1].2.right).abs() < 0.01, "{b:?} {alone:?}");
-        assert!(b.height() > a.height());
-        // Under the box of five lines, and higher than under the two boxes stacked.
-        assert!(
-            after.top >= b.bottom && after.top < alone[2].2.top,
-            "{after:?} {b:?} {alone:?}"
-        );
-        assert_eq!(after.left, alone[2].2.left);
-        assert_eq!(after.width(), alone[2].2.width());
-        // The same line with the taller box first: the row after it stands at the same place.
-        let mut swapped = vec![box_row(5), box_row(2), script_row("after", true)];
-        swapped[1].beside = true;
-        assert_eq!(rows_drawn(520.0, &swapped).hits[2].2.top, after.top);
-    }
-
-    /// In a fence too narrow for two columns the rows are drawn as without `beside`; so are a
-    /// `beside` row that is the first to scroll and one after a separator. A row of cells in
-    /// the second column has its buttons there.
-    #[test]
-    fn rows_beside_each_other_stack_where_a_line_cannot_be() {
-        let plain = vec![box_row(2), box_row(2), script_row("after", true)];
-        let mut marked = vec![box_row(2), box_row(2), script_row("after", true)];
-        marked[1].beside = true;
-        // 240 wide: a column would be about 100 DIPs.
-        assert_eq!(
-            places(&rows_drawn(240.0, &marked).hits),
-            places(&rows_drawn(240.0, &plain).hits)
-        );
-        // Row 1 is the first that scrolls.
-        let scrolled = |rows: &[ScriptRowDraw<'_>]| {
-            places(&drawn_scrolled(520.0, 400.0, rows, 1, 0.0, None).0.hits)
-        };
-        assert_eq!(scrolled(&marked), scrolled(&plain));
-        // After a separator.
-        let mut split = vec![box_row(2), script_row("", false), box_row(2)];
-        split[1].separator = true;
-        let stacked = places(&rows_drawn(520.0, &split).hits);
-        split[2].beside = true;
-        assert_eq!(places(&rows_drawn(520.0, &split).hits), stacked);
-        // Buttons in the right column: inside the right half, in their order.
-        let cells = [
-            text_cell("One", false, false),
-            text_cell("Two", false, false),
-        ];
-        let mut buttons = script_row("", false);
-        buttons.cells = &cells;
-        buttons.beside = true;
-        let hits = rows_drawn(520.0, &[box_row(2), buttons]).hits;
-        let (field, one, two) = (hits[0].2, hits[1].2, hits[2].2);
-        assert_eq!((hits[1].0, hits[1].1, hits[2].1), (1, 0, 1));
-        assert!(
-            one.left > field.right && two.left >= one.right && two.right <= 520.0,
-            "{hits:?}"
-        );
-        assert!((one.top - field.top).abs() < 8.0, "{hits:?}");
     }
 
     #[test]

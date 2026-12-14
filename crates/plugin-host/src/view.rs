@@ -97,10 +97,6 @@ pub struct Row {
     pub wheel: bool,
     /// What a drag of the row carries out (PecoFence starts it, then sends `dragend`).
     pub drag: Option<Drag>,
-    /// The row stands to the right of the row before it; the rows of such a line share the
-    /// fence's width equally (PecoFence 0.5.7; an older one does not know the field and stacks
-    /// the rows).
-    pub beside: bool,
 }
 
 /// A row's drag: one of a file (a name in the plugin's data folder, or a path in a folder the
@@ -470,18 +466,6 @@ fn readable<T: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `beside` puts a row to the right of the one before it; a value that is no true or
-    /// false is left out and named, and the row stacks.
-    #[test]
-    fn a_row_beside_the_row_before_it() {
-        let json = r#"{"rows":[{"text":"a"},{"text":"b","beside":true},{"text":"c","beside":1}]}"#;
-        let (view, dropped) = read(json).unwrap();
-        let beside: Vec<bool> = view.rows.iter().map(|r| r.beside).collect();
-        assert_eq!(beside, [false, true, false]);
-        assert_eq!(view.rows[2].text, "c");
-        assert_eq!(dropped, ["beside"]);
-    }
 
     #[test]
     fn every_part_of_a_row_is_read() {
