@@ -71,17 +71,17 @@ impl App {
         if note != was {
             tracing::info!(%fence, note, "plugin fence: its view holds a note now, or no more");
         }
-        // A view with a container (PecoFence 0.5.8) is shown only for a plugin that declares
-        // 0.5.8: an older PecoFence then refuses the plugin, where it would show the view
+        // A view with a container (PecoFence 0.5.7) is shown only for a plugin that declares
+        // 0.5.7: an older PecoFence then refuses the plugin, where it would show the view
         // without what is in its containers.
         let floor = manifest.as_ref().map(|m| m.min_pecofence.clone());
         let first = pecofence_core::plugins::CONTAINERS_RELEASE;
         let below =
             (floor.as_deref()).is_some_and(|min| pecofence_core::updates::is_newer(first, min));
         if below && view.rows.iter().any(|r| r.children.is_some()) {
-            tracing::warn!(%fence, ?floor, "plugin view: it has a container and the plugin declares less than 0.5.8: not shown");
+            tracing::warn!(%fence, ?floor, "plugin view: it has a container and the plugin declares less than 0.5.7: not shown");
             let text = pecofence_core::i18n::text(
-                "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.8",
+                "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.7",
             );
             return ScriptRowView::failed(text, "");
         }

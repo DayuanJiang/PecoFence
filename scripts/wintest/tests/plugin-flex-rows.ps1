@@ -1,4 +1,4 @@
-# 插件的轻量层, containers (PecoFence 0.5.8): the rows a container draws are the rows the row loop
+# 插件的轻量层, containers (PecoFence 0.5.7): the rows a container draws are the rows the row loop
 # draws. The test plugins of assets/plugin-flex show the same eleven rows (plain, bold, large,
 # small and coloured, with an emoji, with a Fluent icon, a long Chinese text that wraps, an empty
 # one-line box, a filled one, a box of three lines, a clickable row) under one plain row: flexrows
@@ -83,7 +83,7 @@ $AnimWas = [Anim]::Get(); [Anim]::Set($false)
 PfPlacePlugin "$Assets\flexrows" 'flexrows'; PfPlacePlugin "$Assets\flexrows-boxed" 'flexrows-boxed'
 PfStart -Lang en -LogLevel 'pecofence=info'
 Pf settings set tools.enabled true | Out-Null
-Check 'the program is 0.5.8 or later (the test plugins declare it)' ("$(Pf --version)" -match '0\.5\.[89]|0\.[6-9]\.|[1-9]\.\d+\.') "$(Pf --version)"
+Log "the program reports $(Pf --version); the test plugins declare 0.5.7 (a build before the release's version commit counts as 0.5.7 for a plugin)"
 
 foreach ($lk in 'fluent-light', 'fluent-dark', 'glass-light', 'glass-dark') {
   Case "rows at top level and in a column container, $lk at $Scale %"

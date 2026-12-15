@@ -1,5 +1,5 @@
 // flexdemo's main.js in a plugin that declares PecoFence 0.5.0: its view is not shown.
-// The test plugin of plugin-flex.ps1: containers of a light plugin's view (PecoFence 0.5.8).
+// The test plugin of plugin-flex.ps1: containers of a light plugin's view (PecoFence 0.5.7).
 // Row 0 says what the plugin got last, whether the pointer is on the card (hover) and what
 // the box holds. The rows in document order, as the steps name them:
 //   1 a column container                       6 a plain text of the card

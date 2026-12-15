@@ -99,7 +99,7 @@ pub struct Row {
     /// What a drag of the row carries out (PecoFence starts it, then sends `dragend`).
     pub drag: Option<Drag>,
     /// A container (the key is there, also with an empty list): its rows, laid out as a CSS
-    /// flexbox (PecoFence 0.5.8). `style`: CSS properties in camelCase, on a container and on
+    /// flexbox (PecoFence 0.5.7). `style`: CSS properties in camelCase, on a container and on
     /// a row inside one.
     pub children: Option<Vec<Row>>,
     pub style: Option<Style>,

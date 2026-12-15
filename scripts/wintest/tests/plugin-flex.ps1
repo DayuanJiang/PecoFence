@@ -1,4 +1,4 @@
-# 插件的轻量层, containers (PecoFence 0.5.8): a row with children is a CSS flexbox container.
+# 插件的轻量层, containers (PecoFence 0.5.7): a row with children is a CSS flexbox container.
 #
 # Part demo (the default), with the kit's test plugins of assets/plugin-flex:
 #   the pointer in a card: a click on a text with only a tip and on a plain text goes to the card,
@@ -8,7 +8,10 @@
 #   menu from anywhere in the card; hover: "event" on the card tells of the pointer coming and
 #   going; the open editor of a box in a container closes with its text when the fence is made
 #   narrower and when the view has no such box any more; a container that holds a row of cells
-#   is not shown and the fence says why; a plugin that declares less than 0.5.8 gets one line;
+#   is not shown and the fence says why; a plugin that declares less than 0.5.7 gets one line;
+#   a build made before the release's version commit reports the release before and counts as
+#   0.5.7 for a plugin, so the test plugins, which declare 0.5.7, run in it, and a copy that
+#   declares the version after that does not start;
 #   frames of hovering compute no boxes. Pictures of the two lines of text.
 # Part examples (--extra <folder with translator-before, translator-after, calendar-before,
 #   calendar-after, cards-before, cards-after, devices.json>): the three examples of the plan in
@@ -108,12 +111,28 @@ if ($Part -eq 'demo') {
   Case 'setup'
   CloseWindows
   PfPlacePlugin "$Assets\flexdemo" 'flexdemo'; PfPlacePlugin "$Assets\flexold" 'flexold'
+  # The floor: what this build reports, what it counts as for a plugin's minPecoFence
+  # (plugins::running_version in the program), and a copy of the test plugin that declares
+  # the version after that.
+  $reported = [version]("$(Pf --version)" -replace '[^\d.]', '')
+  $counts = if ($reported -lt [version]'0.5.7') { [version]'0.5.7' } else { $reported }
+  $next = "$($counts.Major).$($counts.Minor).$($counts.Build + 1)"
+  Remove-Item 'C:\pf\run\flexnext' -Recurse -Force -ErrorAction SilentlyContinue
+  Copy-Item "$Assets\flexdemo" 'C:\pf\run\flexnext' -Recurse -Force
+  $mj = Get-Content 'C:\pf\run\flexnext\plugin.json' -Raw -Encoding UTF8
+  $mj = $mj -replace '("minPecoFence":\s*)"[^"]*"', ('$1"' + $next + '"') -replace '("id":\s*)"flexdemo"', '$1"flexnext"'
+  [IO.File]::WriteAllText('C:\pf\run\flexnext\plugin.json', $mj)
+  PfPlacePlugin 'C:\pf\run\flexnext' 'flexnext'
   PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug,pecofence::script_frame=trace'
   Pf settings set tools.enabled true | Out-Null
   Pf settings set theme light | Out-Null
   ClearFences | Out-Null
   $script:D = PfPluginFence 'Flex' "60,20,$(Size 420 520)" 'flexdemo'
-  Check 'the program is 0.5.8 or later and the plugin''s view shows' ((WaitOut $script:D 'event: -' 15) -and "$(Pf --version)" -match '0\.5\.[89]|0\.[6-9]\.|[1-9]\.\d') "$(Pf --version) $(Ev $script:D)"
+  Check "this build reports $reported and counts as $counts for a plugin: the test plugin, which declares 0.5.7, runs and its view shows" ((WaitOut $script:D 'event: -' 15) -and $counts -ge [version]'0.5.7') "$(Ev $script:D)"
+  $nf = PfPluginFence 'Next' "500,20,$(Size 300 120)" 'flexnext'; Start-Sleep -Seconds 3
+  $refused = @(Get-Content (PfLogPath) | Where-Object { $_ -match 'plugins: not started, it needs a newer PecoFence' -and $_ -match 'flexnext' }) | Select-Object -Last 1
+  Check "a copy that declares $next does not start: it needs a newer PecoFence" ($refused -and "$(FenceOut $nf)" -notmatch 'event: -') "out='$(FenceOut $nf)' $refused"
+  Pf fence delete $nf | Out-Null
   ParkMouse; Start-Sleep -Seconds 1
   FenceShot $script:D 'demo'
 
@@ -244,7 +263,7 @@ if ($Part -eq 'examples') {
   Pf settings set tools.enabled true | Out-Null
   Pf settings set theme light | Out-Null
   ClearFences | Out-Null
-  Check 'the program is 0.5.8 or later' ("$(Pf --version)" -match '0\.5\.[89]|0\.[6-9]\.|[1-9]\.\d') "$(Pf --version)"
+  Log "the program reports $(Pf --version); the examples declare 0.5.7"
   $fr = @{}
   # The frames of fence fid (titled title, w wide) while the pointer glides over it and while
   # its right edge is dragged 150 px narrower and back.

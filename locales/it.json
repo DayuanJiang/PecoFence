@@ -1221,6 +1221,6 @@
   "栅栏圆角": "Angoli dei riquadri",
   "直角": "Squadrati",
   "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "Con «Squadrati» tutti i riquadri hanno angoli squadrati, con qualsiasi tema",
-  "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.8": "Questa vista usa contenitori: plugin.json deve indicare minPecoFence 0.5.8.",
+  "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.7": "Questa vista usa contenitori: plugin.json deve indicare minPecoFence 0.5.7.",
   "这部分显示不了：{0}": "Questa parte non può essere mostrata: {0}"
 }

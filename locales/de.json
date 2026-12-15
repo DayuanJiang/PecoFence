@@ -1221,6 +1221,6 @@
   "栅栏圆角": "Ecken der Bereiche",
   "直角": "Eckig",
   "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "Mit „Eckig“ haben alle Bereiche eckige Ecken, bei jedem Design",
-  "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.8": "Diese Ansicht verwendet Container: In plugin.json muss minPecoFence 0.5.8 stehen.",
+  "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.7": "Diese Ansicht verwendet Container: In plugin.json muss minPecoFence 0.5.7 stehen.",
   "这部分显示不了：{0}": "Dieser Teil kann nicht angezeigt werden: {0}"
 }

@@ -346,8 +346,8 @@ Check 'its row says it needs a newer PecoFence; the install is refused, nothing 
 $script:Offer.Remove('pf-new')
 
 Case 'an update that needs a newer PecoFence is not installed: the version before stays and runs'
-# The update of a plugin whose new view has containers says minPecoFence 0.5.8: with
-# --var NewerMin=0.5.8 on a build of 0.5.7 this case is that update on that version.
+# The update of a plugin whose new view has containers says minPecoFence 0.5.7: with
+# --var NewerMin=0.5.7 on a build of 0.5.6 this case is that update on that version.
 if (-not "$NewerMin") { $NewerMin = '9.0.0' }
 $af = PfPluginFence 'Ask' '60,420,320,140' 'pf-ask'; Start-Sleep -Seconds 3
 Offer 'pf-ask' 'PF Ask' '2.0.0' @{ clipboard = 'read' } -Min $NewerMin; Publish 155

@@ -863,10 +863,10 @@ mod tests {
         let main = format!(
             "pf.on('start', () => {{ pf.show({{ rows: [{CARD}] }}); pf.show({{ rows: [{{ text: 'plain' }}] }}); }});"
         );
-        let (passed, json) = run("floor", "0.5.7", &main);
+        let (passed, json) = run("floor", "0.5.6", &main);
         let fails = json["failures"].to_string();
         assert!(
-            !passed && fails.contains("minPecoFence must say 0.5.8 (it says 0.5.7)"),
+            !passed && fails.contains("minPecoFence must say 0.5.7 (it says 0.5.6)"),
             "{fails}"
         );
         assert_eq!(json["viewsWithContainer"], 1, "{json}");
@@ -880,7 +880,7 @@ mod tests {
              pf.on('start', view);
              pf.on('click', (e) => {{ if (e.id === 'inner') {{ last = 'clicked inner'; view(); }} }});"
         );
-        let (passed, json) = run("clicks", "0.5.8", &main);
+        let (passed, json) = run("clicks", "0.5.7", &main);
         assert!(passed, "{json}");
         assert_eq!(
             json["lastView"]["rows"][0]["text"], "clicked inner",
@@ -894,7 +894,7 @@ mod tests {
     fn a_container_that_pecofence_would_not_show_fails() {
         let main = "pf.on('start', () => pf.show({ rows: [{ style: { gap: 4 }, children: [
                         { cells: [{ text: 'a', id: 'a' }] }] }] }));";
-        let (passed, json) = run("refused", "0.5.8", main);
+        let (passed, json) = run("refused", "0.5.7", main);
         let fails = json["failures"].to_string();
         assert!(
             !passed && fails.contains("a container is not shown: cells inside a container"),
