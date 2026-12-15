@@ -204,6 +204,7 @@
   "显示对齐参考线": "Hizalama kılavuzlarını göster",
   "栅栏间距": "Kutular arası boşluk",
   "移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离": "Kutuları taşırken veya boyutlandırırken kutular arasında ve ekran kenarlarından bırakılan boşluk",
+  "栅栏间距，0 到 64 像素": "Kutular arası boşluk, 0 ile 64 piksel arası",
   "调整大小时按整行整列对齐": "Tam satır ve sütun olarak boyutlandır",
   "宽度按整列、高度按整行；关闭后可自由调整大小，图标自动铺满": "Genişlik tam sütunlara, yükseklik tam satırlara oturur. Kapalıyken kutular istenen boyutta olabilir ve simgeler onları dolduracak şekilde yayılır",
   "速览栅栏": "Göz At",

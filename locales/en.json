@@ -204,6 +204,7 @@
   "显示对齐参考线": "Show alignment guides",
   "栅栏间距": "Space between fences",
   "移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离": "The gap kept between fences and from screen edges when you move or resize them",
+  "栅栏间距，0 到 64 像素": "Space between fences, 0 to 64 pixels",
   "调整大小时按整行整列对齐": "Resize in whole rows and columns",
   "宽度按整列、高度按整行；关闭后可自由调整大小，图标自动铺满": "Width snaps to whole columns and height to whole rows. When off, fences can be any size and icons spread out to fill them",
   "速览栅栏": "Peek",

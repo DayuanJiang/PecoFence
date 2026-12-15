@@ -198,6 +198,7 @@
   "显示对齐参考线": "Ausrichtungslinien anzeigen",
   "栅栏间距": "Abstand zwischen Bereichen",
   "移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离": "Abstand zwischen Bereichen und zu den Bildschirmrändern beim Verschieben und Ändern der Größe",
+  "栅栏间距，0 到 64 像素": "Abstand zwischen Bereichen, 0 bis 64 Pixel",
   "调整大小时按整行整列对齐": "Größe an ganzen Zeilen und Spalten ausrichten",
   "宽度按整列、高度按整行；关闭后可自由调整大小，图标自动铺满": "Breite in ganzen Spalten, Höhe in ganzen Zeilen. Aus: freie Größe, Symbole verteilen sich",
   "速览栅栏": "Hervorholen",

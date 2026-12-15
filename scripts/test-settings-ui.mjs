@@ -355,8 +355,9 @@ async function runTests() {
       assert(select.value === String(gap), `Host gap ${gap} must stay selected, got "${select.value}"`);
       assert(select.selectedOptions[0].textContent === `${gap} px`, 'Custom gap is missing its unit');
       assert(select.querySelectorAll('[data-custom]').length === 1, 'Stale or duplicate custom gap');
-      const sizes = [...select.options].map(o => Number(o.value));
+      const sizes = [...select.options].filter(o => o.value !== 'custom').map(o => Number(o.value));
       assert(sizes.every((v, i) => !i || sizes[i - 1] < v), `Gap ${gap} is out of order in the list: ${sizes}`);
+      assert(select.options[select.options.length - 1].value === 'custom', `Gap ${gap} stands after the custom entry`);
     }
     for (const gap of [1, 2, 0]) {
       select.value = String(gap);
@@ -368,6 +369,48 @@ async function runTests() {
       win.testRefresh(); await settle();
       assert(select.value === String(gap) && !select.querySelector('[data-custom]'), 'The preset must replace the custom gap');
     }
+    doc = await reset();
+  });
+  // 栅栏间距 › 「自定义…」 (GitHub #310): the list gives way to a number box; Enter and leaving the
+  // box post the number (a whole one, 0 to 64), Esc and an empty box post nothing.
+  await test('Fence gap takes a typed number through the custom entry', async () => {
+    doc = await reset();
+    const win = frame.contentWindow;
+    const select = doc.querySelector('[data-bind="snapping.gapPx"]'), box = doc.getElementById('gapCustom');
+    const patches = () => win.testMessages.filter(m => m.type === 'patchSettings');
+    const open = async () => { select.value = 'custom'; select.dispatchEvent(new win.Event('change', { bubbles: true })); await settle(); };
+    const key = k => box.dispatchEvent(new win.KeyboardEvent('keydown', { key: k, bubbles: true }));
+    assert(select.options[select.options.length - 1].value === 'custom' && box.hidden, 'The list must end with the custom entry and the box start hidden');
+    assert(box.getAttribute('aria-label')?.trim(), 'The number box has no name');
+    const start = patches().length;
+    await open();
+    assert(select.hidden && !box.hidden && box.value === '8', `Choosing the custom entry must show the box with the gap in it, got "${box.value}"`);
+    assert(patches().length === start, 'Choosing the custom entry posted something');
+    key('Escape'); await settle();
+    assert(!select.hidden && box.hidden && select.value === '8' && patches().length === start, 'Esc must bring the list back and post nothing');
+    for (const [typed, gap, preset] of [['20', 20, false], ['99', 64, false], ['5.6', 6, false], ['-3', 0, true], ['16', 16, true]]) {
+      await open();
+      box.value = typed; key('Enter'); await settle();
+      const patch = patches().at(-1);
+      assert(patch?.settings.snapping.gapPx === gap, `Typing ${typed} must post ${gap}, got ${patch?.settings.snapping.gapPx}`);
+      assert(!select.hidden && box.hidden && select.value === String(gap), `After ${typed} the list must show ${gap}, got "${select.value}"`);
+      assert(select.selectedOptions[0].textContent === `${gap} px`, 'The typed gap is missing its unit');
+      assert(select.querySelectorAll('[data-custom]').length === (preset ? 0 : 1), `Wrong entries of their own after ${typed}`);
+      const sizes = [...select.options].filter(o => o.value !== 'custom').map(o => Number(o.value));
+      assert(sizes.every((v, i) => !i || sizes[i - 1] < v) && select.options[select.options.length - 1].value === 'custom', `The list is out of order after ${typed}: ${sizes}`);
+      win.testRefresh(); await settle();
+      assert(select.value === String(gap) && box.hidden, `A refresh after ${typed} lost the gap`);
+    }
+    await open();
+    box.value = '12'; box.dispatchEvent(new win.Event('blur')); await settle();
+    assert(patches().at(-1)?.settings.snapping.gapPx === 12 && select.value === '12' && box.hidden, 'Leaving the box must set the gap');
+    const count = patches().length;
+    await open();
+    box.value = ''; box.dispatchEvent(new win.Event('blur')); await settle();
+    assert(patches().length === count && select.value === '12' && box.hidden, 'An empty box must post nothing');
+    await open();
+    box.value = '12'; key('Enter'); await settle();
+    assert(patches().length === count && select.value === '12', 'The same gap typed again must post nothing');
     doc = await reset();
   });
   await test('Notification icons render glyphs rather than escaped code text', async () => {

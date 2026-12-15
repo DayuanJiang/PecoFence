@@ -881,7 +881,8 @@
         <div class="card child"><div class="l"><div><div class="t">显示对齐参考线</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="snapping.guideLines"></div></div>
       </div>
       <div class="card"><div class="l"><span class="ic">&#xECA5;</span><div><div class="t">栅栏间距</div><div class="s">移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离</div></div></div>
-        <select data-bind="snapping.gapPx"><option value="0">0 px</option><option value="1">1 px</option><option value="2">2 px</option><option value="4">4 px</option><option value="8">8 px</option><option value="12">12 px</option><option value="16">16 px</option><option value="24">24 px</option><option value="32">32 px</option></select></div>
+        <select data-bind="snapping.gapPx"><option value="0">0 px</option><option value="1">1 px</option><option value="2">2 px</option><option value="4">4 px</option><option value="8">8 px</option><option value="12">12 px</option><option value="16">16 px</option><option value="24">24 px</option><option value="32">32 px</option><option value="custom">自定义…</option></select>
+        <input type="number" id="gapCustom" min="0" max="64" step="1" inputmode="numeric" style="min-width:96px;width:96px" title="栅栏间距，0 到 64 像素" aria-label="栅栏间距，0 到 64 像素" hidden></div>
       <div class="card"><div class="l"><span class="ic">&#xE80A;</span><div><div class="t">调整大小时按整行整列对齐</div><div class="s">宽度按整列、高度按整行；关闭后可自由调整大小，图标自动铺满</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="snapping.sizeToCells"></div></div>
     </section>
 
@@ -2034,13 +2035,15 @@
           const value = String(cur);
           if (path === 'snapping.gapPx') {
             ensureOption(el, value, tf("{0} px", cur));
-            // A gap that is no preset stands among the presets by its size: 5 px after 4 px.
+            // A gap that is no preset stands among the presets by its size: 5 px after 4 px,
+            // and 64 px before 「自定义…」, which stays last.
             const custom = el.querySelector('[data-custom]');
-            if (custom) el.insertBefore(custom, [...el.options].find(o => Number(o.value) > cur) || null);
+            if (custom) el.insertBefore(custom, [...el.options].find(o => !(Number(o.value) <= cur)) || null);
           }
           el.value = value;
         }
         el.onchange = () => { const v = el.value; set(root, p, isNaN(v) || v === '' ? v : Number(v)); commit(path); };
+        if (path === 'snapping.gapPx') gapCustom(el, cur, v => { set(root, p, v); commit(path); bindAll(); });
       } else if (el === defaultIconSize.input) {
         defaultIconSize.set(cur);
         defaultIconSize.onInput = v => { set(root, p, v); renderAppearance(); };
@@ -2744,6 +2747,29 @@
     sel.onchange = () => { state.settings.icons.tintRgb = sel.value ? hexToRgb(sel.value) : null; enableStrength(!!sel.value); commit('icons'); };
     str.onchange = () => { state.settings.icons.tintStrength = Number(str.value); commit('icons'); };
     renderSwatches(document.getElementById('iconTintSwatches'), sel, 'iconTint');
+  }
+  // 栅栏间距 › 「自定义…」: the list gives way to a number box (a whole number, 0 to 64). Enter or
+  // leaving the box sets the gap and Esc keeps the old one; the list comes back and shows the
+  // number as an entry of its own, as it shows a gap set from the command line.
+  function gapCustom(sel, cur, apply) {
+    const box = document.getElementById('gapCustom'), pick = sel.onchange;
+    const close = (typed, keys) => {
+      if (box.hidden) return;
+      box.hidden = true; sel.hidden = false; sel.value = String(cur);
+      // After Enter or Esc the keyboard stays on the card; a click elsewhere keeps its target.
+      if (keys) sel.focus();
+      const n = Math.min(64, Math.max(0, Math.round(Number(typed))));
+      if (typed !== null && String(typed).trim() !== '' && Number.isFinite(n) && n !== cur) apply(n);
+    };
+    sel.onchange = () => {
+      if (sel.value !== 'custom') return pick();
+      box.value = cur; sel.hidden = true; box.hidden = false; box.focus(); box.select();
+    };
+    box.onkeydown = (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); close(box.value, true); }
+      else if (e.key === 'Escape') { e.stopPropagation(); close(null, true); }
+    };
+    box.onblur = () => close(box.value);
   }
   function commit(path) {
     renderAppearance();

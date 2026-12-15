@@ -204,6 +204,7 @@
   "显示对齐参考线": "Afficher les repères d’alignement",
   "栅栏间距": "Espace entre les groupes",
   "移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离": "Distance conservée entre les groupes et avec les bords de l’écran lors du déplacement ou du redimensionnement",
+  "栅栏间距，0 到 64 像素": "Espace entre les groupes, de 0 à 64 pixels",
   "调整大小时按整行整列对齐": "Redimensionner par lignes et colonnes entières",
   "宽度按整列、高度按整行；关闭后可自由调整大小，图标自动铺满": "Largeur en colonnes entières, hauteur en lignes entières. Désactivé : taille libre, icônes réparties",
   "速览栅栏": "Aperçu des groupes",

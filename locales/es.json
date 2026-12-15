@@ -198,6 +198,7 @@
   "显示对齐参考线": "Mostrar guías de alineación",
   "栅栏间距": "Espacio entre grupos",
   "移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离": "Distancia entre grupos y con los bordes de la pantalla al mover y cambiar el tamaño",
+  "栅栏间距，0 到 64 像素": "Espacio entre grupos, de 0 a 64 píxeles",
   "调整大小时按整行整列对齐": "Ajustar a filas y columnas completas al cambiar el tamaño",
   "宽度按整列、高度按整行；关闭后可自由调整大小，图标自动铺满": "El ancho se ajusta a columnas completas y el alto a filas completas. Si lo desactivas, el tamaño es libre y los iconos se reparten para llenar el espacio",
   "速览栅栏": "Vista rápida",
