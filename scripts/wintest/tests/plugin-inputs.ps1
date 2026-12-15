@@ -119,32 +119,16 @@ Set-Clipboard -Value ' PASTED'
 [G]::KeyDown(0x11); [G]::Press(0x56); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 300
 Check 'a paste is heard too' (WaitEv $script:D ' q=hello world 12345! PASTED$' 8) (Ev $script:D)
 [G]::Type('z'); [G]::Press(0x0D); Start-Sleep -Milliseconds 800
-Check 'Enter right after a key: the typed text, then the box''s text' ((WaitEv $script:D 'event: text q \|.* q=hello world 12345! PASTEDz -and (WaitGoneWin 'PecoFence.Rename' 3)) (Ev $script:D)
+Check 'Enter right after a key: the typed text, then the box''s text' ((WaitEv $script:D 'event: text q \|.* q=hello world 12345! PASTEDz$' 8) -and (WaitGoneWin 'PecoFence.Rename' 3)) (Ev $script:D)
 
 Case 'autofocus: a box that the user''s action brings into the view opens'
 ClickAt (Hit 6 0)
 $ed = WaitWin 'PecoFence.Rename' 5
 $box = Hit 7; $e = if ($ed -ne [IntPtr]::Zero) { Rect $ed } else { $null }
 $bp = if ($box) { Mid $box } else { @(0, 0) }
-Check 'a click on Add brings a box with autofocus: its editor opens over it by itself' ($e -and $box -and $bp[0] -gt $e.L -and $bp[0] -lt $e.R -and $bp[1] -gt $e.T - 4 -and $bp[1] -lt $e.B + 4) "$(Ev $script:D); editor $($e.L),$($e.T),$($e.R),$($e.B); the box's middle $($bp[0]),$($bp[1])"
-[G]::Press(0x1B); Start-Sleep -Milliseconds 600
-$n = Count $script:D 'n'
-Start-Sleep -Milliseconds 2600
-Check 'closed with Esc, it does not open again while the views that follow keep autofocus' ((Count $script:D 'n') -ge $n + 2 -and @([W]::Tops('PecoFence.Rename')).Count -eq 0) "n $n -> $(Count $script:D 'n')"
-ClickAt (Hit 6 2)
-ClickAt (Hit 6 1)
-$came = WaitOut $script:D 'event: timer ' 6
-Start-Sleep -Milliseconds 1500
-Check 'a box with autofocus that a timer brings does not open' ($came -and (Hit 7) -and @([W]::Tops('PecoFence.Rename')).Count -eq 0) (Ev $script:D)
-Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
- 8) -and (WaitGoneWin 'PecoFence.Rename' 3)) (Ev $script:D)
-
-Case 'autofocus: a box that the user''s action brings into the view opens'
-ClickAt (Hit 6 0)
-$ed = WaitWin 'PecoFence.Rename' 5
-$box = Hit 7; $e = if ($ed -ne [IntPtr]::Zero) { Rect $ed } else { $null }
-$bp = if ($box) { Mid $box } else { @(0, 0) }
-Check 'a click on Add brings a box with autofocus: its editor opens over it by itself' ($e -and $box -and $bp[0] -gt $e.L -and $bp[0] -lt $e.R -and $bp[1] -gt $e.T - 4 -and $bp[1] -lt $e.B + 4) "$(Ev $script:D); editor $($e.L),$($e.T),$($e.R),$($e.B); the box's middle $($bp[0]),$($bp[1])"
+$over = $false
+if ($e -and $box) { $over = ($bp[0] -gt $e.L) -and ($bp[0] -lt $e.R) -and ($bp[1] -gt ($e.T - 4)) -and ($bp[1] -lt ($e.B + 4)) }
+Check 'a click on Add brings a box with autofocus: its editor opens over it by itself' $over "$(Ev $script:D); editor $($e.L),$($e.T),$($e.R),$($e.B); the middle of the box $($bp[0]),$($bp[1])"
 [G]::Press(0x1B); Start-Sleep -Milliseconds 600
 $n = Count $script:D 'n'
 Start-Sleep -Milliseconds 2600
