@@ -813,4 +813,22 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_plugins_row_and_cell_take_a_colour_with_alpha_and_a_scripts_do_not() {
+        use crate::fence_window::script_color;
+        let color = |plugin: bool, c: &str| script_color(plugin, &Some(c.to_string()), true);
+        let half = color(true, "#ff000080").expect("a plugin's colour with alpha");
+        assert!(
+            (half.a - 128.0 / 255.0).abs() < 0.001 && half.r == 1.0,
+            "{half:?}"
+        );
+        assert_eq!(color(true, "#ff0000").map(|c| c.a), Some(1.0));
+        assert_eq!(color(true, "red"), color(false, "red"));
+        assert_eq!(color(true, "#fff"), None);
+        // A script's output: as before.
+        assert_eq!(color(false, "#ff0000").map(|c| c.a), Some(1.0));
+        assert_eq!(color(false, "#ff000080"), None);
+        assert_eq!(script_color(true, &None, true), None);
+    }
 }

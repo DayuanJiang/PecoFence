@@ -2408,11 +2408,7 @@ impl FenceViewState {
         // Colour names take the shade for the plate they are on: light text means a dark one.
         let dark = picked.text_primary.r > 0.5;
         let theme = picked.with_label_color(self.behavior.label_color.get());
-        let color_of = |c: &Option<String>| {
-            c.as_deref()
-                .and_then(|c| pecofence_core::script_output::color_rgb(c, dark))
-                .map(|[cr, cg, cb]| ColorF::from_rgba8(cr, cg, cb, 0xFF))
-        };
+        let color_of = |plugin: bool, c: &Option<String>| super::script_color(plugin, c, dark);
         // A plugin row's or cell's look under the pointer (`hover: {color, text}`), in place of
         // its own.
         fn look(
@@ -2436,9 +2432,10 @@ impl FenceViewState {
                             .and_then(|h| h.text.as_deref())
                             .unwrap_or(&c.text),
                         color: color_of(
+                            r.plugin,
                             &look(hovered == Some((i, ci)), &c.hover).and_then(|h| h.color.clone()),
                         )
-                        .or(color_of(&c.color)),
+                        .or(color_of(r.plugin, &c.color)),
                         hover: c.hover.is_some() || c.wheel,
                         clickable: c.clickable,
                         slider: c.slider,
@@ -2495,9 +2492,10 @@ impl FenceViewState {
                 separator: r.separator,
                 todo: r.todo,
                 color: color_of(
+                    r.plugin,
                     &look(hovered == Some((i, 0)), &r.hover).and_then(|h| h.color.clone()),
                 )
-                .or(color_of(&r.color)),
+                .or(color_of(r.plugin, &r.color)),
                 icon: r.icon.as_deref(),
                 clickable: r.clickable,
                 opens: r.opens,

@@ -5305,11 +5305,12 @@ pub struct ScriptCellDraw<'a> {
 /// How far a plugin's blurred text is blurred (the Gaussian's deviation, DIPs).
 const PLUGIN_BLUR_DIP: f32 = 4.0;
 
-/// A plugin's colour (a name or `#rrggbb`) in the shade for `theme`'s plate.
+/// A plugin's colour (a name in the shade for `theme`'s plate, `#rrggbb`, or a form with
+/// alpha: `pecofence_core::script_output::plugin_rgba`).
 fn plugin_color(theme: &Theme, color: Option<&str>) -> Option<ColorF> {
     let dark = theme.text_primary.r > 0.5;
-    let [r, g, b] = pecofence_core::script_output::color_rgb(color?, dark)?;
-    Some(ColorF::from_rgba8(r, g, b, 0xFF))
+    let [r, g, b, a] = pecofence_core::script_output::plugin_rgba(color?, dark)?;
+    Some(ColorF::from_rgba8(r, g, b, a))
 }
 
 /// A cell that holds only characters of Unicode's private use area is an icon of the Segoe
@@ -7299,6 +7300,19 @@ mod tests {
         offset: f32,
         follow_row: Option<usize>,
     ) -> (ScriptDrawn, Option<ScriptBand>) {
+        let (drawn, band, _) = drawn_pixels(width, height, rows, pinned_rows, offset, follow_row);
+        (drawn, band)
+    }
+
+    /// [`drawn_scrolled`], and the pixels drawn (premultiplied BGRA, a pixel a DIP).
+    fn drawn_pixels(
+        width: f32,
+        height: f32,
+        rows: &[ScriptRowDraw<'_>],
+        pinned_rows: usize,
+        offset: f32,
+        follow_row: Option<usize>,
+    ) -> (ScriptDrawn, Option<ScriptBand>, Vec<u8>) {
         let _ole = pecofence_platform::com::OleGuard::init().unwrap();
         let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
         let target = gpu
@@ -7339,7 +7353,74 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        (drawn.unwrap(), seen.get())
+        (drawn.unwrap(), seen.get(), target.read_pixels().unwrap())
+    }
+
+    /// A plugin's colour with alpha reaches the pixels: of a row's text, of a cell's text and
+    /// of a drawing step. A fill in a form that is not read leaves the step its outline.
+    #[test]
+    fn a_colour_with_alpha_is_drawn_translucent_in_a_row_a_cell_and_a_drawing() {
+        let pixels = |rows: &[ScriptRowDraw<'_>]| drawn_pixels(100.0, 60.0, rows, 0, 0.0, None).2;
+        // The most opaque pixel, and the pixel at (x, y) as blue, green, red, alpha.
+        let most = |p: &[u8]| p.chunks(4).map(|p| p[3]).max().unwrap_or(0);
+        let at = |p: &[u8], x: usize, y: usize| p[(y * 100 + x) * 4..][..4].to_vec();
+        let red = |a: u8| Some(ColorF::from_rgba8(255, 0, 0, a));
+        // A row's text.
+        let row = |a: u8| {
+            let mut r = script_row("MMMM", false);
+            r.color = red(a);
+            r
+        };
+        let (opaque, half) = (most(&pixels(&[row(255)])), most(&pixels(&[row(128)])));
+        assert!(
+            opaque > 240 && (100..=135).contains(&half),
+            "a row: {opaque} {half}"
+        );
+        // A cell's text.
+        let cell = |a: u8| ScriptCellDraw {
+            color: red(a),
+            ..text_cell("MMMM", false, false)
+        };
+        let cells = |a: u8| {
+            let cells = [cell(a)];
+            let mut r = script_row("", false);
+            r.cells = &cells;
+            most(&pixels(&[r]))
+        };
+        let (opaque, half) = (cells(255), cells(128));
+        assert!(
+            opaque > 240 && (100..=135).contains(&half),
+            "a cell: {opaque} {half}"
+        );
+        // A drawing: a square filled half opaque; the same with a fill that is not read.
+        let square = |fill: &str| {
+            let step = pecofence_plugin_host::view::Step {
+                rect: Some(vec![10.0, 5.0, 30.0, 30.0]),
+                fill: Some(fill.to_string()),
+                ..Default::default()
+            };
+            let canvas = Canvas {
+                height: 40.0,
+                draw: vec![step],
+            };
+            let mut r = script_row("", false);
+            r.canvas = Some((&canvas, &[]));
+            let p = pixels(&[r]);
+            // The row's top is the first line's (NOTE_PAD_TOP): the square's middle, and its
+            // left edge.
+            let y = NOTE_PAD_TOP as usize + 20;
+            (at(&p, 25, y), at(&p, 10, y))
+        };
+        let (middle, _) = square("#ff000080");
+        assert!(
+            (120..=136).contains(&middle[3]) && (120..=136).contains(&middle[2]) && middle[0] == 0,
+            "half a red: {middle:?}"
+        );
+        let (middle, edge) = square("#fff");
+        assert!(
+            middle[3] == 0 && edge[3] > 100,
+            "an outline: {middle:?} {edge:?}"
+        );
     }
 
     /// A style as a plugin writes it.

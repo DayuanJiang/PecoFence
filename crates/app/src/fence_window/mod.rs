@@ -835,6 +835,22 @@ pub struct ScriptRowView {
     pub style: Option<host_view::Style>,
 }
 
+/// A row's or a cell's colour as drawn on a dark or a light plate. A plugin's may say how
+/// opaque it is; a script's is a name or `#rrggbb`.
+pub(crate) fn script_color(
+    plugin: bool,
+    color: &Option<String>,
+    dark: bool,
+) -> Option<pecofence_render::ColorF> {
+    use pecofence_core::script_output::{color_rgb, plugin_rgba};
+    let color = color.as_deref()?;
+    let [r, g, b, a] = match plugin {
+        true => plugin_rgba(color, dark)?,
+        false => color_rgb(color, dark).map(|[r, g, b]| [r, g, b, 0xFF])?,
+    };
+    Some(pecofence_render::ColorF::from_rgba8(r, g, b, a))
+}
+
 /// What a thing of a script fence that takes a click is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TargetKind {
