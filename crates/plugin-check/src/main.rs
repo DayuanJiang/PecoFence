@@ -807,7 +807,7 @@ fn check(a: Args) -> Result<bool, String> {
     }
     let soft = [
         (
-            rest_calls > 1.0,
+            more_than_one_a_second(log.rest_show_calls, rest_secs),
             "more than one pf.show a second at rest".to_string(),
         ),
         (
@@ -894,6 +894,13 @@ fn check(a: Args) -> Result<bool, String> {
     }
     println!("RESULT: {}", if fails.is_empty() { "PASS" } else { "FAIL" });
     Ok(fails.is_empty())
+}
+
+/// Whether `calls` in `secs` seconds at rest are more than one a second. A timer of one second
+/// has one tick more than whole seconds in a span that begins just before a tick (55 ticks in
+/// 54.99 s), so one call is allowed on top: a plugin that shows once a second never warns.
+fn more_than_one_a_second(calls: usize, secs: f64) -> bool {
+    calls as f64 > secs + 1.0
 }
 
 #[cfg(test)]
@@ -1050,6 +1057,33 @@ mod tests {
         let (passed, json) = run("reorder", "0.5.7", main);
         assert!(passed, "{json}");
         assert_eq!(json["lastView"]["rows"][0]["text"], "bca", "{json}");
+    }
+
+    #[test]
+    fn a_view_once_a_second_at_rest_is_not_more_than_one_a_second() {
+        // The span at rest is a little under whole seconds, and a timer's tick falls on its
+        // first moment as often as not: the Clipboard history plugin, which shows once a
+        // second, was warned in 7 of 10 runs (55 calls in 54.99 s is 1.0002 a second).
+        assert!(!more_than_one_a_second(55, 54.99));
+        assert!(!more_than_one_a_second(55, 55.0));
+        assert!(!more_than_one_a_second(54, 54.99));
+        assert!(more_than_one_a_second(57, 54.99));
+        assert!(more_than_one_a_second(110, 55.0));
+        // In the host: a view at every tick of a one-second timer, then two at every tick.
+        let once = "let n = 0; pf.on('start', () => { pf.show({ rows: [{ text: 'n 0' }] }); \
+            pf.every(1, () => pf.show({ rows: [{ text: 'n ' + (++n) }] })); });";
+        let warned = |json: &Value| json["warnings"].to_string().contains("pf.show a second");
+        let (passed, json) = run("once", "0.5.0", once);
+        assert!(passed && !warned(&json), "{json}");
+        assert!(
+            json["showCallsPerSecondAtRest"].as_f64() > Some(0.5),
+            "{json}"
+        );
+        let twice = "let n = 0; pf.on('start', () => { pf.show({ rows: [{ text: 'n 0' }] }); \
+            pf.every(1, () => { pf.show({ rows: [{ text: 'a ' + (++n) }] }); \
+            pf.show({ rows: [{ text: 'b ' + n }] }); pf.show({ rows: [{ text: 'c ' + n }] }); }); });";
+        let (passed, json) = run("twice", "0.5.0", twice);
+        assert!(passed && warned(&json), "{json}");
     }
 
     #[test]
