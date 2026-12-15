@@ -10,6 +10,9 @@
 #      when the window closes, the line that says how long it lasted
 #   B  an ordinary window put under the fences is above them again at the next check: no line
 #   C  Alt+Tab between two windows, Win+D and Win+D again: no line
+#   D  a folder window of File Explorer in front and kept under the fences from outside (GitHub
+#      #273: "a folder opens a window that may appear behind the fences"): the line names it too,
+#      though it is a window of the desktop's own process
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -20,6 +23,13 @@ public static class Z329 {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+  [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  // Is w a window of the process that has the desktop (Explorer's own)?
+  public static bool OfTheDesktopsProcess(IntPtr w) {
+    uint a, b; GetWindowThreadProcessId(w, out a); GetWindowThreadProcessId(GetShellWindow(), out b);
+    return a != 0 && a == b;
+  }
   // How many visible fences stand above window w in the z-order; -1 when w is not there.
   public static int FencesAbove(IntPtr w) {
     int n = 0; bool found = false;
@@ -129,4 +139,37 @@ Chord 0x5B 0x44; Start-Sleep -Milliseconds 1600
 Start-Sleep -Milliseconds 3000
 Check 'C: no line after Alt+Tab, Win+D and Win+D again' ((OverLines).Count -eq $lines0) "lines $((OverLines).Count - $lines0); fences above the windows: $([Z329]::FencesAbove($np)), $([Z329]::FencesAbove($np2))"
 Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+
+Case 'D a folder window in front, kept under the fences'
+$dir = "$PfRun\gh273-folder"; New-Item -ItemType Directory -Force $dir | Out-Null
+$had = @([W]::Tops('CabinetWClass'))
+# Opened as a fence opens a folder, by the shell: the window is one of the desktop's own process
+# (explorer.exe started with a path makes its window in a second process).
+(New-Object -ComObject Shell.Application).Open($dir)
+$fw = [IntPtr]::Zero
+for ($i = 0; $i -lt 100 -and $fw -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 200; $fw = @([W]::Tops('CabinetWClass') | Where-Object { $had -notcontains $_ })[0]; if (-not $fw) { $fw = [IntPtr]::Zero } }
+Start-Sleep -Milliseconds 1500
+[L]::MoveWindow($fw, 100, 100, 1200, 640, $true) | Out-Null
+[G]::Click(1000, 112); Start-Sleep -Milliseconds 800
+$front = ([G]::GetForegroundWindow() -eq $fw)
+$lines0 = (OverLines).Count; $ends0 = (EndLines).Count
+# The anchor puts the fences under the window in front at its next check (part B), so the state
+# is kept from outside: the window goes back under the fences every 30 ms until the line comes.
+# To the bottom of the ordinary windows, which is above the desktop and under the fences: a
+# folder window did not move when it was asked to stand right under the lowest fence (Server
+# 2025, the call returned true), as Notepad's does in part B.
+$puts = 0; $under = 0; $until = (Get-Date).AddSeconds(12)
+while ((Get-Date) -lt $until) {
+  if ([Z329]::SetWindowPos($fw, [IntPtr]1, 0, 0, 0, 0, 0x13)) { $puts++ }
+  $under = [Math]::Max($under, [Z329]::FencesAbove($fw))
+  Start-Sleep -Milliseconds 30
+  if ($puts % 10 -eq 0 -and (OverLines).Count -gt $lines0) { break }
+}
+$line = "$(@(OverLines)[-1])"
+Log "line: $line"
+Check 'D: the folder window is one of the desktop''s own process and in front' ($front -and [Z329]::OfTheDesktopsProcess($fw)) "in front=$front, of the desktop's process=$([Z329]::OfTheDesktopsProcess($fw))"
+Check 'D: a folder window in front under the fences is named by the log' ((OverLines).Count -eq $lines0 + 1 -and $line -match 'class=CabinetWClass' -and $line -match 'fences_above=2') "puts=$puts, fences above it then $under, new lines $((OverLines).Count - $lines0): $line"
+for ($i = 0; $i -lt 60 -and (EndLines).Count -eq $ends0; $i++) { Start-Sleep -Milliseconds 100 }
+Check 'D: left alone, the window is above the fences again and the log says how long it lasted' ((EndLines).Count -eq $ends0 + 1 -and [Z329]::FencesAbove($fw) -eq 0) "end lines $((EndLines).Count - $ends0), fences above it $([Z329]::FencesAbove($fw))"
+CloseWindows
 PfQuit
