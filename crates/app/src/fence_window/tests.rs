@@ -2457,3 +2457,93 @@ fn a_resize_shows_the_guides_of_the_dragged_edges_only() {
     };
     assert!(edge_guides(&me, &[other], right).is_empty());
 }
+
+/// A card (a container with an id, a tip, a menu and `hover: "event"`) holding a text with
+/// only a tip, a text with an id of its own, a text box and a plain text; a container without
+/// anything of its own round a text; a top-level row with only a tip.
+fn card_rows() -> Vec<ScriptRowView> {
+    use pecofence_plugin_host::view as host_view;
+    let row = |parent: Option<usize>| ScriptRowView {
+        parent,
+        plugin: true,
+        ..ScriptRowView::default()
+    };
+    let item = host_view::MenuItem {
+        id: "m".into(),
+        title: "M".into(),
+        ..host_view::MenuItem::default()
+    };
+    vec![
+        // 0: the card
+        ScriptRowView {
+            container: true,
+            id: Some("card".into()),
+            clickable: true,
+            tip: Some("the card's tip".into()),
+            menu: vec![item],
+            hover: Some(host_view::Hover {
+                event: true,
+                ..host_view::Hover::default()
+            }),
+            ..row(None)
+        },
+        // 1: a text with only a tip
+        ScriptRowView {
+            tip: Some("the text's tip".into()),
+            ..row(Some(0))
+        },
+        // 2: a text with an id of its own
+        ScriptRowView {
+            id: Some("own".into()),
+            clickable: true,
+            ..row(Some(0))
+        },
+        // 3: a text box (a click opens its editor: it has no id as a row)
+        ScriptRowView {
+            clickable: true,
+            input: Some(host_view::Input {
+                kind: "line".into(),
+                ..host_view::Input::default()
+            }),
+            ..row(Some(0))
+        },
+        // 4: a plain text
+        row(Some(0)),
+        // 5: a container with nothing of its own, 6: a text in it
+        ScriptRowView {
+            container: true,
+            ..row(Some(0))
+        },
+        row(Some(5)),
+        // 7: a top-level row with only a tip
+        ScriptRowView {
+            tip: Some("top".into()),
+            ..row(None)
+        },
+    ]
+}
+
+#[test]
+fn a_row_of_a_container_hands_the_pointer_upward_when_it_has_nothing_of_its_own() {
+    let rows = card_rows();
+    let click = |at: usize| row_up(&rows, at, |r| r.clickable);
+    let tip = |at: usize| row_up(&rows, at, |r| r.tip.is_some());
+    let menu = |at: usize| row_up(&rows, at, |r| !r.menu.is_empty());
+    let tells = |at: usize| row_up(&rows, at, |r| r.hover.as_ref().is_some_and(|h| h.event));
+    let id = |at: usize| row_up(&rows, at, |r| r.id.is_some());
+    // The click, and with it the hover and the pressed plate: the card for the text with only
+    // a tip, the plain text and the text two levels down; a row with an id and a text box for
+    // themselves.
+    assert_eq!([click(1), click(4), click(6), click(0)], [Some(0); 4]);
+    assert_eq!((click(2), click(3)), (Some(2), Some(3)));
+    // The tip: the row's own first, else the card's.
+    assert_eq!((tip(1), tip(2), tip(6)), (Some(1), Some(0), Some(0)));
+    // The menu, `hover: "event"` and a drop's row: the card's from anywhere in it; a drop on
+    // the text box (no id as a row) names the card.
+    let all = [menu(1), menu(2), menu(6), tells(3), tells(6), id(3), id(4)];
+    assert_eq!(all, [Some(0); 7]);
+    assert_eq!(id(2), Some(2));
+    // A top-level row has no container: nothing to hand to.
+    assert_eq!((click(7), tip(7), menu(7)), (None, Some(7), None));
+    assert_eq!(row_up(&rows, 99, |_| true), None);
+}

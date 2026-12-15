@@ -241,10 +241,14 @@ impl FenceViewState {
                     .join("  ")
             }),
             TipTarget::ScriptRow(i, c) => {
-                let row = self.script.as_ref()?.rows.get(i)?;
-                match row.cells.get(c) {
+                let rows = &self.script.as_ref()?.rows;
+                match rows.get(i)?.cells.get(c) {
                     Some(cell) => cell.tip.clone(),
-                    None => row.tip.clone(),
+                    // A row of a container without a tip shows its container's.
+                    None => rows
+                        .get(super::row_up(rows, i, |r| r.tip.is_some())?)?
+                        .tip
+                        .clone(),
                 }
             }
             TipTarget::Tab(i) => {

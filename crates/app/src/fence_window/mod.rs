@@ -826,6 +826,34 @@ pub struct ScriptRowView {
     /// A plugin row's drag, as the app checked it: a press that leaves the drag threshold
     /// starts it, and the plugin hears `dragend`.
     pub drag: Option<RowDrag>,
+    /// A row inside a container (a plugin row with `children`): its container's place in the
+    /// rows. A container's rows follow it. `key`: of a top-level container, a number that
+    /// changes with what places its boxes. `style`: the row's CSS style.
+    pub parent: Option<usize>,
+    pub container: bool,
+    pub key: u64,
+    pub style: Option<host_view::Style>,
+}
+
+/// The row that row `at` of `rows` stands for when the pointer is on it: `at` itself when
+/// `has` holds for it, else the first container upward from it for which it holds. A row of a
+/// container that has no click, tip, menu or `hover: "event"` of its own hands the pointer to
+/// its container.
+pub fn row_up(
+    rows: &[ScriptRowView],
+    at: usize,
+    has: impl Fn(&ScriptRowView) -> bool,
+) -> Option<usize> {
+    let mut at = Some(at);
+    while let Some(i) = at {
+        let row = rows.get(i)?;
+        if has(row) {
+            return Some(i);
+        }
+        // A container stands before its rows.
+        at = row.parent.filter(|p| *p < i);
+    }
+    None
 }
 
 /// What a drag of a plugin row carries out.

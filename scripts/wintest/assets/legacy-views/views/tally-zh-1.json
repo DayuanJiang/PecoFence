@@ -1,0 +1,1 @@
+{"caption":"计数 0","menu":[{"disabled":false,"id":"add","title":"添加计数器"},{"disabled":true,"id":"resetAll","title":"全部归零"},{"disabled":true,"id":"sort","title":"按名称排序"}],"rows":[{"input":{"id":"c1:rename","placeholder":"输入新名称，按 Enter 保存","type":"line","value":"计数"}},{"separator":true},{"input":{"id":"add","placeholder":"输入新计数器名称，按 Enter 添加","type":"line","value":""}}]}

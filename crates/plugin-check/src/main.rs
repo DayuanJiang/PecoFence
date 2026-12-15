@@ -40,6 +40,10 @@ struct Log {
     /// rest.
     hosts: BTreeMap<String, (u64, u64)>,
     last_view: Value,
+    /// `pf.show` calls whose view had a container, and why PecoFence would not show a container
+    /// of a view, with how often.
+    containers: usize,
+    not_shown: BTreeMap<String, usize>,
     rest_show_calls: usize,
     js_ms: f64,
     rest_js_ms: f64,
@@ -303,6 +307,12 @@ impl Host for Fake {
                 if name == "show" {
                     log.last_view = args.get(0).cloned().unwrap_or_default();
                     log.rest_show_calls += usize::from(rest);
+                    // Every call, as it is made: a view shown for a moment counts too.
+                    let (any, why) = containers(&log.last_view);
+                    log.containers += usize::from(any);
+                    for w in why {
+                        *log.not_shown.entry(w).or_default() += 1;
+                    }
                 }
                 if let Some(why) = refused {
                     log.refused.push(format!("{name} {}: {why}", short(&args)));
@@ -359,12 +369,42 @@ fn format(ms: i64, kind: &str) -> String {
     }
 }
 
-/// The events a user's clicks send for the view's rows and cells with an id, and for a row's
-/// own menu, a box of several lines, a row that hears of the pointer and the wheel.
+/// Whether a view (what `pf.show` was given) has a container, read as PecoFence reads it, and
+/// why PecoFence would not show a container of it.
+fn containers(view: &Value) -> (bool, Vec<String>) {
+    let Ok(view) = host::view::parse(&view.to_string()) else {
+        return (false, Vec::new());
+    };
+    let any = view.rows.iter().any(|r| r.children.is_some());
+    (
+        any,
+        (view.rows.iter())
+            .filter_map(|r| r.refused.clone())
+            .collect(),
+    )
+}
+
+/// The first 20 rows of a view, each followed by what its container holds: 100 in all.
+fn nodes(view: &Value) -> Vec<Value> {
+    fn walk(row: &Value, out: &mut Vec<Value>) {
+        if out.len() < 100 {
+            out.push(row.clone());
+            let children = row.get("children").and_then(Value::as_array);
+            children.into_iter().flatten().for_each(|c| walk(c, out));
+        }
+    }
+    let mut out = Vec::new();
+    let rows = view.get("rows").and_then(Value::as_array);
+    (rows.into_iter().flatten().take(20)).for_each(|r| walk(r, &mut out));
+    out
+}
+
+/// The events a user's clicks send for the view's rows and cells with an id (the rows inside
+/// containers too), and for a row's own menu, a box of several lines, a row that hears of the
+/// pointer and the wheel.
 fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
     let mut out = Vec::new();
-    let rows = view.get("rows").and_then(Value::as_array).cloned();
-    for row in rows.unwrap_or_default().iter().take(20) {
+    for row in &nodes(view) {
         let cells = row.get("cells").and_then(Value::as_array).cloned();
         let row_id = row.get("id").cloned().unwrap_or_default();
         let menu = row.get("menu").and_then(Value::as_array).cloned();
@@ -589,8 +629,7 @@ fn check(a: Args) -> Result<bool, String> {
     }
     // A drag out of each row with one, and the drags PecoFence would refuse.
     let mut drag_refused = Vec::new();
-    let rows = view.get("rows").and_then(Value::as_array).cloned();
-    for row in rows.unwrap_or_default().iter().take(20) {
+    for row in &nodes(&view) {
         let Some(d) = row.get("drag") else { continue };
         let (url, file) = (d.get("url"), d.get("file").and_then(Value::as_str));
         let why = match (url, file) {
@@ -734,6 +773,23 @@ fn check(a: Args) -> Result<bool, String> {
             .iter()
             .map(|s| format!("PecoFence stopped the plugin: {s}")),
     );
+    // Containers: an older PecoFence would show the view without what is in them, so the plugin
+    // must be refused there; and a container PecoFence does not show is a hole in the view.
+    let first = pecofence_core::plugins::CONTAINERS_RELEASE;
+    if log.containers > 0 {
+        info.push(format!("views with a container: {}", log.containers));
+        if pecofence_core::updates::is_newer(first, &m.min_pecofence) {
+            fails.push(format!(
+                "a view has a container (children, or a style on a row), which PecoFence shows \
+                 from {first} on: plugin.json's minPecoFence must say {first} (it says {})",
+                m.min_pecofence
+            ));
+        }
+    }
+    fails.extend(log.not_shown.iter().map(|(why, n)| match n {
+        1 => format!("a container is not shown: {why}"),
+        n => format!("a container is not shown ({n} views): {why}"),
+    }));
     fails.extend(log.errors.iter().map(|(e, n)| match n {
         1 => format!("an error escaped {e}"),
         n => format!("an error escaped {n} times {e}"),
@@ -754,7 +810,8 @@ fn check(a: Args) -> Result<bool, String> {
             "viewsPerSecondAtRest": rest_views, "showCallsPerSecondAtRest": rest_calls,
             "jsMs": log.js_ms, "jsMsPerSecondAtRest": rest_ms, "slowestMs": log.slowest.0,
             "slowest": log.slowest.1, "memoryBytes": log.memory, "stopped": stops,
-            "errors": log.errors,
+            "errors": log.errors, "viewsWithContainer": log.containers,
+            "containersNotShown": log.not_shown,
             "warnings": warns, "failures": fails, "lastView": log.last_view,
         });
         let text = serde_json::to_string_pretty(&result).unwrap_or_default();
@@ -762,4 +819,97 @@ fn check(a: Args) -> Result<bool, String> {
     }
     println!("RESULT: {}", if fails.is_empty() { "PASS" } else { "FAIL" });
     Ok(fails.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the checker for five seconds (its shortest run) on a plugin with this
+    /// `minPecoFence` and `main.js`: whether it passed, and its run.json.
+    fn run(case: &str, min: &str, main: &str) -> (bool, Value) {
+        let dir = std::env::temp_dir().join(format!("pf-check-{}-{case}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = json!({
+            "id": "probe", "version": "1.0.0", "api": 1, "layer": "light", "name": { "en": "Probe" },
+            "description": { "en": "A test." }, "author": "someone", "minPecoFence": min,
+            "permissions": {},
+        });
+        std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+        std::fs::write(dir.join("main.js"), main).unwrap();
+        let json = dir.join("run.json");
+        let passed = check(Args {
+            dir: dir.clone(),
+            seconds: 5.0,
+            fixture: None,
+            lang: "en".into(),
+            settings: serde_json::Map::new(),
+            json: Some(json.clone()),
+        });
+        let result = std::fs::read_to_string(&json).unwrap_or_default();
+        std::fs::remove_dir_all(&dir).unwrap();
+        (
+            passed.unwrap(),
+            serde_json::from_str(&result).unwrap_or_default(),
+        )
+    }
+
+    const CARD: &str = "{ id: 'card', style: { flexDirection: 'column', padding: 8 }, \
+                        children: [{ text: 'in the card' }, { text: 'a button', id: 'inner' }] }";
+
+    #[test]
+    fn a_container_shown_for_a_moment_under_the_floor_fails() {
+        // The plain view comes at once after it: only the calls as they are made tell.
+        let main = format!(
+            "pf.on('start', () => {{ pf.show({{ rows: [{CARD}] }}); pf.show({{ rows: [{{ text: 'plain' }}] }}); }});"
+        );
+        let (passed, json) = run("floor", "0.5.6", &main);
+        let fails = json["failures"].to_string();
+        assert!(
+            !passed && fails.contains("minPecoFence must say 0.5.7 (it says 0.5.6)"),
+            "{fails}"
+        );
+        assert_eq!(json["viewsWithContainer"], 1, "{json}");
+    }
+
+    #[test]
+    fn a_container_at_the_floor_passes_and_the_rows_inside_it_are_clicked() {
+        let main = format!(
+            "let last = 'none';
+             const view = () => pf.show({{ rows: [{{ text: last }}, {CARD}] }});
+             pf.on('start', view);
+             pf.on('click', (e) => {{ if (e.id === 'inner') {{ last = 'clicked inner'; view(); }} }});"
+        );
+        let (passed, json) = run("clicks", "0.5.7", &main);
+        assert!(passed, "{json}");
+        assert_eq!(
+            json["lastView"]["rows"][0]["text"], "clicked inner",
+            "{json}"
+        );
+        assert_eq!(json["containersNotShown"], json!({}), "{json}");
+        assert!(json["viewsWithContainer"].as_u64() >= Some(1), "{json}");
+    }
+
+    #[test]
+    fn a_container_that_pecofence_would_not_show_fails() {
+        let main = "pf.on('start', () => pf.show({ rows: [{ style: { gap: 4 }, children: [
+                        { cells: [{ text: 'a', id: 'a' }] }] }] }));";
+        let (passed, json) = run("refused", "0.5.7", main);
+        let fails = json["failures"].to_string();
+        assert!(
+            !passed && fails.contains("a container is not shown: cells inside a container"),
+            "{fails}"
+        );
+    }
+
+    #[test]
+    fn a_plain_view_under_the_floor_passes_as_before() {
+        let main = "pf.on('start', () => pf.show({ rows: [{ text: 'plain', id: 'a' }] }));";
+        let (passed, json) = run("plain", "0.5.0", main);
+        assert!(passed && json["viewsWithContainer"] == 0, "{json}");
+        assert!(
+            !json["failures"].to_string().contains("container"),
+            "{json}"
+        );
+    }
 }

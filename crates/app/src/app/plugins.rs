@@ -517,7 +517,7 @@ fn read_installed(root: &Path, id: &str) -> Option<Installed> {
     let vdir = dir.join(&version);
     let manifest = list::parse_manifest(&std::fs::read(vdir.join("plugin.json")).ok()?).ok();
     let manifest = manifest.filter(|m| m.id == id && m.version == version)?;
-    let running = env!("CARGO_PKG_VERSION");
+    let running = list::running_version();
     let newer = list::needs_newer_app(&manifest, running);
     if newer {
         tracing::warn!(
@@ -1115,7 +1115,7 @@ impl App {
 
     /// Takes down what the index marks disabled and updates what may update by itself.
     fn apply_plugin_index(&mut self) {
-        let app = env!("CARGO_PKG_VERSION");
+        let app = list::running_version();
         // A first install under way of a plugin taken down now: its result will be dropped.
         let index = self.plugins.index.as_ref();
         let down: Vec<String> = (self.plugins.busy.keys())
@@ -1192,7 +1192,7 @@ impl App {
             return;
         }
         let mine = self.plugin(id);
-        let app = env!("CARGO_PKG_VERSION");
+        let app = list::running_version();
         // Not asked for by the user, an installed plugin changes only as an automatic update
         // does, or comes again as it was (its code gone, the same version as it was OK'd).
         let unasked = |p: &Installed| {
@@ -2073,7 +2073,7 @@ impl App {
     /// taken down left out), each with what it may do and, when installed, its fences'
     /// settings.
     pub(super) fn plugins_json(&self) -> serde_json::Value {
-        let (lang, app) = (i18n::language().tag(), env!("CARGO_PKG_VERSION"));
+        let (lang, app) = (i18n::language().tag(), list::running_version());
         let index = self.plugins.index.as_ref();
         let installed = &self.plugins.installed;
         let offered = index.map(|i| i.plugins.as_slice()).unwrap_or_default();

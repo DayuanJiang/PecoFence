@@ -630,6 +630,7 @@ impl App {
                     let menu = std::mem::take(&mut view.menu);
                     let caption = view.caption.take();
                     let rows = self.plugin_rows(fence, view);
+                    self.plugin_line_gone(fence, &rows);
                     // Shown now, or kept aside while its pictures are decoded (`hold_rows`).
                     let view = super::tools::RowsContent::Plugin(number, rows, menu, caption);
                     if let Some(super::tools::RowsContent::Plugin(number, rows, menu, caption)) =

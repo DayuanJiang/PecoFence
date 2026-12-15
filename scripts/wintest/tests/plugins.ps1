@@ -345,6 +345,19 @@ $refused = PfWaitLog 'plugins: download refused.*pf-new.*needs a newer' 3
 Check 'its row says it needs a newer PecoFence; the install is refused, nothing downloaded' ($row.state -eq 'newer' -and (PluginRows) -match 'PF New.*Needs a newer PecoFence' -and -not (Installed 'pf-new') -and $refused) "state=$($row.state) $refused"
 $script:Offer.Remove('pf-new')
 
+Case 'an update that needs a newer PecoFence is not installed: the version before stays and runs'
+# The update of a plugin whose new view has containers says minPecoFence 0.5.7: with
+# --var NewerMin=0.5.7 on a build of 0.5.6 this case is that update on that version.
+if (-not "$NewerMin") { $NewerMin = '9.0.0' }
+$af = PfPluginFence 'Ask' '60,420,320,140' 'pf-ask'; Start-Sleep -Seconds 3
+Offer 'pf-ask' 'PF Ask' '2.0.0' @{ clipboard = 'read' } -Min $NewerMin; Publish 155
+$row = HostRow 'pf-ask'; Start-Sleep -Seconds 5
+$said = @("$(PluginRows)" -split ' / ' | Where-Object { $_ -match '^PF Ask' }) -join ' / '
+Shot 'plugin-update-needs-newer'
+Check "the update for PecoFence $NewerMin is not installed and 1.0.1 runs in its fence" ((Installed 'pf-ask') -eq '1.0.1' -and (Versions 'pf-ask') -eq '1.0.1' -and (FenceOut $af) -match 'pf-ask 1\.0\.1' -and (Temps) -eq 0) "state=$($row.state) versions=$(Versions 'pf-ask') out=$(FenceOut $af); its row: $said"
+Pf fence delete $af | Out-Null
+$script:Offer.Remove('pf-ask')
+
 Case 'a switch that fails starts the fences again on the version before'
 Offer 'pf-ro' 'PF RO' '1.0.0'; Publish 56; Refresh
 InstallVia 'PF RO' | Out-Null

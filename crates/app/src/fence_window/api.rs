@@ -225,6 +225,8 @@ impl FenceWindow {
             script: None,
             script_rows: Vec::new(),
             script_hover: None,
+            script_node: None,
+            line_opened: None,
             slider_drag: None,
             script_scroll: ScriptScrollState::default(),
             quiet_glide: false,
@@ -2136,12 +2138,23 @@ impl FenceWindow {
         })
     }
 
-    /// The script row and cell under screen point (x, y), if any (a right-click's row).
+    /// The script row and cell whose own area holds screen point (x, y), if any (a
+    /// right-click's row; in a container the innermost one there).
     pub fn script_row_at_screen(&self, x: i32, y: i32) -> Option<(usize, usize)> {
         let guard = self.view.borrow();
         let v = guard.as_ref()?;
         let c = window::screen_to_client(v.hwnd, pecofence_platform::POINT { x, y });
-        v.script_row_at(c.x, c.y)
+        v.script_node_at(c.x, c.y)
+    }
+
+    /// A plugin's text box of row `row`, which stands inside a container, has its editor open
+    /// from now: the editor is closed when the content's width or the scale changes (the box
+    /// may stand elsewhere then).
+    pub fn note_line_opened(&self, row: usize) {
+        self.with_view(|v| {
+            let scale = v.scale();
+            v.line_opened = Some((row, v.content_size_px().0 as f32 / scale, scale));
+        });
     }
 
     /// `text` in a non-activating tip beside the pointer for `ms`, as the result of a click
@@ -2197,7 +2210,7 @@ impl FenceWindow {
             if v.script != script {
                 if script.is_none() {
                     v.script_rows.clear();
-                    v.script_hover = None;
+                    (v.script_hover, v.script_node) = (None, None);
                     v.slider_drag = None;
                     v.script_scroll = ScriptScrollState::default();
                 }

@@ -594,6 +594,13 @@ pub enum Command {
         text: Option<String>,
         submit: bool,
     },
+    /// A plugin fence: the text box of row `row`, which stands inside a container, may stand
+    /// elsewhere now (the content's width or the scale changed): its open editor closes, with
+    /// its text.
+    PluginLineMoved {
+        fence: FenceId,
+        row: usize,
+    },
     /// A plugin fence: the pointer went onto row `row`, which tells its plugin (`hover:
     /// "event"`), or (None) off such a row.
     PluginHover {

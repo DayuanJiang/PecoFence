@@ -41,9 +41,13 @@ impl App {
         let window = self.window_for(fence);
         let row = window.and_then(|w| w.script_row_at_screen(at.0, at.1));
         let rows = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
-        let own = row
-            .and_then(|(i, _)| rows?.get(i))
-            .filter(|r| !r.menu.is_empty());
+        // The row's own entries, or in a container those of the first container upward with some.
+        let own = row.and_then(|(i, _)| {
+            let rows = rows?;
+            rows.get(crate::fence_window::row_up(rows, i, |r| {
+                !r.menu.is_empty()
+            })?)
+        });
         *self.light.menu_row.borrow_mut() = own.map(|r| json!(r.id));
         if let Some(r) = own {
             tracing::info!(%fence, row = ?row, id = ?r.id, entries = r.menu.len(), "plugin fence: the row's own menu");
@@ -277,7 +281,13 @@ impl App {
         let drop = self.light.next_drop;
         let chars = text.as_ref().map_or(0, |t| t.chars().count());
         let rows = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
-        let row = row.and_then(|i| rows?.get(i)?.id.clone());
+        // The row it fell on by its id; in a container the first row upward that has one.
+        let row = row.and_then(|i| {
+            let rows = rows?;
+            rows.get(crate::fence_window::row_up(rows, i, |r| r.id.is_some())?)?
+                .id
+                .clone()
+        });
         tracing::info!(%fence, files = files.len(), chars, link = url.is_some(), drop, ?row, ?point, page, "dropped on a plugin fence: its plugin is told");
         if !paths.is_empty() {
             self.light.drops.retain(|d| d.1 != fence);

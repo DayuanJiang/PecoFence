@@ -6,6 +6,7 @@ use pecofence_core::plugins::valid_plain_name;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// At most this many rows; the rest are dropped.
 pub const MAX_ROWS: usize = 300;
@@ -97,6 +98,412 @@ pub struct Row {
     pub wheel: bool,
     /// What a drag of the row carries out (PecoFence starts it, then sends `dragend`).
     pub drag: Option<Drag>,
+    /// A container (the key is there, also with an empty list): its rows, laid out as a CSS
+    /// flexbox (PecoFence 0.5.7). `style`: CSS properties in camelCase, on a container and on
+    /// a row inside one.
+    pub children: Option<Vec<Row>>,
+    pub style: Option<Style>,
+    /// A top-level container: a number worked out from everything that decides its boxes (the
+    /// texts, sizes and styles of all its rows), so the boxes are computed once per content.
+    #[serde(skip)]
+    pub key: u64,
+    /// A top-level container that is not shown, and why (what a row inside it carries that a
+    /// container cannot hold yet, or a limit): the fence says so in its place.
+    #[serde(skip)]
+    pub refused: Option<String>,
+}
+
+/// At most this many rows of containers in a view (the containers and the rows in them), and
+/// this many levels from a top-level container down.
+pub const MAX_NODES: usize = 1000;
+pub const MAX_DEPTH: usize = 8;
+
+/// A CSS length: a number or `"12px"` (DIPs), `"1.2rem"` (the fence's text size), `"1.2em"`
+/// (the row's font size), `"50%"` (0.5), or `"auto"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Len {
+    #[default]
+    Auto,
+    Px(f32),
+    Rem(f32),
+    Em(f32),
+    Percent(f32),
+}
+
+impl Len {
+    fn hash(self, h: &mut impl Hasher) {
+        let (tag, v) = match self {
+            Len::Auto => (0u8, 0.0),
+            Len::Px(v) => (1, v),
+            Len::Rem(v) => (2, v),
+            Len::Em(v) => (3, v),
+            Len::Percent(v) => (4, v),
+        };
+        h.write_u8(tag);
+        h.write_u32(v.to_bits());
+    }
+
+    fn read(v: &Value) -> Option<Len> {
+        // From 0 to 10,000: a negative length is not read.
+        let limit = |n: f32| (n.is_finite() && n >= 0.0).then(|| n.min(10_000.0));
+        match v {
+            Value::Number(n) => Some(Len::Px(limit(n.as_f64()? as f32)?)),
+            Value::String(s) => {
+                let s = s.trim().to_ascii_lowercase();
+                if s == "auto" {
+                    return Some(Len::Auto);
+                }
+                let at = s
+                    .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))
+                    .unwrap_or(s.len());
+                let n = limit(s[..at].parse().ok()?)?;
+                match &s[at..] {
+                    "" | "px" => Some(Len::Px(n)),
+                    "rem" => Some(Len::Rem(n)),
+                    "em" => Some(Len::Em(n)),
+                    "%" => Some(Len::Percent(n / 100.0)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A row's `style`: the CSS flexbox properties PecoFence knows, by CSS's names in camelCase and
+/// with CSS's values. A property or value it does not know is left out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Style {
+    /// `display: "none"`.
+    pub none: bool,
+    /// `flexDirection`: 0 row, 1 column, 2 row-reverse, 3 column-reverse.
+    pub direction: u8,
+    /// `flexWrap`: 0 nowrap, 1 wrap, 2 wrap-reverse.
+    pub wrap: u8,
+    /// `rowGap` and `columnGap`.
+    pub gap: [Len; 2],
+    /// `alignItems`, `alignSelf`, `justifyContent`, `alignContent`: 0 not set, 1 flex-start,
+    /// 2 flex-end, 3 center, 4 stretch, 5 space-between, 6 space-around, 7 space-evenly.
+    pub align_items: u8,
+    pub align_self: u8,
+    pub justify: u8,
+    pub align_content: u8,
+    /// Top, right, bottom, left.
+    pub padding: [Len; 4],
+    pub margin: [Option<Len>; 4],
+    pub border: f32,
+    pub border_color: Option<String>,
+    pub radius: f32,
+    pub background: Option<String>,
+    pub grow: Option<f32>,
+    pub shrink: Option<f32>,
+    pub basis: Len,
+    pub width: Len,
+    pub height: Len,
+    pub min_width: Len,
+    pub max_width: Len,
+    pub min_height: Len,
+    pub max_height: Len,
+    /// `textAlign`: 0 left, 1 center, 2 right.
+    pub text_align: u8,
+    pub color: Option<String>,
+    pub font_size: Len,
+    pub bold: Option<bool>,
+    /// `overflow: "hidden"`, `whiteSpace: "nowrap"`, `textOverflow: "ellipsis"`.
+    pub hidden: bool,
+    pub nowrap: bool,
+    pub ellipsis: bool,
+    /// The properties that were not read (a name or a value PecoFence does not know).
+    pub unknown: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for Style {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let map = serde_json::Map::<String, Value>::deserialize(d)?;
+        let mut style = Style::default();
+        for (name, value) in &map {
+            // Each read alone: what does not read is left out and named, the rest counts. CSS's
+            // own dashed names are read too.
+            let camel = if name.contains('-') {
+                let mut parts = name.split('-');
+                let first = parts.next().unwrap_or_default().to_string();
+                parts.fold(first, |s, p| {
+                    let mut c = p.chars();
+                    s + &c
+                        .next()
+                        .map_or(String::new(), |f| f.to_ascii_uppercase().to_string())
+                        + c.as_str()
+                })
+            } else {
+                name.clone()
+            };
+            if style.set(&camel, value).is_none() {
+                style.unknown.push(name.clone());
+            }
+        }
+        Ok(style)
+    }
+}
+
+/// A colour a style may name: one of [`pecofence_core::script_output::css_rgba`] or a system
+/// colour.
+fn known_color(value: &Value) -> Option<String> {
+    use pecofence_core::script_output::{SYSTEM_COLORS, css_rgba};
+    let c = value.as_str()?.trim();
+    let known =
+        SYSTEM_COLORS.contains(&c.to_ascii_lowercase().as_str()) || css_rgba(c, false).is_some();
+    known.then(|| c.to_string())
+}
+
+impl Style {
+    /// Sets CSS property `name` from `value`; None for a name or a value it does not know.
+    fn set(&mut self, name: &str, value: &Value) -> Option<()> {
+        let word = value.as_str().map(|s| s.trim().to_ascii_lowercase());
+        let word = word.as_deref();
+        let number = || value.as_f64().map(|n| n as f32).filter(|n| n.is_finite());
+        let parts = || -> Vec<Value> {
+            match value {
+                Value::String(s) => s
+                    .split_whitespace()
+                    .map(|p| Value::String(p.into()))
+                    .collect(),
+                other => vec![other.clone()],
+            }
+        };
+        let align = |w: Option<&str>| match w? {
+            "flex-start" | "start" => Some(1),
+            "flex-end" | "end" => Some(2),
+            "center" => Some(3),
+            "stretch" => Some(4),
+            "space-between" => Some(5),
+            "space-around" => Some(6),
+            "space-evenly" => Some(7),
+            "normal" | "auto" => Some(0),
+            _ => None,
+        };
+        let sides = |list: Vec<Value>| -> Option<[Len; 4]> {
+            let l: Vec<Len> = list.iter().map(Len::read).collect::<Option<_>>()?;
+            match l[..] {
+                [a] => Some([a; 4]),
+                [a, b] => Some([a, b, a, b]),
+                [a, b, c] => Some([a, b, c, b]),
+                [a, b, c, d] => Some([a, b, c, d]),
+                _ => None,
+            }
+        };
+        match name {
+            "display" => {
+                self.none = match word? {
+                    "none" => true,
+                    "flex" => false,
+                    _ => return None,
+                }
+            }
+            "flexDirection" => {
+                self.direction = match word? {
+                    "row" => 0,
+                    "column" => 1,
+                    "row-reverse" => 2,
+                    "column-reverse" => 3,
+                    _ => return None,
+                }
+            }
+            "flexWrap" => {
+                self.wrap = match word? {
+                    "nowrap" => 0,
+                    "wrap" => 1,
+                    "wrap-reverse" => 2,
+                    _ => return None,
+                }
+            }
+            "gap" => {
+                let l: Vec<Len> = parts().iter().map(Len::read).collect::<Option<_>>()?;
+                self.gap = match l[..] {
+                    [a] => [a, a],
+                    [row, column] => [row, column],
+                    _ => return None,
+                };
+            }
+            "rowGap" => self.gap[0] = Len::read(value)?,
+            "columnGap" => self.gap[1] = Len::read(value)?,
+            "alignItems" => self.align_items = align(word)?,
+            "alignSelf" => self.align_self = align(word)?,
+            "justifyContent" => self.justify = align(word)?,
+            "alignContent" => self.align_content = align(word)?,
+            "padding" => self.padding = sides(parts())?,
+            "paddingTop" => self.padding[0] = Len::read(value)?,
+            "paddingRight" => self.padding[1] = Len::read(value)?,
+            "paddingBottom" => self.padding[2] = Len::read(value)?,
+            "paddingLeft" => self.padding[3] = Len::read(value)?,
+            "margin" => self.margin = sides(parts())?.map(Some),
+            "marginTop" => self.margin[0] = Some(Len::read(value)?),
+            "marginRight" => self.margin[1] = Some(Len::read(value)?),
+            "marginBottom" => self.margin[2] = Some(Len::read(value)?),
+            "marginLeft" => self.margin[3] = Some(Len::read(value)?),
+            "border" => {
+                // "1px solid #ccc": a width, a style, and the rest is the colour.
+                let text = value.as_str()?.trim();
+                let mut it = text.splitn(3, char::is_whitespace);
+                let Some(Len::Px(w)) = Len::read(&Value::String(it.next()?.into())) else {
+                    return None;
+                };
+                self.border = match it.next().map(str::to_ascii_lowercase).as_deref() {
+                    Some("none") => 0.0,
+                    Some("solid") | None => w,
+                    _ => return None,
+                };
+                self.border_color = match it.next() {
+                    Some(c) => Some(known_color(&Value::String(c.into()))?),
+                    None => None,
+                };
+            }
+            "borderWidth" => {
+                let Len::Px(w) = Len::read(value)? else {
+                    return None;
+                };
+                self.border = w;
+            }
+            "borderColor" => self.border_color = Some(known_color(value)?),
+            "borderStyle" => match word? {
+                "solid" => {}
+                "none" => self.border = 0.0,
+                _ => return None,
+            },
+            "borderRadius" => {
+                let Len::Px(r) = Len::read(value)? else {
+                    return None;
+                };
+                self.radius = r;
+            }
+            "backgroundColor" => self.background = Some(known_color(value)?),
+            "flex" => match value {
+                Value::Number(_) => {
+                    (self.grow, self.shrink, self.basis) =
+                        (Some(number()?.max(0.0)), Some(1.0), Len::Px(0.0));
+                }
+                _ => match word? {
+                    "none" => {
+                        (self.grow, self.shrink, self.basis) = (Some(0.0), Some(0.0), Len::Auto)
+                    }
+                    "auto" => {
+                        (self.grow, self.shrink, self.basis) = (Some(1.0), Some(1.0), Len::Auto)
+                    }
+                    text => {
+                        let p: Vec<&str> = text.split_whitespace().collect();
+                        let n =
+                            |s: &str| s.parse::<f32>().ok().filter(|n| n.is_finite() && *n >= 0.0);
+                        let l = |s: &str| Len::read(&Value::String(s.into()));
+                        (self.grow, self.shrink, self.basis) = match p[..] {
+                            [g] => (Some(n(g)?), Some(1.0), Len::Px(0.0)),
+                            [g, b] => match n(b) {
+                                Some(s) => (Some(n(g)?), Some(s), Len::Px(0.0)),
+                                None => (Some(n(g)?), Some(1.0), l(b)?),
+                            },
+                            [g, s, b] => (Some(n(g)?), Some(n(s)?), l(b)?),
+                            _ => return None,
+                        };
+                    }
+                },
+            },
+            "flexGrow" => self.grow = Some(number()?.max(0.0)),
+            "flexShrink" => self.shrink = Some(number()?.max(0.0)),
+            "flexBasis" => self.basis = Len::read(value)?,
+            "width" => self.width = Len::read(value)?,
+            "height" => self.height = Len::read(value)?,
+            "minWidth" => self.min_width = Len::read(value)?,
+            "maxWidth" => self.max_width = Len::read(value)?,
+            "minHeight" => self.min_height = Len::read(value)?,
+            "maxHeight" => self.max_height = Len::read(value)?,
+            "textAlign" => {
+                self.text_align = match word? {
+                    "left" | "start" => 0,
+                    "center" => 1,
+                    "right" | "end" => 2,
+                    _ => return None,
+                }
+            }
+            "color" => self.color = Some(known_color(value)?),
+            "fontSize" => self.font_size = Len::read(value)?,
+            "fontWeight" => {
+                self.bold = Some(match (word, number()) {
+                    (Some("bold"), _) => true,
+                    (Some("normal"), _) => false,
+                    (_, Some(n)) => n >= 600.0,
+                    _ => return None,
+                })
+            }
+            "overflow" => {
+                self.hidden = match word? {
+                    "hidden" => true,
+                    "visible" => false,
+                    _ => return None,
+                }
+            }
+            "whiteSpace" => {
+                self.nowrap = match word? {
+                    "nowrap" => true,
+                    "normal" => false,
+                    _ => return None,
+                }
+            }
+            "textOverflow" => {
+                self.ellipsis = match word? {
+                    "ellipsis" => true,
+                    "clip" => false,
+                    _ => return None,
+                }
+            }
+            // Read, and neither moves anything.
+            "position" => match word? {
+                "static" | "relative" => {}
+                _ => return None,
+            },
+            _ => return None,
+        }
+        Some(())
+    }
+
+    /// Everything of the style that places a box or sizes a text.
+    fn hash(&self, h: &mut impl Hasher) {
+        h.write(&[
+            u8::from(self.none),
+            self.direction,
+            self.wrap,
+            self.align_items,
+            self.align_self,
+            self.justify,
+            self.align_content,
+            self.text_align,
+            u8::from(self.hidden),
+            u8::from(self.nowrap),
+            match self.bold {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            },
+        ]);
+        let lens = [
+            self.basis,
+            self.width,
+            self.height,
+            self.min_width,
+            self.max_width,
+            self.min_height,
+            self.max_height,
+            self.font_size,
+        ];
+        for l in (self.gap.iter()).chain(&self.padding).chain(&lens) {
+            l.hash(h);
+        }
+        for m in self.margin {
+            m.unwrap_or(Len::Px(-1.0)).hash(h);
+        }
+        for n in [Some(self.border), self.grow, self.shrink] {
+            h.write_u32(n.unwrap_or(-1.0).to_bits());
+        }
+        // A background decides whether the text has a halo: kept with the boxes.
+        self.background.hash(h);
+    }
 }
 
 /// A row's drag: one of a file (a name in the plugin's data folder, or a path in a folder the
@@ -300,7 +707,112 @@ fn name(n: Option<String>) -> Option<String> {
     n.filter(|n| valid_plain_name(n))
 }
 
+/// What a row inside a container, or a container, carries that a container cannot hold yet: the
+/// field's name.
+fn refused_field(r: &Row) -> Option<&'static str> {
+    let note = r.input.as_ref().is_some_and(|i| i.kind == "note");
+    // The pointer over a container may tell the plugin (`hover: "event"`); a look under the
+    // pointer, and `hover` on a row in a container, are not there yet.
+    let hover = (r.hover.as_ref()).is_some_and(|h| !h.event || r.children.is_none());
+    [
+        (!r.cells.is_empty(), "cells"),
+        (note, "a note"),
+        (hover, "hover"),
+        (r.wheel, "wheel"),
+        (r.drag.is_some(), "drag"),
+    ]
+    .iter()
+    .find(|(on, _)| *on)
+    .map(|(_, name)| *name)
+}
+
 impl Row {
+    /// What decides the boxes of this row and the rows in it.
+    fn hash_layout(&self, h: &mut DefaultHasher) {
+        (&self.text, &self.icon, self.bold, &self.size).hash(h);
+        (self.todo.is_some(), self.progress.is_some()).hash(h);
+        self.spans.iter().for_each(|s| (&s.text, s.bold).hash(h));
+        (&self.image, self.height.map(f32::to_bits)).hash(h);
+        let chart = self.chart.as_ref().map(|c| c.height.map(f32::to_bits));
+        let canvas = self.canvas.as_ref().map(|c| c.height.to_bits());
+        let input = self.input.as_ref().map(|i| (&i.kind, i.lines));
+        (chart, canvas, input).hash(h);
+        if let Some(style) = &self.style {
+            h.write_u8(1);
+            style.hash(h);
+        }
+        if let Some(children) = &self.children {
+            h.write_usize(children.len());
+            children.iter().for_each(|c| c.hash_layout(h));
+        }
+    }
+
+    /// A container, or a row inside one at `level` (a top-level container is level 1), cut to
+    /// the limits: `left` rows of containers more in the view. What only places a top-level
+    /// row is left out and named in `dropped`. Err: why the top-level container is not shown.
+    fn nest(
+        &mut self,
+        level: usize,
+        left: &mut usize,
+        dropped: &mut Vec<String>,
+    ) -> Result<(), String> {
+        if *left == 0 {
+            return Err(format!("more than {MAX_NODES} rows in containers"));
+        }
+        *left -= 1;
+        if level > MAX_DEPTH {
+            return Err(format!("more than {MAX_DEPTH} levels of containers"));
+        }
+        if let Some(field) = refused_field(self) {
+            return Err(format!("{field} inside a container"));
+        }
+        let mut leave = |on: bool, name: &str| {
+            if on {
+                dropped.push(format!("{name} (inside a container)"));
+            }
+        };
+        if level > 1 {
+            self.limit();
+            leave(self.pane.take().is_some(), "pane");
+            leave(self.follow.take().is_some(), "follow");
+            leave(std::mem::take(&mut self.separator), "separator");
+            leave(self.size.as_deref() == Some("fit"), "size \"fit\"");
+            self.size = self.size.take().filter(|s| s != "fit");
+        }
+        if let Some(style) = &mut self.style {
+            for name in style.unknown.drain(..) {
+                dropped.push(format!("style.{name}"));
+            }
+        }
+        let width = (self.style.as_ref()).is_some_and(|s| !matches!(s.width, Len::Auto));
+        let Some(children) = &mut self.children else {
+            // A picture and a drawing have the width their style says.
+            return match (self.image.is_some() || self.canvas.is_some(), width) {
+                (true, false) => Err("an image or a canvas without style.width".into()),
+                _ => Ok(()),
+            };
+        };
+        // A container shows its rows: what it carries of a row's own content is left out.
+        let own = !self.text.is_empty()
+            || self.icon.is_some()
+            || self.image.is_some()
+            || self.chart.is_some()
+            || self.canvas.is_some()
+            || self.input.is_some();
+        if own {
+            dropped.push("a container's own text, icon, image, chart, canvas or input".into());
+            (self.text, self.icon, self.image) = (String::new(), None, None);
+            (self.chart, self.canvas, self.input) = (None, None, None);
+        }
+        // `enter` and `leave` name the container by its id.
+        if self.id.is_none() && self.hover.take().is_some() {
+            dropped.push("hover \"event\" (the row has no id)".into());
+        }
+        children
+            .iter_mut()
+            .try_for_each(|c| c.nest(level + 1, left, dropped))
+    }
+
     fn limit(&mut self) {
         cut(&mut self.text);
         cut_some(&mut self.short);
@@ -371,6 +883,7 @@ pub fn read(json: &str) -> serde_json::Result<(View, Vec<String>)> {
     let value: Value = serde_json::from_str(json)?;
     let rows = value.get("rows").and_then(|r| r.as_array());
     let (mut view, mut dropped) = (View::default(), Vec::new());
+    let mut left = MAX_NODES;
     for row in rows.into_iter().flatten().take(MAX_ROWS) {
         let row = Row::deserialize(row).ok().or_else(|| {
             let row = without_wrong_fields(row, &mut dropped)?;
@@ -378,6 +891,45 @@ pub fn read(json: &str) -> serde_json::Result<(View, Vec<String>)> {
         });
         if let Some(mut row) = row {
             row.limit();
+            // A top-level row with a style is a container of that one row, so `style` means
+            // the same everywhere. A row that only the top level has takes none.
+            if row.children.is_none() && row.style.is_some() {
+                let own = !row.cells.is_empty()
+                    || row.separator
+                    || row.size.as_deref() == Some("fit")
+                    || row.input.as_ref().is_some_and(|i| i.kind == "note");
+                if own {
+                    row.style = None;
+                    dropped
+                        .push("style (on a row of cells, a separator, a fit row or a note)".into());
+                } else {
+                    let (pane, follow) = (row.pane.take(), row.follow.take());
+                    let column = Style {
+                        direction: 1,
+                        ..Style::default()
+                    };
+                    row = Row {
+                        pane,
+                        follow,
+                        style: Some(column),
+                        children: Some(vec![row]),
+                        ..Row::default()
+                    };
+                }
+            }
+            if row.children.is_some() {
+                match row.nest(1, &mut left, &mut dropped) {
+                    Ok(()) => {
+                        let mut h = DefaultHasher::new();
+                        row.hash_layout(&mut h);
+                        row.key = h.finish();
+                    }
+                    Err(why) => {
+                        row.children = Some(Vec::new());
+                        row.refused = Some(why);
+                    }
+                }
+            }
             // `enter` and `leave` name the row by its id: a row without one tells nothing.
             if row.id.is_none() && row.hover.as_ref().is_some_and(|h| h.event) {
                 row.hover = None;
@@ -413,6 +965,15 @@ pub fn read(json: &str) -> serde_json::Result<(View, Vec<String>)> {
 /// and drawing steps too.
 fn without_wrong_fields(row: &Value, dropped: &mut Vec<String>) -> Option<Value> {
     let mut row = row.clone();
+    // The rows inside a container, at every depth.
+    if let Some(list) = row.get_mut("children").and_then(Value::as_array_mut) {
+        *list = (list.iter())
+            .filter_map(|c| match Row::deserialize(c) {
+                Ok(_) => Some(c.clone()),
+                Err(_) => without_wrong_fields(c, dropped),
+            })
+            .collect();
+    }
     if let Some(list) = row.get_mut("cells").and_then(Value::as_array_mut) {
         *list = (list.iter())
             .filter_map(|c| readable::<Cell>(c, "cells.", dropped))
@@ -750,6 +1311,261 @@ mod tests {
         // Two kinds or none: no drag, the row shows; the log says so.
         assert!(r[3..].iter().all(|r| r.drag.is_none()) && r.len() == 6);
         assert_eq!(dropped, ["drag", "drag (one of file, text or url)"]);
+    }
+
+    fn rows(json: &str) -> (Vec<Row>, Vec<String>) {
+        let (view, dropped) = read(json).expect("a view");
+        (view.rows, dropped)
+    }
+
+    #[test]
+    fn a_container_and_its_style_are_read() {
+        let (r, dropped) = rows(
+            r##"{"rows":[{"id":"card","tip":"t","hover":"event","menu":[{"id":"m","title":"M"}],
+              "style":{"flexDirection":"Column","flex-wrap":"wrap","gap":"8px 4px","padding":"1 2 3","margin":"auto",
+                "border":"1px solid rgba(0, 0, 0, 0.2)","borderRadius":10,"backgroundColor":"ButtonFace",
+                "alignItems":"CENTER","justifyContent":"space-between","flex":"1 1 180px","maxWidth":"50%","minWidth":0},
+              "children":[
+                {"text":"a","style":{"fontSize":"0.85rem","fontWeight":"bold","color":"#1e90ff80","textAlign":"center",
+                  "overflow":"hidden","whiteSpace":"nowrap","textOverflow":"ellipsis","width":"1.5em","flex":1}},
+                {"style":{"height":1,"backgroundColor":"GrayText"},"children":[]},
+                {"text":"b","style":{"flex":"none","display":"none"}}]}]}"##,
+        );
+        assert_eq!(dropped, Vec::<String>::new());
+        let c = &r[0];
+        let s = c.style.as_ref().expect("its style");
+        assert_eq!(
+            (s.direction, s.wrap, s.gap),
+            (1, 1, [Len::Px(8.0), Len::Px(4.0)])
+        );
+        let px = Len::Px;
+        assert_eq!(s.padding, [px(1.0), px(2.0), px(3.0), px(2.0)]);
+        assert_eq!(s.margin, [Some(Len::Auto); 4]);
+        assert_eq!(
+            (s.border, s.border_color.as_deref()),
+            (1.0, Some("rgba(0, 0, 0, 0.2)"))
+        );
+        assert_eq!(
+            (s.radius, s.background.as_deref()),
+            (10.0, Some("ButtonFace"))
+        );
+        assert_eq!((s.align_items, s.justify), (3, 5));
+        assert_eq!(
+            (s.grow, s.shrink, s.basis),
+            (Some(1.0), Some(1.0), px(180.0))
+        );
+        assert_eq!((s.max_width, s.min_width), (Len::Percent(0.5), px(0.0)));
+        assert!(c.refused.is_none() && c.key != 0 && c.hover.as_ref().is_some_and(|h| h.event));
+        let kids = c.children.as_ref().expect("its rows");
+        let a = kids[0].style.as_ref().expect("a style");
+        assert_eq!(
+            (a.font_size, a.bold, a.text_align),
+            (Len::Rem(0.85), Some(true), 1)
+        );
+        assert_eq!(
+            (a.hidden, a.nowrap, a.ellipsis, a.width),
+            (true, true, true, Len::Em(1.5))
+        );
+        assert_eq!((a.grow, a.shrink, a.basis), (Some(1.0), Some(1.0), px(0.0)));
+        // An empty list is a container too (a rule line).
+        assert_eq!(kids[1].children.as_ref().map(Vec::len), Some(0));
+        let b = kids[2].style.as_ref().expect("a style");
+        assert_eq!(
+            (b.grow, b.shrink, b.basis, b.none),
+            (Some(0.0), Some(0.0), Len::Auto, true)
+        );
+    }
+
+    #[test]
+    fn what_a_style_does_not_know_is_left_out_and_named() {
+        let (r, dropped) = rows(
+            r##"{"rows":[{"style":{"gap":-4,"color":"teal","position":"absolute","zIndex":2,"width":"3vw","flexWrap":"wrap"},
+              "children":[{"text":"a","pane":"p","follow":"f","separator":true,"size":"fit","style":{"overflow":"scroll"}}]}]}"##,
+        );
+        let names = [
+            "follow (inside a container)",
+            "pane (inside a container)",
+            "separator (inside a container)",
+            "size \"fit\" (inside a container)",
+            "style.color",
+            "style.gap",
+            "style.overflow",
+            "style.position",
+            "style.width",
+            "style.zIndex",
+        ];
+        assert_eq!(dropped, names);
+        let s = r[0].style.as_ref().expect("its style");
+        assert_eq!((s.wrap, s.gap, s.width), (1, [Len::Auto; 2], Len::Auto));
+        let kid = &r[0].children.as_ref().expect("its rows")[0];
+        assert!(kid.pane.is_none() && kid.follow.is_none() && !kid.separator && kid.size.is_none());
+        assert_eq!(kid.text, "a");
+    }
+
+    #[test]
+    fn a_row_a_container_cannot_hold_refuses_it_and_the_rest_shows() {
+        for (field, name) in [
+            (r#""cells":[{"text":"b"}]"#, "cells"),
+            (r#""input":{"type":"note"}"#, "a note"),
+            (r#""hover":{"color":"red"}"#, "hover"),
+            (r#""id":"x","hover":"event""#, "hover"),
+            (r#""wheel":true"#, "wheel"),
+            (r#""drag":{"text":"t"}"#, "drag"),
+        ] {
+            let json = format!(
+                r#"{{"rows":[{{"text":"before"}},{{"children":[{{"children":[{{"text":"deep",{field}}}]}}]}},{{"text":"after"}}]}}"#
+            );
+            let (r, _) = rows(&json);
+            assert_eq!(
+                r[1].refused,
+                Some(format!("{name} inside a container")),
+                "{field}"
+            );
+            assert_eq!(r[1].children.as_ref().map(Vec::len), Some(0));
+            assert_eq!(
+                (r[0].text.as_str(), r[2].text.as_str()),
+                ("before", "after")
+            );
+        }
+        // A text in a container may be blurred, a to-do, have a bar under it or be pieces.
+        let (r, dropped) = rows(
+            r#"{"rows":[{"children":[{"text":"a","blur":true,"id":"t","todo":false,"progress":0.5},{"spans":[{"text":"s","bold":true}]}]}]}"#,
+        );
+        let kids = r[0].children.as_ref().expect("its rows");
+        assert!(r[0].refused.is_none() && dropped.is_empty());
+        assert!(kids[0].blur && kids[0].todo == Some(false) && kids[0].progress == Some(0.5));
+        assert_eq!(kids[1].spans.len(), 1);
+        // A picture and a drawing have the width their style says.
+        let (r, _) = rows(
+            r#"{"rows":[{"children":[{"image":"a.png"}]},{"children":[{"canvas":{"height":20},"style":{"width":46}}]}]}"#,
+        );
+        assert_eq!(
+            r[0].refused.as_deref(),
+            Some("an image or a canvas without style.width")
+        );
+        assert!(r[1].refused.is_none());
+    }
+
+    #[test]
+    fn containers_are_cut_to_a_thousand_rows_and_eight_levels() {
+        let leaves = |n: usize| vec![r#"{"text":"x"}"#; n].join(",");
+        // The container and 999 rows in it: the 1,000th row of containers.
+        let (r, _) = rows(&format!(r#"{{"rows":[{{"children":[{}]}}]}}"#, leaves(999)));
+        assert_eq!(
+            (
+                r[0].refused.as_deref(),
+                r[0].children.as_ref().map(Vec::len)
+            ),
+            (None, Some(999))
+        );
+        // The 1,001st, in a second container: that one is refused, the first one shows.
+        let (r, _) = rows(&format!(
+            r#"{{"rows":[{{"children":[{}]}},{{"children":[{{"text":"x"}}]}},{{"text":"plain"}}]}}"#,
+            leaves(998)
+        ));
+        assert_eq!(r[0].refused, None);
+        assert_eq!(
+            r[1].refused.as_deref(),
+            Some("more than 1000 rows in containers")
+        );
+        assert_eq!(r[2].text, "plain");
+        let nested = |levels: usize| {
+            format!(
+                r#"{{"rows":[{}{{"text":"x"}}{}]}}"#,
+                r#"{"children":["#.repeat(levels - 1),
+                "]}".repeat(levels - 1)
+            )
+        };
+        assert_eq!(rows(&nested(8)).0[0].refused, None);
+        let nine = rows(&nested(9)).0;
+        assert_eq!(
+            nine[0].refused.as_deref(),
+            Some("more than 8 levels of containers")
+        );
+    }
+
+    #[test]
+    fn a_wrong_field_deep_in_a_container_is_left_out_and_its_siblings_show() {
+        let (r, dropped) = rows(
+            r#"{"rows":[{"children":[{"text":"a"},{"children":[{"text":"b","bold":"yes","style":7},17,{"text":"c"}]},{"text":"d"}]}]}"#,
+        );
+        assert_eq!(dropped, ["bold", "row (not an object)", "style"]);
+        let kids = r[0].children.as_ref().expect("its rows");
+        let inner = kids[1].children.as_ref().expect("the inner rows");
+        let texts: Vec<&str> = inner.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["b", "c"]);
+        assert_eq!((kids[0].text.as_str(), kids[2].text.as_str()), ("a", "d"));
+        assert!(r[0].refused.is_none());
+    }
+
+    #[test]
+    fn a_top_level_row_with_a_style_is_a_container_of_itself() {
+        let (r, dropped) = rows(
+            r#"{"rows":[{"text":"a","id":"x","pane":"p","style":{"textAlign":"center"}},
+              {"cells":[{"text":"b"}],"style":{"padding":4}},{"text":"plain"}]}"#,
+        );
+        assert_eq!(
+            dropped,
+            ["style (on a row of cells, a separator, a fit row or a note)"]
+        );
+        let kids = r[0].children.as_ref().expect("a container");
+        assert_eq!(
+            (
+                r[0].pane.as_deref(),
+                r[0].style.as_ref().map(|s| s.direction)
+            ),
+            (Some("p"), Some(1))
+        );
+        assert_eq!(
+            (
+                kids[0].text.as_str(),
+                kids[0].id.as_deref(),
+                kids[0].pane.as_deref()
+            ),
+            ("a", Some("x"), None)
+        );
+        assert_eq!(kids[0].style.as_ref().map(|s| s.text_align), Some(1));
+        assert!(r[1].children.is_none() && r[1].style.is_none() && r[1].cells.len() == 1);
+        assert!(r[2].children.is_none() && r[2].key == 0);
+    }
+
+    #[test]
+    fn a_view_without_containers_reads_as_before() {
+        let long = "字".repeat(5000);
+        let row = format!(r#"{{"text":"{long}","id":"r","bold":true}}"#);
+        let (r, dropped) = rows(&format!(r#"{{"rows":[{}]}}"#, vec![row; 320].join(",")));
+        assert_eq!((r.len(), dropped.len()), (MAX_ROWS, 0));
+        assert!(
+            r.iter()
+                .all(|r| r.text.chars().count() == MAX_TEXT && r.bold)
+        );
+        let none = |r: &Row| {
+            r.children.is_none() && r.style.is_none() && r.refused.is_none() && r.key == 0
+        };
+        assert!(r.iter().all(none));
+    }
+
+    #[test]
+    fn a_containers_key_follows_what_places_its_boxes() {
+        let key = |inner: &str| rows(&format!(r#"{{"rows":[{{"children":[{inner}]}}]}}"#)).0[0].key;
+        let base = key(r#"{"text":"a","style":{"flex":1}}"#);
+        assert_eq!(base, key(r#"{"text":"a","style":{"flex":1}}"#));
+        // A colour, a tip and an id place nothing.
+        assert_eq!(
+            base,
+            key(
+                r##"{"text":"a","id":"x","tip":"t","color":"red","style":{"flex":1,"color":"#fff"}}"##
+            )
+        );
+        for other in [
+            r#"{"text":"b","style":{"flex":1}}"#,
+            r#"{"text":"a","style":{"flex":2}}"#,
+            r#"{"text":"a","bold":true,"style":{"flex":1}}"#,
+            r#"{"text":"a","style":{"flex":1,"whiteSpace":"nowrap"}}"#,
+            r#"{"text":"a","style":{"flex":1}},{"text":"a"}"#,
+        ] {
+            assert_ne!(base, key(other), "{other}");
+        }
     }
 
     #[test]
