@@ -411,6 +411,20 @@ async function runTests() {
     await open();
     box.value = '12'; key('Enter'); await settle();
     assert(patches().length === count && select.value === '12', 'The same gap typed again must post nothing');
+    // Esc, then the blur that follows it: nothing is posted, and zero is not taken for blank.
+    await open();
+    box.value = '40'; key('Escape'); box.dispatchEvent(new win.Event('blur')); await settle();
+    assert(patches().length === count && select.value === '12' && box.hidden, 'Esc followed by a blur posted the typed gap');
+    await open();
+    box.value = '0'; key('Enter'); box.dispatchEvent(new win.Event('blur')); await settle();
+    assert(patches().length === count + 1 && patches().at(-1).settings.snapping.gapPx === 0, 'A typed 0 must post 0, once');
+    // A state the host sends while the box is open leaves the box and what is typed in it.
+    await open();
+    box.value = '3';
+    win.testRefresh(); await settle();
+    assert(!box.hidden && select.hidden && box.value === '3', 'A refresh closed the box or lost the typed number');
+    key('Enter'); await settle();
+    assert(patches().at(-1).settings.snapping.gapPx === 3 && select.value === '3' && box.hidden && !select.hidden, 'The number typed across a refresh was not set');
     doc = await reset();
   });
   await test('Notification icons render glyphs rather than escaped code text', async () => {
