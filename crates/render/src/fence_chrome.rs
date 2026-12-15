@@ -7780,6 +7780,91 @@ mod tests {
         assert!(left >= 50 && y > 34, "{left} {y}");
     }
 
+    /// CSS gradients in a drawing's fills and behind a container, and SVG's transforms of a
+    /// drawing's steps, reach the pixels.
+    #[test]
+    fn a_gradient_fills_a_shape_and_a_container_and_a_transform_moves_a_step() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        let chrome = FenceChrome::new().unwrap();
+        let theme = Theme::dark();
+        let bitmaps = RefCell::new(crate::bitmaps::BitmapCache::new());
+        // The steps on a surface of 100 by 60 pixels: blue, green, red, alpha of each pixel.
+        let draw = |steps: serde_json::Value| {
+            let canvas = Canvas {
+                height: 60.0,
+                draw: serde_json::from_value(steps).unwrap(),
+            };
+            let target = gpu.create_render_target(100, 60).unwrap();
+            let area = Rect::from_xywh(0.0, 0.0, 100.0, 60.0);
+            (target.draw(|s| chrome.draw_canvas(s, &theme, &canvas, &[], area, &bitmaps, None)))
+                .unwrap();
+            target.read_pixels().unwrap()
+        };
+        let at = |p: &[u8], x: usize, y: usize| p[(y * 100 + x) * 4..][..4].to_vec();
+        // From red on the left to blue on the right; a fade to transparent stays red.
+        let p = draw(serde_json::json!([
+            { "rect": [0, 0, 100, 20], "fill": "linear-gradient(90deg, #ff0000, #0000ff)" },
+            { "rect": [0, 30, 100, 10], "fill": "linear-gradient(to right, #ff0000, transparent)" },
+        ]));
+        let (left, middle, right) = (at(&p, 5, 10), at(&p, 50, 10), at(&p, 95, 10));
+        assert!(
+            left[2] > 220 && left[0] < 40 && right[0] > 220 && right[2] < 40,
+            "{left:?} {right:?}"
+        );
+        assert!(
+            (100..160).contains(&middle[0]) && (100..160).contains(&middle[2]),
+            "{middle:?}"
+        );
+        let fade = at(&p, 75, 35);
+        assert!(
+            (40..90).contains(&fade[3]) && fade[2].abs_diff(fade[3]) < 12 && fade[0] == 0,
+            "{fade:?}"
+        );
+        // A radial gradient: its first colour in the middle, its last at the corner.
+        let p = draw(serde_json::json!([
+            { "rect": [0, 0, 100, 60], "fill": "radial-gradient(circle, #00ff00, #0000ff)" },
+        ]));
+        assert!(
+            at(&p, 50, 30)[1] > 220 && at(&p, 2, 2)[0] > 200,
+            "{:?} {:?}",
+            at(&p, 50, 30),
+            at(&p, 2, 2)
+        );
+        // A step moved, a step turned about a point, and two transforms in a row (the first
+        // is the outermost: the square is made twice as large, then moved).
+        let p = draw(serde_json::json!([
+            { "rect": [10, 5, 10, 10], "fill": "#00ff00", "transform": "translate(50 0)" },
+            { "rect": [75, 48, 10, 4], "fill": "#00ff00", "transform": "rotate(90 80 50)" },
+            { "rect": [0, 0, 5, 5], "fill": "#00ff00", "transform": "translate(10, 30) scale(2)" },
+            { "rect": [0, 0, 5, 5], "fill": "#00ff00", "transform": "skewX(30)" },
+        ]));
+        let on = |x, y| at(&p, x, y)[1] > 200;
+        assert!(on(65, 10) && !on(15, 10), "moved");
+        assert!(on(80, 53) && !on(76, 49), "turned");
+        assert!(
+            on(18, 38) && !on(22, 38) && !on(8, 38),
+            "scaled, then moved"
+        );
+        // A transform that is not read leaves the step where it is.
+        assert!(on(2, 2));
+        // A container with a gradient behind it.
+        let blend = css(
+            serde_json::json!({ "backgroundImage": "linear-gradient(90deg, #ff0000, #0000ff)", "height": 30 }),
+        );
+        let rows = [
+            container(None, false, Some(&blend)),
+            in_container("", false, Some(0), None),
+        ];
+        let p = drawn_pixels(100.0, 60.0, &rows, 0, 0.0, None).2;
+        let y = NOTE_PAD_TOP as usize + 12;
+        let (left, right) = (at(&p, 20, y), at(&p, 80, y));
+        assert!(
+            left[2] > left[0] + 60 && right[0] > right[2] + 60,
+            "{left:?} {right:?}"
+        );
+    }
+
     /// A style as a plugin writes it.
     fn css(json: serde_json::Value) -> pecofence_plugin_host::view::Style {
         serde_json::from_value(json).unwrap()

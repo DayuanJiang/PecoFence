@@ -9,7 +9,7 @@ use pecofence_core::i18n;
 use serde_json::{Value, json};
 
 /// The fence menu's plugin entries: this id and the `MAX_MENU - 1` after it.
-pub(super) const CMD_PLUGIN_MENU: u32 = 1940;
+pub(super) const CMD_PLUGIN_MENU: u32 = 3100;
 pub(super) const CMD_PLUGIN_MENU_END: u32 =
     CMD_PLUGIN_MENU + pecofence_plugin_host::view::MAX_MENU as u32;
 /// `WM_HOTKEY` ids of plugin commands: from here up.
@@ -68,18 +68,37 @@ impl App {
         let Some(items) = items.filter(|m| !m.is_empty()) else {
             return;
         };
-        // The ids as shown: a choice means these even when the plugin shows another menu meanwhile.
-        *self.light.menu_shown.borrow_mut() = items.iter().map(|m| m.id.clone()).collect();
+        // The ids as shown, in the order of their command numbers (an entry's submenu after
+        // the entries before it): a choice means these even when the plugin shows another menu
+        // meanwhile.
+        let mut shown = Vec::new();
         let sub = PopupMenu::new();
         let many = items.iter().filter(|m| !m.separator).count() > 3;
         let to = if many { &sub } else { menu.separator() };
-        for (i, m) in items.iter().enumerate() {
-            if m.separator {
-                to.separator();
+        let add =
+            |to: &PopupMenu, m: &pecofence_plugin_host::view::MenuItem, shown: &mut Vec<String>| {
+                if m.separator {
+                    to.separator();
+                } else {
+                    to.item(
+                        CMD_PLUGIN_MENU + shown.len() as u32,
+                        &m.title,
+                        m.checked,
+                        m.disabled,
+                    );
+                    shown.push(m.id.clone());
+                }
+            };
+        for m in items {
+            if m.submenu.is_empty() {
+                add(to, m, &mut shown);
             } else {
-                to.item(CMD_PLUGIN_MENU + i as u32, &m.title, m.checked, m.disabled);
+                let under = PopupMenu::new();
+                m.submenu.iter().for_each(|s| add(&under, s, &mut shown));
+                to.submenu(&m.title, under);
             }
         }
+        *self.light.menu_shown.borrow_mut() = shown;
         if many {
             menu.separator().submenu(&self.plugin_name(id), sub);
         }

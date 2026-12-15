@@ -12,7 +12,8 @@
 # With the kit's test plugin assets/plugin-events/pointer: where a click fell (offsetX, offsetY
 #   from the row's top left, the modifier keys), pointerdown and pointerup, a press that ends
 #   off its row (pointerup, no click), a view between the press and the release, and the
-#   event contextmenu when the fence's menu opens by the mouse and by the menu key.
+#   event contextmenu when the fence's menu opens by the mouse and by the menu key; an entry of
+#   a submenu chosen two views after the menu opened.
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-events.ps1
 $Assets = 'C:\pf\kit\assets\plugin-events'
 if (-not "$Scale") { $Scale = '100' }
@@ -222,11 +223,15 @@ $p = PtrPt 20 6
 [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 400
 [G]::Click($p[0], $p[1])
 Check 'a click tells the press, the release and the click, each with where it fell from the row''s top left' (WaitEv $script:Ptr 'event: pointerdown row (19|20|21),(5|6|7) --- ; pointerup row (19|20|21),(5|6|7) --- ; click row (19|20|21),(5|6|7) --- \| pointerdown=1 pointerup=1 click=1') (Ev $script:Ptr)
+# (Past the double-click time: the second press of a double-click on a row is no press of
+# its own.)
+Start-Sleep -Milliseconds 800
 [G]::KeyDown(0x10); Start-Sleep -Milliseconds 150
 [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 300
 [G]::KeyUp(0x10)
 Check 'with Shift held the three say so' (WaitEv $script:Ptr 'event: pointerdown row \d+,\d+ -S- ; pointerup row \d+,\d+ -S- ; click row \d+,\d+ -S- \| pointerdown=2 pointerup=2 click=2') (Ev $script:Ptr)
 $off = PtrPt 20 70
+Start-Sleep -Milliseconds 800
 [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
 MDown; Start-Sleep -Milliseconds 300
 for ($s = 1; $s -le 6; $s++) { [G]::MoveTo($p[0], [int]($p[1] + ($off[1] - $p[1]) * $s / 6)); Start-Sleep -Milliseconds 50 }
@@ -254,4 +259,17 @@ $menu = WaitWin '#32768' 5
 [G]::Press(0x1B); Start-Sleep -Milliseconds 500
 $told = WaitEv $script:Ptr 'contextmenu=2' 5
 Check 'the menu key opens the menu and tells the plugin too' ($menu -ne [IntPtr]::Zero -and $told) (Ev $script:Ptr)
+Case 'a choice in a submenu while the plugin shows other menus'
+$views = Count $script:Ptr 'n'
+[G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
+[G]::RClick($p[0], $p[1])
+$menu = WaitWin '#32768' 5
+$more = MenuPick '^More$' $menu
+Start-Sleep -Milliseconds 2300
+$sub = MenuWin 3
+$picked = MenuPick '^Pick$' $sub
+Start-Sleep -Milliseconds 800
+$chosen = -1; if ((Ev $script:Ptr) -match 'command pick-(\d+) menu row') { $chosen = [int]$Matches[1] }
+$now = Count $script:Ptr 'n'
+Check 'the entry chosen in the submenu is the one that was shown when the menu opened, two views ago' ($more -eq 'More' -and $picked -eq 'Pick' -and $chosen -ge $views -and $chosen -le $views + 1 -and $now -ge $views + 2) "$(Ev $script:Ptr); n at the opening: $views"
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')

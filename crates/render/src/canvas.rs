@@ -3,6 +3,7 @@
 use super::*;
 use crate::HitShape;
 use kurbo::{BezPath, PathEl, Shape};
+use pecofence_core::script_output::css_gradient;
 use pecofence_plugin_host::view::Step;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -122,7 +123,14 @@ fn hit_shape(
     closed: Option<(Rc<BezPath>, bool)>,
     width: f32,
     area: Rect,
+    turned: Option<kurbo::Affine>,
 ) -> (Rect, Option<HitShape>) {
+    // A step with a transform answers where it is drawn.
+    let turn = |path: Rc<BezPath>| match turned {
+        Some(t) => Rc::new(t * (*path).clone()),
+        None => path,
+    };
+    let (outline, closed) = (turn(outline), closed.map(|(path, rule)| (turn(path), rule)));
     let (b, half) = (outline.bounding_box(), width / 2.0);
     let rect = Rect {
         left: area.left + b.x0 as f32 - half,
@@ -137,6 +145,62 @@ fn hit_shape(
         origin: (area.left, area.top),
     };
     (rect, Some(shape))
+}
+
+/// Puts a session's transform back when a step is done.
+struct Restored<'a, 'b>(&'a DrawingSession<'b>, Matrix3x2);
+
+impl Drop for Restored<'_, '_> {
+    fn drop(&mut self) {
+        self.0.set_transform(&self.1);
+    }
+}
+
+/// SVG's `transform`: `translate`, `scale`, `rotate` (about a point when it names one) and
+/// `matrix`, several in a row, the first one outermost. None for anything else.
+fn svg_transform(text: &str) -> Option<kurbo::Affine> {
+    use kurbo::Affine;
+    let mut all = Affine::IDENTITY;
+    for part in text.split(')').map(str::trim).filter(|p| !p.is_empty()) {
+        let (name, numbers) = part.split_once('(')?;
+        let n: Vec<f64> = (numbers.split(|c: char| c == ',' || c.is_whitespace()))
+            .filter(|n| !n.is_empty())
+            .map(|n| n.parse().ok().filter(|n: &f64| n.is_finite()))
+            .collect::<Option<_>>()?;
+        all *= match (
+            name.trim_matches(|c: char| c == ',' || c.is_whitespace()),
+            &n[..],
+        ) {
+            ("translate", [x]) => Affine::translate((*x, 0.0)),
+            ("translate", [x, y]) => Affine::translate((*x, *y)),
+            ("scale", [s]) => Affine::scale(*s),
+            ("scale", [x, y]) => Affine::scale_non_uniform(*x, *y),
+            ("rotate", [a]) => Affine::rotate(a.to_radians()),
+            ("rotate", [a, x, y]) => Affine::rotate_about(a.to_radians(), (*x, *y)),
+            ("matrix", [a, b, c, d, e, f]) => Affine::new([*a, *b, *c, *d, *e, *f]),
+            _ => return None,
+        };
+    }
+    Some(all)
+}
+
+/// Runs a drawing call with the paint of a fill or of a line: its gradient over the box
+/// `$bounds` when it has one, else the brush `$ink` in `$color`.
+macro_rules! dyed {
+    ($session:expr, $blend:expr, $bounds:expr, $ink:expr, $color:expr, |$paint:ident| $draw:expr) => {
+        match ($blend.as_ref()).and_then(|g| super::flex::gradient_brush($session, g, $bounds).ok())
+        {
+            Some(blend) => {
+                let $paint = &blend;
+                $draw
+            }
+            None => {
+                $ink.set_color($color);
+                let $paint = &$ink;
+                $draw
+            }
+        }
+    };
 }
 
 fn hash_numbers(h: &mut DefaultHasher, numbers: Option<&Vec<f32>>) {
@@ -275,17 +339,42 @@ impl FenceChrome {
         let ink = session.create_solid_brush(theme.text_primary)?;
         let at = |v: &[f32], i: usize| v.get(i).copied().unwrap_or(0.0);
         let p = |v: &[f32], i: usize| Vector2::new(area.left + at(v, i), area.top + at(v, i + 1));
+        let dark = theme.text_primary.r > 0.5;
         for (k, step) in canvas.draw.iter().enumerate() {
             // A step with an id takes the pointer by itself: where it stands, and its outline.
             let mut hit: Option<(Rect, Option<HitShape>)> = None;
             let takes = step.id.is_some() && records.is_some();
             let n = |v: &[f32], i: usize| f64::from(at(v, i));
-            // `stroke` and `strokeWidth` are SVG's names of `color` and `width`.
+            // SVG's `transform`: the step is drawn moved, scaled or turned, in the canvas' own
+            // units; the session has its transform back when the step is done.
+            let turned = step.transform.as_deref().and_then(svg_transform);
+            let _back = turned.map(|t| {
+                let before = session.transform();
+                let c = t.as_coeffs().map(|v| v as f32);
+                let own = Matrix3x2 {
+                    m11: c[0],
+                    m12: c[1],
+                    m21: c[2],
+                    m22: c[3],
+                    m31: c[4],
+                    m32: c[5],
+                };
+                let to = Matrix3x2::translation(-area.left, -area.top);
+                let from = Matrix3x2::translation(area.left, area.top);
+                session.set_transform(&(to * own * from * before));
+                Restored(session, before)
+            });
+            // `stroke` and `strokeWidth` are SVG's names of `color` and `width`. A fill or a
+            // line may be a CSS gradient, which runs over the shape's box.
             let named = step.stroke.as_deref().or(step.color.as_deref());
             let stroke = plugin_color(theme, named).unwrap_or(theme.text_primary);
             let fill = plugin_color(theme, step.fill.as_deref());
-            let outline = named.is_some() || fill.is_none();
+            let blend = |text: Option<&str>| text.and_then(|t| css_gradient(t, dark));
+            let (fill_blend, stroke_blend) = (blend(step.fill.as_deref()), blend(named));
+            let filled = fill.is_some() || fill_blend.is_some();
+            let outline = named.is_some() || !filled;
             let width = (step.stroke_width.or(step.width).unwrap_or(1.0)).clamp(0.0, 64.0);
+            let line = if outline { width } else { 0.0 };
             let svg = step.path.is_some()
                 || step.polygon.is_some()
                 || step.polyline.is_some()
@@ -302,98 +391,140 @@ impl FenceChrome {
                 // names one and not at all with `fill: "none"`; an outline only with `stroke`.
                 let none =
                     (step.fill.as_deref()).is_some_and(|f| f.trim().eq_ignore_ascii_case("none"));
-                let (fill, outline) = match svg {
-                    true if none => (None, named.is_some()),
-                    true => (Some(fill.unwrap_or(theme.text_primary)), named.is_some()),
-                    false => (fill, outline),
+                let (filled, line) = match svg {
+                    true => (!none, if named.is_some() { width } else { 0.0 }),
+                    false => (filled, line),
+                };
+                let b = shaped.outline.bounding_box();
+                let bounds = Rect {
+                    left: b.x0 as f32,
+                    top: b.y0 as f32,
+                    right: b.x1 as f32,
+                    bottom: b.y1 as f32,
                 };
                 let moved = Matrix3x2::translation(area.left, area.top) * session.transform();
                 session.with_transform(&moved, || {
-                    if let Some(f) = fill {
-                        ink.set_color(f);
-                        session.fill_path(path, &ink);
+                    if filled {
+                        let color = fill.unwrap_or(theme.text_primary);
+                        dyed!(session, fill_blend, bounds, ink, color, |b| session
+                            .fill_path(path, b));
                     }
-                    if outline && width > 0.0 {
-                        ink.set_color(stroke);
-                        match &style {
-                            Some(s) => session.draw_path_styled(path, &ink, width, s),
-                            None => session.draw_path(path, &ink, width),
-                        }
+                    if line > 0.0 {
+                        dyed!(
+                            session,
+                            stroke_blend,
+                            bounds,
+                            ink,
+                            stroke,
+                            |b| match &style {
+                                Some(s) => session.draw_path_styled(path, b, width, s),
+                                None => session.draw_path(path, b, width),
+                            }
+                        );
                     }
                 });
                 if takes {
                     let winding = step.fill_rule.as_deref() != Some("evenodd");
-                    let inside = fill.map(|_| (shaped.closed.clone(), winding));
-                    let line = if outline { width } else { 0.0 };
-                    hit = Some(hit_shape(shaped.outline.clone(), inside, line, area));
+                    let inside = filled.then(|| (shaped.closed.clone(), winding));
+                    hit = Some(hit_shape(
+                        shaped.outline.clone(),
+                        inside,
+                        line,
+                        area,
+                        turned,
+                    ));
                 }
             } else if let Some(v) = &step.line {
                 if takes {
                     let mut line = BezPath::new();
                     line.move_to((n(v, 0), n(v, 1)));
                     line.line_to((n(v, 2), n(v, 3)));
-                    hit = Some(hit_shape(Rc::new(line), None, width, area));
+                    hit = Some(hit_shape(Rc::new(line), None, width, area, turned));
                 }
-                ink.set_color(stroke);
-                match &style {
-                    Some(s) => session.draw_line_styled(p(v, 0), p(v, 2), &ink, width, s),
-                    None => session.draw_line(p(v, 0), p(v, 2), &ink, width),
-                }
+                let (a, b) = (p(v, 0), p(v, 2));
+                let bounds = Rect {
+                    left: a.x.min(b.x),
+                    top: a.y.min(b.y),
+                    right: a.x.max(b.x),
+                    bottom: a.y.max(b.y),
+                };
+                dyed!(
+                    session,
+                    stroke_blend,
+                    bounds,
+                    ink,
+                    stroke,
+                    |paint| match &style {
+                        Some(s) => session.draw_line_styled(a, b, paint, width, s),
+                        None => session.draw_line(a, b, paint, width),
+                    }
+                );
             } else if let Some(v) = &step.rect {
                 if takes {
                     let (x, y) = (n(v, 0), n(v, 1));
                     let radius = f64::from(step.radius.unwrap_or(0.0).max(0.0));
                     let rect = kurbo::RoundedRect::new(x, y, x + n(v, 2), y + n(v, 3), radius);
                     let path = Rc::new(rect.to_path(0.05));
-                    let inside = fill.map(|_| (path.clone(), true));
-                    hit = Some(hit_shape(
-                        path,
-                        inside,
-                        if outline { width } else { 0.0 },
-                        area,
-                    ));
+                    let inside = filled.then(|| (path.clone(), true));
+                    hit = Some(hit_shape(path, inside, line, area, turned));
                 }
-                let r = Rect::from_xywh(
+                let bounds = Rect::from_xywh(
                     area.left + at(v, 0),
                     area.top + at(v, 1),
                     at(v, 2),
                     at(v, 3),
                 );
-                let r = RoundedRect::uniform(r, step.radius.unwrap_or(0.0).max(0.0));
-                if let Some(f) = fill {
-                    ink.set_color(f);
-                    session.fill_rounded_rect(&r, &ink);
+                let r = RoundedRect::uniform(bounds, step.radius.unwrap_or(0.0).max(0.0));
+                if filled {
+                    let color = fill.unwrap_or(theme.text_primary);
+                    dyed!(session, fill_blend, bounds, ink, color, |b| session
+                        .fill_rounded_rect(&r, b));
                 }
                 if outline {
-                    ink.set_color(stroke);
-                    match &style {
-                        Some(s) => session.draw_rounded_rect_styled(&r, &ink, width, s),
-                        None => session.draw_rounded_rect(&r, &ink, width),
-                    }
+                    dyed!(
+                        session,
+                        stroke_blend,
+                        bounds,
+                        ink,
+                        stroke,
+                        |b| match &style {
+                            Some(s) => session.draw_rounded_rect_styled(&r, b, width, s),
+                            None => session.draw_rounded_rect(&r, b, width),
+                        }
+                    );
                 }
             } else if let Some(v) = &step.circle {
                 if takes {
                     let circle = kurbo::Circle::new((n(v, 0), n(v, 1)), n(v, 2).max(0.0));
                     let path = Rc::new(circle.to_path(0.05));
-                    let inside = fill.map(|_| (path.clone(), true));
-                    hit = Some(hit_shape(
-                        path,
-                        inside,
-                        if outline { width } else { 0.0 },
-                        area,
-                    ));
+                    let inside = filled.then(|| (path.clone(), true));
+                    hit = Some(hit_shape(path, inside, line, area, turned));
                 }
-                let e = Ellipse::circle(p(v, 0), at(v, 2).max(0.0));
-                if let Some(f) = fill {
-                    ink.set_color(f);
-                    session.fill_ellipse(&e, &ink);
+                let (centre, radius) = (p(v, 0), at(v, 2).max(0.0));
+                let e = Ellipse::circle(centre, radius);
+                let bounds = Rect::from_xywh(
+                    centre.x - radius,
+                    centre.y - radius,
+                    2.0 * radius,
+                    2.0 * radius,
+                );
+                if filled {
+                    let color = fill.unwrap_or(theme.text_primary);
+                    dyed!(session, fill_blend, bounds, ink, color, |b| session
+                        .fill_ellipse(&e, b));
                 }
                 if outline {
-                    ink.set_color(stroke);
-                    match &style {
-                        Some(s) => session.draw_ellipse_styled(&e, &ink, width, s),
-                        None => session.draw_ellipse(&e, &ink, width),
-                    }
+                    dyed!(
+                        session,
+                        stroke_blend,
+                        bounds,
+                        ink,
+                        stroke,
+                        |b| match &style {
+                            Some(s) => session.draw_ellipse_styled(&e, b, width, s),
+                            None => session.draw_ellipse(&e, b, width),
+                        }
+                    );
                 }
             } else if let Some(text) = &step.text {
                 let format = self.plugin_format(

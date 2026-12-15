@@ -481,7 +481,17 @@ fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
         if row.get("menu").is_some() {
             out.push(("contextmenu", json!({ "id": row_id })));
         }
-        for m in menu.unwrap_or_default().iter().filter_map(|m| m.get("id")) {
+        // Each entry of the row's menu is chosen, the entries of its submenus too.
+        let menu = menu.unwrap_or_default();
+        let under = |m: &Value| m.get("submenu").and_then(Value::as_array).cloned();
+        let entries = menu
+            .iter()
+            .flat_map(|m| under(m).unwrap_or_else(|| vec![m.clone()]));
+        for m in entries
+            .collect::<Vec<_>>()
+            .iter()
+            .filter_map(|m| m.get("id"))
+        {
             out.push(("command", json!({ "id": m, "via": "menu", "row": row_id })));
         }
         // The first row that can be dragged goes to the end of its siblings.

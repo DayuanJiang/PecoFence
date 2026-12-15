@@ -340,6 +340,11 @@ const CMD_TAB_ATTACH_BASE: u32 = 2000;
 const _: () = assert!(
     CMD_TAB_ATTACH_BASE > CMD_COL_RESET_WIDTHS && CMD_TAB_ATTACH_BASE + 1000 <= CMD_SHELL_FIRST
 );
+// A plugin's own entries stand between the tabs' range and the shell's.
+const _: () = assert!(
+    super::launch::CMD_PLUGIN_MENU >= CMD_TAB_ATTACH_BASE + 1000
+        && super::launch::CMD_PLUGIN_MENU_END <= CMD_SHELL_FIRST
+);
 const _: () = assert!(
     CMD_FENCE_SCRIPT_INTERVAL_BASE + 10 < CMD_FENCE_VD_ALL
         && CMD_FENCE_VD_BASE + VD_MENU_MAX as u32 <= CMD_TAB_ATTACH_BASE
