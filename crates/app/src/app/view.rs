@@ -632,7 +632,14 @@ impl App {
     pub(super) fn finish_plugin_popup(&mut self, job: PluginPopup, chosen: Option<String>) {
         let fence = job.fence;
         let Some(value) = chosen else {
-            return tracing::info!(%fence, "plugin fence: its drop-down or its colour dialog closed without a choice");
+            return match job.color {
+                Some(_) => {
+                    tracing::info!(%fence, "plugin fence: its colour dialog closed without a colour")
+                }
+                None => {
+                    tracing::info!(%fence, "plugin fence: its drop-down closed without a choice")
+                }
+            };
         };
         if job.color.is_some() {
             // The colour's input as it stands now: its swatch shows the colour at once.
