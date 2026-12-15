@@ -7734,6 +7734,38 @@ mod tests {
         );
     }
 
+    /// A row placed by hand that is written first among its container's rows is painted after
+    /// them and is the one the pointer finds where it lies over another.
+    #[test]
+    fn a_row_placed_by_hand_lies_over_the_rows_in_the_flow() {
+        let column = css(serde_json::json!({ "flexDirection": "column" }));
+        let badge = css(serde_json::json!({ "position": "absolute", "top": 0, "left": 0 }));
+        let rows = [
+            container(None, false, Some(&column)),
+            in_container("3", true, Some(0), Some(&badge)),
+            in_container("the first row of the flow", true, Some(0), None),
+        ];
+        let drawn = drawn_pixels(240.0, 80.0, &rows, 0, 0.0, None).0;
+        let of = |row: usize| {
+            let at = drawn
+                .painted
+                .items
+                .iter()
+                .position(|p| p.row == row)
+                .expect("a record");
+            (at, drawn.painted.items[at].rect)
+        };
+        let ((badge_at, over), (flow_at, under)) = (of(1), of(2));
+        assert!(badge_at > flow_at, "painted last: {badge_at} {flow_at}");
+        // The middle of the badge is inside the first row too: the badge is found there.
+        let (x, y) = (
+            (over.left + over.right) / 2.0,
+            (over.top + over.bottom) / 2.0,
+        );
+        assert!(x > under.left && x < under.right && y > under.top && y < under.bottom);
+        assert_eq!(drawn.painted.at(x, y), Some(badge_at));
+    }
+
     /// A style as a plugin writes it.
     fn css(json: serde_json::Value) -> pecofence_plugin_host::view::Style {
         serde_json::from_value(json).unwrap()

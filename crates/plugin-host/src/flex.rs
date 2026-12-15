@@ -2,10 +2,13 @@
 //! from the rows' styles. What a leaf's content measures (a text's widths and its height at a
 //! width) comes from the caller, who draws: PecoFence with DirectWrite, a test with a stand-in.
 
-use crate::view::{Len, Style};
+use crate::view::{GridLine, Len, MAX_TRACKS, Style, Track, Tracks};
 use taffy::prelude::{
     AlignContent, AlignItems, AvailableSpace, Dimension, Display, FlexDirection, FlexWrap,
-    LengthPercentage, LengthPercentageAuto, TaffyTree, auto, length, percent,
+    GridAutoFlow, GridPlacement, GridTemplateComponent, LengthPercentage, LengthPercentageAuto,
+    MaxTrackSizingFunction, MinTrackSizingFunction, Position, RepetitionCount, TaffyTree,
+    TrackSizingFunction, auto, fr, length, line, max_content, min_content, minmax, percent, repeat,
+    span,
 };
 
 /// One row of a container, in document order: a container's rows follow it.
@@ -54,8 +57,30 @@ fn meet(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-/// A row's style in taffy's terms; `rem` is the fence's text size.
-fn taffy_style(node: &Node<'_>, rem: f32) -> taffy::Style {
+/// The order the rows are painted in, and looked up by the pointer from its end: the list's
+/// order, but a row placed by hand (`position: "absolute"`) comes after the rows of its
+/// container that stand in the flow, as CSS paints a positioned box over them.
+pub fn paint_order(nodes: &[Node<'_>]) -> Vec<usize> {
+    let mut kids: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    for (k, node) in nodes.iter().enumerate().skip(1) {
+        if let Some(rows) = node.parent.and_then(|p| kids.get_mut(p)) {
+            rows.push(k);
+        }
+    }
+    let by_hand = |k: &usize| nodes[*k].style.is_some_and(|s| s.absolute);
+    let (mut order, mut next) = (Vec::with_capacity(nodes.len()), vec![0]);
+    while let Some(k) = next.pop().filter(|k| *k < nodes.len()) {
+        order.push(k);
+        // Taken from the end: the rows in the flow first, in their order.
+        next.extend(kids[k].iter().rev().filter(|c| by_hand(c)));
+        next.extend(kids[k].iter().rev().filter(|c| !by_hand(c)));
+    }
+    order
+}
+
+/// A row's style in taffy's terms; `rem` is the fence's text size, `room` the width of the
+/// whole view (no grid in it has more than that for tracks that repeat as often as they fit).
+fn taffy_style(node: &Node<'_>, rem: f32, room: f32) -> taffy::Style {
     let none = Style::default();
     let s = node.style.unwrap_or(&none);
     let px = |l: Len| match l {
@@ -109,8 +134,111 @@ fn taffy_style(node: &Node<'_>, rem: f32) -> taffy::Style {
         taffy::style::Overflow::Visible
     };
     let margin = |i: usize| lpa(s.margin[i].unwrap_or(Len::Px(0.0)));
+    // A grid's tracks: the least and the most a track may be.
+    let least = |t: &Track| -> MinTrackSizingFunction {
+        match t {
+            Track::Len(Len::Percent(p)) => percent(*p),
+            Track::Len(l) => length(px(*l).unwrap_or(0.0)),
+            Track::MinContent => min_content(),
+            Track::MaxContent => max_content(),
+            _ => auto(),
+        }
+    };
+    let most = |t: &Track| -> MaxTrackSizingFunction {
+        match t {
+            Track::Len(Len::Percent(p)) => percent(*p),
+            Track::Len(l) => length(px(*l).unwrap_or(0.0)),
+            Track::Fr(f) => fr(*f),
+            Track::MinContent => min_content(),
+            Track::MaxContent => max_content(),
+            _ => auto(),
+        }
+    };
+    let sizing = |t: &Track| -> TrackSizingFunction {
+        match t {
+            Track::MinMax(a, b) => minmax(least(a), most(b)),
+            t => minmax(least(t), most(t)),
+        }
+    };
+    let column_gap = px(s.gap[1]).unwrap_or(0.0);
+    let template = |tracks: &[Tracks]| -> Vec<GridTemplateComponent<String>> {
+        let written = tracks
+            .iter()
+            .filter(|t| matches!(t, Tracks::One(_)))
+            .count();
+        let component = |t: &Tracks| match t {
+            Tracks::One(t) => GridTemplateComponent::Single(sizing(t)),
+            // As many as fit, and never more than leave the side [`MAX_TRACKS`] tracks: the
+            // most that fit the view's width are counted from the tracks' least sizes.
+            Tracks::AutoFill(repeated) => {
+                let size = |t: &Track| match t {
+                    Track::Len(l) => px(*l).unwrap_or(0.0),
+                    Track::MinMax(least, _) => match **least {
+                        Track::Len(l) => px(l).unwrap_or(0.0),
+                        _ => 0.0,
+                    },
+                    _ => 0.0,
+                };
+                let each: f32 =
+                    repeated.iter().map(size).sum::<f32>() + column_gap * repeated.len() as f32;
+                let fit = ((room + column_gap) / each.max(0.01)).floor().max(1.0) as usize;
+                let most =
+                    ((MAX_TRACKS - written.min(MAX_TRACKS - 1)) / repeated.len().max(1)).max(1);
+                let tracks = repeated.iter().map(sizing).collect();
+                match fit > most {
+                    true => repeat(RepetitionCount::Count(most as u16), tracks),
+                    false => repeat(RepetitionCount::AutoFill, tracks),
+                }
+            }
+        };
+        tracks.iter().map(component).collect()
+    };
+    let place = |ends: [GridLine; 2]| {
+        let end = |e: GridLine| -> GridPlacement {
+            match e {
+                GridLine::Auto => GridPlacement::Auto,
+                GridLine::Line(n) => line(n),
+                GridLine::Span(n) => span(n),
+            }
+        };
+        taffy::Line {
+            start: end(ends[0]),
+            end: end(ends[1]),
+        }
+    };
+    let inset = |i: usize| s.inset[i].map_or(auto(), lpa);
     taffy::Style {
-        display: if s.none { Display::None } else { Display::Flex },
+        display: match (s.none, s.grid) {
+            (true, _) => Display::None,
+            (false, true) => Display::Grid,
+            (false, false) => Display::Flex,
+        },
+        position: if s.absolute {
+            Position::Absolute
+        } else {
+            Position::Relative
+        },
+        inset: taffy::Rect {
+            top: inset(0),
+            right: inset(1),
+            bottom: inset(2),
+            left: inset(3),
+        },
+        aspect_ratio: s.aspect,
+        justify_items: items(s.justify_items).unwrap_or(AlignItems::NORMAL),
+        justify_self: items(s.justify_self),
+        grid_template_columns: template(&s.columns),
+        grid_template_rows: template(&s.rows),
+        grid_auto_columns: s.auto_columns.iter().map(sizing).collect(),
+        grid_auto_rows: s.auto_rows.iter().map(sizing).collect(),
+        grid_auto_flow: match s.auto_flow {
+            1 => GridAutoFlow::Column,
+            2 => GridAutoFlow::RowDense,
+            3 => GridAutoFlow::ColumnDense,
+            _ => GridAutoFlow::Row,
+        },
+        grid_column: place(s.grid_column),
+        grid_row: place(s.grid_row),
         flex_direction: match s.direction {
             1 => FlexDirection::Column,
             2 => FlexDirection::RowReverse,
@@ -192,7 +320,7 @@ pub fn place(
     let mut kids: Vec<Vec<taffy::NodeId>> = vec![Vec::new(); n];
     for k in (0..n).rev() {
         let node = &nodes[k];
-        let mut style = taffy_style(node, rem);
+        let mut style = taffy_style(node, rem, width);
         if k == 0 {
             style.size.width = length(width);
             style.margin = taffy::Rect::length(0.0);
@@ -594,5 +722,98 @@ mod tests {
             (b[1].rect, b[2].rect),
             ([0.0, 0.0, 411.0, 110.0], [0.0, 122.0, 411.0, 232.0])
         );
+    }
+
+    #[test]
+    fn a_grid_places_its_rows_in_its_tracks() {
+        // A month: seven equal columns 2 DIPs apart, two weeks of days.
+        let days: Vec<String> = (1..=14).map(|d| format!(r#"{{"text":"{d}"}}"#)).collect();
+        let month = format!(
+            r#"{{"rows":[{{"style":{{"display":"grid","gridTemplateColumns":"repeat(7, 1fr)","gap":2}},"children":[{}]}}]}}"#,
+            days.join(",")
+        );
+        let b = boxes(&month, 352.0);
+        let w = (352.0 - 6.0 * 2.0) / 7.0;
+        for d in 0..14 {
+            let (p, column, week) = (&b[1 + d], (d % 7) as f32, (d / 7) as f32);
+            assert!(
+                near(p.rect[0], column * (w + 2.0)) && near(size(p).0, w),
+                "day {d}: {p:?}"
+            );
+            assert!(
+                near(p.rect[1], week * 24.0) && near(size(p).1, 22.0),
+                "day {d}: {p:?}"
+            );
+        }
+        assert!(near(b[0].rect[3], 46.0));
+        // A row over two columns, one placed by its lines, the others where there is room;
+        // minmax(50px, 1fr) and 2fr share what 100px leaves; rows of 30.
+        let b = boxes(
+            r#"{"rows":[{"style":{"display":"grid","gridTemplateColumns":"100px minmax(50px, 1fr) 2fr","gridAutoRows":"30px"},
+              "children":[{"text":"a","style":{"gridColumn":"span 2"}},{"text":"b"},
+                {"text":"c","style":{"gridColumn":"2 / 4","gridRow":2}},{"text":"d"}]}]}"#,
+            400.0,
+        );
+        assert_eq!(b[1].rect, [0.0, 0.0, 200.0, 30.0]);
+        assert_eq!(b[2].rect, [200.0, 0.0, 400.0, 30.0]);
+        assert_eq!(b[3].rect, [100.0, 30.0, 400.0, 60.0]);
+        assert_eq!(b[4].rect, [0.0, 30.0, 100.0, 60.0]);
+        // A text wraps in its track and makes its row taller.
+        let b = boxes(
+            r#"{"rows":[{"style":{"display":"grid","gridTemplateColumns":"70px 1fr"},
+              "children":[{"text":"aaa bbb ccc ddd"},{"text":"x"}]}]}"#,
+            300.0,
+        );
+        assert_eq!((size(&b[1]), size(&b[2])), ((70.0, 38.0), (230.0, 38.0)));
+        // As many tracks as fit: three of 100 in 350; and never more than 64 a side.
+        let cells = |n: usize| vec![r#"{"text":""}"#; n].join(",");
+        let fill = |track: &str, n: usize, width: f32| {
+            boxes(
+                &format!(
+                    r#"{{"rows":[{{"style":{{"display":"grid","gridTemplateColumns":"repeat(auto-fill, {track})"}},"children":[{}]}}]}}"#,
+                    cells(n)
+                ),
+                width,
+            )
+        };
+        let b = fill("100px", 4, 350.0);
+        assert!(near(b[3].rect[0], 200.0) && near(b[4].rect[0], 0.0) && b[4].rect[1] > 0.0);
+        let b = fill("2px", 65, 400.0);
+        assert!(
+            near(b[64].rect[0], 126.0) && near(b[64].rect[1], 0.0),
+            "{:?}",
+            b[64]
+        );
+        assert!(
+            near(b[65].rect[0], 0.0) && b[65].rect[1] > 0.0,
+            "{:?}",
+            b[65]
+        );
+    }
+
+    #[test]
+    fn a_row_placed_by_hand_takes_no_room_and_is_painted_last_and_a_ratio_gives_a_side() {
+        let json = r#"{"rows":[{"style":{"flexDirection":"column"},"children":[
+            {"text":"3","style":{"position":"absolute","top":0,"right":0}},{"text":"first"},{"text":"second"},
+            {"style":{"width":160,"aspectRatio":"16 / 9"},"children":[]},
+            {"style":{"width":160,"height":50,"aspectRatio":2},"children":[]}]}]}"#;
+        let (b, rows) = boxes_at(json, 200.0, 14.0);
+        // The badge stands in its container's top right corner; the rows start at the top.
+        assert_eq!(b[1].rect, [181.0, 0.0, 200.0, 22.0]);
+        assert_eq!((b[2].rect[1], b[3].rect[1]), (0.0, 22.0));
+        // One side given: the other follows the ratio; both given: the ratio changes nothing.
+        assert_eq!((size(&b[4]), size(&b[5])), ((160.0, 90.0), (160.0, 50.0)));
+        // Painted after the rows that stand in the flow, though it is written first.
+        let nodes: Vec<Node<'_>> = (rows.iter().enumerate())
+            .map(|(k, r)| Node {
+                parent: (k > 0).then_some(0),
+                container: r.children.is_some(),
+                style: r.style.as_ref(),
+                em: 14.0,
+                inset: (0.0, 0.0),
+                fixed: false,
+            })
+            .collect();
+        assert_eq!(paint_order(&nodes), [0, 2, 3, 4, 5, 1]);
     }
 }

@@ -190,6 +190,8 @@ struct NodeBox {
 pub(super) struct Boxes {
     height: f32,
     nodes: Vec<NodeBox>,
+    /// The order the rows are painted in: a row placed by hand after the rows in the flow.
+    order: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -593,6 +595,7 @@ impl FenceChrome {
         let placed = place(&nodes, width, rem, &mut sizes).ok_or_else(|| {
             windows_core::Error::from(windows_core::HRESULT(0x8000_4005_u32 as i32))
         })?;
+        let order = pecofence_plugin_host::flex::paint_order(&nodes);
         let mut boxes: Vec<NodeBox> = Vec::with_capacity(n);
         for (k, placed) in placed.into_iter().enumerate() {
             let row = &rows[first + k];
@@ -675,6 +678,7 @@ impl FenceChrome {
         let boxes = Rc::new(Boxes {
             height: boxes[0].placed.rect[3],
             nodes: boxes,
+            order,
         });
         cache.boxes.truncate(MAX_BOXES - 1);
         cache.boxes.insert(0, (key, boxes.clone()));
@@ -713,7 +717,7 @@ impl FenceChrome {
         let mut records: Vec<Option<u32>> = vec![None; boxes.nodes.len()];
         let mut todo = None;
         let mut cache = self.flex.borrow_mut();
-        for (k, b) in boxes.nodes.iter().enumerate() {
+        for (k, b) in boxes.order.iter().map(|k| (*k, &boxes.nodes[*k])) {
             if !b.placed.shown {
                 continue;
             }
