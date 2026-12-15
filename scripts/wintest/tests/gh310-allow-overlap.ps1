@@ -6,7 +6,8 @@
 #        covered title row joins no fence, on a title row in sight it becomes a tab; one let go
 #        half off the screen comes back in
 #   on   a rolled fence that the pointer opens still slides the fence below away (推开 on) and it
-#        comes back; opened by a double-click it stands open over that fence, which stays; kept
+#        comes back, and that fence, standing open, hands the same shift to the fence under
+#        it; opened by a double-click it stands open over that fence, which stays; kept
 #        open by a click, a hover-open stops fading the fence it lies on
 #   on   Tab brings the fence the keys go to in front; a fence with 自动高度 that gets files stops
 #        above the fence below; an edge dragged by hand goes past a neighbour; Win+D and the Peek
@@ -113,15 +114,18 @@ if ($Part -match 'A') {
   Pf fence roll Roll | Out-Null; Start-Sleep -Milliseconds 900
   Pf fence create --title Low --rect '900,144,300,180' | Out-Null
   Pf fence create --title Rider --rect '1130,84,150,120' | Out-Null
+  Pf fence create --title Tail --rect '900,334,300,100' | Out-Null
   Start-Sleep -Seconds 1; Park
   Check 'setup: Rider lies on the rolled title row and Low rests under it' ((Meet Roll Rider) -and (WR Low).y -eq 144) "$(RS Roll); $(RS Rider); $(RS Low)"
   [G]::MoveTo(960, 118); Start-Sleep -Milliseconds 1500
   $open = WR Roll; $low = WR Low
   Check 'on: opened by the pointer, the rolled fence slides the fence below away' ($open.h -gt 200 -and $low.y -ge $open.y + $open.h) "$(RS Roll); $(RS Low)"
   Check 'on: the fence that lies on its title row is not pushed' ((WR Rider).y -eq 84) "$(RS Rider)"
+  # Low stands open: it pushes nothing itself and hands the shift it gets to the fence under it.
+  Check 'on: the open fence that is slid away passes the same shift on to the fence under it' ($low.y -gt 144 -and (WR Tail).y - 334 -eq $low.y - 144) "$(RS Low); $(RS Tail)"
   Shot 'on-hover-open'
   Park; Start-Sleep -Milliseconds 1200
-  Check 'on: it rolls up and the fence below is back' ((WR Roll).h -lt 60 -and (WR Low).y -eq 144) "$(RS Roll); $(RS Low)"
+  Check 'on: it rolls up and the fences below are back' ((WR Roll).h -lt 60 -and (WR Low).y -eq 144 -and (WR Tail).y -eq 334) "$(RS Roll); $(RS Low); $(RS Tail)"
   # Kept open by a double-click on its title while the pointer has it open.
   $n0 = LogCount 'hover expansion kept open'
   [G]::MoveTo(960, 118); Start-Sleep -Milliseconds 1500
