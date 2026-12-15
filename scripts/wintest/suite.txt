@@ -44,6 +44,9 @@ desktop-input-A    2   ec2    release desktop-clicks-and-focus.ps1   --var Part=
 desktop-input-B    3   ec2    release desktop-clicks-and-focus.ps1   --var Part=B
 desktop-input-C    3   ec2    release desktop-clicks-and-focus.ps1   --var Part=C
 showdesk-nofocus   1   ec2    release show-desktop-window-without-focus.ps1
+# GitHub #339: a program started from a fence while the desktop is shown, whose window comes
+# seconds later (a stand-in program and Microsoft Edge), with and without one more press on a fence.
+showdesk-late-window 5 ec2    release gh339-late-window.ps1
 # Feedback #254: another program minimizes the fences; each one restores itself.
 fence-minimized    1   ec2    release fb254-fence-minimized.ps1
 # Feedback #266: the fences that float while the desktop is shown stay under the taskbar (one that
