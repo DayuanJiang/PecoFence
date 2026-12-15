@@ -74,6 +74,22 @@ pub fn monitor_model(id: &str) -> Option<&str> {
         .filter(|m| !m.is_empty())
 }
 
+/// A connected screen as Windows names it now: GDI name, monitor rectangle (left, top, right,
+/// bottom) and DPI.
+pub type Screen = (String, (i32, i32, i32, i32), u32);
+
+/// Whether `known`, the monitors the fences are laid out for, are the screens connected
+/// `now`: the same GDI names at the same places, resolutions and scales. A work area alone may
+/// differ (the taskbar). False from a display change until the fences are placed for it.
+pub fn same_screens(known: &[WorkArea], now: &[Screen]) -> bool {
+    known.len() == now.len()
+        && known.iter().all(|k| {
+            let rect = (k.mon_left, k.mon_top, k.mon_right, k.mon_bottom);
+            let same = |(name, r, dpi): &Screen| *name == k.gdi_name && *r == rect && *dpi == k.dpi;
+            now.iter().any(same)
+        })
+}
+
 /// A window rectangle in physical (virtual-screen) pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PxRect {
@@ -385,6 +401,44 @@ mod tests {
             mon_right: w,
             mon_bottom: h,
         }
+    }
+
+    /// GitHub #340: a remote tool takes a 2560 x 1440 screen at 125 % to 1920 x 1080 at 100 %.
+    /// Until the fences are placed for it, the monitors the layout knows are not the screens
+    /// there are; a taskbar that hides itself leaves them the same.
+    #[test]
+    fn the_known_monitors_are_the_screens_until_a_mode_changes() {
+        const NAME: &str = r"\\.\DISPLAY1";
+        let mut local = work(120, 2560, 1390);
+        local.gdi_name = NAME.into();
+        local.mon_bottom = 1440;
+        let screen = |w: i32, h: i32, dpi: u32| (NAME.to_string(), (0, 0, w, h), dpi);
+        assert!(same_screens(
+            std::slice::from_ref(&local),
+            &[screen(2560, 1440, 120)]
+        ));
+        let mut taskbar_hidden = local.clone();
+        taskbar_hidden.bottom = 1440;
+        assert!(same_screens(&[taskbar_hidden], &[screen(2560, 1440, 120)]));
+        // Another resolution and scale, the scale alone, the resolution alone.
+        for now in [
+            screen(1920, 1080, 96),
+            screen(2560, 1440, 96),
+            screen(1920, 1080, 120),
+        ] {
+            assert!(!same_screens(std::slice::from_ref(&local), &[now]));
+        }
+        // A second screen came, the screen has another name, no screen at all.
+        let second = (r"\\.\DISPLAY2".to_string(), (2560, 0, 4480, 1080), 96);
+        assert!(!same_screens(
+            std::slice::from_ref(&local),
+            &[screen(2560, 1440, 120), second.clone()]
+        ));
+        assert!(!same_screens(
+            std::slice::from_ref(&local),
+            &[(second.0, (0, 0, 2560, 1440), 120)]
+        ));
+        assert!(!same_screens(&[local], &[]));
     }
 
     #[test]

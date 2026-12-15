@@ -667,6 +667,24 @@ impl App {
     }
 
     fn record_bounds_quietly(&mut self, id: FenceId, rect: RECT, rolled: bool, expanded: i32) {
+        // The monitors changed and the pass that places the fences for them has not run yet
+        // (`on_display_changed` waits DISPLAY_SETTLE_MS, longer while changes keep coming).
+        // Windows 10 has moved and resized the windows for the new screen by then (the rect of
+        // its WM_DPICHANGED: sizes by the ratio of the scales, places by that of the
+        // resolutions), while the layout and the work areas here are still the old monitors'.
+        // A rect saved now puts the window's place on the new screen into their layout, and
+        // back on them the fence stays that small and there (GitHub #340: 2560 x 1440 at 125 %
+        // to 1920 x 1080 at 100 % and back, an auto-height fence whose folder changed in that
+        // second: four fifths as wide, at x 19 for 24). The pass places every fence from the
+        // layout of the monitors there are.
+        if !super::fences::monitors_as_known(&self.state.work_areas) {
+            tracing::info!(
+                %id,
+                window = ?(rect.left, rect.top, rect.right, rect.bottom),
+                "fence rect not saved: the monitors changed and the fences are not placed for them yet"
+            );
+            return;
+        }
         // 像桌面一样排列 places that window itself: its saved rect stays the fence's own, for
         // when the option goes off.
         if self

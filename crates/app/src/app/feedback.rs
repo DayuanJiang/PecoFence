@@ -36,6 +36,7 @@ const KEY_MESSAGES: &[&str] = &[
     "fence DPI changed",
     "fence WM_DPICHANGED",
     "fence rect saved",
+    "fence rect not saved",
     "fences covered",
     "fence hidden/minimized",
     "fence minimized by another program",

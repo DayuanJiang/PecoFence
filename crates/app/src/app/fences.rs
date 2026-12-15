@@ -59,6 +59,23 @@ pub(super) fn work_areas() -> Vec<WorkArea> {
         .collect()
 }
 
+/// Whether the monitors `known` (the state's work areas) are the screens Windows has now
+/// ([`pecofence_core::geometry::same_screens`]): false from a display change until
+/// `on_display_changed` has placed the fences for it. One read of the monitors.
+pub(super) fn monitors_as_known(known: &[WorkArea]) -> bool {
+    #[cfg(debug_assertions)]
+    if let Some(areas) = TEST_MONITORS.with_borrow(Clone::clone) {
+        let rect = |w: &WorkArea| (w.mon_left, w.mon_top, w.mon_right, w.mon_bottom);
+        let now: Vec<_> = (areas.iter().map(|w| (w.gdi_name.clone(), rect(w), w.dpi))).collect();
+        return pecofence_core::geometry::same_screens(known, &now);
+    }
+    let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
+    let now: Vec<_> = (monitors::enumerate().into_iter())
+        .map(|m| (m.device_name, rect(m.bounds), m.dpi))
+        .collect();
+    pecofence_core::geometry::same_screens(known, &now)
+}
+
 /// See [`WorkArea::device_path`].
 fn monitor_id(gdi_name: &str, target: Option<&monitors::DisplayTarget>) -> String {
     match target {
