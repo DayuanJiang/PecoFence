@@ -2222,7 +2222,7 @@ impl FenceWindow {
                     != script.as_ref().and_then(|s| s.caption.as_deref());
                 v.script = script;
                 // A row is being dragged among its siblings: its gap is found again in the new
-                // rows at the pointer's next move.
+                // rows once they are drawn (below).
                 if let Some(drag) = v.reorder.as_mut() {
                     drag.0 = None;
                 }
@@ -2237,6 +2237,15 @@ impl FenceWindow {
                 } else if caption_changed {
                     // Rolled up, the caption is the title row (feedback #175).
                     let _ = v.redraw_chrome_only();
+                }
+                // A row that is being dragged among its siblings: its gap in the new rows, where
+                // the pointer is now (the pointer may rest while the plugin shows new views).
+                if v.reorder.is_some()
+                    && let Some(PressTarget::ScriptRow(t)) = v.pressed
+                    && let Some((row, _)) = v.script_resolve(&t)
+                {
+                    let at = window::screen_to_client(v.hwnd, window::cursor_pos());
+                    v.reorder_moved(row, at.x, at.y);
                 }
                 if caption_changed
                     && v.compact_collapsed

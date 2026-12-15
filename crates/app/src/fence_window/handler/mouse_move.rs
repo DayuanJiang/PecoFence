@@ -681,6 +681,7 @@ pub(super) fn on_mousemove(
                 tracing::debug!(fence = %v.active, row, "plugin row: dragged among its siblings");
                 v.reorder = Some((None, std::time::Instant::now()));
                 v.hide_tip();
+                window::set_timer(hwnd, TIMER_REORDER, 30);
             }
         }
         if v.reorder.is_some() {

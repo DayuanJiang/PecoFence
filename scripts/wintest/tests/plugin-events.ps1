@@ -25,6 +25,8 @@ function Hit($row) { $w = DumpOf 'Events' 5; return @(CellRects $w | Where-Objec
 # A point of row row on the screen: fx across it, dy DIPs under its top (negative: over its bottom).
 function RowPt($row, $fx = 0.5, $dy = $null) {
   $r = Hit $row; $w = DumpOf 'Events' 5
+  # (A negative number in a call arrives as text.)
+  if ($null -ne $dy) { $dy = [double]$dy }
   $y = if ($null -eq $dy) { ($r.t + $r.b) / 2 } elseif ($dy -ge 0) { $r.t + $dy } else { $r.b + $dy }
   return @([int]($w.l + [double](DumpVal $w 'content_x') + ($r.l + ($r.r - $r.l) * $fx) * $K), [int]($w.t + [double](DumpVal $w 'content_y') + $y * $K))
 }
@@ -68,15 +70,16 @@ MUp; Start-Sleep -Milliseconds 600
 $g = [Px]::Grab($top[0], $top[1] - 2, 40, 4); $rest = $g.GetPixel(20, 2); $g.Dispose()
 $marked = [math]::Abs($line.R - $rest.R) + [math]::Abs($line.G - $rest.G) + [math]::Abs($line.B - $rest.B)
 Check 'while the row is dragged a line shows the gap it would go to, and it goes there after two new views of the plugin' ($marked -gt 60 -and $views -ge 2 -and (WaitEv $script:D 'event: reorder b before d \| order=c,a,b,d')) "$(Ev $script:D); the line differs from the row at rest by $marked levels; views during the drag: $views"
-$w = DumpOf 'Events' 5
-DragRow 1 @([int]($w.l + $w.w + 60), (RowPt 3)[1])
+$fr = (FenceGet $script:D).windowRect
+DragRow 1 @([int]($fr.x + $fr.w + 60), (RowPt 3)[1])
 Start-Sleep -Milliseconds 600
 Check 'let go outside the fence: nothing moves and the plugin hears nothing' ((Ev $script:D) -match 'event: reorder b before d \| order=c,a,b,d') (Ev $script:D)
 $a = RowPt 1; $to = RowPt 3 0.5 -3
 [G]::MoveTo($a[0], $a[1]); Start-Sleep -Milliseconds 300
 MDown; Start-Sleep -Milliseconds 200
 for ($s = 1; $s -le 10; $s++) { [G]::MoveTo([int]($a[0] + ($to[0] - $a[0]) * $s / 10), [int]($a[1] + ($to[1] - $a[1]) * $s / 10)); Start-Sleep -Milliseconds 40 }
-[G]::Press(0x1B); Start-Sleep -Milliseconds 300
+# The key is held as a finger holds it (the fence need not have the keyboard: it looks for Esc itself).
+[G]::KeyDown(0x1B); Start-Sleep -Milliseconds 150; [G]::KeyUp(0x1B); Start-Sleep -Milliseconds 300
 MUp; Start-Sleep -Milliseconds 800
 Check 'Esc during the drag ends it: nothing moves, and the release is no click' ((Ev $script:D) -match 'event: reorder b before d \| order=c,a,b,d') (Ev $script:D)
 $p = RowPt 2

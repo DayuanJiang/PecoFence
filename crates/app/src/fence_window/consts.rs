@@ -39,6 +39,9 @@ pub(super) const TIP_RETRY_MS: u32 = 100;
 /// Infotip auto-pop (SPI_GETMESSAGEDURATION, default 5 s), comctl32's TTDT_AUTOPOP equivalent;
 /// TTF_TRACK tips do not pop on their own.
 pub(super) const TIMER_TIP_HIDE: usize = 38;
+/// While a row of a plugin's view is dragged among its siblings: Esc is looked for (the fence
+/// need not have the keyboard) and the rows scroll while the pointer rests near an edge.
+pub(super) const TIMER_REORDER: usize = 65;
 /// Overlay scrollbar expand / contract begin delays (WinUI ScrollBarExpandBeginTime 0.4 s and
 /// ScrollBarContractBeginTime 0.5 s): the thumb widens only after the pointer has rested on
 /// it and stays wide for a moment after it leaves.

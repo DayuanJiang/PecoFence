@@ -1274,6 +1274,9 @@ impl FenceViewState {
             return;
         };
         let changed = std::mem::replace(shown, gap) != gap;
+        if changed {
+            tracing::debug!(fence = %self.active, row, cy, ?gap, "plugin row dragged among its siblings: its gap");
+        }
         if turn != 0.0 && scrolled.elapsed() >= std::time::Duration::from_millis(150) {
             *scrolled = Instant::now();
             let to = self.scroll_target() + turn * self.scroll_dims().row_step;
