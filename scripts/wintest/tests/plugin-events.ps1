@@ -12,7 +12,8 @@
 # With the kit's test plugin assets/plugin-events/pointer: where a click fell (offsetX, offsetY
 #   from the row's top left, the modifier keys), pointerdown and pointerup, a press that ends
 #   off its row (pointerup, no click), a view between the press and the release, and the
-#   event contextmenu when the fence's menu opens by the mouse and by the menu key.
+#   event contextmenu when the fence's menu opens by the mouse and by the menu key; an entry of
+#   a submenu chosen two views after the menu opened.
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-events.ps1
 $Assets = 'C:\pf\kit\assets\plugin-events'
 if (-not "$Scale") { $Scale = '100' }
@@ -254,4 +255,17 @@ $menu = WaitWin '#32768' 5
 [G]::Press(0x1B); Start-Sleep -Milliseconds 500
 $told = WaitEv $script:Ptr 'contextmenu=2' 5
 Check 'the menu key opens the menu and tells the plugin too' ($menu -ne [IntPtr]::Zero -and $told) (Ev $script:Ptr)
+Case 'a choice in a submenu while the plugin shows other menus'
+$views = Count $script:Ptr 'n'
+[G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
+[G]::RClick($p[0], $p[1])
+$menu = WaitWin '#32768' 5
+$more = MenuPick '^More$' $menu
+Start-Sleep -Milliseconds 2300
+$sub = MenuWin 3
+$picked = MenuPick '^Pick$' $sub
+Start-Sleep -Milliseconds 800
+$chosen = -1; if ((Ev $script:Ptr) -match 'command pick-(\d+) menu row') { $chosen = [int]$Matches[1] }
+$now = Count $script:Ptr 'n'
+Check 'the entry chosen in the submenu is the one that was shown when the menu opened, two views ago' ($more -eq 'More' -and $picked -eq 'Pick' -and $chosen -ge $views -and $chosen -le $views + 1 -and $now -ge $views + 2) "$(Ev $script:Ptr); n at the opening: $views"
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
