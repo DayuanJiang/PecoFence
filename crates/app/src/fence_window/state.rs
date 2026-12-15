@@ -463,6 +463,9 @@ pub struct FenceViewState {
     pub(super) quiet_glide: bool,
     /// A slider of the script being dragged (the mouse is captured).
     pub(super) slider_drag: Option<SliderDrag>,
+    /// The key that went down last went to a plugin that hears the keys: the character it
+    /// makes is not typed into the fence.
+    pub(super) key_to_plugin: bool,
     /// A `draggable` row of a plugin's view is being dragged among its siblings (the pressed
     /// row): where it would go now, and when the rows last scrolled for it.
     pub(super) reorder: Option<(Option<super::ReorderGap>, Instant)>,

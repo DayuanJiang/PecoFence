@@ -438,7 +438,13 @@ pub(super) fn on_lbuttondown(
             {
                 queue.push(cmd);
             }
+            // A plugin that hears the keys: a press on its fence gives the fence the keyboard,
+            // as a click on a file fence does.
+            let keys = v.script.as_ref().is_some_and(|s| s.keys);
             drop(guard);
+            if keys {
+                focus_session(view, hwnd);
+            }
             window::set_capture(hwnd);
             queue.push(Command::RaiseFence(hwnd));
             return Some(0);

@@ -759,6 +759,9 @@ pub struct ScriptView {
     /// A light plugin's view: the number of the plugin's start (0 for a script's output). A
     /// press made on the view of an earlier start does nothing in a later one's.
     pub run: u32,
+    /// A light plugin with a handler for `keydown`: the keys PecoFence does not keep go to it,
+    /// and the fence's window has no input method.
+    pub keys: bool,
 }
 
 /// A note while its editor is open (`crate::note_edit`): the text as it stands in the

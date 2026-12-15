@@ -608,6 +608,15 @@ pub enum Command {
         at: (f32, f32),
         keys: [bool; 3],
     },
+    /// A plugin fence that has the keyboard: a key went down that PecoFence does not keep for
+    /// itself (the DOM's `keydown`). `keys`: Ctrl, Shift and Alt held; `repeat`: the key is
+    /// held down.
+    PluginKey {
+        fence: FenceId,
+        key: String,
+        keys: [bool; 3],
+        repeat: bool,
+    },
     /// A plugin fence: the fence's menu opens on the row with this id (the DOM's `contextmenu`).
     PluginContextMenu {
         fence: FenceId,

@@ -228,6 +228,7 @@ impl FenceWindow {
             script_node: None,
             line_opened: None,
             slider_drag: None,
+            key_to_plugin: false,
             reorder: None,
             script_scroll: ScriptScrollState::default(),
             quiet_glide: false,
@@ -2220,6 +2221,13 @@ impl FenceWindow {
                 let rows_only = v.script.is_some() && script.is_some();
                 let caption_changed = v.script.as_ref().and_then(|s| s.caption.as_deref())
                     != script.as_ref().and_then(|s| s.caption.as_deref());
+                // A plugin that hears the keys: its fence's window has no input method, as a web
+                // page has none outside a text field (an editor's popup has its own).
+                let keys = |s: &Option<ScriptView>| s.as_ref().is_some_and(|s| s.keys);
+                if keys(&v.script) != keys(&script) {
+                    tracing::info!(fence = %v.active, keys = keys(&script), "plugin fence: its plugin hears the keys, or no more");
+                    pecofence_platform::ime::set_enabled(v.hwnd, !keys(&script));
+                }
                 v.script = script;
                 // A row is being dragged among its siblings: its gap is found again in the new
                 // rows once they are drawn (below).
