@@ -51,7 +51,7 @@ ClearFences | Out-Null
 $script:D = PfPluginFence 'Inputs' "60,20,$([int](420 * $K)),$([int](260 * $K))" 'inputs'
 Check 'the test plugin runs and its view shows' (WaitOut $script:D 'event: - \| to=ja in=a' 15) (Ev $script:D)
 ParkMouse; Start-Sleep -Seconds 1
-Check 'the two drop-downs are drawn: one at top level, one inside the card' ((Hit 1) -and (Hit 4) -and (Hit 2) -and (Hit 4).l -gt (Hit 2).l) (DumpVal (DumpOf 'Inputs' 5) 'script_cells')
+Check 'the two drop-downs are drawn: one at top level, one inside the card' ((Hit 1) -and (Hit 4) -and (Hit 4).l -gt (Hit 1).l + 40 -and (Hit 4).t -gt (Hit 1).b) (DumpVal (DumpOf 'Inputs' 5) 'script_cells')
 $r = (FenceGet $script:D).windowRect
 (Crop 'drop-downs' ($r.x - 8) ($r.y - 8) ($r.w + 16) ($r.h + 16)).Dispose()
 
