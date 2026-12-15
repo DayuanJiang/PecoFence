@@ -1,0 +1,15 @@
+{
+  "id": "ime",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": {
+    "en": "Ime"
+  },
+  "description": {
+    "en": "A test plugin of text typed through an input method into a light plugin's boxes (plugin-input-ime.ps1)."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.7",
+  "permissions": {}
+}
