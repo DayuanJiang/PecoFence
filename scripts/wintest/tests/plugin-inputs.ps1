@@ -10,6 +10,10 @@
 #   a box of several lines is heard the same way, and Ctrl+Enter sends change and submit;
 #   autofocus: a box that a click brings into the view opens by itself, it does not open again
 #   after the user closed it, and a box that a timer brings does not open.
+# With the kit's test plugin assets/plugin-inputs/controls, HTML's inputs as rows: a check box,
+#   a slider (input while it moves, change at the release), radio buttons of one name, a number
+#   box (letters refused, the arrows step, a value past max is told as it was typed with
+#   valid false, an empty box) and a colour (Windows' dialog: OK, Cancel, new views meanwhile).
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-inputs.ps1
 $Assets = 'C:\pf\kit\assets\plugin-inputs'
 if (-not "$Scale") { $Scale = '100' }
@@ -56,6 +60,7 @@ function ClickEntry($menu, [int]$number, [int]$count) {
 Case 'setup'
 CloseWindows
 PfPlacePlugin "$Assets\inputs" 'inputs'
+PfPlacePlugin "$Assets\controls" 'controls'
 PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
 Pf settings set tools.enabled true | Out-Null
 Pf settings set theme light | Out-Null
@@ -147,4 +152,73 @@ ClickAt (Hit 7 1)
 $came = WaitOut $script:D 'event: timer ' 6
 Start-Sleep -Milliseconds 1500
 Check 'a box with autofocus that a timer brings does not open' ($came -and (Hit 8) -and @([W]::Tops('PecoFence.Rename')).Count -eq 0) (Ev $script:D)
+# The area of cell cell of row row of the Controls fence, and its middle (or the point fx
+# across it) on the screen.
+function CHit($row, $cell = 0) { return @(CellRects (DumpOf 'Controls' 5) | Where-Object { $_.i -eq $row * 100 + $cell }) | Select-Object -First 1 }
+function CMid($r, $fx = 0.5) {
+  $w = DumpOf 'Controls' 5
+  return @([int]($w.l + [double](DumpVal $w 'content_x') + ($r.l + ($r.r - $r.l) * [double]$fx) * $K), [int]($w.t + [double](DumpVal $w 'content_y') + ($r.t + $r.b) / 2 * $K))
+}
+function CClick($r) { $p = CMid $r; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 400; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 600 }
+
+Case 'a check box, radio buttons and a slider as rows'
+$script:Ctl = PfPluginFence 'Controls' "$([int](60 + 420 * $K + 30)),20,$([int](340 * $K)),$([int](330 * $K))" 'controls'
+Check 'the test plugin runs and its view shows' (WaitEv $script:Ctl 'event: - \| false 40 c 25 #0078d4' 15) (Ev $script:Ctl)
+ParkMouse; Start-Sleep -Seconds 1
+Check 'each input is drawn: the box, the slider, the two radio buttons, the number box, the colour' ((CHit 0) -and (CHit 1) -and (CHit 2) -and (CHit 3) -and (CHit 4) -and (CHit 5)) (DumpVal (DumpOf 'Controls' 5) 'script_cells')
+CClick (CHit 0)
+Check 'a click on the check box turns it over: change with checked' (WaitEv $script:Ctl 'event: change wifi true \| true 40 c') (Ev $script:Ctl)
+CClick (CHit 3)
+Check 'a click on the second radio button chooses it: change with the name and its value' (WaitEv $script:Ctl 'event: change unit f \| true 40 f') (Ev $script:Ctl)
+$heard = Count $script:Ctl 'ev'
+CClick (CHit 3); Start-Sleep -Milliseconds 800
+Check 'a click on the radio button that is chosen sends nothing' ((Count $script:Ctl 'ev') -eq $heard) (Ev $script:Ctl)
+CClick (CHit 2)
+Check 'a click on the first one chooses it and lets the other go' (WaitEv $script:Ctl 'event: change unit c \| true 40 c') (Ev $script:Ctl)
+$p = CMid (CHit 1) 0.8
+[G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 400
+MDown; Start-Sleep -Milliseconds 500
+$pressed = WaitEv $script:Ctl 'event: input vol (75|80|85) ' 5
+$q = CMid (CHit 1) 0.2
+for ($s = 1; $s -le 8; $s++) { [G]::MoveTo([int]($p[0] + ($q[0] - $p[0]) * $s / 8), $p[1]); Start-Sleep -Milliseconds 60 }
+$moved = WaitEv $script:Ctl 'event: input vol (15|20|25) ' 5
+MUp; Start-Sleep -Milliseconds 400
+Check 'the slider: input at the press and while it moves, change at the release, in steps of 5' ($pressed -and $moved -and (WaitEv $script:Ctl 'event: change vol (15|20|25) as (15|20|25) \| true (15|20|25) c')) (Ev $script:Ctl)
+
+Case 'a number box'
+CClick (CHit 4)
+$ed = WaitWin 'PecoFence.Rename' 5
+[G]::KeyDown(0x11); [G]::Press(0x41); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 200
+[G]::Type('3a7'); Start-Sleep -Milliseconds 300
+Check 'letters are refused, and a value off its step is told with valid false' ($ed -ne [IntPtr]::Zero -and (WaitEv $script:Ctl 'event: input num 37 valid=false ')) (Ev $script:Ctl)
+[G]::Press(0x26); Start-Sleep -Milliseconds 300
+$up = WaitEv $script:Ctl 'event: input num 40 valid=true ' 5
+[G]::Press(0x28); Start-Sleep -Milliseconds 200; [G]::Press(0x28); Start-Sleep -Milliseconds 300
+Check 'the up arrow goes to the next step, the down arrow back' ($up -and (WaitEv $script:Ctl 'event: input num 30 valid=true ')) (Ev $script:Ctl)
+[G]::Press(0x0D); Start-Sleep -Milliseconds 600
+Check 'Enter sends the text with its number' ((WaitEv $script:Ctl 'event: text num \[30\] as 30 valid=true \| true \d+ c 30 ') -and (WaitGoneWin 'PecoFence.Rename' 3)) (Ev $script:Ctl)
+CClick (CHit 4)
+$ed = WaitWin 'PecoFence.Rename' 5
+[G]::KeyDown(0x11); [G]::Press(0x41); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 200
+[G]::Type('500'); [G]::Press(0x0D); Start-Sleep -Milliseconds 600
+Check 'a value past max is told as it was typed, with valid false' (WaitEv $script:Ctl 'event: text num \[500\] as 500 valid=false ') (Ev $script:Ctl)
+CClick (CHit 4)
+$ed = WaitWin 'PecoFence.Rename' 5
+[G]::KeyDown(0x11); [G]::Press(0x41); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 200
+[G]::Press(0x2E); Start-Sleep -Milliseconds 200; [G]::Press(0x0D); Start-Sleep -Milliseconds 600
+Check 'an empty box is no number' (WaitEv $script:Ctl 'event: text num \[\] as null valid=false ') (Ev $script:Ctl)
+
+Case 'a colour'
+$views = Count $script:Ctl 'n'
+CClick (CHit 5)
+$dlg = WaitWin '#32770' 6
+Start-Sleep -Milliseconds 2300
+$more = (Count $script:Ctl 'n') - $views
+[G]::Press(0x0D); Start-Sleep -Milliseconds 800
+Check 'a click on the colour opens the dialog of Windows, the plugin shows new views meanwhile, and OK sends change with the colour' ($dlg -ne [IntPtr]::Zero -and $more -ge 2 -and (WaitEv $script:Ctl 'event: change ink #0078d4 ')) "$(Ev $script:Ctl); views while open: $more"
+$heard = Count $script:Ctl 'ev'
+CClick (CHit 5)
+$dlg = WaitWin '#32770' 6
+[G]::Press(0x1B); Start-Sleep -Milliseconds 1000
+Check 'Cancel sends nothing' ($dlg -ne [IntPtr]::Zero -and (WaitGoneWin '#32770' 3) -and (Count $script:Ctl 'ev') -eq $heard) (Ev $script:Ctl)
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
