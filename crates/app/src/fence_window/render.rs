@@ -420,7 +420,7 @@ impl FenceViewState {
         match live.as_ref().or(self.backdrop_crop.as_ref()) {
             Some(image) if self.is_clear() => {
                 // Captions sit on bare wallpaper at rest, on the default plate while it shows
-                // (the pointer over the fence, rolled up, a Peek): the ink is picked for what
+                // (the pointer over the fence, a Peek): the ink is picked for what
                 // is behind them now. The two agree unless the plate is much darker or
                 // lighter than the wallpaper (a dark theme file over a light wallpaper, light
                 // mode over a dark photo); `redraw_chrome_only` draws the content again then.

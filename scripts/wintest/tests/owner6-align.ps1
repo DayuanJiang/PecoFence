@@ -11,7 +11,7 @@
 #      fence looks under the pointer as it does at rest, in 浅色 and 深色, Fluent and Liquid
 #      Glass: no plate, no folded title row; the icons keep their own hover fill; the unseen
 #      title row still moves the fence (move cursor), the edges still resize it, the roll-up
-#      chevron takes no click; a rolled-up fence shows its plate and title as before. In a
+#      chevron takes no click; a rolled-up fence shows its title, and its plate under the pointer. In a
 #      Peek, where its glass shows, the pointer brings the title row; the lock mark and the
 #      title row that are not drawn give no infotip.
 #   P  the two options in 栅栏选项 (a debug build: run.sh --bin target/wintest-bin-debug --var
@@ -511,14 +511,19 @@ if ($Part -match 'T') {
       $w3 = FR 'OaT'
       Check 'T dragging the unseen title row moves the fence' ([math]::Abs($w3.x - $w2.x - 120) -le 40 -and [math]::Abs($w3.y - $w2.y - 70) -le 40 -and $w3.w -eq $w2.w) "from $($w2.x),$($w2.y) to $($w3.x),$($w3.y)"
       Pf fence move OaT --rect '300,160,420,260' | Out-Null; Start-Sleep -Milliseconds 1000
-      # Rolled up it shows its plate and title, so it can be found and opened.
+      # Rolled up it shows its title on the wallpaper (GitHub #298), and its plate under the
+      # pointer although the switch is on: so it can be found and opened.
       ParkMouse 1300 700; Start-Sleep -Milliseconds 600
       $stripRest = [Px]::Grab(300, 160, 420, 36)
       Pf fence roll OaT | Out-Null; Start-Sleep -Milliseconds 1500
       $stripRolled = [Px]::Grab(300, 160, 420, 36); $stripRolled.Save("$PfShots\T-5-rolled.png")
       $dRoll = [Oa]::Diff($stripRest, $stripRolled)
+      [G]::MoveTo(500, 178); Start-Sleep -Milliseconds 200; [G]::MoveTo(510, 178); Start-Sleep -Milliseconds 900
+      $stripPointer = [Px]::Grab(300, 160, 420, 36); $stripPointer.Save("$PfShots\T-5-rolled-pointer.png")
+      $dPointer = [Oa]::Diff($stripRest, $stripPointer)
+      ParkMouse 1300 700; Start-Sleep -Milliseconds 600
       Pf fence unroll OaT | Out-Null; Start-Sleep -Milliseconds 1500
-      Check 'T rolled up, the fence shows its plate and title as before' ($dRoll -gt 2000) "$dRoll of $(420 * 36) px of the title row differ from the unseen row"
+      Check 'T rolled up, the fence shows its title without the plate, and the plate under the pointer' ($dRoll -gt 40 -and $dRoll -lt 2000 -and $dPointer -gt 2000) "at rest $dRoll, under the pointer $dPointer of $(420 * 36) px of the title row differ from the unseen row"
       # 显示标题栏 始终显示: the title is there at rest and under the pointer; still no plate.
       Pf fence set OaT titleOnHover always | Out-Null; Start-Sleep -Milliseconds 1200
       ParkMouse 1300 700; Start-Sleep -Milliseconds 700

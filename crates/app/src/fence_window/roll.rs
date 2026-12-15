@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// Whether the rolled-up row of a fully transparent fence shows its plate: under the pointer,
+/// and at rest when the row has no name to be found by.
+pub(super) fn rolled_row_needs_plate(pointer_inside: bool, title: &str) -> bool {
+    pointer_inside || title.trim().is_empty()
+}
+
 /// The rolled state the chrome shows: the end state of a roll in flight, else the resting one.
 pub(super) fn roll_target_of(rolling_to: Option<bool>, rolled_up: bool) -> bool {
     rolling_to.unwrap_or(rolled_up)
@@ -1002,10 +1008,20 @@ impl FenceViewState {
                 || self.peek_changes_text())
     }
 
+    /// A rolled-up fully transparent fence has its plate where its title row alone could not
+    /// be found on the wallpaper: under the pointer, also with 鼠标移入时保持透明 (which keeps
+    /// the open fence clear), and at rest when the row has no name to show. With a name the
+    /// row is transparent at rest like the open fence (GitHub #298, feedback #304): the
+    /// title stands on the wallpaper in the ink picked for it, with its halo.
+    fn rolled_plate(&self) -> bool {
+        self.roll_target() && rolled_row_needs_plate(self.mouse_inside, &self.title)
+    }
+
     /// Whether the plate is shown right now: always, except on a fully transparent fence,
-    /// whose plate appears while the pointer is over it, while it is rolled up, floats above
-    /// other windows (Peek) or is selected with a desktop marquee (the ring is part of the
-    /// shadow), and while something is dropped on it or merged into it.
+    /// whose plate appears while the pointer is over it, floats above other windows (Peek)
+    /// or is selected with a desktop marquee (the ring is part of the shadow), while
+    /// something is dropped on it or merged into it, and on its rolled-up row as
+    /// `rolled_plate` says.
     pub(super) fn plate_visible_target(&self) -> bool {
         // 像桌面一样排列: never a plate, in Peek too; hover, selection and drops show the
         // items' own fills, as on the desktop.
@@ -1015,7 +1031,7 @@ impl FenceViewState {
         !self.is_clear()
             || self.pointer_reveals()
             || self.shadow.ring().is_some()
-            || self.roll_target()
+            || self.rolled_plate()
             || self.behavior.floating.get()
             || self.merge_hint
             || self.drop_hover

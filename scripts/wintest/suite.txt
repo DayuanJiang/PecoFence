@@ -536,6 +536,8 @@ zoom-GP            3   ec2    release pr245-zoom.ps1                --var Part=G
 zoom-M             2   ec2    release pr245-zoom.ps1                --var Part=M
 # GitHub #269: fully transparent empty fences hide the idle invitation in every layout.
 empty-fence-hint   1   ec2    release empty-fence-hint.ps1
+# GitHub #298 (feedback #304): the rolled-up row of a fully transparent fence is transparent too: the title on the wallpaper at rest, the glass under the pointer (also with 鼠标移入时保持透明), another opacity as before, a roll by a double-click with the pointer on the row (five checks fail on 0.5.6).
+rolled-clear       1   ec2    release gh298-rolled-clear.ps1
 # Plugins in the Store edition: a test-signed package and the portable exe in one Hyper-V guest (manual: see the header of tests/msix-plugins.ps1).
 msix-plugins       6   manual debug   msix-plugins.ps1
 # The same steps on any EC2 box: the build's files as a loose package under the Store's identity (developer mode by run.sh --devmode, the startup task taken out of the manifest, so nothing starts at sign-in). Since 0.5.6 the packaged program's configuration, plugins and plugin data are in the real %APPDATA%\PecoFence. Manual: from the repository's root, for --extra.

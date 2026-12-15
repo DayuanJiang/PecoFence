@@ -575,7 +575,7 @@ impl Theme {
     }
 
     /// A fully transparent plate (外观 → 全透明) while its plate shows (the pointer over the
-    /// fence, rolled up, a Peek): the captions sit on the default plate, so the ink is chosen
+    /// fence, a Peek): the captions sit on the default plate, so the ink is chosen
     /// against the tinted backdrop sample (the plate the pointer reveals); every caption
     /// keeps the halo, which it has on the bare wallpaper ([`Self::over_bare_wallpaper`]).
     pub fn over_clear_plate(

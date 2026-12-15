@@ -418,7 +418,7 @@
   "这是“{0}”中的一个标签页，外观、锁定和自动高度对整组标签页生效": "Bu, “{0}” içinde bir sekme. Görünüm, kilit ve otomatik yükseklik tüm sekme grubuna uygulanır",
   "桌面上还没有栅栏。可以从托盘菜单新建，或在桌面空白处拖出一个矩形。": "Henüz kutu yok. Oluşturmak için bildirim alanı menüsünü kullanın veya masaüstünde bir dikdörtgen çizin.",
   "桌面上还没有栅栏。可以在桌面空白处拖出一个矩形来新建。": "Henüz kutu yok. Oluşturmak için masaüstünde bir dikdörtgen çizin.",
-  "全透明：平时不显示玻璃，鼠标悬停或栅栏收起时显示。更透明：底色更淡。更厚实：多一层底色": "Tamamen saydam: normalde cam yoktur; üzerine gelince ve kutu toplanmışken görünür. Daha saydam: daha hafif bir zemin. Daha opak: düz bir zemin ekler",
+  "全透明：平时不显示玻璃，鼠标悬停时显示；收起后只留标题，鼠标移上去才显示玻璃。更透明：底色更淡。更厚实：多一层底色": "Tamamen saydam: normalde cam yoktur; üzerine gelince görünür. Kutu toplanmışken yalnızca başlığı kalır, işaretçi üzerine gelince cam görünür. Daha saydam: daha hafif bir zemin. Daha opak: düz bir zemin ekler",
   "鼠标移入时保持透明": "İşaretçi altındayken saydam kal",
   "鼠标移到栅栏上时，玻璃和隐藏着的标题栏都不出现。按住标题栏原来的位置仍可拖动栅栏，拖动边缘仍可调整大小": "İşaretçi kutunun üzerindeyken ne cam ne de gizli başlık çubuğu görünür. Kutuyu yine başlık çubuğunun olduğu yerden sürükleyebilir, kenarlarından boyutlandırabilirsiniz",
   "给玻璃染上一层颜色，标签页的色条随之变化": "Camı ve uyumlu sekme göstergelerini renklendir",

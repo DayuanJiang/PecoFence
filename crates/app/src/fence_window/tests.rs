@@ -1081,6 +1081,16 @@ fn expand_upward_keeps_the_bottom_edge() {
 }
 
 #[test]
+fn a_rolled_clear_row_has_its_plate_under_the_pointer_and_without_a_name() {
+    // GitHub #298: with a name the row is transparent at rest, like the open fence.
+    assert!(!rolled_row_needs_plate(false, "工作文档"));
+    assert!(rolled_row_needs_plate(true, "工作文档"));
+    // Nothing to find it by: the plate stays.
+    assert!(rolled_row_needs_plate(false, ""));
+    assert!(rolled_row_needs_plate(false, "  "));
+}
+
+#[test]
 fn roll_target_leads_the_committed_state() {
     assert!(roll_target_of(Some(true), false));
     assert!(!roll_target_of(Some(false), true));
