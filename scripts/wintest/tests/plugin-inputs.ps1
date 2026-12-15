@@ -76,6 +76,8 @@ Case 'a drop-down: its menu, a choice, Esc'
 $menu = OpenMenu 1
 $field = Mid (Hit 1); $m = if ($menu -ne [IntPtr]::Zero) { Rect $menu } else { $null }
 Check 'a click on the field opens its choices as a menu under it' ($m -and $m.T -ge $field[1] -and $m.T -le $field[1] + [int](30 * $K) -and [math]::Abs($m.L - (Mid (Hit 1))[0]) -lt [int](230 * $K)) "menu $($m.L),$($m.T),$($m.R),$($m.B); the field's middle $($field[0]),$($field[1])"
+$fw = if (Hit 1) { [int](((Hit 1).r - (Hit 1).l) * $K) } else { 0 }
+Check 'the menu is at least as wide as its field, and at most 12 DIPs wider' ($m -and $fw -gt 0 -and ($m.R - $m.L) -ge $fw -and ($m.R - $m.L) -le $fw + [int](12 * $K)) "menu $($m.R - $m.L) px wide, the field $fw px"
 $n = Count $script:D 'n'
 Start-Sleep -Milliseconds 2600
 $open = @([W]::Tops('#32768')).Count -gt 0

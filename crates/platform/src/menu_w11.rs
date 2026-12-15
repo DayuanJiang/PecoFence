@@ -445,6 +445,81 @@ pub(crate) fn begin(hmenu: H, look: &Look) -> Vec<H> {
     vec![font, back]
 }
 
+/// What Windows puts around the widest text of a menu it draws, in pixels on a screen of
+/// `dpi`: the column of the check marks, the room of a submenu's arrow, its edges
+/// ([`pad_to_width`]). Windows does not tell it (a menu has no rectangle before it shows).
+/// Measured on Windows 11 (Server 2025): 98 px at 100 % (a text of 388 px, a menu of 486) and
+/// 120 px at 150 % (584 and 704); other scales take the line through the two. 4 px less than
+/// that, so that a menu comes out a few pixels wider than asked for and not narrower.
+fn around_text(dpi: u32) -> i32 {
+    98 + (dpi as i32 - 96) * 22 / 48 - 4
+}
+
+/// The count of no-break spaces to put after a text `text` pixels wide so that it is at
+/// least `want` pixels wide, a space being `space` pixels.
+fn spaces_to_width(text: i32, want: i32, space: i32) -> usize {
+    ((want - text).max(0) as f32 / space.max(1) as f32).ceil() as usize
+}
+
+/// Makes `hmenu`, a menu that Windows draws itself, at least `px` pixels wide on a screen of
+/// `dpi`: a drop-down's list under its field. Windows gives a menu no width to set, and one
+/// row drawn by its owner makes it draw the whole menu in its oldest look (light also in dark
+/// mode). A menu is as wide as its widest text and what Windows puts around it, so the widest
+/// row's text gets no-break spaces after it, measured in Windows' menu font.
+pub(crate) fn pad_to_width(hmenu: H, px: i32, dpi: u32) {
+    windows_core::link!("user32.dll" "system" fn SystemParametersInfoForDpi(action: u32, param: u32, data: *mut c_void, win_ini: u32, dpi: u32) -> i32);
+    const MIIM_STRING: u32 = 0x40;
+    let want = px - around_text(dpi);
+    // SAFETY: an all-zero NONCLIENTMETRICSW is a valid value; plain FFI calls on the screen's
+    // DC and a font made and let go here; the texts outlive the calls that read them.
+    unsafe {
+        let mut metrics: NonClientMetrics = core::mem::zeroed();
+        metrics.cb_size = size_of::<NonClientMetrics>() as u32;
+        let size = metrics.cb_size;
+        let data = (&raw mut metrics).cast();
+        if SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, size, data, 0, dpi) == 0 {
+            return;
+        }
+        let font = CreateFontIndirectW(&metrics.menu_font);
+        let dc = GetDC(core::ptr::null_mut());
+        let old = SelectObject(dc, font);
+        let width = |t: &[u16]| {
+            let mut size = Size::default();
+            let _ = GetTextExtentPoint32W(dc, t.as_ptr(), t.len() as i32, &mut size);
+            size.cx
+        };
+        let text = |pos: i32| {
+            let mut buf = [0u16; 256];
+            let n = GetMenuStringW(hmenu, pos as u32, buf.as_mut_ptr(), 256, MF_BYPOSITION);
+            buf[..n.clamp(0, 255) as usize].to_vec()
+        };
+        let rows = (0..GetMenuItemCount(hmenu)).map(|pos| (pos, text(pos)));
+        let widest = rows.map(|(pos, t)| (width(&t), pos, t)).max_by_key(|r| r.0);
+        if let Some((w, pos, mut t)) = widest {
+            let spaces = spaces_to_width(w, want, width(&[0xA0]));
+            tracing::debug!(
+                px,
+                dpi,
+                text = w,
+                spaces,
+                "popup menu: its widest row is padded to the least width"
+            );
+            if spaces > 0 {
+                t.extend(std::iter::repeat_n(0xA0, spaces));
+                t.push(0);
+                let mut info: MenuItemInfo = core::mem::zeroed();
+                info.cb_size = size_of::<MenuItemInfo>() as u32;
+                info.f_mask = MIIM_STRING;
+                info.dw_type_data = t.as_mut_ptr();
+                SetMenuItemInfoW(hmenu, pos as u32, 1, &info);
+            }
+        }
+        let _ = SelectObject(dc, old);
+        let _ = ReleaseDC(core::ptr::null_mut(), dc);
+        DeleteObject(font);
+    }
+}
+
 /// The font of the rows' text, `px` pixels tall: Windows' own menu font (`lfMenuFont`), so its
 /// face, weight and font smoothing are the ones the user has for every menu Windows draws, as
 /// PecoFence's menus had them up to 0.5.1; in the face `han` where one is given. Returns the font,
@@ -941,7 +1016,19 @@ unsafe fn draw(d: &DrawItem, row: &Row, style: &Style) {
 
 #[cfg(test)]
 mod tests {
-    use super::row_height;
+    use super::{around_text, row_height, spaces_to_width};
+
+    /// A drop-down's list is at least as wide as its field: the widest text is padded with
+    /// spaces up to the width, by whole spaces, and a text that is wide enough gets none.
+    #[test]
+    fn the_widest_text_is_padded_to_the_least_width_by_whole_spaces() {
+        assert_eq!(spaces_to_width(52, 300, 3), 83);
+        assert_eq!(spaces_to_width(52, 53, 3), 1);
+        assert_eq!(spaces_to_width(300, 300, 3), 0);
+        assert_eq!(spaces_to_width(320, 300, 3), 0);
+        // What Windows puts around the text, as measured at 100 % and at 150 %, less 4.
+        assert_eq!((around_text(96), around_text(144)), (94, 116));
+    }
 
     #[test]
     fn rows_are_32_dips_until_the_menu_is_taller_than_the_work_area() {

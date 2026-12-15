@@ -663,6 +663,8 @@ pub struct PopupMenu {
     keys: RefCell<Vec<(char, MenuKey)>>,
     /// Set by `windows_11_look` until the menu is shown.
     windows_11_look: Cell<bool>,
+    /// The least width in pixels of the menu (`at_least_wide`); 0: none.
+    least_width: Cell<i32>,
     /// Where the next item goes (`insert_from`); None appends.
     at: Cell<Option<u32>>,
     /// The position of the item added last, for `icon`, `tip` and `radio`.
@@ -816,6 +818,7 @@ impl PopupMenu {
             tips: RefCell::default(),
             keys: RefCell::default(),
             windows_11_look: Cell::new(false),
+            least_width: Cell::new(0),
             at: Cell::new(None),
             last: Cell::new(None),
         }
@@ -1032,6 +1035,14 @@ impl PopupMenu {
     /// with `PECOFENCE_CLASSIC_MENUS` set they stay Windows' to draw.
     pub fn windows_11_look(&self) -> &Self {
         self.windows_11_look.set(true);
+        self
+    }
+
+    /// The menu is at least `px` pixels wide when it opens: a drop-down's list under its
+    /// field (`menu_w11::pad_to_width`). For a menu Windows draws itself, not with
+    /// [`Self::windows_11_look`].
+    pub fn at_least_wide(&self, px: i32) -> &Self {
+        self.least_width.set(px);
         self
     }
 
@@ -1357,6 +1368,12 @@ impl PopupMenu {
         let opens = self.opens.borrow().clone();
         ROW_SUBMENUS.with(|s| *s.borrow_mut() = opens.map(|tell| (self.subs.clone(), tell)));
         self.apply_look(x, y);
+        let least = self.least_width.replace(0);
+        if least > 0 {
+            let monitor = crate::monitors::query(crate::monitors::monitor_from_point(x, y));
+            let dpi = monitor.map_or(USER_DEFAULT_SCREEN_DPI as u32, |m| m.dpi);
+            crate::menu_w11::pad_to_width(self.hmenu.0, least, dpi);
+        }
         let tips = self.tips.borrow().clone();
         let hook = if tips.is_empty() {
             None

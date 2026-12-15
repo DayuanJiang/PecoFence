@@ -45,6 +45,8 @@ pub(super) struct PluginPopup {
     owner: HWND,
     /// Where it opens, on the screen: under its field's left end.
     at: (i32, i32),
+    /// The field's width (px): a drop-down's menu is at least as wide.
+    width: i32,
     /// A drop-down's choices (value, label, whether it can be chosen) and the chosen value.
     options: Vec<(String, String, bool)>,
     value: String,
@@ -65,6 +67,7 @@ impl PluginPopup {
         for (i, (value, label, enabled)) in self.options.iter().enumerate() {
             menu.item(i as u32 + 1, label, *value == self.value, !enabled);
         }
+        menu.at_least_wide(self.width);
         let chosen = menu.show_context(self.owner, self.at.0, self.at.1);
         let index = (chosen as usize).checked_sub(1)?;
         self.options.get(index).map(|o| o.0.clone())
@@ -547,6 +550,7 @@ impl App {
                         target,
                         owner: w.hwnd(),
                         at: (0, 0),
+                        width: 0,
                         options: Vec::new(),
                         value,
                         color: Some((initial, accent)),
@@ -841,6 +845,7 @@ impl App {
                 target,
                 owner: w.hwnd(),
                 at: (rect.left, rect.bottom),
+                width: rect.right - rect.left,
                 options: line.options.iter().map(option).collect(),
                 value: line.value,
                 color: None,
