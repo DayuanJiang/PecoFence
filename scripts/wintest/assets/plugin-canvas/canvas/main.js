@@ -1,0 +1,32 @@
+// The test plugin of plugin-canvas.ps1 (PecoFence 0.5.7): SVG's shapes in a canvas.
+// The first canvas, in its own units (the steps find its top left by the blue square there):
+//   a ring of 65 %: a circle at (50, 50) of radius 36 whose dash covers 65 % of it, from
+//   3 o'clock clockwise, with "65%" in its middle;
+//   a red triangle (110,90 140,20 170,90);
+//   a magenta square with a square hole (even-odd), from (190, 20) to (250, 80).
+// The second canvas has 200 paths, which move a little every second.
+let n = 0;
+
+function draw() {
+  const around = 2 * Math.PI * 36;
+  const wedges = [];
+  for (let i = 0; i < 200; i++) {
+    const x = 4 + (i % 50) * 7, y = 4 + Math.floor(i / 50) * 13 + (n % 2);
+    wedges.push({ path: "M " + x + " " + y + " l 6 0 q -1 6 -3 9 z", fill: i % 2 ? "#2060c0" : "#c06020" });
+  }
+  pf.show({ rows: [
+    { canvas: { height: 100, draw: [
+      { rect: [0, 0, 6, 6], fill: "#0000ff", color: "#0000ff" },
+      { circle: [50, 50, 36], stroke: "#00ff00", strokeWidth: 8,
+        strokeDasharray: [0.65 * around, around] },
+      { text: "65%", at: [50, 50], size: 16, textAnchor: "middle", dominantBaseline: "central" },
+      { polygon: "110,90 140,20 170,90", fill: "#ff0000" },
+      { path: "M 190 20 H 250 V 80 H 190 Z M 205 35 H 235 V 65 H 205 Z", fill: "#ff00ff", fillRule: "evenodd" },
+    ] } },
+    { canvas: { height: 60, draw: wedges } },
+    { text: "views: " + n, color: "gray" },
+  ] });
+}
+
+pf.on("start", draw);
+pf.every(1, () => { n++; draw(); });

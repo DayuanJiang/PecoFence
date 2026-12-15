@@ -377,6 +377,33 @@ impl<'a> DrawingSession<'a> {
         self.set_transform(&prev);
     }
 
+    /// The factory this session's context was made by. PecoFence addition.
+    fn factory(&self) -> Result<ID2D1Factory1> {
+        let mut raw = std::ptr::null_mut();
+        unsafe {
+            let resource = &windows_core::Interface::vtable(self.context).base__.base__;
+            (resource.GetFactory)(windows_core::Interface::as_raw(self.context), &mut raw);
+            if raw.is_null() {
+                return Err(Error::empty());
+            }
+            windows_core::Interface::cast(&<windows_core::IUnknown as windows_core::Interface>::from_raw(raw))
+        }
+    }
+
+    /// An empty path builder (`winding`: filled by the nonzero rule). A path is not bound to
+    /// the session: it can be kept and drawn in a later one. PecoFence addition.
+    pub fn path_builder(&self, winding: bool) -> Result<PathBuilder> {
+        PathBuilder::of_factory(&self.factory()?, winding)
+    }
+
+    /// A stroke style from `builder`; with `dashes` (lengths of dash and gap in turn, in
+    /// stroke widths) its dash style is [`DashStyle::Custom`]. PecoFence addition.
+    pub fn stroke_style(&self, builder: &StrokeStyleBuilder, dashes: &[f32]) -> Result<StrokeStyle> {
+        let props = builder.to_abi();
+        let dashes = (!dashes.is_empty()).then_some(dashes);
+        unsafe { self.factory()?.CreateStrokeStyle(&props, dashes).map(StrokeStyle) }
+    }
+
     /// Returns the underlying Direct2D device context for interop.
     pub fn raw(&self) -> &ID2D1DeviceContext {
         self.context

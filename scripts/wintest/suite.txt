@@ -181,8 +181,10 @@ plugin-flex        3   ec2    debug   plugin-flex.ps1                --var Part=
 plugin-combos      3   ec2    debug   plugin-combos.ps1
 # The inputs of a light plugin's view (it grows with them): a drop-down's menu under its field, new views while it is open, a choice, a choice that cannot be chosen, Esc, a drop-down in a card, the menu in dark mode.
 plugin-inputs      3   ec2    debug   plugin-inputs.ps1
-# The events of a light plugin's view (it grows with them): rows put in order by dragging (a row dragged down, up and to the end, the line that shows the gap, new views during the drag, a release outside, Esc, a plain click, a row that is dragged out).
+# The events of a light plugin's view (it grows with them): rows put in order by dragging (a row dragged down, up and to the end, the line that shows the gap, new views during the drag, a release outside, Esc, a plain click, a row that is dragged out); a piece of a text that takes a click (the hand pointer, a click on it and beside it, a piece on two lines, an address that opens and one that is not declared) and the text styles by their pixels.
 plugin-events      3   ec2    debug   plugin-events.ps1
+# SVG's shapes in a light plugin's canvas: a dashed ring that starts at 3 o'clock, a text with its middle in the ring, a polygon, a path with a hole by the even-odd rule, a canvas of 200 paths drawn again every second.
+plugin-canvas      3   ec2    debug   plugin-canvas.ps1
 # Manual: the three examples (the Translator, the calendar, the cards of plugin pull request #53) need copies of their plugins beside the kit (--extra <folder>, the steps file's header); the recorded views of the store's 20 light plugins are compared with pixels-diff.sh against runs of the build before a change (a view with a text sized to the fence counts as within one level there: the script's header; its test is pixels-diff-test.sh).
 plugin-flex-examples 3 manual debug   plugin-flex.ps1                --var Part=examples
 legacy-pixels      4   manual debug   legacy-pixels.ps1

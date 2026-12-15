@@ -46,6 +46,8 @@ pub type D2D1_COMPOSITE_MODE = i32;
 pub type D2D1_DASH_STYLE = i32;
 pub const D2D1_DASH_STYLE_DASH: D2D1_DASH_STYLE = 1;
 pub const D2D1_DASH_STYLE_DASH_DOT: D2D1_DASH_STYLE = 3;
+// PecoFence addition: the dashes given to CreateStrokeStyle.
+pub const D2D1_DASH_STYLE_CUSTOM: D2D1_DASH_STYLE = 5;
 pub const D2D1_DASH_STYLE_DOT: D2D1_DASH_STYLE = 2;
 pub const D2D1_DASH_STYLE_SOLID: D2D1_DASH_STYLE = 0;
 pub type D2D1_DEBUG_LEVEL = i32;
@@ -199,6 +201,17 @@ pub const DWRITE_FONT_STRETCH_NORMAL: DWRITE_FONT_STRETCH = 5;
 pub type DWRITE_FONT_STYLE = i32;
 pub const DWRITE_FONT_STYLE_NORMAL: DWRITE_FONT_STYLE = 0;
 pub type DWRITE_FONT_WEIGHT = i32;
+// PecoFence addition.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DWRITE_LINE_METRICS {
+    pub length: u32,
+    pub trailingWhitespaceLength: u32,
+    pub newlineLength: u32,
+    pub height: f32,
+    pub baseline: f32,
+    pub isTrimmed: windows_core::BOOL,
+}
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DWRITE_HIT_TEST_METRICS {
@@ -1768,7 +1781,9 @@ windows_core::imp::interface_hierarchy!(ID2D1Resource, windows_core::IUnknown);
 #[repr(C)]
 pub struct ID2D1Resource_Vtbl {
     pub base__: windows_core::IUnknown_Vtbl,
-    GetFactory: usize,
+    // PecoFence addition: the factory a context was made by.
+    pub GetFactory:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut *mut core::ffi::c_void),
 }
 impl windows_core::RuntimeName for ID2D1Resource {}
 windows_core::imp::define_interface!(
@@ -1808,7 +1823,8 @@ impl ID2D1SimplifiedGeometrySink {
 #[repr(C)]
 pub struct ID2D1SimplifiedGeometrySink_Vtbl {
     pub base__: windows_core::IUnknown_Vtbl,
-    SetFillMode: usize,
+    // PecoFence addition: 0 alternate (even-odd), 1 winding (nonzero).
+    pub SetFillMode: unsafe extern "system" fn(*mut core::ffi::c_void, i32),
     SetSegmentFlags: usize,
     pub BeginFigure: unsafe extern "system" fn(
         *mut core::ffi::c_void,
@@ -2550,7 +2566,13 @@ pub struct IDWriteTextLayout_Vtbl {
     GetLocaleNameLength: usize,
     GetLocaleName: usize,
     Draw: usize,
-    GetLineMetrics: usize,
+    // PecoFence addition: the lines' heights and baselines.
+    pub GetLineMetrics: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut DWRITE_LINE_METRICS,
+        u32,
+        *mut u32,
+    ) -> windows_core::HRESULT,
     pub GetMetrics: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut DWRITE_TEXT_METRICS,

@@ -207,6 +207,22 @@ impl TextLayout {
         Ok(Self { raw })
     }
 
+    /// How far the first line's baseline is under the layout's top. PecoFence addition.
+    pub fn baseline(&self) -> f32 {
+        let mut lines = [DWRITE_LINE_METRICS::default(); 8];
+        let mut n = 0u32;
+        unsafe {
+            // More than eight lines: an error, with the first eight filled in.
+            _ = (windows_core::Interface::vtable(&self.raw).GetLineMetrics)(
+                windows_core::Interface::as_raw(&self.raw),
+                lines.as_mut_ptr(),
+                lines.len() as u32,
+                &mut n,
+            );
+        }
+        lines[0].baseline
+    }
+
     /// Measures the laid-out text.
     pub fn metrics(&self) -> TextMetrics {
         let mut m = DWRITE_TEXT_METRICS::default();
