@@ -5392,7 +5392,7 @@ impl ScriptDrawn {
             let p = self.painted.items[i];
             let cell = match p.part {
                 Part::Cell(c) => c,
-                Part::Piece(c) => 1 + c,
+                Part::Piece(c) | Part::Shape(c) => 1 + c,
                 Part::Row => 0,
             };
             Some((p.row, cell, self.painted.shown(i)?))
@@ -6263,17 +6263,22 @@ impl FenceChrome {
                     Some(_) => Rect::from_xywh(NOTE_PAD_X, y, w, h),
                     None => Rect::from_xywh(0.0, y, width, h),
                 };
+                // The row's record first: a step of its drawing that takes the pointer by
+                // itself is painted over it.
+                let own = row
+                    .hover
+                    .then(|| painted.push(i, Part::Row, area, clip, None));
                 if script_row_in_view(in_band, band_top, height, y, h) {
                     match (row.chart, row.canvas) {
                         (Some(chart), _) => self.draw_chart(session, theme, chart, area)?,
                         (None, Some((canvas, pictures))) => {
-                            self.draw_canvas(session, theme, canvas, pictures, area, bitmaps)?
+                            let records = Some((&mut painted, i, clip, own));
+                            self.draw_canvas(
+                                session, theme, canvas, pictures, area, bitmaps, records,
+                            )?
                         }
                         _ => {}
                     }
-                }
-                if row.hover {
-                    painted.push(i, Part::Row, area, clip, None);
                 }
                 y += h + 2.0 * SCRIPT_ROW_PAD_Y;
                 continue;
@@ -7672,10 +7677,10 @@ mod tests {
             let mut again = 0;
             target
                 .draw(|s| {
-                    chrome.draw_canvas(s, &theme, &canvas, &[], area, &bitmaps)?;
+                    chrome.draw_canvas(s, &theme, &canvas, &[], area, &bitmaps, None)?;
                     let built = chrome.canvas_built();
                     s.clear(ColorF::from_rgba8(0, 0, 0, 0));
-                    chrome.draw_canvas(s, &theme, &canvas, &[], area, &bitmaps)?;
+                    chrome.draw_canvas(s, &theme, &canvas, &[], area, &bitmaps, None)?;
                     again = chrome.canvas_built() - built;
                     Ok(())
                 })

@@ -598,6 +598,21 @@ pub enum Command {
         text: Option<String>,
         submit: bool,
     },
+    /// A plugin fence: the button went down on (`up`: came up after a press on) the row, cell,
+    /// piece or drawn shape `target`; `at`: the pointer from the target's top left (DIPs);
+    /// `keys`: Ctrl, Shift and Alt held.
+    PluginPointer {
+        fence: FenceId,
+        target: crate::fence_window::ScriptTarget,
+        up: bool,
+        at: (f32, f32),
+        keys: [bool; 3],
+    },
+    /// A plugin fence: the fence's menu opens on the row with this id (the DOM's `contextmenu`).
+    PluginContextMenu {
+        fence: FenceId,
+        row: Option<String>,
+    },
     /// A plugin fence: the user dragged a `draggable` row to stand before another row of its
     /// siblings (None: at their end).
     PluginReorder {

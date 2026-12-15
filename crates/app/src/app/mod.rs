@@ -1251,6 +1251,8 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::PluginLineTyped { .. }
             // A row of a plugin's view dragged to another place: the plugin's own matter.
             | Command::PluginReorder { .. }
+            | Command::PluginPointer { .. }
+            | Command::PluginContextMenu { .. }
             // One for every frame while the 「新建栅栏」 button fades away by itself.
             | Command::MarqueeOffer(crate::marquee_offer::OfferEvent::Fading(_))
             // Many during one drag or one turn of the wheel.
@@ -4885,6 +4887,16 @@ impl App {
                 target,
                 text,
             } => self.plugin_line_typed(fence, target, text),
+            Command::PluginPointer {
+                fence,
+                target,
+                up,
+                at,
+                keys,
+            } => self.plugin_pointer(fence, target, up, at, keys),
+            Command::PluginContextMenu { fence, row } => {
+                self.plugin_event(fence, "contextmenu", serde_json::json!({ "id": row }))
+            }
             Command::PluginReorder {
                 fence,
                 target,

@@ -9,6 +9,10 @@
 #   browser when its host is declared): a click on the piece and beside it, a piece on two
 #   lines, the hand pointer, an address that is not declared; and the text styles (italic,
 #   underlined, struck through, a piece in a size, weight and colour of its own).
+# With the kit's test plugin assets/plugin-events/pointer: where a click fell (offsetX, offsetY
+#   from the row's top left, the modifier keys), pointerdown and pointerup, a press that ends
+#   off its row (pointerup, no click), a view between the press and the release, and the
+#   event contextmenu when the fence's menu opens by the mouse and by the menu key.
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-events.ps1
 $Assets = 'C:\pf\kit\assets\plugin-events'
 if (-not "$Scale") { $Scale = '100' }
@@ -42,6 +46,7 @@ Case 'setup'
 CloseWindows
 PfPlacePlugin "$Assets\events" 'events'
 PfPlacePlugin "$Assets\pieces" 'pieces'
+PfPlacePlugin "$Assets\pointer" 'pointer'
 PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
 Pf settings set tools.enabled true | Out-Null
 Pf settings set theme light | Out-Null
@@ -202,4 +207,51 @@ Check 'italic: the letters lean (other pixels than the plain text, no line)' ((I
 Check 'underline: a line under the text' ($under.run -ge $long -and $under.at -gt 0.68) "run=$($under.run) at=$($under.at)"
 Check 'line-through: a line through the middle of the text' ($struck.run -ge $long -and $struck.at -gt 0.3 -and $struck.at -le 0.68) "run=$($struck.run) at=$($struck.at)"
 Check 'a piece in a larger size makes its row taller, and a red piece is red with its two lines' ($mixed.h -gt $plain.h * 1.2 -and $mixed.red -gt 30 * $K -and $mixed.run -ge $long / 2) "h=$($mixed.h) plain=$($plain.h) red=$($mixed.red) run=$($mixed.run)"
+# The point of the Pointer fence's first row that is dx, dy DIPs from the row's top left, on
+# the screen.
+function PtrPt($dx, $dy) {
+  $w = DumpOf 'Pointer' 5; $r = @(CellRects $w | Where-Object { $_.i -eq 0 }) | Select-Object -First 1
+  return @([int]($w.l + [double](DumpVal $w 'content_x') + ($r.l + [double]$dx) * $K), [int]($w.t + [double](DumpVal $w 'content_y') + ($r.t + [double]$dy) * $K))
+}
+
+Case 'where a click fell, press and release'
+$script:Ptr = PfPluginFence 'Pointer' "60,$([int](20 + 300 * $K + 24)),$([int](420 * $K)),$([int](150 * $K))" 'pointer'
+Check 'the test plugin runs and its view shows' (WaitEv $script:Ptr 'event:  \| pointerdown=0 pointerup=0 click=0 contextmenu=0' 15) (Ev $script:Ptr)
+ParkMouse; Start-Sleep -Seconds 1
+$p = PtrPt 20 6
+[G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 400
+[G]::Click($p[0], $p[1])
+Check 'a click tells the press, the release and the click, each with where it fell from the row''s top left' (WaitEv $script:Ptr 'event: pointerdown row (19|20|21),(5|6|7) --- ; pointerup row (19|20|21),(5|6|7) --- ; click row (19|20|21),(5|6|7) --- \| pointerdown=1 pointerup=1 click=1') (Ev $script:Ptr)
+[G]::KeyDown(0x10); Start-Sleep -Milliseconds 150
+[G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 300
+[G]::KeyUp(0x10)
+Check 'with Shift held the three say so' (WaitEv $script:Ptr 'event: pointerdown row \d+,\d+ -S- ; pointerup row \d+,\d+ -S- ; click row \d+,\d+ -S- \| pointerdown=2 pointerup=2 click=2') (Ev $script:Ptr)
+$off = PtrPt 20 70
+[G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
+MDown; Start-Sleep -Milliseconds 300
+for ($s = 1; $s -le 6; $s++) { [G]::MoveTo($p[0], [int]($p[1] + ($off[1] - $p[1]) * $s / 6)); Start-Sleep -Milliseconds 50 }
+MUp; Start-Sleep -Milliseconds 500
+Check 'a press that ends off its row: the release is told with where it was, and there is no click' (WaitEv $script:Ptr 'pointerup row (19|20|21),(69|70|71) --- \| pointerdown=3 pointerup=3 click=2') (Ev $script:Ptr)
+$views = Count $script:Ptr 'n'
+[G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
+MDown
+Start-Sleep -Milliseconds 2300
+$more = (Count $script:Ptr 'n') - $views
+MUp; Start-Sleep -Milliseconds 500
+Check 'two new views between the press and the release: the click arrives' ($more -ge 2 -and (WaitEv $script:Ptr 'click row \d+,\d+ --- \| pointerdown=4 pointerup=4 click=3')) "$(Ev $script:Ptr); views meanwhile: $more"
+
+Case 'the right-click event beside the menu'
+[G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
+[G]::RClick($p[0], $p[1])
+$menu = WaitWin '#32768' 5
+# (PecoFence answers no question while its menu is open: the menu is closed first.)
+[G]::Press(0x1B); Start-Sleep -Milliseconds 500
+$told = WaitEv $script:Ptr 'contextmenu row \| .* contextmenu=1' 5
+Check 'a right-click on the row opens the fence''s menu and tells the plugin which row' ($menu -ne [IntPtr]::Zero -and $told) (Ev $script:Ptr)
+[G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500
+[G]::Press(0x5D)
+$menu = WaitWin '#32768' 5
+[G]::Press(0x1B); Start-Sleep -Milliseconds 500
+$told = WaitEv $script:Ptr 'contextmenu=2' 5
+Check 'the menu key opens the menu and tells the plugin too' ($menu -ne [IntPtr]::Zero -and $told) (Ev $script:Ptr)
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')

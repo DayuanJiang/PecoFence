@@ -431,6 +431,16 @@ fn nodes(view: &Value) -> Vec<Value> {
     out
 }
 
+/// A click on the thing with this id, as the DOM tells it: the button down, up, the click, each
+/// with where the pointer is on the thing and the keys held.
+fn press(out: &mut Vec<(&'static str, Value)>, id: &Value) {
+    for name in ["pointerdown", "pointerup", "click"] {
+        let data = json!({ "id": id, "offsetX": 4, "offsetY": 4, "button": 0,
+            "ctrlKey": false, "shiftKey": false, "altKey": false });
+        out.push((name, data));
+    }
+}
+
 /// The events a user's clicks send for the view's rows and cells with an id (the rows inside
 /// containers too), and for a row's own menu, a box of several lines, a row that hears of the
 /// pointer and the wheel.
@@ -441,6 +451,10 @@ fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
         let cells = row.get("cells").and_then(Value::as_array).cloned();
         let row_id = row.get("id").cloned().unwrap_or_default();
         let menu = row.get("menu").and_then(Value::as_array).cloned();
+        // The menu opens on a row that has one: the DOM's `contextmenu`.
+        if row.get("menu").is_some() {
+            out.push(("contextmenu", json!({ "id": row_id })));
+        }
         for m in menu.unwrap_or_default().iter().filter_map(|m| m.get("id")) {
             out.push(("command", json!({ "id": m, "via": "menu", "row": row_id })));
         }
@@ -461,7 +475,7 @@ fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
             let Some(id) = item.get("id").cloned() else {
                 continue;
             };
-            out.push(("click", json!({ "id": id })));
+            press(&mut out, &id);
             out.push(("dblclick", json!({ "id": id })));
             if item.get("check").is_some() || item.get("todo").is_some() {
                 out.push(("change", json!({ "id": id, "value": true })));
@@ -470,10 +484,15 @@ fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
                 out.push(("change", json!({ "id": id, "value": 0.5 })));
             }
         }
-        // A piece of text with an id is clicked.
+        // A piece of text and a step of a drawing with an id are clicked.
         let spans = row.get("spans").and_then(Value::as_array);
-        for id in (spans.into_iter().flatten()).filter_map(|s| s.get("id")) {
-            out.push(("click", json!({ "id": id })));
+        let steps = row.get("canvas").and_then(|c| c.get("draw")?.as_array());
+        let parts = spans
+            .into_iter()
+            .flatten()
+            .chain(steps.into_iter().flatten());
+        for id in parts.filter_map(|s| s.get("id")) {
+            press(&mut out, id);
         }
         if let Some(input) = row.get("input") {
             let id = input.get("id").or(row.get("id")).cloned();
@@ -1113,6 +1132,31 @@ mod tests {
             json!({ "wifi": true, "vol": "50", "unit": "f", "min": "7", "ink": "#336699" }),
             "{json}"
         );
+    }
+
+    #[test]
+    fn a_click_tells_where_it_fell_and_a_drawn_shape_is_clicked() {
+        let main = "let got = [];
+            const draw = () => pf.show({ rows: [{ text: got.join(' ') },
+                { text: 'a row', id: 'row', menu: [{ id: 'm', title: 'M' }] },
+                { canvas: { height: 40, draw: [{ circle: [20, 20, 10], fill: 'red', id: 'dot', tip: 'a dot' }] } }] });
+            pf.on('start', draw);
+            for (const name of ['pointerdown', 'pointerup', 'click', 'contextmenu'])
+                pf.on(name, (e) => { got.push(name + ':' + e.id + (e.offsetX === undefined ? '' : '@' + e.offsetX)); draw(); });";
+        let (passed, json) = run("pointer", "0.5.7", main);
+        assert!(passed, "{json}");
+        let shown = json["lastView"]["rows"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        for heard in [
+            "contextmenu:row",
+            "pointerdown:row@4",
+            "pointerup:row@4",
+            "click:row@4",
+            "click:dot@4",
+        ] {
+            assert!(shown.contains(heard), "{heard} in {shown}");
+        }
     }
 
     #[test]

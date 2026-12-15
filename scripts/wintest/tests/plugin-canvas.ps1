@@ -1,7 +1,9 @@
 # 插件的轻量层, SVG's shapes in a light plugin's canvas (PecoFence 0.5.7). With the kit's test
 # plugin assets/plugin-canvas/canvas: a ring of 65 % (a dashed circle that starts at 3 o'clock
 # and runs clockwise) with a text in its middle, a filled polygon, a path with a hole by the
-# even-odd rule, and a canvas of 200 paths that is drawn again every second.
+# even-odd rule, two circles with an id that overlap (a click goes to the one painted last, a
+# point in a circle's box and outside the circle is no click), and a canvas of 200 paths that
+# is drawn again every second.
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-canvas.ps1
 $Assets = 'C:\pf\kit\assets\plugin-canvas'
 if (-not "$Scale") { $Scale = '100' }
@@ -56,6 +58,22 @@ Check 'the text stands with its middle at the middle of the ring' ($xs.Count -gt
 Check 'the polygon is filled in its colour' ((Red (At $g $o 140 70)) -and -not (Red (At $g $o 115 30))) "inside=$(At $g $o 140 70) outside=$(At $g $o 115 30)"
 Check 'the path with two squares has its hole by the even-odd rule' ((Magenta (At $g $o 197 27)) -and -not (Magenta (At $g $o 220 50))) "frame=$(At $g $o 197 27) hole=$(At $g $o 220 50)"
 $g.Dispose()
+
+Case 'shapes that answer the pointer'
+# A click at a point of the first canvas (in its units).
+function ClickCanvas($x, $y) {
+  $sx = [int]($grab[1] + $o[0] + [double]$x * $K); $sy = [int]($grab[2] + $o[1] + [double]$y * $K)
+  [G]::MoveTo($sx, $sy); Start-Sleep -Milliseconds 400; [G]::Click($sx, $sy); Start-Sleep -Milliseconds 300
+}
+function Clicked($id, $sec = 5) { for ($n = 0; $n -lt $sec * 5; $n++) { if ((FenceOut $script:Fence) -match "clicked=$id\b") { return $true }; Start-Sleep -Milliseconds 200 }; return $false }
+ClickCanvas 290 30
+Check 'a click on the lower circle alone is a click with its id' (Clicked 'under') (FenceOut $script:Fence)
+ClickCanvas 310 30
+Check 'where the two overlap the click goes to the one painted last' (Clicked 'over') (FenceOut $script:Fence)
+ClickCanvas 290 30
+$back = Clicked 'under'
+ClickCanvas 284 13; Start-Sleep -Milliseconds 800
+Check 'a point in the lower circle''s box and outside the circle is no click' ($back -and (FenceOut $script:Fence) -match 'clicked=under\b') (FenceOut $script:Fence)
 
 Case 'a canvas of 200 paths drawn again every second'
 $v = Views $script:Fence

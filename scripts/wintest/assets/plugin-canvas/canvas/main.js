@@ -4,8 +4,10 @@
 //   3 o'clock clockwise, with "65%" in its middle;
 //   a red triangle (110,90 140,20 170,90);
 //   a magenta square with a square hole (even-odd), from (190, 20) to (250, 80).
+//   two circles with an id that overlap: "under" round (300, 30) and "over" round (320, 30),
+//   each of radius 20; a click on one is a click with its id.
 // The second canvas has 200 paths, which move a little every second.
-let n = 0;
+let n = 0, clicked = "-";
 
 function draw() {
   const around = 2 * Math.PI * 36;
@@ -22,11 +24,14 @@ function draw() {
       { text: "65%", at: [50, 50], size: 16, textAnchor: "middle", dominantBaseline: "central" },
       { polygon: "110,90 140,20 170,90", fill: "#ff0000" },
       { path: "M 190 20 H 250 V 80 H 190 Z M 205 35 H 235 V 65 H 205 Z", fill: "#ff00ff", fillRule: "evenodd" },
+      { circle: [300, 30, 20], fill: "#808080", id: "under", tip: "the lower one" },
+      { circle: [320, 30, 20], fill: "#404040", id: "over" },
     ] } },
     { canvas: { height: 60, draw: wedges } },
-    { text: "views: " + n, color: "gray" },
+    { text: "views: " + n + " clicked=" + clicked, color: "gray" },
   ] });
 }
 
 pf.on("start", draw);
+pf.on("click", (e) => { clicked = e.id; draw(); });
 pf.every(1, () => { n++; draw(); });

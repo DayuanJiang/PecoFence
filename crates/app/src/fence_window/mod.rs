@@ -913,6 +913,8 @@ pub enum TargetKind {
     Input,
     /// A piece of a row's text that takes a click (`id` or `href`).
     Piece,
+    /// A step of a row's drawing that has an id.
+    Shape,
 }
 
 /// One thing of one view of a script fence: what a press, a tip, an open text box and a
@@ -943,6 +945,11 @@ fn target_at(rows: &[ScriptRowView], row: usize, cell: usize) -> Option<(TargetK
         })
     };
     let r = rows.get(row)?;
+    // A step of the row's drawing stands after the pieces; it is known by its id.
+    if cell > r.cells.len() + r.spans.len() {
+        let step = (r.canvas.as_ref()?.draw).get(cell - r.cells.len() - r.spans.len() - 1)?;
+        return Some((TargetKind::Shape, hash(&step.id)));
+    }
     // A piece is known by its id, else by its address.
     if cell > r.cells.len() {
         let piece = r.spans.get(cell - r.cells.len() - 1)?;
@@ -996,6 +1003,10 @@ pub fn resolve_target(
         let parts = |r: &ScriptRowView| match t.kind {
             TargetKind::Cell => 0..r.cells.len(),
             TargetKind::Piece => r.cells.len() + 1..r.cells.len() + 1 + r.spans.len(),
+            TargetKind::Shape => {
+                let from = r.cells.len() + 1 + r.spans.len();
+                from..from + r.canvas.as_ref().map_or(0, |c| c.draw.len())
+            }
             _ => r.cells.len()..r.cells.len() + 1,
         };
         let mut all =

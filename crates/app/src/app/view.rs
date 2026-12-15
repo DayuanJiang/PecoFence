@@ -29,6 +29,9 @@ pub(super) struct Held {
     starts: HashMap<FenceId, Option<(String, PathBuf)>>,
     notes: HashMap<FenceId, Option<String>>,
     lines: HashMap<(FenceId, ScriptTarget), (Option<String>, bool, usize)>,
+    /// What the last release on a plugin's row, cell, piece or shape told (where, the keys):
+    /// the click that follows it carries the same fields.
+    pointer: Option<(FenceId, ScriptTarget, serde_json::Value)>,
     /// The popup of a plugin's input that the control window runs next, with the App free.
     popup: Option<PluginPopup>,
 }
@@ -359,6 +362,16 @@ impl App {
             // A piece acts once per double-click, as a plain row.
             TargetKind::Piece if double => return,
             TargetKind::Piece => self.plugin_piece_clicked(fence, index, cell),
+            // A step of the row's drawing with an id: a click with that id.
+            TargetKind::Shape => {
+                let rows = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
+                let step = rows.and_then(|rows| {
+                    let row = rows.get(index)?;
+                    let at = cell.checked_sub(row.cells.len() + row.spans.len() + 1)?;
+                    row.canvas.as_ref()?.draw.get(at)?.id.clone()
+                });
+                step.map(|id| ("click", id, None))
+            }
             TargetKind::Input if !double => {
                 // The box as it stands now.
                 let now = ScriptTarget {
@@ -383,12 +396,65 @@ impl App {
         match value {
             Some(value) => self.plugin_event(fence, name, json!({ "id": id, "value": value })),
             None => {
-                self.plugin_event(fence, name, json!({ "id": id }));
+                // Where the click fell and the keys held, as its release told them.
+                let mut data = json!({ "id": id });
+                if let Some((f, t, at)) = self.held.pointer.take()
+                    && (f, t) == (fence, target)
+                    && let (Some(data), Some(at)) = (data.as_object_mut(), at.as_object())
+                {
+                    data.extend(at.clone());
+                }
+                self.plugin_event(fence, name, data.clone());
                 // The second click of a double-click on a button: a click, then `dblclick`.
                 if double && name == "click" {
-                    self.plugin_event(fence, "dblclick", json!({ "id": id }));
+                    self.plugin_event(fence, "dblclick", data);
                 }
             }
+        }
+    }
+
+    /// The button went down on `target` of plugin fence `fence`, or came up after a press on
+    /// it: a plugin that listens gets the DOM's `pointerdown` or `pointerup` with the id of
+    /// the row, cell, piece or drawn shape, where the pointer is from its top left (`offsetX`,
+    /// `offsetY`, in DIPs), `button` 0 and the modifier keys. A thing without an id tells
+    /// nothing.
+    pub(super) fn plugin_pointer(
+        &mut self,
+        fence: FenceId,
+        target: ScriptTarget,
+        up: bool,
+        at: (f32, f32),
+        keys: [bool; 3],
+    ) {
+        let tenth = |v: f32| f64::from((v * 10.0).round()) / 10.0;
+        let mut data = serde_json::json!({ "offsetX": tenth(at.0), "offsetY": tenth(at.1), "button": 0,
+            "ctrlKey": keys[0], "shiftKey": keys[1], "altKey": keys[2] });
+        self.held.pointer = up.then(|| (fence, target, data.clone()));
+        let name = if up { "pointerup" } else { "pointerdown" };
+        if !self.light_listens(fence, name) {
+            return;
+        }
+        let rows = self.light.running.get(&fence);
+        let id = rows.and_then(|r| {
+            let rows = r.0.as_deref()?;
+            let (row, cell) = resolve_target(r.3, rows, &target)?;
+            let row = rows.get(row)?;
+            let after = cell.checked_sub(row.cells.len() + 1);
+            match (row.cells.get(cell), after) {
+                (Some(c), _) => c.id.clone(),
+                (None, None) => row.id.clone(),
+                (None, Some(p)) => match row.spans.get(p) {
+                    Some(piece) => piece.id.clone(),
+                    None => (row.canvas.as_ref()?.draw)
+                        .get(p - row.spans.len())?
+                        .id
+                        .clone(),
+                },
+            }
+        });
+        if let Some(id) = id {
+            data["id"] = id.into();
+            self.plugin_event(fence, name, data);
         }
     }
 

@@ -243,7 +243,13 @@ impl FenceViewState {
             TipTarget::ScriptRow(t) => {
                 let (i, c) = self.script_resolve(&t)?;
                 let rows = &self.script.as_ref()?.rows;
-                match rows.get(i)?.cells.get(c) {
+                let row = rows.get(i)?;
+                // A step of the row's drawing that takes the pointer shows its own tip.
+                let step = c.checked_sub(row.cells.len() + row.spans.len() + 1);
+                if let Some(shape) = step.and_then(|k| row.canvas.as_ref()?.draw.get(k)) {
+                    return shape.tip.clone().filter(|t| !t.is_empty());
+                }
+                match row.cells.get(c) {
                     Some(cell) => cell.tip.clone(),
                     // A row of a container without a tip shows its container's.
                     None => rows

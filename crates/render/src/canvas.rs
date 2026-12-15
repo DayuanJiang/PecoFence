@@ -1,10 +1,12 @@
 //! A light plugin's canvas: its drawing steps.
 
 use super::*;
+use crate::HitShape;
 use kurbo::{BezPath, PathEl, Shape};
 use pecofence_plugin_host::view::Step;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 use windows_canvas::{
     CapStyle, DashStyle, LineJoin, Path, PathBuilder, PathFigure, StrokeStyle, StrokeStyleBuilder,
 };
@@ -17,7 +19,7 @@ const MAX_KEPT: usize = 4000;
 /// which no step is new builds nothing.
 #[derive(Default)]
 pub(super) struct CanvasCache {
-    paths: HashMap<u64, Option<Path>>,
+    paths: HashMap<u64, Option<Shaped>>,
     styles: HashMap<u64, StrokeStyle>,
     /// How many geometries and stroke styles were built so far.
     pub(super) built: u64,
@@ -88,6 +90,55 @@ fn geometry(session: &DrawingSession<'_>, shape: &BezPath, winding: bool) -> Res
     }
 }
 
+/// A shape as it is drawn and as the pointer finds it: Direct2D's path, its outline, and the
+/// outline with every figure closed, as a fill takes it.
+#[derive(Clone)]
+pub(super) struct Shaped {
+    path: Path,
+    outline: Rc<BezPath>,
+    closed: Rc<BezPath>,
+}
+
+/// `shape` with every figure closed.
+fn closed(shape: &BezPath) -> BezPath {
+    let (mut out, mut open) = (BezPath::new(), false);
+    for el in shape.elements() {
+        if matches!(el, PathEl::MoveTo(_)) && open {
+            out.close_path();
+        }
+        open = !matches!(el, PathEl::ClosePath);
+        out.push(*el);
+    }
+    if open {
+        out.close_path();
+    }
+    out
+}
+
+/// The record of a step that takes the pointer: where it stands on the surface (`area` is the
+/// canvas) and its outline, filled (`closed`) or not, with a line `width` DIPs wide.
+fn hit_shape(
+    outline: Rc<BezPath>,
+    closed: Option<(Rc<BezPath>, bool)>,
+    width: f32,
+    area: Rect,
+) -> (Rect, Option<HitShape>) {
+    let (b, half) = (outline.bounding_box(), width / 2.0);
+    let rect = Rect {
+        left: area.left + b.x0 as f32 - half,
+        top: area.top + b.y0 as f32 - half,
+        right: area.left + b.x1 as f32 + half,
+        bottom: area.top + b.y1 as f32 + half,
+    };
+    let shape = HitShape {
+        outline,
+        closed,
+        stroke: half,
+        origin: (area.left, area.top),
+    };
+    (rect, Some(shape))
+}
+
 fn hash_numbers(h: &mut DefaultHasher, numbers: Option<&Vec<f32>>) {
     for n in numbers.into_iter().flatten() {
         h.write_u32(n.to_bits());
@@ -108,7 +159,7 @@ impl FenceChrome {
         session: &DrawingSession<'_>,
         step: &Step,
         ring: bool,
-    ) -> Option<Path> {
+    ) -> Option<Shaped> {
         let winding = step.fill_rule.as_deref() != Some("evenodd");
         let mut h = DefaultHasher::new();
         (&step.path, winding, ring).hash(&mut h);
@@ -123,7 +174,13 @@ impl FenceChrome {
             if cache.paths.len() >= MAX_KEPT {
                 cache.paths.clear();
             }
-            let made = shape(step, ring).and_then(|s| geometry(session, &s, winding).ok());
+            let made = shape(step, ring).and_then(|s| {
+                Some(Shaped {
+                    path: geometry(session, &s, winding).ok()?,
+                    closed: Rc::new(closed(&s)),
+                    outline: Rc::new(s),
+                })
+            });
             cache.built += 1;
             cache.paths.insert(key, made);
         }
@@ -206,6 +263,7 @@ impl FenceChrome {
         pictures: &[Option<ScriptImageDraw<'_>>],
         area: Rect,
         bitmaps: &RefCell<crate::bitmaps::BitmapCache>,
+        mut records: Option<(&mut Records, usize, u16, Option<u32>)>,
     ) -> Result<()> {
         let _clip = pecofence_platform::d2d::push_axis_aligned_clip(
             session.raw(),
@@ -218,6 +276,10 @@ impl FenceChrome {
         let at = |v: &[f32], i: usize| v.get(i).copied().unwrap_or(0.0);
         let p = |v: &[f32], i: usize| Vector2::new(area.left + at(v, i), area.top + at(v, i + 1));
         for (k, step) in canvas.draw.iter().enumerate() {
+            // A step with an id takes the pointer by itself: where it stands, and its outline.
+            let mut hit: Option<(Rect, Option<HitShape>)> = None;
+            let takes = step.id.is_some() && records.is_some();
+            let n = |v: &[f32], i: usize| f64::from(at(v, i));
             // `stroke` and `strokeWidth` are SVG's names of `color` and `width`.
             let named = step.stroke.as_deref().or(step.color.as_deref());
             let stroke = plugin_color(theme, named).unwrap_or(theme.text_primary);
@@ -232,9 +294,10 @@ impl FenceChrome {
             let ring = !svg && step.circle.is_some() && step.stroke_dasharray.is_some();
             let style = self.canvas_stroke(session, step, width, svg);
             if svg || ring {
-                let Some(path) = self.canvas_path(session, step, ring) else {
+                let Some(shaped) = self.canvas_path(session, step, ring) else {
                     continue;
                 };
+                let path = &shaped.path;
                 // SVG's rule for its shapes: filled, in the fence's text colour unless `fill`
                 // names one and not at all with `fill: "none"`; an outline only with `stroke`.
                 let none =
@@ -248,23 +311,48 @@ impl FenceChrome {
                 session.with_transform(&moved, || {
                     if let Some(f) = fill {
                         ink.set_color(f);
-                        session.fill_path(&path, &ink);
+                        session.fill_path(path, &ink);
                     }
                     if outline && width > 0.0 {
                         ink.set_color(stroke);
                         match &style {
-                            Some(s) => session.draw_path_styled(&path, &ink, width, s),
-                            None => session.draw_path(&path, &ink, width),
+                            Some(s) => session.draw_path_styled(path, &ink, width, s),
+                            None => session.draw_path(path, &ink, width),
                         }
                     }
                 });
+                if takes {
+                    let winding = step.fill_rule.as_deref() != Some("evenodd");
+                    let inside = fill.map(|_| (shaped.closed.clone(), winding));
+                    let line = if outline { width } else { 0.0 };
+                    hit = Some(hit_shape(shaped.outline.clone(), inside, line, area));
+                }
             } else if let Some(v) = &step.line {
+                if takes {
+                    let mut line = BezPath::new();
+                    line.move_to((n(v, 0), n(v, 1)));
+                    line.line_to((n(v, 2), n(v, 3)));
+                    hit = Some(hit_shape(Rc::new(line), None, width, area));
+                }
                 ink.set_color(stroke);
                 match &style {
                     Some(s) => session.draw_line_styled(p(v, 0), p(v, 2), &ink, width, s),
                     None => session.draw_line(p(v, 0), p(v, 2), &ink, width),
                 }
             } else if let Some(v) = &step.rect {
+                if takes {
+                    let (x, y) = (n(v, 0), n(v, 1));
+                    let radius = f64::from(step.radius.unwrap_or(0.0).max(0.0));
+                    let rect = kurbo::RoundedRect::new(x, y, x + n(v, 2), y + n(v, 3), radius);
+                    let path = Rc::new(rect.to_path(0.05));
+                    let inside = fill.map(|_| (path.clone(), true));
+                    hit = Some(hit_shape(
+                        path,
+                        inside,
+                        if outline { width } else { 0.0 },
+                        area,
+                    ));
+                }
                 let r = Rect::from_xywh(
                     area.left + at(v, 0),
                     area.top + at(v, 1),
@@ -284,6 +372,17 @@ impl FenceChrome {
                     }
                 }
             } else if let Some(v) = &step.circle {
+                if takes {
+                    let circle = kurbo::Circle::new((n(v, 0), n(v, 1)), n(v, 2).max(0.0));
+                    let path = Rc::new(circle.to_path(0.05));
+                    let inside = fill.map(|_| (path.clone(), true));
+                    hit = Some(hit_shape(
+                        path,
+                        inside,
+                        if outline { width } else { 0.0 },
+                        area,
+                    ));
+                }
                 let e = Ellipse::circle(p(v, 0), at(v, 2).max(0.0));
                 if let Some(f) = fill {
                     ink.set_color(f);
@@ -324,11 +423,11 @@ impl FenceChrome {
                 };
                 let spot = p(&step.at, 0);
                 ink.set_color(stroke);
-                session.draw_text_layout_color(
-                    Vector2::new(spot.x - across, spot.y - down),
-                    &layout,
-                    &ink,
-                );
+                let corner = Vector2::new(spot.x - across, spot.y - down);
+                session.draw_text_layout_color(corner, &layout, &ink);
+                if takes {
+                    hit = Some((Rect::from_xywh(corner.x, corner.y, m.width, m.height), None));
+                }
             } else if let Some(Some(picture)) = pictures.get(k)
                 && let Ok(bitmap) =
                     bitmaps
@@ -347,6 +446,15 @@ impl FenceChrome {
                     dh,
                 );
                 session.draw_bitmap(&bitmap, &to, 1.0);
+                if takes {
+                    hit = Some((to, None));
+                }
+            }
+            if let (Some((rect, shape)), Some((painted, row, clip, parent))) = (hit, &mut records) {
+                painted.push(*row, Part::Shape(k), rect, *clip, *parent);
+                if let Some(shape) = shape {
+                    painted.shape_last(shape);
+                }
             }
         }
         Ok(())

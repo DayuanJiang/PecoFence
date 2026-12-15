@@ -806,7 +806,15 @@ impl FenceChrome {
             } else if let Some(chart) = row.chart {
                 self.draw_chart(session, theme, chart, content)?;
             } else if let Some((canvas, pictures)) = row.canvas {
-                self.draw_canvas(session, theme, canvas, pictures, content, bitmaps)?;
+                // A step with an id stands in its row's record and in its row's clip.
+                let within = painted.clip(PaintClip {
+                    rect: on(b.placed.clip),
+                    radius: 0.0,
+                    region: None,
+                    parent: Some(clip),
+                });
+                let records = Some((&mut *painted, i, within, records[k].or(parent)));
+                self.draw_canvas(session, theme, canvas, pictures, content, bitmaps, records)?;
             } else if let Some(t) = &b.text {
                 let leaves = &mut cache.leaves;
                 // A piece that takes a click stands in its row's record and in its row's clip.

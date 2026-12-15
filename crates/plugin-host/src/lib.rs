@@ -62,7 +62,7 @@ pub const ERRORS_TOLD: u32 = 3;
 /// The last view goes into the fence's cache file at most this often (and when it stops).
 const CACHE_GAP: Duration = Duration::from_secs(60);
 /// The events PecoFence sends ([`Command::Event`] takes one of these names).
-pub const EVENTS: [&str; 29] = [
+pub const EVENTS: [&str; 32] = [
     "start",
     "show",
     "hide",
@@ -106,6 +106,13 @@ pub const EVENTS: [&str; 29] = [
     // A `draggable` row was dragged to another place among its siblings ({id, before}: the id
     // of the row it stands before now, null at the end).
     "reorder",
+    // The button went down on, and came up after a press on, a row, a cell, a piece of text or
+    // a step of a drawing with an id ({id, offsetX, offsetY, button, ctrlKey, shiftKey,
+    // altKey}, as the DOM's; `click` carries the same fields); the fence's menu was opened on a
+    // row ({id}).
+    "pointerdown",
+    "pointerup",
+    "contextmenu",
 ];
 
 /// What the user does on the fence: such an event waits for its turn in the plugin's queue,
@@ -128,6 +135,9 @@ fn user_event(name: &str) -> bool {
             | "pointercancel"
             | "input"
             | "reorder"
+            | "pointerdown"
+            | "pointerup"
+            | "contextmenu"
     )
 }
 /// `enter` and `leave` reach a plugin at most 10 times a second, `wheel` 20 times: what comes

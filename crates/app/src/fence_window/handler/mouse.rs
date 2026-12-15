@@ -431,7 +431,13 @@ pub(super) fn on_lbuttondown(
         }
         // A note's check box, a script fence's clickable row or button: pressed look now, the
         // action on a release over it.
-        if v.press_tool_at(x, y, false).is_some() {
+        if let Some(pressed) = v.press_tool_at(x, y, false) {
+            // A plugin hears the press on its row, cell, piece or drawn shape.
+            if let PressTarget::ScriptRow(t) = pressed
+                && let Some(cmd) = v.plugin_pointer(t, false, (x, y))
+            {
+                queue.push(cmd);
+            }
             drop(guard);
             window::set_capture(hwnd);
             queue.push(Command::RaiseFence(hwnd));
@@ -783,6 +789,13 @@ pub(super) fn on_lbuttonup(
     {
         queue.push(Command::ScriptPressCancelled { fence: v.active });
     }
+    // A plugin hears the release after a press on its row, cell, piece or drawn shape, also
+    // off it (the DOM's `pointerup`); the click, if it is one, follows.
+    if let Some((PressTarget::ScriptRow(t), _)) = press
+        && let Some(cmd) = v.plugin_pointer(t, true, (x as i32, y as i32))
+    {
+        queue.push(cmd);
+    }
     // Release-fired controls act only when released over the same control.
     if let Some((p, true)) = press {
         match p {
@@ -1038,7 +1051,12 @@ pub(super) fn on_lbuttondblclk(
         }
         // In a note the second click is another press: a check box ticks back. So it is on a
         // button of a script's row of cells: rapid clicks on Next all count.
-        if v.press_tool_at(x, y, true).is_some() {
+        if let Some(pressed) = v.press_tool_at(x, y, true) {
+            if let PressTarget::ScriptRow(t) = pressed
+                && let Some(cmd) = v.plugin_pointer(t, false, (x, y))
+            {
+                queue.push(cmd);
+            }
             drop(guard);
             window::set_capture(hwnd);
             return Some(0);

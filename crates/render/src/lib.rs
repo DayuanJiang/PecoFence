@@ -51,7 +51,7 @@ pub use backdrop::{GpuPixels, Image, MicaTint, MonitorBackdrop, WallpaperPositio
 pub use bitmaps::BitmapCache;
 pub use custom_theme::CustomTheme;
 pub use gpu_glass::{LiveGlass, LiveTexture};
-pub use painted::{PaintClip, Painted, Part, Records};
+pub use painted::{HitShape, PaintClip, Painted, Part, Records};
 pub use panel::{Clip, Panel};
 pub use stack::RenderStack;
 pub use theme::{Theme, ThemeMode};
