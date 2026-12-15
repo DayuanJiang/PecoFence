@@ -44,7 +44,7 @@ Check 'the first canvas is drawn (the blue square at its top left)' ($null -ne $
 # The ring: 65 % of a circle of radius 36 round (50, 50), from 3 o'clock clockwise. Points on
 # it 10 degrees after its start and before its end are green; 10 degrees before its start and
 # after its end they are not.
-function Ring($deg) { $a = $deg * [math]::PI / 180; return At $g $o (50 + 36 * [math]::Cos($a)) (50 + 36 * [math]::Sin($a)) }
+function Ring($deg) { $a = [double]$deg * [math]::PI / 180; return At $g $o (50 + 36 * [math]::Cos($a)) (50 + 36 * [math]::Sin($a)) }
 $inside = @((Ring 10), (Ring 120), (Ring 224)); $outside = @((Ring -10), (Ring 244), (Ring 300))
 Check 'the ring starts at 3 o clock, runs clockwise and ends after 65 % of the circle' (@($inside | Where-Object { Green $_ }).Count -eq 3 -and @($outside | Where-Object { Green $_ }).Count -eq 0) "in=$($inside -join ' ') out=$($outside -join ' ')"
 # The text's ink (dark pixels inside the ring) is around the ring's middle.
@@ -62,9 +62,10 @@ $v = Views $script:Fence
 Start-Sleep -Seconds 5
 $more = (Views $script:Fence) - $v
 $grab = GrabContent; $g = $grab[0]; $o = Origin $g
-# The second canvas stands under the first (100 tall): its paths are blue and orange in turn.
+# The second canvas stands under the first (100 tall): its paths are blue and orange in turn
+# (a negative number in a call arrives as text, so Ring casts it).
 $blue = 0; $orange = 0
-for ($x = 0; $x -lt 290; $x++) { $c = At $g $o $x 108; if ($c.B -gt 150 -and $c.R -lt 90) { $blue++ }; if ($c.R -gt 150 -and $c.B -lt 90) { $orange++ } }
+for ($y = 104; $y -le 124; $y += 2) { for ($x = 0; $x -lt 290; $x++) { $c = At $g $o $x $y; if ($c.B -gt 150 -and $c.R -lt 90) { $blue++ }; if ($c.R -gt 150 -and $c.B -lt 90) { $orange++ } } }
 $g.Dispose()
 Check 'the plugin showed new views and the 200 paths are drawn' ($more -ge 3 -and $blue -gt 20 -and $orange -gt 20) "views=$more blue=$blue orange=$orange"
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
