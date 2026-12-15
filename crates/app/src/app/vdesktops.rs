@@ -318,8 +318,12 @@ impl App {
             // Fences of different desktops may share a spot: where a followed fence lands, a
             // fence of that desktop may stand. Those of the shown layout move to free space at
             // the next `settle_unplaced` (the caller's, once they are on the desktop).
+            // (允许栅栏重叠: they keep their spots.)
             for id in followed {
-                if self.state.fence(id).is_some() && !self.state.unplaced.contains(&id) {
+                if self.state.fence(id).is_some()
+                    && !self.state.unplaced.contains(&id)
+                    && !self.state.overlap_allowed()
+                {
                     self.state.unplaced.push(id);
                 }
             }
@@ -399,7 +403,7 @@ impl App {
         self.refresh_fence(host);
         self.apply_desktop_visibility(reason);
         // Brought to this desktop: off a fence that stands at its spot here.
-        if !was_here && self.on_current_desktop(host) {
+        if !was_here && self.on_current_desktop(host) && !self.state.overlap_allowed() {
             tracing::debug!(%host, reason, "fence brought to this virtual desktop: checked for a fence at its spot");
             self.state.unplaced.push(host);
             self.settle_unplaced(false);

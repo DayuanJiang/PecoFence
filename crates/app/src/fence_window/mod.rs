@@ -198,6 +198,9 @@ pub struct Behavior {
     pub size_to_cells: std::cell::Cell<bool>,
     /// Alignment guides while dragging / resizing with snapping on (`snapping.guideLines`).
     pub guide_lines: std::cell::Cell<bool>,
+    /// 允许栅栏重叠 (`snapping.allowOverlap`): a fence stays where it is let go, on another
+    /// one too, and an edge dragged by hand does not stop at a neighbour.
+    pub allow_overlap: std::cell::Cell<bool>,
     pub backdrop: std::cell::Cell<BackdropMode>,
     /// Rolled fences expand on a single title click (hover peek off while set).
     pub click_to_expand: std::cell::Cell<bool>,

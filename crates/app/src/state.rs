@@ -1090,7 +1090,8 @@ impl AppState {
             // last: the spots they saved for the other fences were found around its fences as
             // they stood then. One that lies on a fence that stayed gives way now (a locked one
             // keeps its spot; 像桌面一样排列 lies under the others anyway).
-            if carried.rearranged {
+            // (允许栅栏重叠: it keeps the spot it saved, on that fence.)
+            if carried.rearranged && !self.config.settings.snapping.allow_overlap {
                 let fences = &self.config.layouts[target].fences;
                 let alone = |f: &&Fence| f.tab_host.is_none() && !f.desktop_layout;
                 let stayed = |f: &&Fence| carried.stayed.contains(&f.id);
@@ -1303,6 +1304,47 @@ impl AppState {
 
     fn layout_ref(&self) -> &Layout {
         &self.config.layouts[self.layout]
+    }
+
+    /// 允许栅栏重叠 (`snapping.allowOverlap`).
+    pub fn overlap_allowed(&self) -> bool {
+        self.config.settings.snapping.allow_overlap
+    }
+
+    /// 允许栅栏重叠: `order` is how the fence windows lie now, lowest first, hover raises taken
+    /// out (`DesktopAnchor::lasting_order`); each fence gets its place, so that a start puts
+    /// them back (`Fence::z`). Nothing with the switch off. Returns whether a place changed.
+    pub fn note_window_order(&mut self, order: &[FenceId]) -> bool {
+        if !self.overlap_allowed() {
+            return false;
+        }
+        let mut changed = false;
+        for f in &mut self.config.layouts[self.layout].fences {
+            let z = order
+                .iter()
+                .position(|id| *id == f.id)
+                .map(|i| i as u32 + 1);
+            if z.is_some() && f.z != z {
+                f.z = z;
+                changed = true;
+            }
+        }
+        self.dirty |= changed;
+        changed
+    }
+
+    /// 允许栅栏重叠: the fences with a window from the lowest to the one on top, by the places
+    /// noted (`Fence::z`); one without a place lies above the others, in the order of the list.
+    /// None with the switch off: the windows keep the order they were made in.
+    pub fn window_order(&self) -> Option<Vec<FenceId>> {
+        if !self.overlap_allowed() {
+            return None;
+        }
+        let mut hosts: Vec<&Fence> = (self.fences().iter())
+            .filter(|f| f.tab_host.is_none())
+            .collect();
+        hosts.sort_by_key(|f| f.z.unwrap_or(u32::MAX));
+        Some(hosts.iter().map(|f| f.id).collect())
     }
 
     // ---- tabbed fences ----------------------------------------------------------------------
@@ -5638,6 +5680,38 @@ mod tests {
         assert_eq!(shown(&state), [own]);
         assert!(!state.portal_up(fence));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 允许栅栏重叠: how the windows lie is noted and read only while the switch is on. A
+    /// fence without a place (a new one) lies above the placed ones; noting the same order
+    /// again changes nothing, so a press on the top fence costs no save.
+    #[test]
+    fn the_window_order_is_noted_and_read_only_with_allow_overlap() {
+        let mut state = test_state();
+        let mut make = |title: &str| state.new_fence(title, RECT::default()).unwrap();
+        let (a, b, c) = (make("A"), make("B"), make("C"));
+        let places = |s: &AppState| [a, b, c].map(|id| s.fence(id).unwrap().z);
+        let own = |s: &AppState| -> Vec<FenceId> {
+            let order = s.window_order().unwrap();
+            order
+                .into_iter()
+                .filter(|id| [a, b, c].contains(id))
+                .collect()
+        };
+        // Off: nothing is written and no order is given.
+        assert!(!state.note_window_order(&[c, a, b]));
+        assert_eq!(places(&state), [None, None, None]);
+        assert_eq!(state.window_order(), None);
+        state.config.settings.snapping.allow_overlap = true;
+        // Nothing noted yet: the order of the list.
+        assert_eq!(own(&state), [a, b, c]);
+        // C lowest, then A; B is not named (its window is new): above them.
+        assert!(state.note_window_order(&[c, a]));
+        assert_eq!(places(&state), [Some(2), None, Some(1)]);
+        assert_eq!(own(&state), [c, a, b]);
+        assert!(!state.note_window_order(&[c, a]));
+        assert!(state.note_window_order(&[a, b, c]));
+        assert_eq!(own(&state), [a, b, c]);
     }
 
     #[test]

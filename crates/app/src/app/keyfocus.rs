@@ -39,6 +39,10 @@ impl App {
         if let Some(w) = self.fences.values().find(|w| w.hwnd() == next) {
             w.focus_by_keyboard();
         }
+        // 允许栅栏重叠: the fence the keys go to is the one in front, not one under another.
+        if self.state.overlap_allowed() {
+            self.queue.push(Command::RaiseFence(next));
+        }
     }
 
     /// The fence windows that can take the keyboard, in reading order: monitor by monitor from

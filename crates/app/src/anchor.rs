@@ -126,6 +126,39 @@ fn sink_behind(hwnd: HWND, under: HWND) -> Result<()> {
     Ok(())
 }
 
+/// `live` (the fences from the lowest to the one on top) with each window a hover peek raised
+/// (`raised`: the window and the place it returns to) back at that place.
+fn lasting_order_of(live: &[HWND], raised: &[(HWND, usize)]) -> Vec<HWND> {
+    let mut order = live.to_vec();
+    for &(h, at) in raised.iter().rev() {
+        order.retain(|o| *o != h);
+        order.insert(at.min(order.len()), h);
+    }
+    order
+}
+
+/// The fences with their shadows from the top one down, each shadow after its fence: sent to
+/// the bottom one after the other in this order, they lie as before.
+fn from_the_top(fences: &[(HWND, Option<HWND>)]) -> Vec<HWND> {
+    (fences.iter().rev())
+        .flat_map(|(fence, shadow)| std::iter::once(*fence).chain(*shadow))
+        .collect()
+}
+
+/// Sorts `fences` as `order` names them, lowest first. A window `order` does not name stays
+/// above the named ones, in the order it has; a hover-raised one stays on top, and the place it
+/// returns to becomes its place in `order`.
+fn stack_as(fences: &mut [(HWND, Option<HWND>)], raised: &mut [(HWND, usize)], order: &[HWND]) {
+    let rank = |h: HWND| order.iter().position(|o| *o == h).unwrap_or(usize::MAX);
+    let up: Vec<HWND> = raised.iter().map(|(h, _)| *h).collect();
+    fences.sort_by_key(|(h, _)| (up.contains(h), rank(*h)));
+    let lasting = fences.iter().filter(|(h, _)| !up.contains(h));
+    let ranks: Vec<usize> = lasting.map(|(h, _)| rank(*h)).collect();
+    for (h, at) in raised.iter_mut() {
+        *at = ranks.iter().filter(|r| **r < rank(*h)).count();
+    }
+}
+
 /// The taskbar (it keeps the foreground after a Windows 10 virtual-desktop switch).
 fn is_taskbar(class: &str) -> bool {
     class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd"
@@ -478,6 +511,9 @@ pub struct DesktopAnchor {
     host: Option<IconHost>,
     sentinel: Window,
     fences: Vec<(HWND, Option<HWND>)>,
+    /// 允许栅栏重叠 is on: where Explorer has no desktop to stand on, the fences keep their
+    /// stack (`reanchor`'s fallback).
+    pub keep_stack: bool,
     /// Fences a hover peek brought to the top (`raise_for_hover`), with the place in `fences` they
     /// go back to when the peek ends.
     hover_raised: Vec<(HWND, usize)>,
@@ -836,6 +872,7 @@ impl DesktopAnchor {
             host: None,
             sentinel,
             fences: Vec::new(),
+            keep_stack: false,
             hover_raised: Vec::new(),
             hover_front: None,
             show_desktop_active: false,
@@ -1017,6 +1054,24 @@ impl DesktopAnchor {
             let pid = desktop::window_pid(w);
             pid != own && pid != explorer && desktop::has_visible_surface(w)
         })
+    }
+
+    /// The fences from the lowest to the one on top as the user left them: `fences` with each
+    /// window a hover peek raised back at the place it returns to.
+    pub fn lasting_order(&self) -> Vec<HWND> {
+        let live: Vec<HWND> = self.fences.iter().map(|(h, _)| *h).collect();
+        lasting_order_of(&live, &self.hover_raised)
+    }
+
+    /// 允许栅栏重叠: stacks the fences as `order` names them, lowest first (after a start, a
+    /// change of monitors, an import: `App::restore_window_order`). A window `order` does not
+    /// name keeps its place above them, a hover-raised one stays on top until its peek ends,
+    /// and 像桌面一样排列 stays lowest. Returns whether the order changed; the caller anchors.
+    pub fn set_order(&mut self, order: &[HWND]) -> bool {
+        let before: Vec<HWND> = self.fences.iter().map(|(h, _)| *h).collect();
+        stack_as(&mut self.fences, &mut self.hover_raised, order);
+        self.keep_desktop_fence_lowest();
+        before.iter().ne(self.fences.iter().map(|(h, _)| h))
     }
 
     pub fn register_fence(&mut self, hwnd: HWND, shadow: Option<HWND>) {
@@ -1442,7 +1497,15 @@ impl DesktopAnchor {
             self.clear_hover_front();
             tracing::warn!("no icon host found; falling back to HWND_BOTTOM");
             self.with_anchoring(|s| {
-                for w in s.all_windows() {
+                // Each window goes under the one sent before it. 允许栅栏重叠: from the top
+                // fence down, so the stack is as it was (the other way round it turns over,
+                // which shows only where fences lie on each other).
+                let mut windows = s.all_windows();
+                if s.keep_stack {
+                    windows = from_the_top(&s.fences);
+                    windows.push(s.sentinel.hwnd());
+                }
+                for w in windows {
                     let _ = desktop::send_to_bottom(w);
                 }
                 if let Some(shield) = drag_shield() {
@@ -3893,6 +3956,38 @@ fn test_slow_marker() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 允许栅栏重叠: the order that is saved leaves a hover raise out, and the saved order put
+    /// back keeps a hover-raised window on top with its place to return to; a window the
+    /// order does not name (a new one) lies above the named ones.
+    #[test]
+    fn the_lasting_order_of_the_fences_and_putting_it_back() {
+        let h = |n: usize| HWND((0x100 + n) as *mut _);
+        // 1, 2, 3 from the lowest; a hover raised 1, which goes back under 2.
+        let live = [h(2), h(3), h(1)];
+        assert_eq!(lasting_order_of(&live, &[(h(1), 0)]), [h(1), h(2), h(3)]);
+        assert_eq!(lasting_order_of(&live, &[]), live);
+        // After a start the windows stand in the order they were made: 3 was pressed last
+        // before 2, and 4 is new.
+        let mut fences = vec![(h(1), None), (h(2), None), (h(3), None), (h(4), None)];
+        stack_as(&mut fences, &mut [], &[h(1), h(3), h(2)]);
+        let order = |f: &[(HWND, Option<HWND>)]| f.iter().map(|(w, _)| *w).collect::<Vec<_>>();
+        assert_eq!(order(&fences), [h(1), h(3), h(2), h(4)]);
+        // With 3 hover-raised: it stays on top and returns between 1 and 2.
+        let mut fences = vec![(h(1), None), (h(2), None), (h(4), None), (h(3), None)];
+        let mut raised = [(h(3), 2)];
+        stack_as(&mut fences, &mut raised, &[h(1), h(3), h(2)]);
+        assert_eq!(order(&fences), [h(1), h(2), h(4), h(3)]);
+        assert_eq!(raised, [(h(3), 1)]);
+        assert_eq!(
+            lasting_order_of(&order(&fences), &raised),
+            [h(1), h(3), h(2), h(4)]
+        );
+        // Without a desktop to stand on each window is sent under the one before it: from
+        // the top fence down, its shadow right after it.
+        let stack = [(h(1), Some(h(11))), (h(2), None), (h(3), Some(h(13)))];
+        assert_eq!(from_the_top(&stack), [h(3), h(13), h(2), h(1), h(11)]);
+    }
 
     /// What the anchor's foreground hook notes as "the window in front" (review of a flaky
     /// stress-dndin run): Explorer's hidden progress window for the undo Ctrl+Z hands to it was

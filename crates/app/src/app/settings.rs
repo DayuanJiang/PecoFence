@@ -1204,6 +1204,13 @@ impl App {
                     .and_then(|i| uuid::Uuid::parse_str(i).ok())
                     .map(|id| self.state.host_of(id));
                 self.set_settings_ring(host);
+                // 允许栅栏重叠: the fence the page edits comes to the top, the way to reach
+                // one that lies wholly under another.
+                if self.state.overlap_allowed()
+                    && let Some(w) = host.and_then(|h| self.fences.get(&h))
+                {
+                    self.queue.push(Command::RaiseFence(w.hwnd()));
+                }
             }
             Some("patchSettings") => {
                 let Some(new_settings) = v.get("settings").cloned() else {
@@ -1765,6 +1772,13 @@ impl App {
         self.ctx.behavior.guide_lines.set(new.snapping.guide_lines);
         self.ctx
             .behavior
+            .allow_overlap
+            .set(new.snapping.allow_overlap);
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.keep_stack = new.snapping.allow_overlap;
+        }
+        self.ctx
+            .behavior
             .click_to_expand
             .set(new.roll_up.click_to_expand);
         self.ctx.behavior.hover_speed.set(new.roll_up.hover_speed);
@@ -1854,7 +1868,10 @@ impl App {
             || new.backdrop != old.backdrop;
         let icons_changed = new.icons != old.icons;
         let font_changed = new.font != old.font;
-        let push_changed = new.roll_up.push_neighbors != old.roll_up.push_neighbors;
+        let overlap_changed = new.snapping.allow_overlap != old.snapping.allow_overlap;
+        // 允许栅栏重叠 changes which fences push: the pass runs for it as for 推开 itself.
+        let push_changed =
+            new.roll_up.push_neighbors != old.roll_up.push_neighbors || overlap_changed;
         let inbox_hiding_changed =
             new.hide_inbox_when_icons_shown != old.hide_inbox_when_icons_shown;
         // A tool switched on brings its fences back; switched off, they go.
@@ -1934,6 +1951,9 @@ impl App {
         if push_changed {
             // Pushed fences go back at once when it is switched off.
             self.reflow_pushed();
+        }
+        if overlap_changed {
+            self.overlap_switched(self.state.overlap_allowed());
         }
         if inbox_hiding_changed || tools_changed {
             self.sync_hidden_fences();

@@ -1872,6 +1872,7 @@ fn neighbours<'a>(others: &'a [RECT], work: Option<&'a RECT>, align: bool) -> Ne
         gap: 8,
         dist: 10,
         align,
+        stop: true,
     }
 }
 

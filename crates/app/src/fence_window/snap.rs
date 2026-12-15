@@ -97,7 +97,14 @@ pub(super) fn update_drag_feedback(
     let (covering, outline) = match merge {
         Some(target) => (true, Some(window::window_rect(target))),
         None => {
-            let others = other_fence_rects(hwnd);
+            // 允许栅栏重叠: the fence stays where it is let go, so no fence is in its way
+            // here either; the outline is left for the way back from off the screen, worked
+            // out as the release works it out (`App::move_out_of_overlap`).
+            let others = if behavior.allow_overlap.get() {
+                Vec::new()
+            } else {
+                other_fence_rects(hwnd)
+            };
             let covers = others
                 .iter()
                 .any(|o| crate::layout::clearance::overlaps(rect, o, gap));
@@ -315,6 +322,8 @@ pub(super) struct Neighbours<'a> {
     pub dist: i32,
     /// Alt is not held: edges snap to the alignment targets and guides show.
     pub align: bool,
+    /// An edge stops a gap short of a fence beyond it (not with 允许栅栏重叠).
+    pub stop: bool,
 }
 
 /// WM_SIZING: places the dragged `edges` of `rect` (where the pointer puts them; `cur` is the
@@ -372,7 +381,8 @@ pub(super) fn size_among(
     };
     // Exactly a gap short of a fence beyond the edge (fences it already overlaps do not count),
     // not a whole cell short: stacked fences keep even gaps.
-    let lim = crate::layout::clearance::sizing_limits(n.others, cur, rect, n.gap);
+    let beyond = if n.stop { n.others } else { &[] };
+    let lim = crate::layout::clearance::sizing_limits(beyond, cur, rect, n.gap);
     if edges.right
         && let Some(limit) = lim.right
     {

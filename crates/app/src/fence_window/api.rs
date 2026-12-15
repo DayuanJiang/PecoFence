@@ -2427,6 +2427,11 @@ impl FenceWindow {
         self.with_view(|v| {
             v.peeking = false;
             v.rolled_up = false;
+            // 允许栅栏重叠: kept open, it is an open fence like any other: the fences it lies
+            // on are no longer faded away for as long as it stays open (`opened_on_top`).
+            if v.behavior.allow_overlap.get() {
+                v.hover_raised = false;
+            }
             v.queue.push(Command::EndHoverFront(v.hwnd));
             tracing::info!(fence = %v.fence_id, "hover expansion kept open: the chevron turns");
             // The chevron turns from the rolled glyph to the open one: the click's answer.

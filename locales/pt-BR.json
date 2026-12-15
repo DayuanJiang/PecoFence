@@ -199,6 +199,8 @@
   "栅栏间距": "Espaço entre grupos",
   "移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离": "Distância entre grupos e até as bordas da tela ao mover e redimensionar",
   "栅栏间距，0 到 64 像素": "Espaço entre grupos, de 0 a 64 pixels",
+  "允许栅栏重叠": "Permitir que os grupos se sobreponham",
+  "松手后栅栏留在原地，可以叠在别的栅栏上，最后点过的在最上面。关闭后，叠在一起的栅栏会分开": "Um grupo fica onde você o solta, inclusive sobre outro grupo; o último em que você clicou fica na frente. Ao desativar, os grupos sobrepostos se afastam",
   "调整大小时按整行整列对齐": "Redimensionar em linhas e colunas inteiras",
   "宽度按整列、高度按整行；关闭后可自由调整大小，图标自动铺满": "Largura em colunas inteiras e altura em linhas inteiras. Quando desativado, o tamanho é livre e os ícones ocupam o espaço",
   "速览栅栏": "Espiar grupos",

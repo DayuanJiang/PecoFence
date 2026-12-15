@@ -267,6 +267,7 @@ const REPORTED_SETTINGS: &[&str] = &[
     "snapping.gapPx",
     "snapping.sizeToCells",
     "snapping.guideLines",
+    "snapping.allowOverlap",
     "zorder",
     "autostart",
     "peek.enabled",

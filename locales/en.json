@@ -205,6 +205,8 @@
   "栅栏间距": "Space between fences",
   "移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离": "The gap kept between fences and from screen edges when you move or resize them",
   "栅栏间距，0 到 64 像素": "Space between fences, 0 to 64 pixels",
+  "允许栅栏重叠": "Allow fences to overlap",
+  "松手后栅栏留在原地，可以叠在别的栅栏上，最后点过的在最上面。关闭后，叠在一起的栅栏会分开": "A fence stays where you let go of it, also on top of another fence; the one you clicked last is in front. When you turn this off, fences on top of each other move apart",
   "调整大小时按整行整列对齐": "Resize in whole rows and columns",
   "宽度按整列、高度按整行；关闭后可自由调整大小，图标自动铺满": "Width snaps to whole columns and height to whole rows. When off, fences can be any size and icons spread out to fill them",
   "速览栅栏": "Peek",

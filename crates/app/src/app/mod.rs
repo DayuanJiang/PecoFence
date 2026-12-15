@@ -2736,6 +2736,7 @@ impl App {
                 )),
                 size_to_cells: std::cell::Cell::new(state.config.settings.snapping.size_to_cells),
                 guide_lines: std::cell::Cell::new(state.config.settings.snapping.guide_lines),
+                allow_overlap: std::cell::Cell::new(state.config.settings.snapping.allow_overlap),
                 backdrop: std::cell::Cell::new(backdrop_mode_for(state.config.settings.backdrop)),
                 click_to_expand: std::cell::Cell::new(
                     state.config.settings.roll_up.click_to_expand,
@@ -3634,7 +3635,10 @@ impl App {
             ..
         } = rest;
         let app = self;
+        // 允许栅栏重叠: the stack as it was left.
+        app.restore_window_order();
         if let Some(a) = app.anchor.borrow_mut().as_mut() {
+            a.keep_stack = app.state.overlap_allowed();
             a.reanchor("startup");
         }
         for f in app.fences.values() {
@@ -4910,6 +4914,7 @@ impl App {
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
                     a.raise_fence(hwnd);
                 }
+                self.note_window_order();
                 // 对话框跳转: a pressed folder fence is where the next jump goes.
                 if self.state.config.settings.tools.dialog_jump
                     && let Some(host) = self.fence_of_hwnd(hwnd)

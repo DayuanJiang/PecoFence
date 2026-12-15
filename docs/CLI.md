@@ -390,7 +390,10 @@ bar shows the name only; double-clicking the title and the fence menu still roll
 chevron; it opens to its own width, which `rect` keeps; default off), `snapping.enabled`, `snapping.gapPx` (the gap, in DIPs,
 fences keep to each other and the screen edges while snapping; 0 to 64, default 8),
 `snapping.sizeToCells` (resizing keeps whole icon columns and rows), `snapping.guideLines`
-(alignment guides while dragging, default on), `icons.chameleon`,
+(alignment guides while dragging, default on), `snapping.allowOverlap` (「允许栅栏重叠」: a fence stays
+where it is let go, also on another fence; a fence that stands open pushes and stops none; the
+fence pressed last is on top and a restart keeps that order; switched off, fences that lie on
+each other move apart at once; default off), `icons.chameleon`,
 `icons.shortcutArrows` (Windows' shortcut arrow on the icons of shortcuts, default on), `peek.customHotkey` (the Peek
 shortcut as text such as `Ctrl+Shift+F` or `Win+Alt+Space`: Ctrl, Alt or Win plus a letter, digit,
 F1 to F24, Num0 to Num9, Space, Enter, Tab, Esc, Backspace, Insert, Delete, Home, End, PageUp,

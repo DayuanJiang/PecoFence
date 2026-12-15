@@ -22,7 +22,7 @@ const fixture = {
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
-    snapping: { enabled: true, gapPx: 8, sizeToCells: false, guideLines: true }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false },
+    snapping: { enabled: true, gapPx: 8, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false },
     tools: { enabled: false, clockSeconds: false, dialogJump: false, everything: false, allowSystem: false },
   },
   rules: {
@@ -373,6 +373,26 @@ async function runTests() {
   });
   // 栅栏间距 › 「自定义…」 (GitHub #310): the list gives way to a number box; Enter and leaving the
   // box post the number (a whole one, 0 to 64), Esc and an empty box post nothing.
+  // 允许栅栏重叠 (GitHub #310): a switch after 栅栏间距, off by default; it posts its value, and
+  // 展开时把下面的栅栏推开 stays as it is beside it (a rolled fence that a hover opens still pushes).
+  await test('Allow overlap is a switch after the fence gap and leaves the push card alone', async () => {
+    doc = await reset();
+    const win = frame.contentWindow;
+    const toggle = doc.querySelector('[data-bind="snapping.allowOverlap"]');
+    const gap = doc.querySelector('[data-bind="snapping.gapPx"]').closest('.card');
+    const push = doc.querySelector('[data-bind="rollUp.pushNeighbors"]');
+    assert(toggle && toggle.closest('.card').previousElementSibling === gap, 'The switch must follow the fence gap card');
+    assert(toggle.closest('.card').querySelector('.t').textContent === '允许栅栏重叠', 'The switch has another title');
+    assert(toggle.getAttribute('aria-checked') === 'false' && !toggle.classList.contains('on'), 'The switch must start off');
+    toggle.click(); await settle();
+    const patch = win.testMessages.filter(m => m.type === 'patchSettings').at(-1);
+    assert(patch?.settings.snapping.allowOverlap === true, 'The switch must post allowOverlap true');
+    assert(toggle.getAttribute('aria-checked') === 'true', 'The switch does not show on');
+    assert(!push.closest('.card').classList.contains('disabled') && push.getAttribute('aria-checked') === 'true', 'The push card changed with the switch');
+    win.testRefresh(); await settle();
+    assert(toggle.classList.contains('on'), 'A refresh lost the switch');
+    doc = await reset();
+  });
   await test('Fence gap takes a typed number through the custom entry', async () => {
     doc = await reset();
     const win = frame.contentWindow;

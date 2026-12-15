@@ -1134,6 +1134,11 @@ pub(super) fn on_rbuttondown(
             v.tab_hover_quick = false;
             h.behavior.roll_quick.set(false);
         }
+        // 允许栅栏重叠: the fence whose menu is asked for is the one in front, as after a
+        // left press (its menu's 展开 would open it under another fence).
+        if h.behavior.allow_overlap.get() {
+            queue.push(Command::RaiseFence(hwnd));
+        }
         window::set_capture(hwnd);
         return Some(0);
     }

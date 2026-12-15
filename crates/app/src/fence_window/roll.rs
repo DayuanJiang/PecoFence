@@ -333,6 +333,10 @@ impl FenceViewState {
     /// Such a fence is pushed down (`app/push.rs`), or stops this one short. Read from the
     /// windows as they stand, so it says yes a little more often than the push does.
     fn reaches_fence_below(&self, target_h: i32) -> bool {
+        // 允许栅栏重叠: a fence that opens by a click moves and stops for none.
+        if self.behavior.allow_overlap.get() && !self.peeking {
+            return false;
+        }
         let r = self.shown_rect();
         let end = if target_h > r.bottom - r.top {
             let scale = self.dpi.max(96) as f32 / 96.0;
