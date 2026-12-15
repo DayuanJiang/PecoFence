@@ -65,7 +65,7 @@ function ClickCanvas($x, $y) {
   $sx = [int]($grab[1] + $o[0] + [double]$x * $K); $sy = [int]($grab[2] + $o[1] + [double]$y * $K)
   [G]::MoveTo($sx, $sy); Start-Sleep -Milliseconds 400; [G]::Click($sx, $sy); Start-Sleep -Milliseconds 300
 }
-function Clicked($id, $sec = 5) { for ($n = 0; $n -lt $sec * 5; $n++) { if ((FenceOut $script:Fence) -match "clicked=$id") { return $true }; Start-Sleep -Milliseconds 200 }; return $false }
+function Clicked($id, $sec = 5) { for ($n = 0; $n -lt $sec * 5; $n++) { if ((FenceOut $script:Fence) -match "clicked=$id\b") { return $true }; Start-Sleep -Milliseconds 200 }; return $false }
 ClickCanvas 290 30
 Check 'a click on the lower circle alone is a click with its id' (Clicked 'under') (FenceOut $script:Fence)
 ClickCanvas 310 30
@@ -73,7 +73,7 @@ Check 'where the two overlap the click goes to the one painted last' (Clicked 'o
 ClickCanvas 290 30
 $back = Clicked 'under'
 ClickCanvas 284 13; Start-Sleep -Milliseconds 800
-Check 'a point in the lower circle''s box and outside the circle is no click' ($back -and (FenceOut $script:Fence) -match 'clicked=under') (FenceOut $script:Fence)
+Check 'a point in the lower circle''s box and outside the circle is no click' ($back -and (FenceOut $script:Fence) -match 'clicked=under\b') (FenceOut $script:Fence)
 
 Case 'a canvas of 200 paths drawn again every second'
 $v = Views $script:Fence

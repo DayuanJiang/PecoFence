@@ -244,13 +244,14 @@ Case 'the right-click event beside the menu'
 [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
 [G]::RClick($p[0], $p[1])
 $menu = WaitWin '#32768' 5
-$told = WaitEv $script:Ptr 'contextmenu row \| .* contextmenu=1' 5
+# (PecoFence answers no question while its menu is open: the menu is closed first.)
 [G]::Press(0x1B); Start-Sleep -Milliseconds 500
+$told = WaitEv $script:Ptr 'contextmenu row \| .* contextmenu=1' 5
 Check 'a right-click on the row opens the fence''s menu and tells the plugin which row' ($menu -ne [IntPtr]::Zero -and $told) (Ev $script:Ptr)
 [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500
 [G]::Press(0x5D)
 $menu = WaitWin '#32768' 5
-$told = WaitEv $script:Ptr 'contextmenu=2' 5
 [G]::Press(0x1B); Start-Sleep -Milliseconds 500
+$told = WaitEv $script:Ptr 'contextmenu=2' 5
 Check 'the menu key opens the menu and tells the plugin too' ($menu -ne [IntPtr]::Zero -and $told) (Ev $script:Ptr)
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
