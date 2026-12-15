@@ -44,6 +44,8 @@ struct Log {
     /// of a view, with how often.
     containers: usize,
     not_shown: BTreeMap<String, usize>,
+    /// The ids two rows, two cells or two text boxes of one view shared, and in how many views.
+    repeated: BTreeMap<String, usize>,
     rest_show_calls: usize,
     js_ms: f64,
     rest_js_ms: f64,
@@ -313,6 +315,9 @@ impl Host for Fake {
                     for w in why {
                         *log.not_shown.entry(w).or_default() += 1;
                     }
+                    for id in repeated_ids(&log.last_view) {
+                        *log.repeated.entry(id).or_default() += 1;
+                    }
                 }
                 if let Some(why) = refused {
                     log.refused.push(format!("{name} {}: {why}", short(&args)));
@@ -384,6 +389,33 @@ fn containers(view: &Value) -> (bool, Vec<String>) {
     )
 }
 
+/// The ids that two rows, two cells or two text boxes of a view share (`cell "1"`): PecoFence
+/// finds what was pressed by its kind and id when the view changes under the pointer.
+fn repeated_ids(view: &Value) -> Vec<String> {
+    fn walk(rows: &[host::view::Row], seen: &mut BTreeMap<(&'static str, String), usize>) {
+        for r in rows {
+            let input = r.input.as_ref().and_then(|i| i.id.clone());
+            let cells = r.cells.iter().filter_map(|c| c.id.clone());
+            let ids = (r.id.clone().map(|id| ("row", id)).into_iter())
+                .chain(cells.map(|id| ("cell", id)))
+                .chain(input.map(|id| ("text box", id)));
+            for id in ids {
+                *seen.entry(id).or_default() += 1;
+            }
+            walk(r.children.as_deref().unwrap_or_default(), seen);
+        }
+    }
+    let Ok(view) = host::view::parse(&view.to_string()) else {
+        return Vec::new();
+    };
+    let mut seen = BTreeMap::new();
+    walk(&view.rows, &mut seen);
+    let twice = seen.into_iter().filter(|(_, n)| *n > 1);
+    twice
+        .map(|((kind, id), _)| format!("{kind} {id:?}"))
+        .collect()
+}
+
 /// The first 20 rows of a view, each followed by what its container holds: 100 in all.
 fn nodes(view: &Value) -> Vec<Value> {
     fn walk(row: &Value, out: &mut Vec<Value>) {
@@ -404,12 +436,18 @@ fn nodes(view: &Value) -> Vec<Value> {
 /// pointer and the wheel.
 fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
     let mut out = Vec::new();
+    let mut moved = false;
     for row in &nodes(view) {
         let cells = row.get("cells").and_then(Value::as_array).cloned();
         let row_id = row.get("id").cloned().unwrap_or_default();
         let menu = row.get("menu").and_then(Value::as_array).cloned();
         for m in menu.unwrap_or_default().iter().filter_map(|m| m.get("id")) {
             out.push(("command", json!({ "id": m, "via": "menu", "row": row_id })));
+        }
+        // The first row that can be dragged goes to the end of its siblings.
+        if row.get("draggable").and_then(Value::as_bool) == Some(true) && !moved {
+            moved = true;
+            out.push(("reorder", json!({ "id": row_id, "before": null })));
         }
         if row.get("hover").and_then(Value::as_str) == Some("event") {
             out.push(("enter", json!({ "row": row_id })));
@@ -432,16 +470,38 @@ fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
                 out.push(("change", json!({ "id": id, "value": 0.5 })));
             }
         }
+        // A piece of text with an id is clicked.
+        let spans = row.get("spans").and_then(Value::as_array);
+        for id in (spans.into_iter().flatten()).filter_map(|s| s.get("id")) {
+            out.push(("click", json!({ "id": id })));
+        }
         if let Some(input) = row.get("input") {
             let id = input.get("id").or(row.get("id")).cloned();
-            if input.get("type").and_then(Value::as_str) == Some("text") {
-                out.push((
-                    "change",
-                    json!({ "id": id, "text": "typed by\nthe checker" }),
-                ));
+            let kind = input.get("type").and_then(Value::as_str);
+            if kind == Some("select") {
+                // The second choice, else the first.
+                let options = input.get("options").and_then(Value::as_array);
+                let pick = options.and_then(|o| o.get(1).or(o.first()));
+                if let Some(value) = pick.and_then(|o| o.get("value")) {
+                    out.push(("change", json!({ "id": id, "value": value })));
+                }
+                continue;
+            }
+            // A box: typed key by key (a note has no box), then left.
+            let typed: &[&str] = match kind {
+                Some("line" | "text") => &["t", "ty", "typed by the checker"],
+                _ => &[],
+            };
+            for text in typed {
+                out.push(("input", json!({ "id": id, "value": text, "text": text })));
+            }
+            if kind == Some("text") {
+                let text = "typed by\nthe checker";
+                out.push(("change", json!({ "id": id, "text": text, "value": text })));
                 out.push(("submit", json!({ "id": id })));
             } else {
-                out.push(("text", json!({ "id": id, "text": "typed by the checker" })));
+                let text = "typed by the checker";
+                out.push(("text", json!({ "id": id, "text": text, "value": text })));
             }
         }
     }
@@ -630,6 +690,12 @@ fn check(a: Args) -> Result<bool, String> {
     // A drag out of each row with one, and the drags PecoFence would refuse.
     let mut drag_refused = Vec::new();
     for row in &nodes(&view) {
+        // The address of a piece of text: a click opens it by `pf.open`'s rule.
+        let spans = row.get("spans").and_then(Value::as_array);
+        for href in (spans.into_iter().flatten()).filter_map(|s| s.get("href")?.as_str()) {
+            let why = pecofence_plugin_host::link_address(p, href).err();
+            drag_refused.extend(why.map(|w| format!("a piece's href: {w}")));
+        }
         let Some(d) = row.get("drag") else { continue };
         let (url, file) = (d.get("url"), d.get("file").and_then(Value::as_str));
         let why = match (url, file) {
@@ -675,8 +741,9 @@ fn check(a: Args) -> Result<bool, String> {
             }
             Output::Stopped(_, _, Stopped::TooMuchMemory) => stops.push("it used over 8 MB".into()),
             Output::Stopped(_, _, Stopped::Error(e)) => stops.push(format!("an error: {e}")),
-            // A web plugin's main.js posting to its page, and an error the notes have already.
-            Output::Post(..) | Output::Errored(..) => {}
+            // A web plugin's main.js posting to its page, an error the notes have already, and
+            // the events it has handlers for.
+            Output::Post(..) | Output::Errored(..) | Output::Listens(..) => {}
         }
     }
     let log = fake.log();
@@ -760,6 +827,14 @@ fn check(a: Args) -> Result<bool, String> {
         ),
     ];
     warns.extend(soft.into_iter().filter(|(over, _)| *over).map(|(_, w)| w));
+    if !log.repeated.is_empty() {
+        let ids: Vec<&str> = log.repeated.keys().map(String::as_str).collect();
+        warns.push(format!(
+            "an id is used twice in one view ({}): a press finds its row, cell or text box by \
+             its id when the view changes under the pointer, so give each its own",
+            ids.join(", ")
+        ));
+    }
     let mut refused: BTreeMap<&String, usize> = BTreeMap::new();
     for r in &log.refused {
         *refused.entry(r).or_default() += 1;
@@ -811,7 +886,7 @@ fn check(a: Args) -> Result<bool, String> {
             "jsMs": log.js_ms, "jsMsPerSecondAtRest": rest_ms, "slowestMs": log.slowest.0,
             "slowest": log.slowest.1, "memoryBytes": log.memory, "stopped": stops,
             "errors": log.errors, "viewsWithContainer": log.containers,
-            "containersNotShown": log.not_shown,
+            "containersNotShown": log.not_shown, "repeatedIds": log.repeated,
             "warnings": warns, "failures": fails, "lastView": log.last_view,
         });
         let text = serde_json::to_string_pretty(&result).unwrap_or_default();
@@ -893,13 +968,88 @@ mod tests {
     #[test]
     fn a_container_that_pecofence_would_not_show_fails() {
         let main = "pf.on('start', () => pf.show({ rows: [{ style: { gap: 4 }, children: [
-                        { cells: [{ text: 'a', id: 'a' }] }] }] }));";
+                        { input: { type: 'note', id: 'n' } }] }] }));";
         let (passed, json) = run("refused", "0.5.7", main);
         let fails = json["failures"].to_string();
         assert!(
-            !passed && fails.contains("a container is not shown: cells inside a container"),
+            !passed && fails.contains("a container is not shown: a note inside a container"),
             "{fails}"
         );
+    }
+
+    #[test]
+    fn a_row_of_cells_inside_a_container_is_shown_and_its_cells_are_clicked() {
+        let main = "let last = 'none';
+            const draw = () => pf.show({ rows: [{ text: last }, { style: { gap: 4 }, children: [
+                { cells: [{ text: 'a', id: 'a' }] }] }] });
+            pf.on('start', draw);
+            pf.on('click', (e) => { last = 'clicked ' + e.id; draw(); });";
+        let (passed, json) = run("cells", "0.5.7", main);
+        assert!(passed, "{json}");
+        assert_eq!(json["containersNotShown"], json!({}), "{json}");
+        assert_eq!(json["lastView"]["rows"][0]["text"], "clicked a", "{json}");
+    }
+
+    #[test]
+    fn an_id_used_twice_within_a_kind_is_a_warning() {
+        // The Launcher's shape: a row and its two cells with one id (one row, two cells: only
+        // the cells repeat), and two rows with one id, one of them inside a container.
+        let main = "pf.on('start', () => pf.show({ rows: [\
+            { id: '1', cells: [{ icon: 'x', id: '1' }, { id: '1', text: 'notes.txt' }] },\
+            { id: 'a', text: 'one' }, { children: [{ id: 'a', text: 'two' }] },\
+            { id: 'b', text: 'alone' }] }));";
+        let (passed, json) = run("ids", "0.5.7", main);
+        assert!(passed, "{json}");
+        assert_eq!(
+            json["repeatedIds"],
+            json!({ "cell \"1\"": 1, "row \"a\"": 1 }),
+            "{json}"
+        );
+        let warned = json["warnings"].as_array().is_some_and(|w| {
+            w.iter().any(|w| {
+                w.as_str()
+                    .is_some_and(|w| w.contains("cell \"1\", row \"a\""))
+            })
+        });
+        assert!(warned, "{json}");
+    }
+
+    #[test]
+    fn a_drop_down_is_given_its_second_choice() {
+        let main = "let to = 'en';
+            const draw = () => pf.show({ rows: [{ text: 'chosen ' + to }, { input: { type: 'select', id: 'to',
+                value: to, options: [{ value: 'en', label: 'English' }, { value: 'ja', label: 'Japanese' }] } }] });
+            pf.on('start', draw);
+            pf.on('change', (e) => { if (e.id === 'to') to = e.value; draw(); });";
+        let (passed, json) = run("select", "0.5.7", main);
+        assert!(passed, "{json}");
+        assert_eq!(json["lastView"]["rows"][0]["text"], "chosen ja", "{json}");
+    }
+
+    #[test]
+    fn a_piece_with_an_id_is_clicked_and_an_address_that_is_not_declared_fails() {
+        let main = "let asked = 0;
+            const draw = () => pf.show({ rows: [{ text: 'asked ' + asked }, { spans: [{ text: 'Read ' },
+                { text: 'the manual', href: 'https://example.com/' }, { text: ' or ask', id: 'ask' }] }] });
+            pf.on('start', draw);
+            pf.on('click', (e) => { if (e.id === 'ask') asked += 1; draw(); });";
+        let (passed, json) = run("piece", "0.5.7", main);
+        assert!(!passed, "{json}");
+        assert_eq!(json["lastView"]["rows"][0]["text"], "asked 1", "{json}");
+        let main = "pf.on('start', () => pf.show({ rows: [{ spans: [{ text: 'plain', style: { fontStyle: 'italic' } }] }] }));";
+        assert!(run("piece-style", "0.5.7", main).0);
+    }
+
+    #[test]
+    fn the_first_row_that_can_be_dragged_is_moved_to_the_end() {
+        let main = "let order = ['a', 'b', 'c'];
+            const draw = () => pf.show({ rows: [{ text: order.join('') },
+                ...order.map((id) => ({ text: id, id, draggable: true }))] });
+            pf.on('start', draw);
+            pf.on('reorder', (e) => { order = order.filter((id) => id !== e.id); order.push(e.id); draw(); });";
+        let (passed, json) = run("reorder", "0.5.7", main);
+        assert!(passed, "{json}");
+        assert_eq!(json["lastView"]["rows"][0]["text"], "bca", "{json}");
     }
 
     #[test]

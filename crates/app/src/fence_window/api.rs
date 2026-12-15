@@ -223,11 +223,12 @@ impl FenceWindow {
             tool_line_step: 0.0,
             text_size: 1,
             script: None,
-            script_rows: Vec::new(),
+            script_painted: pecofence_render::Records::default(),
             script_hover: None,
             script_node: None,
             line_opened: None,
             slider_drag: None,
+            reorder: None,
             script_scroll: ScriptScrollState::default(),
             quiet_glide: false,
             script_images: Vec::new(),
@@ -715,13 +716,13 @@ impl FenceWindow {
             ),
             // By row (as before rows of cells), and by row * 100 + cell.
             dump_rects(
-                &v.script_rows
+                &v.script_areas()
                     .iter()
                     .map(|&(row, _, r)| (row, r))
                     .collect::<Vec<_>>()
             ),
             dump_rects(
-                &v.script_rows
+                &v.script_areas()
                     .iter()
                     .map(|&(row, cell, r)| (row * 100 + cell, r))
                     .collect::<Vec<_>>()
@@ -2122,11 +2123,7 @@ impl FenceWindow {
     pub fn script_row_screen_rect(&self, row: usize, cell: usize) -> Option<RECT> {
         let guard = self.view.borrow();
         let v = guard.as_ref()?;
-        let r = v
-            .script_rows
-            .iter()
-            .find(|(r, c, _)| *r == row && *c == cell)?
-            .2;
+        let r = v.script_area(row, cell)?;
         let win = window::window_rect(v.hwnd);
         let (x, y, scale) = (win.left + v.content_x, win.top + v.content_y, v.scale());
         let px = |dip: f32| (dip * scale).round() as i32;
@@ -2162,7 +2159,7 @@ impl FenceWindow {
     fn show_script_row_tip(&self, at: (usize, usize), text: &str, ms: u32) {
         self.with_view(|v| {
             v.hide_tip();
-            v.tip_target = Some(TipTarget::ScriptRow(at.0, at.1));
+            v.tip_target = Some(TipTarget::ScriptRow(v.script_target(at.0, at.1)));
             let (x, y, above) = pointer_tip_place(v.scale());
             v.show_tip_text_at(text, x, y, above);
             window::set_timer(v.hwnd, TIMER_TIP_HIDE, ms);
@@ -2209,7 +2206,7 @@ impl FenceWindow {
         self.with_view(|v| {
             if v.script != script {
                 if script.is_none() {
-                    v.script_rows.clear();
+                    v.script_painted = pecofence_render::Records::default();
                     (v.script_hover, v.script_node) = (None, None);
                     v.slider_drag = None;
                     v.script_scroll = ScriptScrollState::default();
@@ -2224,6 +2221,11 @@ impl FenceWindow {
                 let caption_changed = v.script.as_ref().and_then(|s| s.caption.as_deref())
                     != script.as_ref().and_then(|s| s.caption.as_deref());
                 v.script = script;
+                // A row is being dragged among its siblings: its gap is found again in the new
+                // rows once they are drawn (below).
+                if let Some(drag) = v.reorder.as_mut() {
+                    drag.0 = None;
+                }
                 if first_result && v.content_swap_shows() {
                     tracing::debug!(fence = %v.active, "script fence: the first result fades in");
                     v.begin_content_swap(0);
@@ -2235,6 +2237,15 @@ impl FenceWindow {
                 } else if caption_changed {
                     // Rolled up, the caption is the title row (feedback #175).
                     let _ = v.redraw_chrome_only();
+                }
+                // A row that is being dragged among its siblings: its gap in the new rows, where
+                // the pointer is now (the pointer may rest while the plugin shows new views).
+                if v.reorder.is_some()
+                    && let Some(PressTarget::ScriptRow(t)) = v.pressed
+                    && let Some((row, _)) = v.script_resolve(&t)
+                {
+                    let at = window::screen_to_client(v.hwnd, window::cursor_pos());
+                    v.reorder_moved(row, at.x, at.y);
                 }
                 if caption_changed
                     && v.compact_collapsed

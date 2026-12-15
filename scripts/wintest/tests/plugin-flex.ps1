@@ -7,8 +7,10 @@
 #   an id; the tip is the text's own, else the card's; the card's entry is in the right-click
 #   menu from anywhere in the card; hover: "event" on the card tells of the pointer coming and
 #   going; the open editor of a box in a container closes with its text when the fence is made
-#   narrower and when the view has no such box any more; a container that holds a row of cells
-#   is not shown and the fence says why; a plugin that declares less than 0.5.7 gets one line;
+#   narrower and when the view has no such box any more; a container that holds a row with a
+#   look under the pointer is not shown and the fence says why; a row of cells in a card: its
+#   button is clicked, its slider is set, the wheel over a row that takes it and over the card,
+#   a row dragged out of the card; a plugin that declares less than 0.5.7 gets one line;
 #   a build made before the release's version commit reports the release before and counts as
 #   0.5.7 for a plugin, so the test plugins, which declare 0.5.7, run in it, and a copy that
 #   declares the version after that does not start;
@@ -110,7 +112,7 @@ function Size($w, $h) { return "$([int]($w * $K)),$([int]([math]::Min($h * $K, 8
 if ($Part -eq 'demo') {
   Case 'setup'
   CloseWindows
-  PfPlacePlugin "$Assets\flexdemo" 'flexdemo'; PfPlacePlugin "$Assets\flexold" 'flexold'
+  PfPlacePlugin "$Assets\flexdemo" 'flexdemo'; PfPlacePlugin "$Assets\flexold" 'flexold'; PfPlacePlugin "$Assets\flexcells" 'flexcells'
   # The floor: what this build reports, what it counts as for a plugin's minPecoFence
   # (plugins::running_version in the program), and a copy of the test plugin that declares
   # the version after that.
@@ -235,7 +237,7 @@ if ($Part -eq 'demo') {
   Check 'the view shows that the box is gone' ((FenceOut $script:D) -match 'the box is gone') ''
 
   Case 'the two lines of text'
-  Check 'a container that holds a row of cells is not shown: the fence says why, the rest shows' ((FenceOut $script:D) -match 'This part cannot be shown: cells inside a container') ((FenceOut $script:D) -split "`n" | Select-Object -Last 1)
+  Check 'a container that holds a row with a look under the pointer is not shown: the fence says why, the rest shows' ((FenceOut $script:D) -match 'This part cannot be shown: hover inside a container') ((FenceOut $script:D) -split "`n" | Select-Object -Last 1)
   Check 'the log names it' ([bool](PfWaitLog 'plugin view: a container is not shown' 3)) ''
   FenceShot $script:D 'line-refused-en'
   $script:O = PfPluginFence 'Old' "520,20,$(Size 420 200)" 'flexold'
@@ -246,9 +248,41 @@ if ($Part -eq 'demo') {
   Pf settings set language zh-CN | Out-Null; Start-Sleep -Seconds 2
   $script:D = PfPluginFence 'Flex' "60,20,$(Size 420 520)" 'flexdemo'
   $script:O = PfPluginFence 'Old' "520,20,$(Size 420 200)" 'flexold'
-  Check 'the two lines in Chinese' ((WaitOut $script:O '这个视图用了容器：plugin\.json 的 minPecoFence 要写 0\.5\.7' 8) -and (WaitOut $script:D '这部分显示不了：cells inside a container' 8)) "$(FenceOut $script:O)"
+  Check 'the two lines in Chinese' ((WaitOut $script:O '这个视图用了容器：plugin\.json 的 minPecoFence 要写 0\.5\.7' 8) -and (WaitOut $script:D '这部分显示不了：hover inside a container' 8)) "$(FenceOut $script:O)"
   FenceShot $script:O 'line-floor-zh'; FenceShot $script:D 'line-refused-zh'
   Pf settings set language en | Out-Null
+
+  Case 'cells, the wheel and a drag out inside a container'
+  Pf fence delete $script:O | Out-Null; Start-Sleep -Seconds 1
+  $script:C = PfPluginFence 'Cells' "520,20,$(Size 420 260)" 'flexcells'
+  Check 'a card that holds a row of cells shows' (WaitOut $script:C 'event: - \| vol=0\.40 count=0' 10) (FenceOut $script:C)
+  ParkMouse; Start-Sleep -Seconds 1
+  $cellOf = { param($row, $cell) $w = DumpOf 'Cells' 5; @(CellRects $w | Where-Object { $_.i -eq $row * 100 + $cell }) | Select-Object -First 1 }
+  $card = Hit 'Cells' 1; $c1 = & $cellOf 2 0; $vol = & $cellOf 2 1; $n = Hit 'Cells' 3; $file = Hit 'Cells' 4
+  Check 'the button, the slider, the counter and the row to drag are drawn inside the card' ($card -and $c1 -and $vol -and $n -and $file -and $c1.l -gt $card.l -and $vol.r -lt $card.r -and $file.b -lt $card.b) (($(Hits 'Cells') | ForEach-Object { "$($_.i)=$($_.l),$($_.t),$($_.r),$($_.b)" }) -join ' ')
+  $p = Pt 'Cells' (($c1.l + $c1.r) / 2) (($c1.t + $c1.b) / 2)
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 500; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 700
+  Check 'a click on the button of the row of cells: the button, not the card' (WaitOut $script:C 'event: click c1') (Ev $script:C)
+  $p = Pt 'Cells' ($vol.l + ($vol.r - $vol.l) * 0.75) (($vol.t + $vol.b) / 2)
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 700
+  Check 'a press at three quarters of the slider sets it there' (WaitOut $script:C 'event: change vol \| vol=0\.7\d') (Ev $script:C)
+  $p = Pt 'Cells' (($n.l + $n.r) / 2) (($n.t + $n.b) / 2)
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 500
+  [CW]::Wheel(1); Start-Sleep -Milliseconds 300; [CW]::Wheel(1); Start-Sleep -Milliseconds 500
+  Check 'the wheel over the row that takes it: two steps to that row' (WaitOut $script:C 'event: wheel n \d \|.* count=2') (Ev $script:C)
+  # The plain text has no area of its own: a point of the card under the row to drag.
+  $p = Pt 'Cells' (($card.l + $card.r) / 2) ($file.b + 14)
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 500
+  [CW]::Wheel(-1); Start-Sleep -Milliseconds 600
+  Check 'the wheel over a plain text of the card: the card takes it' (WaitOut $script:C 'event: wheel tools -1') (Ev $script:C)
+  $p = Pt 'Cells' (($c1.l + $c1.r) / 2) (($c1.t + $c1.b) / 2)
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 500
+  [CW]::Wheel(1); Start-Sleep -Milliseconds 600
+  Check 'the wheel over the button, which does not take it: the card' (WaitOut $script:C 'event: wheel tools 1') (Ev $script:C)
+  $p = Pt 'Cells' (($file.l + $file.r) / 2) (($file.t + $file.b) / 2)
+  DragTo $p[0] $p[1] ($p[0] + [int](60 * $K)) ($p[1] + [int](200 * $K))
+  Check 'the row dragged out of the card: its plugin hears of the end of the drag' (WaitOut $script:C 'event: dragend file (true|false)') (Ev $script:C)
+  FenceShot $script:C 'cells-in-a-card'
   Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
 }
 

@@ -1,0 +1,15 @@
+{
+  "id": "events",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": {
+    "en": "Events"
+  },
+  "description": {
+    "en": "A test plugin of the events of a light plugin's view (plugin-events.ps1)."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.7",
+  "permissions": {}
+}

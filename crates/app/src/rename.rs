@@ -26,7 +26,7 @@ pub enum RenameTarget {
     Fence(FenceId),
     Item(ItemId),
     /// A plugin fence's one-line box: the fence and the row.
-    PluginLine(FenceId, usize),
+    PluginLine(FenceId, crate::fence_window::ScriptTarget),
 }
 
 struct RenameSession {
@@ -45,6 +45,8 @@ struct RenameSession {
     item_box: Option<ItemBox>,
     /// A plugin's box of several lines was left with Ctrl+Enter: the plugin also gets `submit`.
     submit: bool,
+    /// A plugin's box whose plugin listens to `input`: it hears the text as it is typed.
+    live: bool,
 }
 
 /// Most lines the box of an icon's name grows to: the lines a selected icon's name unfolds to
@@ -267,12 +269,13 @@ pub fn begin_inline_rename(
 pub fn begin_line_input(
     fence_hwnd: HWND,
     rect: RECT,
-    at: (FenceId, usize),
+    at: (FenceId, crate::fence_window::ScriptTarget),
     (current, placeholder): (String, String),
     (lines, max): (usize, usize),
     queue: CommandQueue,
     ink: ColorF,
     font_dip: f32,
+    live: bool,
 ) {
     let dpi = monitors::dpi_for_window(fence_hwnd).max(96);
     let px = |dip: f32| (dip * dpi as f32 / 96.0).round() as i32;
@@ -307,6 +310,13 @@ pub fn begin_line_input(
         queue,
         ink,
     );
+    // In a borrow of its own: the calls below send the box messages whose handlers read the
+    // session.
+    ACTIVE.with(|a| {
+        if let Some(s) = a.borrow_mut().as_mut() {
+            s.live = live;
+        }
+    });
     ACTIVE.with(|a| {
         if let Some(s) = a.borrow().as_ref() {
             s.edit.set_cue(&placeholder);
@@ -653,6 +663,23 @@ fn begin_rename_at(
                             fit_item_box(&s.window, &s.edit, b);
                         }
                     });
+                    // A plugin that listens hears its box's text as it is typed: not while
+                    // the input method composes (the text is not the user's yet).
+                    ACTIVE.with(|a| {
+                        if let Ok(a) = a.try_borrow()
+                            && let Some(s) = a.as_ref()
+                            && let RenameTarget::PluginLine(fence, target) = s.target
+                            && s.live
+                            && !s.edit.composing()
+                        {
+                            let text = s.edit.text();
+                            s.queue.push(Command::PluginLineTyped {
+                                fence,
+                                target,
+                                text,
+                            });
+                        }
+                    });
                     Some(0)
                 }
                 edit::WM_CTLCOLOREDIT_MSG => {
@@ -787,6 +814,7 @@ fn begin_rename_at(
             committed: false,
             item_box,
             submit: false,
+            live: false,
         })
     });
     // Painted now and on screen before the caller takes the name off the icon or the title:
@@ -1016,14 +1044,14 @@ pub fn end_active(commit: bool) {
                         restore_focus: had_keyboard.then_some(s.fence),
                     })
                 }
-                RenameTarget::PluginLine(fence, row) => {
+                RenameTarget::PluginLine(fence, target) => {
                     let text = match s.item_box.is_some_and(|b| b.breaks) {
                         true => text.replace("\r\n", "\n"),
                         false => text.replace(['\r', '\n'], " "),
                     };
                     s.queue.push(Command::PluginLineClosed {
                         fence,
-                        row,
+                        target,
                         text: Some(text),
                         submit: s.submit,
                     })
@@ -1038,10 +1066,10 @@ pub fn end_active(commit: bool) {
                         restore_focus: had_keyboard,
                     });
                 }
-                RenameTarget::PluginLine(fence, row) => {
+                RenameTarget::PluginLine(fence, target) => {
                     s.queue.push(Command::PluginLineClosed {
                         fence,
-                        row,
+                        target,
                         text: None,
                         submit: false,
                     });

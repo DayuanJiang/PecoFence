@@ -40,6 +40,7 @@ pub mod marquee_offer;
 pub mod motion;
 pub mod name_pictures;
 pub mod notice;
+pub mod painted;
 pub mod panel;
 pub mod stack;
 pub mod text;
@@ -50,6 +51,7 @@ pub use backdrop::{GpuPixels, Image, MicaTint, MonitorBackdrop, WallpaperPositio
 pub use bitmaps::BitmapCache;
 pub use custom_theme::CustomTheme;
 pub use gpu_glass::{LiveGlass, LiveTexture};
+pub use painted::{PaintClip, Painted, Part, Records};
 pub use panel::{Clip, Panel};
 pub use stack::RenderStack;
 pub use theme::{Theme, ThemeMode};

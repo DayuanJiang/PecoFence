@@ -318,6 +318,58 @@ impl TextLayout {
         unsafe { _ = self.raw.SetUnderline(true, range) };
     }
 
+    /// Gives the `length` UTF-16 units from `start` a look of their own inside the layout: a
+    /// weight, a slant, a size in DIPs, a line through them. What is None or false stays as
+    /// the layout's format has it. PecoFence addition.
+    pub fn set_range_font(
+        &self,
+        (start, length): (u32, u32),
+        weight: Option<FontWeight>,
+        italic: bool,
+        size: Option<f32>,
+        strike: bool,
+    ) {
+        let range = DWRITE_TEXT_RANGE {
+            startPosition: start,
+            length,
+        };
+        unsafe {
+            if let Some(w) = weight {
+                self.raw.SetFontWeight(w.0, range);
+            }
+            if italic {
+                // DWRITE_FONT_STYLE_ITALIC.
+                self.raw.SetFontStyle(2, range);
+            }
+            if let Some(dip) = size.filter(|d| *d > 0.0) {
+                self.raw.SetFontSize(dip, range);
+            }
+            if strike {
+                self.raw.SetStrikethrough(true, range);
+            }
+        }
+    }
+
+    /// Where the `length` UTF-16 units from `start` stand, relative to the layout box's
+    /// origin: one rectangle for each line they are on. PecoFence addition.
+    pub fn range_rects(&self, start: u32, length: u32) -> Vec<Rect> {
+        let mut m = vec![DWRITE_HIT_TEST_METRICS::default(); 8];
+        let mut n = 0u32;
+        unsafe {
+            if self.raw.HitTestTextRange(start, length, &mut m, &mut n).is_err() {
+                // More pieces than the room given: asked again with the room it named.
+                m = vec![DWRITE_HIT_TEST_METRICS::default(); n as usize];
+                if self.raw.HitTestTextRange(start, length, &mut m, &mut n).is_err() {
+                    n = 0;
+                }
+            }
+        }
+        m.truncate(n as usize);
+        m.iter()
+            .map(|m| Rect::from_xywh(m.left, m.top, m.width, m.height))
+            .collect()
+    }
+
     /// Takes the brushes of [`TextLayout::set_range_brush`] and the underlines of
     /// [`TextLayout::set_range_underline`] off the whole text again (a layout that is kept
     /// and drawn again). PecoFence addition.

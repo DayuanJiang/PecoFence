@@ -564,15 +564,19 @@ pub enum Command {
     /// 脚本栅栏: a click on a clickable row of the script's output.
     ScriptRowClicked {
         fence: FenceId,
-        row: usize,
-        /// The cell of a row of cells (0 for a plain row).
-        cell: usize,
+        /// The row or cell as the window had it: the app looks it up in its newest rows.
+        target: crate::fence_window::ScriptTarget,
         /// Where a slider was pressed or dragged to, 0 to 1.
         fraction: Option<f32>,
         /// Sent while a slider is dragged: only a script that keeps running gets these.
         dragging: bool,
         /// The second click of a double-click: the row's `dblaction=` runs.
         double: bool,
+    },
+    /// A plugin fence: the button was let go on a row or cell that a new view no longer has;
+    /// the press does nothing.
+    ScriptPressCancelled {
+        fence: FenceId,
     },
     /// 脚本栅栏: the pictures of the new rows of `fence` that the app keeps aside are decoded
     /// (`serial`: the number `FenceWindow::prepare_script_pictures` gave the wait).
@@ -590,9 +594,23 @@ pub enum Command {
     /// whether a box of several lines was left with Ctrl+Enter.
     PluginLineClosed {
         fence: FenceId,
-        row: usize,
+        target: crate::fence_window::ScriptTarget,
         text: Option<String>,
         submit: bool,
+    },
+    /// A plugin fence: the user dragged a `draggable` row to stand before another row of its
+    /// siblings (None: at their end).
+    PluginReorder {
+        fence: FenceId,
+        target: crate::fence_window::ScriptTarget,
+        before: Option<crate::fence_window::ScriptTarget>,
+    },
+    /// A plugin fence's open text box: its text changed under the user's hands (sent for a
+    /// plugin that listens to `input`).
+    PluginLineTyped {
+        fence: FenceId,
+        target: crate::fence_window::ScriptTarget,
+        text: String,
     },
     /// A plugin fence: the text box of row `row`, which stands inside a container, may stand
     /// elsewhere now (the content's width or the scale changed): its open editor closes, with

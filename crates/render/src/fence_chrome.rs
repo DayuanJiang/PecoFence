@@ -6,6 +6,7 @@ use crate::backdrop::Image;
 use crate::bitmaps::BitmapCache;
 use crate::gpu_bindings as b;
 use crate::name_pictures::{Drawn, NamePictures, NameText, halo_ways};
+use crate::painted::{PaintClip, Part, Records};
 use crate::panel::Clip;
 use crate::text::TextLayouts;
 use crate::text_shadow::TextShadows;
@@ -22,6 +23,12 @@ use windows_canvas::{
 };
 use windows_core::{Interface, Result};
 
+#[path = "canvas.rs"]
+mod canvas;
+#[path = "cells.rs"]
+mod cells;
+#[path = "chart.rs"]
+mod chart;
 #[path = "flex.rs"]
 mod flex;
 
@@ -5244,6 +5251,11 @@ pub struct ScriptRowDraw<'a> {
     pub chart: Option<&'a Chart>,
     pub canvas: Option<(&'a Canvas, &'a [Option<ScriptImageDraw<'a>>])>,
     pub line: Option<(&'a str, &'a str, usize)>,
+    /// The box (`line`) is a drop-down: a chevron stands at its right end.
+    pub dropdown: bool,
+    /// A row that is dragged among its siblings would go here: a line at this row's top
+    /// (false) or bottom (true).
+    pub insert: Option<bool>,
     pub hover: bool,
     /// A row inside a container (a plugin row with `children`): its container's place in the
     /// rows. A container's rows follow it. `key`: of a top-level container, a number that
@@ -5298,11 +5310,12 @@ pub struct ScriptCellDraw<'a> {
 /// How far a plugin's blurred text is blurred (the Gaussian's deviation, DIPs).
 const PLUGIN_BLUR_DIP: f32 = 4.0;
 
-/// A plugin's colour (a name or `#rrggbb`) in the shade for `theme`'s plate.
+/// A plugin's colour (a name in the shade for `theme`'s plate, `#rrggbb`, or a form with
+/// alpha: `pecofence_core::script_output::plugin_rgba`).
 fn plugin_color(theme: &Theme, color: Option<&str>) -> Option<ColorF> {
     let dark = theme.text_primary.r > 0.5;
-    let [r, g, b] = pecofence_core::script_output::color_rgb(color?, dark)?;
-    Some(ColorF::from_rgba8(r, g, b, 0xFF))
+    let [r, g, b, a] = pecofence_core::script_output::plugin_rgba(color?, dark)?;
+    Some(ColorF::from_rgba8(r, g, b, a))
 }
 
 /// A cell that holds only characters of Unicode's private use area is an icon of the Segoe
@@ -5310,10 +5323,6 @@ fn plugin_color(theme: &Theme, color: Option<&str>) -> Option<ColorF> {
 fn is_icon_text(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c))
 }
-
-/// What a hit-test finds in a script fence: the row, the cell in it (0 for a plain row) and
-/// the area (surface DIPs).
-pub type ScriptHit = (usize, usize, Rect);
 
 /// A script fence whose rows do not fit scrolls them under the rows it pins. Pinned rows are
 /// given up (everything scrolls) when they leave the others less room than this (DIPs).
@@ -5344,8 +5353,9 @@ pub struct ScriptScroll<'a> {
 
 /// What [`FenceChrome::draw_script`] drew.
 pub struct ScriptDrawn {
-    /// The clickable rows and cells, and their areas (only the part that shows).
-    pub hits: Vec<ScriptHit>,
+    /// The rows and cells that take the pointer, as painted, and their clips: the pinned rows
+    /// in the surface, the others in the band.
+    pub painted: Records,
     /// The scrolling part, as drawn.
     pub band: ScriptBand,
     /// A wheel notch and an arrow of the scrollbar move the rows by this much (DIPs): a line.
@@ -5356,6 +5366,24 @@ pub struct ScriptDrawn {
     /// The offsets at which a line of the band's rows is at the band's top, as a note's text
     /// has them: a wheel notch and a thumb let go rest on one, and so does the end.
     pub tops: Vec<f32>,
+}
+
+#[cfg(test)]
+impl ScriptDrawn {
+    /// The records as the row, the cell (0 for the row itself) and the part of its area that
+    /// shows, in painting order.
+    fn hits(&self) -> Vec<(usize, usize, Rect)> {
+        let part = |i: usize| {
+            let p = self.painted.items[i];
+            let cell = match p.part {
+                Part::Cell(c) => c,
+                Part::Piece(c) => 1 + c,
+                Part::Row => 0,
+            };
+            Some((p.row, cell, self.painted.shown(i)?))
+        };
+        (0..self.painted.items.len()).filter_map(part).collect()
+    }
 }
 
 /// Whether a row `h` tall at `y` shows: a pinned row always does, a row of the band when it
@@ -6020,7 +6048,7 @@ impl FenceChrome {
                 &secondary,
             );
             return Ok(ScriptDrawn {
-                hits: Vec::new(),
+                painted: Records::default(),
                 band: ScriptBand {
                     top: 0.0,
                     height,
@@ -6040,7 +6068,19 @@ impl FenceChrome {
         let separator_h = (SCRIPT_SEPARATOR_H * tt.k).round();
         let arrow_w = (SCRIPT_ARROW_W * tt.k).round();
         let glyph_w = (14.0 * tt.k).round();
-        let mut hits = Vec::new();
+        let mut painted = Records::default();
+        let area_clip = |top: f32, bottom: f32, parent: Option<u16>| PaintClip {
+            rect: Rect {
+                left: 0.0,
+                top,
+                right: width,
+                bottom,
+            },
+            radius: 0.0,
+            region: None,
+            parent,
+        };
+        let surface = painted.clip(area_clip(0.0, size.1, None));
         // A `fit` row's text is sized for the room the other rows leave it, as the clock's time
         // is for its fence.
         let others = (rows.iter())
@@ -6058,7 +6098,12 @@ impl FenceChrome {
         let offset = scroll.offset.max(0.0);
         let mut in_band = pinned == 0;
         let mut band_top = 0.0f32;
-        let mut pinned_hits = 0usize;
+        // The clip of the rows painted now: the surface for the pinned ones, then the band.
+        let mut clip = if in_band {
+            painted.clip(area_clip(0.0, height, Some(surface)))
+        } else {
+            surface
+        };
         // The first row's text stands where a note's first line does: a note and a script
         // fence side by side start their text on one line.
         let mut y = NOTE_PAD_TOP - if in_band { offset } else { 0.0 };
@@ -6093,7 +6138,7 @@ impl FenceChrome {
                     // Too little room for the rows left: `draw_script` draws again with
                     // everything scrolling, so these are not drawn for nothing.
                     return Ok(ScriptDrawn {
-                        hits: Vec::new(),
+                        painted: Records::default(),
                         band: ScriptBand {
                             top: band_top,
                             height: (height - band_top).max(0.0),
@@ -6105,7 +6150,7 @@ impl FenceChrome {
                         tops: Vec::new(),
                     });
                 }
-                pinned_hits = hits.len();
+                clip = painted.clip(area_clip(band_top, height, Some(surface)));
                 in_band = true;
                 band_y0 = band_top + SCRIPT_ROW_PAD_Y;
                 y = band_top + SCRIPT_ROW_PAD_Y - offset;
@@ -6148,7 +6193,7 @@ impl FenceChrome {
                     (if in_band { band_top } else { 0.0 }, height),
                     (hover, pressed),
                     (halo.as_ref(), bitmaps),
-                    &mut hits,
+                    (&mut painted, clip),
                     &mut tops,
                 )?;
                 // The wheel rests on the tops of its rows and text lines: a box's top at the
@@ -6184,7 +6229,7 @@ impl FenceChrome {
                     session.draw_bitmap(&bitmap, &Rect::from_xywh(x, y, w, h), 1.0);
                 }
                 if row.hover {
-                    hits.push((i, 0, Rect::from_xywh(x, y, w, h)));
+                    painted.push(i, Part::Row, Rect::from_xywh(x, y, w, h), clip, None);
                 }
                 y += h + 2.0 * SCRIPT_ROW_PAD_Y;
                 continue;
@@ -6213,7 +6258,7 @@ impl FenceChrome {
                     }
                 }
                 if row.hover {
-                    hits.push((i, 0, area));
+                    painted.push(i, Part::Row, area, clip, None);
                 }
                 y += h + 2.0 * SCRIPT_ROW_PAD_Y;
                 continue;
@@ -6222,29 +6267,33 @@ impl FenceChrome {
                 if in_band {
                     tops.push(y + offset - band_y0);
                 }
-                let h = self.draw_script_cells(
-                    session,
-                    theme,
-                    tt,
-                    px,
-                    (width, line_h),
-                    (i, y),
-                    row.cells,
-                    (hover, pressed),
-                    (bitmaps, halo.as_ref()),
-                    &mut hits,
-                )?;
+                let room = cells::CellsRoom::of_fence(width);
+                let laid = self.measure_cells(tt, room, line_h, y, row.cells)?;
+                let h = laid.height;
                 // A row with its own menu, tip, click or `hover: "event"`: where its cells take
-                // nothing, the row has the pointer (as cell `cells.len()`, after the cells).
-                if row.hover {
+                // nothing, the row has the pointer (it stands behind its cells).
+                let own = row.hover.then(|| {
                     let area = Rect::from_xywh(
                         NOTE_PAD_X,
                         y - SCRIPT_ROW_PAD_Y,
                         w,
                         h + 2.0 * SCRIPT_ROW_PAD_Y,
                     );
-                    hits.push((i, row.cells.len(), area));
-                }
+                    painted.push(i, Part::Row, area, clip, None)
+                });
+                self.paint_cells(
+                    session,
+                    theme,
+                    tt,
+                    px,
+                    line_h,
+                    i,
+                    row.cells,
+                    &laid,
+                    (hover, pressed),
+                    (bitmaps, halo.as_ref()),
+                    (&mut painted, clip, own),
+                )?;
                 y += h + 2.0 * SCRIPT_ROW_PAD_Y;
                 continue;
             }
@@ -6266,7 +6315,8 @@ impl FenceChrome {
             let arrow = if row.opens { arrow_w } else { 0.0 };
             // A one-line box: the text inside its frame.
             let inset = if row.line.is_some() { box_x } else { 0.0 };
-            let text_w = (width - text_x - NOTE_PAD_X - arrow - 2.0 * inset).max(1.0);
+            let chevron = if row.dropdown { glyph_w + box_x } else { 0.0 };
+            let text_w = (width - text_x - NOTE_PAD_X - arrow - 2.0 * inset - chevron).max(1.0);
             // A `fit` row: its text or its short form, at the size the fence gives it.
             let (text, fit_dip) = match row.fit {
                 Some(short) => {
@@ -6373,6 +6423,9 @@ impl FenceChrome {
                 rule.set_color(with_alpha(theme.text_primary, 0.32));
                 session.draw_rounded_rect(&px.ring(field, 4.0), &rule, px.hair());
                 rule.set_color(with_alpha(theme.text_primary, 0.14));
+                if row.dropdown {
+                    self.draw_dropdown_chevron(session, tt, field, box_x, &secondary)?;
+                }
             } else if hot > 0.0 {
                 // Held: the pressed fill, lighter than the hover's (as a WinUI list row).
                 let strength = if pressed == Some((i, 0)) { 0.04 } else { 0.07 };
@@ -6481,7 +6534,7 @@ impl FenceChrome {
                 } else {
                     plate_rect
                 };
-                hits.push((i, 0, area));
+                painted.push(i, Part::Row, area, clip, None);
             }
             y += h + 2.0 * SCRIPT_ROW_PAD_Y;
         }
@@ -6493,18 +6546,8 @@ impl FenceChrome {
             (y + offset - band_top).max(0.0)
         } else {
             band_top = (y - SCRIPT_ROW_PAD_Y).max(0.0);
-            pinned_hits = hits.len();
             0.0
         };
-        // What the band shows may be clicked: the part of a plate under the pinned rows or the
-        // footer may not.
-        let mut clickable: Vec<ScriptHit> = hits.drain(..pinned_hits).collect();
-        for (row, cell, r) in hits {
-            let (top, bottom) = (r.top.max(band_top), r.bottom.min(height));
-            if bottom > top {
-                clickable.push((row, cell, Rect { top, bottom, ..r }));
-            }
-        }
         // Rows taller than the band end on a line's top, as a note does: the first line top from
         // which the last row shows.
         let band_h = (height - band_top).max(0.0);
@@ -6525,12 +6568,25 @@ impl FenceChrome {
             offset,
         };
         // The bar is drawn over the rows, outside their clip.
+        // Where a row that is dragged would go: a line along the top or the bottom of the row
+        // that marks the gap, inside the band.
+        for (i, p) in painted.items.iter().enumerate() {
+            let below = rows.get(p.row).and_then(|r| r.insert);
+            if let (Some(below), Part::Row, Some(shown)) = (below, p.part, painted.shown(i)) {
+                let y = if below { p.rect.bottom } else { p.rect.top };
+                if y >= shown.top - 1.0 && y <= shown.bottom + 1.0 {
+                    let accent = session.create_solid_brush(theme.accent)?;
+                    let line = Rect::from_xywh(p.rect.left, y - 1.0, p.rect.width(), 2.0);
+                    session.fill_rounded_rect(&RoundedRect::uniform(line, 1.0), &accent);
+                }
+            }
+        }
         drop(band_clip);
         if let Some(bar) = (scroll.bar)(band) {
             draw_scrollbar(session, theme, &self.sort_glyph_format, width, bar)?;
         }
         Ok(ScriptDrawn {
-            hits: clickable,
+            painted,
             band,
             row_step,
             follow,
@@ -6538,358 +6594,23 @@ impl FenceChrome {
         })
     }
 
-    /// A row of cells side by side from the left: buttons and text take their own width, the
-    /// sliders share what is left (at least [`SCRIPT_SLIDER_MIN_W`]). A row without sliders
-    /// goes on to a new line when the next cell does not fit the width; with sliders the cells
-    /// past the right edge are not drawn. `size` is the fence width and the line height, `at`
-    /// the row's index and top. Adds each clickable cell's area to `hits`; returns the row's
-    /// height.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_script_cells(
+    /// The chevron of a drop-down at the right end of its `field`, `pad` DIPs in.
+    fn draw_dropdown_chevron(
         &self,
         session: &DrawingSession<'_>,
-        theme: &Theme,
         tt: &ToolText,
-        px: Px,
-        size: (f32, f32),
-        at: (usize, f32),
-        cells: &[ScriptCellDraw<'_>],
-        pointer: (&[((usize, usize), f32)], Option<(usize, usize)>),
-        (bitmaps, halo): (&RefCell<crate::bitmaps::BitmapCache>, Option<&(Brush, f32)>),
-        hits: &mut Vec<ScriptHit>,
-    ) -> Result<f32> {
-        let (width, line_h) = size;
-        let (row, top) = at;
-        let mut y = top;
-        let mut lines = 1usize;
-        let primary = session.create_solid_brush(theme.text_primary)?;
-        let (hover, pressed) = pointer;
-        let plate = session.create_solid_brush(with_alpha(theme.text_primary, 0.07))?;
-        // A button's plate as a WinUI subtle button has it: faded in under the pointer, lighter
-        // while held; one that is on stays in the accent and brightens under the pointer.
-        let fill = |at: (usize, usize), checked: bool| -> Option<ColorF> {
-            let down = pressed == Some(at);
-            let hot = if down { 1.0 } else { fade_of(hover, at) };
-            if checked {
-                Some(with_alpha(theme.accent, 0.30 + 0.12 * hot))
-            } else if hot > 0.0 {
-                let strength = if down { 0.04 } else { 0.07 };
-                Some(with_alpha(theme.text_primary, strength * hot))
-            } else {
-                None
-            }
-        };
-        let track = session.create_solid_brush(with_alpha(theme.text_primary, 0.22))?;
-        let accent = session.create_solid_brush(theme.accent)?;
-        let todo = TodoBrushes::new(session, theme)?;
-        let pad = (SCRIPT_CELL_PAD_X * tt.k).round();
-        let step = 2.0 * pad + SCRIPT_CELL_GAP;
-        // Natural width of every cell (a slider has none: it takes what is left).
-        let mut layouts = Vec::with_capacity(cells.len());
-        let mut natural = Vec::with_capacity(cells.len());
-        // The cells with a picture or a stack make the line taller; the others sit in the middle.
-        let mut cell_h = line_h;
-        for cell in cells {
-            if cell.slider.is_some() {
-                layouts.push(None);
-                natural.push(0.0);
-                continue;
-            }
-            if let Some(picture) = &cell.image {
-                let (w, h) = Self::cell_picture_size(picture, cell.width, tt.k);
-                cell_h = cell_h.max(h);
-                layouts.push(None);
-                natural.push(w);
-                continue;
-            }
-            let text = if cell.text.is_empty() { " " } else { cell.text };
-            let format = if cell.bold {
-                &tt.bold
-            } else if is_icon_text(text) {
-                &tt.icon
-            } else {
-                &tt.body
-            };
-            let layout = self.layout_in(text, format, f32::MAX, f32::MAX)?;
-            let room = if cell.checkbox.is_some() {
-                tt.todo_room()
-            } else {
-                0.0
-            };
-            natural.push(
-                room + cell
-                    .width
-                    .map_or(layout.metrics().width_including_trailing_whitespace, |w| {
-                        (w * tt.k).round()
-                    }),
-            );
-            layouts.push(Some(layout));
-        }
-        // A cell with `under=true` goes under the text cell before it, in the same column: the
-        // first cell of a column leads it, and the column is as wide as its widest cell.
-        let plain = |i: usize| cells[i].slider.is_none() && cells[i].image.is_none();
-        let mut leader: Vec<usize> = Vec::with_capacity(cells.len());
-        for (c, cell) in cells.iter().enumerate() {
-            let lead = if cell.under && c > 0 && plain(c) && plain(leader[c - 1]) {
-                leader[c - 1]
-            } else {
-                c
-            };
-            leader.push(lead);
-        }
-        let mut members = vec![0usize; cells.len()];
-        let mut group_w = vec![0.0f32; cells.len()];
-        for (c, &lead) in leader.iter().enumerate() {
-            members[lead] += 1;
-            group_w[lead] = group_w[lead].max(natural[c]);
-        }
-        let stack_h = |lead: usize| {
-            members[lead] as f32 * line_h + (members[lead] - 1) as f32 * 2.0 * SCRIPT_ROW_PAD_Y
-        };
-        for (lead, &count) in members.iter().enumerate() {
-            if count > 0 {
-                cell_h = cell_h.max(stack_h(lead));
-            }
-        }
-        let area = width - 2.0 * NOTE_PAD_X;
-        // The space after a cell: the usual one, or the cell's own (`gap=`).
-        let gap_after = |cell: &ScriptCellDraw<'_>| cell.gap.map_or(step, |g| (g * tt.k).round());
-        // Sliders and `fill=true` cells share what the others leave, so what follows them is
-        // against the right edge.
-        let stretches = |c: usize| cells[c].slider.is_some() || cells[c].fill;
-        let columns: Vec<usize> = (0..cells.len()).filter(|&c| leader[c] == c).collect();
-        let stretchers = columns.iter().filter(|&&c| stretches(c)).count();
-        let fixed: f32 = columns
-            .iter()
-            .filter(|&&c| !stretches(c))
-            .map(|&c| group_w[c])
-            .sum();
-        let gaps: f32 = columns
-            .iter()
-            .take(columns.len().saturating_sub(1))
-            .map(|&c| gap_after(&cells[c]))
-            .sum();
-        let slider_w = if stretchers == 0 {
-            0.0
-        } else {
-            ((area - fixed - gaps) / stretchers as f32)
-                .max(SCRIPT_SLIDER_MIN_W)
-                .floor()
-        };
-        let wrap = stretchers == 0;
-        let mut x = NOTE_PAD_X;
-        // Where the column being drawn starts.
-        let mut column_x = x;
-        for (c, cell) in cells.iter().enumerate() {
-            let under = leader[c] != c;
-            if !wrap && !under && x >= width - NOTE_PAD_X {
-                break;
-            }
-            let hot = if cell.clickable {
-                fade_of(hover, (row, c))
-            } else {
-                0.0
-            };
-            let own = match cell.color {
-                Some(color) => Some(session.create_solid_brush(color)?),
-                None => None,
-            };
-            if let Some(value) = cell.slider {
-                let hit = Rect::from_xywh(
-                    x,
-                    y - SCRIPT_ROW_PAD_Y,
-                    slider_w,
-                    cell_h + 2.0 * SCRIPT_ROW_PAD_Y,
-                );
-                let span = (slider_w - 2.0 * SCRIPT_SLIDER_INSET).max(1.0);
-                let mid = y + cell_h / 2.0;
-                let left = x + SCRIPT_SLIDER_INSET;
-                let thumb_x = left + span * value;
-                let half = SCRIPT_SLIDER_TRACK_H / 2.0;
-                let bar = |w: f32| {
-                    RoundedRect::uniform(
-                        Rect::from_xywh(left, mid - half, w, SCRIPT_SLIDER_TRACK_H),
-                        half,
-                    )
-                };
-                session.fill_rounded_rect(&bar(span), &track);
-                if thumb_x > left {
-                    session
-                        .fill_rounded_rect(&bar(thumb_x - left), own.as_ref().unwrap_or(&accent));
-                }
-                // The thumb grows a little under the pointer.
-                let r = SCRIPT_SLIDER_INSET - 1.5 * (1.0 - hot);
-                session.fill_rounded_rect(
-                    &RoundedRect::uniform(
-                        Rect::from_xywh(thumb_x - r, mid - r, 2.0 * r, 2.0 * r),
-                        r,
-                    ),
-                    &primary,
-                );
-                if cell.clickable {
-                    hits.push((row, c, hit));
-                }
-                x += slider_w + gap_after(cell);
-                continue;
-            }
-            if let Some(picture) = &cell.image {
-                let (mut w, h) = Self::cell_picture_size(picture, cell.width, tt.k);
-                if cell.fill {
-                    w = slider_w;
-                }
-                if wrap && x > NOTE_PAD_X && x + w > width - NOTE_PAD_X {
-                    x = NOTE_PAD_X;
-                    y += cell_h + 2.0 * SCRIPT_ROW_PAD_Y;
-                    lines += 1;
-                }
-                let top = y + (cell_h - h) / 2.0;
-                if cell.clickable {
-                    let plate_rect = Rect::from_xywh(
-                        x - pad,
-                        top - SCRIPT_ROW_PAD_Y,
-                        w + 2.0 * pad,
-                        h + 2.0 * SCRIPT_ROW_PAD_Y,
-                    );
-                    if let Some(color) = fill((row, c), false) {
-                        plate.set_color(color);
-                        session.fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
-                    }
-                    hits.push((row, c, plate_rect));
-                }
-                // In its own ratio, inside the cell, at the side `align` says.
-                let ratio = picture.image.width as f32 / picture.image.height.max(1) as f32;
-                let (mut dw, mut dh) = (h * ratio, h);
-                if dw > w {
-                    dw = w;
-                    dh = w / ratio;
-                }
-                if let Ok(bitmap) =
-                    bitmaps
-                        .borrow_mut()
-                        .get_or_upload(session, picture.key, picture.image)
-                {
-                    let dx = x + (w - dw) * cell.align;
-                    session.draw_bitmap(
-                        &bitmap,
-                        &Rect::from_xywh(dx, top + (h - dh) / 2.0, dw, dh),
-                        1.0,
-                    );
-                }
-                x += w + gap_after(cell);
-                continue;
-            }
-            let Some(layout) = &layouts[c] else {
-                continue;
-            };
-            // A check box takes room before the text.
-            let room = if cell.checkbox.is_some() {
-                tt.todo_room()
-            } else {
-                0.0
-            };
-            // A column is as wide as its widest cell; a `fill=true` cell takes what is left and
-            // ends its text with an ellipsis where it does not fit, as does a column wider than
-            // the whole line (a check box's label in a narrow fence).
-            let squeeze = !cell.fill && wrap && group_w[leader[c]] > area;
-            let w = if cell.fill {
-                slider_w
-            } else if squeeze {
-                area
-            } else {
-                group_w[leader[c]]
-            };
-            let fitted;
-            let mut shown = String::new();
-            let layout = if cell.fill || squeeze {
-                let format = if cell.bold { &tt.bold } else { &tt.body };
-                shown = self.fit_width(cell.text, format, (w - room).max(1.0));
-                fitted = self.layout_in(
-                    if shown.is_empty() { " " } else { &shown },
-                    format,
-                    f32::MAX,
-                    f32::MAX,
-                )?;
-                &fitted
-            } else {
-                layout
-            };
-            let text_w = layout.metrics().width_including_trailing_whitespace;
-            if !under {
-                if wrap && x > NOTE_PAD_X && x + w > width - NOTE_PAD_X {
-                    x = NOTE_PAD_X;
-                    y += cell_h + 2.0 * SCRIPT_ROW_PAD_Y;
-                    lines += 1;
-                }
-                column_x = x;
-            }
-            let cx = column_x;
-            // In the middle of a line that a picture or a stack made taller; a cell under
-            // another is one line further down.
-            let stack = stack_h(leader[c]);
-            let ty = y
-                + (cell_h - stack) / 2.0
-                + (c - leader[c]) as f32 * (line_h + 2.0 * SCRIPT_ROW_PAD_Y);
-            let text_x = cx + room + (w - room - text_w).max(0.0) * cell.align;
-            if cell.clickable {
-                let plate_rect = Rect::from_xywh(
-                    cx - pad,
-                    ty - SCRIPT_ROW_PAD_Y,
-                    w + 2.0 * pad,
-                    line_h + 2.0 * SCRIPT_ROW_PAD_Y,
-                );
-                if let Some(color) = fill((row, c), cell.checked) {
-                    plate.set_color(color);
-                    session.fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
-                }
-                hits.push((row, c, plate_rect));
-            } else if cell.blur || cell.hover {
-                let area = Rect::from_xywh(
-                    cx,
-                    ty - SCRIPT_ROW_PAD_Y,
-                    w,
-                    line_h + 2.0 * SCRIPT_ROW_PAD_Y,
-                );
-                hits.push((row, c, area));
-            }
-            if let Some(done) = cell.checkbox {
-                todo.draw(tt, session, px, (cx, ty), line_h, done, TodoBoxState::Rest);
-            }
-            // An icon is centred on the line (it is taller than the text).
-            let icon = is_icon_text(cell.text);
-            let top = ty + (line_h - layout.metrics().height) / 2.0;
-            let at = Vector2::new(text_x, if icon { top } else { ty });
-            if cell.blur {
-                // Blurred until the pointer is on it (a password in a clipboard history).
-                let format = if cell.bold {
-                    &tt.bold
-                } else if icon {
-                    &tt.icon
-                } else {
-                    &tt.body
-                };
-                let text = if cell.fill || squeeze {
-                    shown.as_str()
-                } else {
-                    cell.text
-                };
-                let color = cell.color.unwrap_or(theme.text_primary);
-                let reveal = fade_of(hover, (row, c));
-                self.draw_text_blurred(session, layout, text, format, at, color, reveal)?;
-                if !under {
-                    x += w + gap_after(cell);
-                }
-                continue;
-            }
-            // Text in the fence's own colour gets its halo, as a plain row's does.
-            if let (Some((halo, down)), None, false) = (halo, &own, icon) {
-                session.draw_text_layout(Vector2::new(at.x, at.y + down), layout, halo);
-            }
-            session.draw_text_layout_color(at, layout, own.as_ref().unwrap_or(&primary));
-            if !under {
-                x += w + gap_after(cell);
-            }
-        }
-        Ok(lines as f32 * cell_h + (lines - 1) as f32 * 2.0 * SCRIPT_ROW_PAD_Y)
+        field: Rect,
+        pad: f32,
+        brush: &Brush,
+    ) -> Result<()> {
+        let glyph = self.layout_in("\u{E70D}", &tt.icon, f32::MAX, f32::MAX)?;
+        let m = glyph.metrics();
+        let at = Vector2::new(
+            field.right - pad - m.width_including_trailing_whitespace,
+            field.top + (field.height() - m.height) / 2.0,
+        );
+        session.draw_text_layout_color(at, &glyph, brush);
+        Ok(())
     }
 
     /// `layout` (of `text` in `format`) at `at` in `color`, blurred: its blurred shape (a mask
@@ -6926,144 +6647,6 @@ impl FenceChrome {
             session.draw_text_layout_color(at, layout, &sharp);
         }
         Ok(())
-    }
-
-    /// A plugin's chart: its values as a line through `area`, the lowest at the bottom and the
-    /// highest at the top, in its colour or the accent.
-    fn draw_chart(
-        &self,
-        session: &DrawingSession<'_>,
-        theme: &Theme,
-        chart: &Chart,
-        area: Rect,
-    ) -> Result<()> {
-        let values = &chart.values;
-        let (lo, hi) = values
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
-        let color = plugin_color(theme, chart.color.as_deref()).unwrap_or(theme.accent);
-        let brush = session.create_solid_brush(color)?;
-        let n = values.len();
-        let point = |i: usize| {
-            let x = if n > 1 {
-                i as f32 / (n - 1) as f32
-            } else {
-                0.5
-            };
-            let y = if hi > lo {
-                (values[i] - lo) / (hi - lo)
-            } else {
-                0.5
-            };
-            Vector2::new(
-                area.left + x * area.width(),
-                area.bottom - 1.0 - y * (area.height() - 2.0),
-            )
-        };
-        for i in 1..n {
-            session.draw_line(point(i - 1), point(i), &brush, 1.5);
-        }
-        if n == 1 {
-            session.fill_ellipse(&Ellipse::circle(point(0), 2.0), &brush);
-        }
-        Ok(())
-    }
-
-    /// A plugin's drawing in `area` (the fence's width, the canvas' height): its steps in
-    /// order, in DIPs from the area's top left, clipped to it. `pictures` holds each image
-    /// step's picture.
-    fn draw_canvas(
-        &self,
-        session: &DrawingSession<'_>,
-        theme: &Theme,
-        canvas: &Canvas,
-        pictures: &[Option<ScriptImageDraw<'_>>],
-        area: Rect,
-        bitmaps: &RefCell<crate::bitmaps::BitmapCache>,
-    ) -> Result<()> {
-        let _clip = pecofence_platform::d2d::push_axis_aligned_clip(
-            session.raw(),
-            area.left,
-            area.top,
-            area.right,
-            area.bottom,
-        )?;
-        let ink = session.create_solid_brush(theme.text_primary)?;
-        let at = |v: &[f32], i: usize| v.get(i).copied().unwrap_or(0.0);
-        let p = |v: &[f32], i: usize| Vector2::new(area.left + at(v, i), area.top + at(v, i + 1));
-        for (k, step) in canvas.draw.iter().enumerate() {
-            let stroke = plugin_color(theme, step.color.as_deref()).unwrap_or(theme.text_primary);
-            let fill = plugin_color(theme, step.fill.as_deref());
-            let outline = step.color.is_some() || fill.is_none();
-            let width = step.width.unwrap_or(1.0).clamp(0.0, 64.0);
-            if let Some(v) = &step.line {
-                ink.set_color(stroke);
-                session.draw_line(p(v, 0), p(v, 2), &ink, width);
-            } else if let Some(v) = &step.rect {
-                let r = Rect::from_xywh(
-                    area.left + at(v, 0),
-                    area.top + at(v, 1),
-                    at(v, 2),
-                    at(v, 3),
-                );
-                let r = RoundedRect::uniform(r, step.radius.unwrap_or(0.0).max(0.0));
-                if let Some(f) = fill {
-                    ink.set_color(f);
-                    session.fill_rounded_rect(&r, &ink);
-                }
-                if outline {
-                    ink.set_color(stroke);
-                    session.draw_rounded_rect(&r, &ink, width);
-                }
-            } else if let Some(v) = &step.circle {
-                let e = Ellipse::circle(p(v, 0), at(v, 2).max(0.0));
-                if let Some(f) = fill {
-                    ink.set_color(f);
-                    session.fill_ellipse(&e, &ink);
-                }
-                if outline {
-                    ink.set_color(stroke);
-                    session.draw_ellipse(&e, &ink, width);
-                }
-            } else if let Some(text) = &step.text {
-                let format = self.plugin_format(
-                    step.size.unwrap_or(14.0).clamp(4.0, 400.0),
-                    step.bold,
-                    false,
-                )?;
-                let room = (area.width() - at(&step.at, 0)).max(1.0);
-                let layout = self.layout_in(text, &format, room, f32::MAX)?;
-                ink.set_color(stroke);
-                session.draw_text_layout_color(p(&step.at, 0), &layout, &ink);
-            } else if let Some(Some(picture)) = pictures.get(k)
-                && let Ok(bitmap) =
-                    bitmaps
-                        .borrow_mut()
-                        .get_or_upload(session, picture.key, picture.image)
-            {
-                let (w, h) = (picture.image.width as f32, picture.image.height as f32);
-                let (dw, dh) = match step.at.len() {
-                    4.. => (at(&step.at, 2), at(&step.at, 3)),
-                    _ => (w, h),
-                };
-                let to = Rect::from_xywh(
-                    area.left + at(&step.at, 0),
-                    area.top + at(&step.at, 1),
-                    dw,
-                    dh,
-                );
-                session.draw_bitmap(&bitmap, &to, 1.0);
-            }
-        }
-        Ok(())
-    }
-
-    /// The width and height (DIPs) of a cell that holds a picture: as tall as asked (never under
-    /// 8), as wide as the cell's `width` or, without one, as its own ratio makes it.
-    fn cell_picture_size(picture: &ScriptImageDraw<'_>, width: Option<f32>, k: f32) -> (f32, f32) {
-        let h = picture.height.max(8.0);
-        let ratio = picture.image.width as f32 / picture.image.height.max(1) as f32;
-        (width.map_or(h * ratio, |w| (w * k).round()), h)
     }
 }
 
@@ -7727,6 +7310,8 @@ mod tests {
             chart: None,
             canvas: None,
             line: None,
+            dropdown: false,
+            insert: None,
             hover: false,
             parent: None,
             container: false,
@@ -7760,6 +7345,19 @@ mod tests {
         offset: f32,
         follow_row: Option<usize>,
     ) -> (ScriptDrawn, Option<ScriptBand>) {
+        let (drawn, band, _) = drawn_pixels(width, height, rows, pinned_rows, offset, follow_row);
+        (drawn, band)
+    }
+
+    /// [`drawn_scrolled`], and the pixels drawn (premultiplied BGRA, a pixel a DIP).
+    fn drawn_pixels(
+        width: f32,
+        height: f32,
+        rows: &[ScriptRowDraw<'_>],
+        pinned_rows: usize,
+        offset: f32,
+        follow_row: Option<usize>,
+    ) -> (ScriptDrawn, Option<ScriptBand>, Vec<u8>) {
         let _ole = pecofence_platform::com::OleGuard::init().unwrap();
         let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
         let target = gpu
@@ -7800,7 +7398,74 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        (drawn.unwrap(), seen.get())
+        (drawn.unwrap(), seen.get(), target.read_pixels().unwrap())
+    }
+
+    /// A plugin's colour with alpha reaches the pixels: of a row's text, of a cell's text and
+    /// of a drawing step. A fill in a form that is not read leaves the step its outline.
+    #[test]
+    fn a_colour_with_alpha_is_drawn_translucent_in_a_row_a_cell_and_a_drawing() {
+        let pixels = |rows: &[ScriptRowDraw<'_>]| drawn_pixels(100.0, 60.0, rows, 0, 0.0, None).2;
+        // The most opaque pixel, and the pixel at (x, y) as blue, green, red, alpha.
+        let most = |p: &[u8]| p.chunks(4).map(|p| p[3]).max().unwrap_or(0);
+        let at = |p: &[u8], x: usize, y: usize| p[(y * 100 + x) * 4..][..4].to_vec();
+        let red = |a: u8| Some(ColorF::from_rgba8(255, 0, 0, a));
+        // A row's text.
+        let row = |a: u8| {
+            let mut r = script_row("MMMM", false);
+            r.color = red(a);
+            r
+        };
+        let (opaque, half) = (most(&pixels(&[row(255)])), most(&pixels(&[row(128)])));
+        assert!(
+            opaque > 240 && (100..=135).contains(&half),
+            "a row: {opaque} {half}"
+        );
+        // A cell's text.
+        let cell = |a: u8| ScriptCellDraw {
+            color: red(a),
+            ..text_cell("MMMM", false, false)
+        };
+        let cells = |a: u8| {
+            let cells = [cell(a)];
+            let mut r = script_row("", false);
+            r.cells = &cells;
+            most(&pixels(&[r]))
+        };
+        let (opaque, half) = (cells(255), cells(128));
+        assert!(
+            opaque > 240 && (100..=135).contains(&half),
+            "a cell: {opaque} {half}"
+        );
+        // A drawing: a square filled half opaque; the same with a fill that is not read.
+        let square = |fill: &str| {
+            let step = pecofence_plugin_host::view::Step {
+                rect: Some(vec![10.0, 5.0, 30.0, 30.0]),
+                fill: Some(fill.to_string()),
+                ..Default::default()
+            };
+            let canvas = Canvas {
+                height: 40.0,
+                draw: vec![step],
+            };
+            let mut r = script_row("", false);
+            r.canvas = Some((&canvas, &[]));
+            let p = pixels(&[r]);
+            // The row's top is the first line's (NOTE_PAD_TOP): the square's middle, and its
+            // left edge.
+            let y = NOTE_PAD_TOP as usize + 20;
+            (at(&p, 25, y), at(&p, 10, y))
+        };
+        let (middle, _) = square("#ff000080");
+        assert!(
+            (120..=136).contains(&middle[3]) && (120..=136).contains(&middle[2]) && middle[0] == 0,
+            "half a red: {middle:?}"
+        );
+        let (middle, edge) = square("#fff");
+        assert!(
+            middle[3] == 0 && edge[3] > 100,
+            "an outline: {middle:?} {edge:?}"
+        );
     }
 
     /// A style as a plugin writes it.
@@ -7834,14 +7499,19 @@ mod tests {
         }
     }
 
-    /// The row whose area holds the point, as the app finds it: the first area in the list.
+    /// The row whose area holds the point, as the app finds it: the record painted last there.
     fn row_at(drawn: &ScriptDrawn, x: f32, y: f32) -> Option<usize> {
-        let holds = |r: &Rect| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-        drawn.hits.iter().find(|h| holds(&h.2)).map(|h| h.0)
+        let at = drawn.painted.at(x, y)?;
+        Some(drawn.painted.items[at].row)
     }
 
     fn area(drawn: &ScriptDrawn, row: usize) -> Rect {
-        drawn.hits.iter().find(|h| h.0 == row).map(|h| h.2).unwrap()
+        drawn
+            .hits()
+            .iter()
+            .find(|h| h.0 == row)
+            .map(|h| h.2)
+            .unwrap()
     }
 
     #[test]
@@ -7986,12 +7656,12 @@ mod tests {
         assert!((area(&moved, 9).top - (area(&top, 9).top - 5.0 * step)).abs() < 0.01);
         assert!(
             moved
-                .hits
+                .hits()
                 .iter()
                 .all(|h| h.0 < 2 || h.2.top >= band.top - 0.01)
         );
         assert!(
-            !moved.hits.iter().any(|h| h.0 == 5),
+            !moved.hits().iter().any(|h| h.0 == 5),
             "a row scrolled out has no area"
         );
         // The row after a follow marker is the whole container: its place is reported.
@@ -8084,11 +7754,87 @@ mod tests {
         }
     }
 
+    /// A row of cells inside a column container stands where the same row stands at top level:
+    /// every cell's area, and where the row after it begins, in a wide fence and in one so
+    /// narrow that the cells go on to a second line.
+    #[test]
+    fn a_row_of_cells_in_a_container_stands_where_a_top_level_one_stands() {
+        let column = css(serde_json::json!({ "flexDirection": "column" }));
+        let cells = [
+            text_cell("Play", false, false),
+            text_cell("a longer button", false, false),
+            ScriptCellDraw {
+                checkbox: Some(true),
+                ..text_cell("Check", false, false)
+            },
+        ];
+        let with_slider = [
+            text_cell("Vol", false, false),
+            ScriptCellDraw {
+                slider: Some(0.4),
+                ..text_cell("", false, false)
+            },
+            text_cell("40%", false, false),
+        ];
+        let mut tall = Vec::new();
+        for (width, cells) in [(320.0, &cells), (150.0, &cells), (320.0, &with_slider)] {
+            let top = ScriptRowDraw {
+                cells,
+                ..script_row("", false)
+            };
+            let flat = [script_row("first", true), top, script_row("after", true)];
+            let inner = ScriptRowDraw {
+                cells,
+                ..in_container("", false, Some(1), None)
+            };
+            let boxed = [
+                script_row("first", true),
+                container(None, false, Some(&column)),
+                inner,
+                script_row("after", true),
+            ];
+            let (flat, boxed) = (rows_drawn(width, &flat), rows_drawn(width, &boxed));
+            // As painted: a plate may reach a DIP out of its container's box, which cuts only
+            // where the pointer finds it.
+            let part = |drawn: &ScriptDrawn, row: usize, part: Part| {
+                let found = (drawn.painted.items.iter()).find(|p| p.row == row && p.part == part);
+                found
+                    .map(|p| p.rect)
+                    .unwrap_or_else(|| panic!("no record of {row}, {part:?}"))
+            };
+            for c in 0..cells.len() {
+                let (a, b) = (
+                    part(&flat, 1, Part::Cell(c)),
+                    part(&boxed, 2, Part::Cell(c)),
+                );
+                let near = |x: f32, y: f32| (x - y).abs() < 0.01;
+                assert!(
+                    near(a.left, b.left)
+                        && near(a.top, b.top)
+                        && near(a.right, b.right)
+                        && near(a.bottom, b.bottom),
+                    "width {width}, cell {c}: {a:?} at top level, {b:?} in the container"
+                );
+            }
+            let after = part(&flat, 2, Part::Row).top;
+            let after_boxed = part(&boxed, 3, Part::Row).top;
+            assert!(
+                (after - after_boxed).abs() < 0.01,
+                "width {width}: {after} {after_boxed}"
+            );
+            tall.push(after);
+        }
+        assert!(
+            tall[1] > tall[0] + 10.0,
+            "the cells wrap in the narrow fence: {tall:?}"
+        );
+    }
+
     /// The areas of the clickable cells of one row of `cells` in a fence `width` DIPs wide.
-    fn cells_hits(width: f32, cells: &[ScriptCellDraw<'_>]) -> Vec<ScriptHit> {
+    fn cells_hits(width: f32, cells: &[ScriptCellDraw<'_>]) -> Vec<(usize, usize, Rect)> {
         let mut row = script_row("", false);
         row.cells = cells;
-        rows_drawn(width, &[row]).hits
+        rows_drawn(width, &[row]).hits()
     }
 
     /// `rows` drawn in a fence `width` x 400 DIPs.
@@ -8123,7 +7869,7 @@ mod tests {
         rows[2].canvas = Some((&canvas, &[]));
         rows[2].hover = true;
         rows[3].line = Some(("", "Type here", 1));
-        let hits = rows_drawn(320.0, &rows).hits;
+        let hits = rows_drawn(320.0, &rows).hits();
         let size = |i: usize| {
             hits.iter()
                 .find(|h| h.0 == i)
@@ -8141,7 +7887,7 @@ mod tests {
         let tall = |lines: usize| {
             let mut boxed = script_row("", true);
             boxed.line = Some((&long, "", lines));
-            rows_drawn(320.0, &[boxed]).hits[0].2.height()
+            rows_drawn(320.0, &[boxed]).hits()[0].2.height()
         };
         let (one, two, four) = (field.height(), tall(2), tall(4));
         assert!(
@@ -8227,14 +7973,14 @@ mod tests {
         assert_eq!(band.top + band.height, 300.0);
         assert!(band.content > band.height, "40 rows do not fit: {band:?}");
         // Only what shows can be clicked: the pinned rows, then the band's first rows.
-        let rows_at = |d: &ScriptDrawn| d.hits.iter().map(|h| h.0).collect::<Vec<_>>();
+        let rows_at = |d: &ScriptDrawn| d.hits().iter().map(|h| h.0).collect::<Vec<_>>();
         let top_rows = rows_at(&still);
         assert_eq!(&top_rows[..3], &[0, 1, 2]);
         assert!(
             top_rows.contains(&4) && !top_rows.contains(&42),
             "{top_rows:?}"
         );
-        for (_, _, r) in &still.hits {
+        for (_, _, r) in &still.hits() {
             assert!(r.bottom <= 300.0, "nothing past the fence's bottom");
         }
         // Scrolled by 200: the pinned rows are where they were, the band's rows moved up.
@@ -8244,7 +7990,7 @@ mod tests {
             moved.band.content, band.content,
             "the rows' height is the same"
         );
-        let first_pinned = |d: &ScriptDrawn| d.hits.iter().find(|h| h.0 == 0).map(|h| h.2.top);
+        let first_pinned = |d: &ScriptDrawn| d.hits().iter().find(|h| h.0 == 0).map(|h| h.2.top);
         assert_eq!(first_pinned(&moved), first_pinned(&still));
         let moved_rows = rows_at(&moved);
         assert!(
@@ -8252,7 +7998,7 @@ mod tests {
             "row 4 scrolled out: {moved_rows:?}"
         );
         assert!(moved_rows.len() > 3);
-        for (row, _, r) in moved.hits.iter().filter(|h| h.0 >= 3) {
+        for (row, _, r) in moved.hits().iter().filter(|h| h.0 >= 3) {
             assert!(
                 r.top >= band.top - 0.01,
                 "row {row} under the pinned rows: {r:?}"
@@ -8269,7 +8015,7 @@ mod tests {
         let (plain, _) = script_drawn(300.0, 0.0, 0, None);
         assert_eq!(plain.band.top, 0.0);
         let (scrolled, _) = script_drawn(300.0, 60.0, 0, None);
-        let top_of = |d: &ScriptDrawn| d.hits.iter().find(|h| h.0 == 0).map(|h| h.2.top);
+        let top_of = |d: &ScriptDrawn| d.hits().iter().find(|h| h.0 == 0).map(|h| h.2.top);
         assert!(top_of(&plain).is_some());
         assert!(top_of(&scrolled).is_none(), "row 0 is 60 DIPs out of sight");
     }

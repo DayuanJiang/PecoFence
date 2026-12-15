@@ -2318,6 +2318,64 @@ windows_core::imp::interface_hierarchy!(
     IDWriteTextFormat
 );
 impl IDWriteTextLayout {
+    // PecoFence addition: a range's weight, slant, size and strike-through, and where a range
+    // stands (HitTestTextRange).
+    pub(crate) unsafe fn SetFontWeight(&self, weight: DWRITE_FONT_WEIGHT, textrange: DWRITE_TEXT_RANGE) {
+        unsafe {
+            _ = (windows_core::Interface::vtable(self).SetFontWeight)(
+                windows_core::Interface::as_raw(self),
+                weight,
+                textrange,
+            );
+        }
+    }
+    pub(crate) unsafe fn SetFontStyle(&self, style: DWRITE_FONT_STYLE, textrange: DWRITE_TEXT_RANGE) {
+        unsafe {
+            _ = (windows_core::Interface::vtable(self).SetFontStyle)(
+                windows_core::Interface::as_raw(self),
+                style,
+                textrange,
+            );
+        }
+    }
+    pub(crate) unsafe fn SetFontSize(&self, size: f32, textrange: DWRITE_TEXT_RANGE) {
+        unsafe {
+            _ = (windows_core::Interface::vtable(self).SetFontSize)(
+                windows_core::Interface::as_raw(self),
+                size,
+                textrange,
+            );
+        }
+    }
+    pub(crate) unsafe fn SetStrikethrough(&self, on: bool, textrange: DWRITE_TEXT_RANGE) {
+        unsafe {
+            _ = (windows_core::Interface::vtable(self).SetStrikethrough)(
+                windows_core::Interface::as_raw(self),
+                on.into(),
+                textrange,
+            );
+        }
+    }
+    pub(crate) unsafe fn HitTestTextRange(
+        &self,
+        textposition: u32,
+        textlength: u32,
+        metrics: &mut [DWRITE_HIT_TEST_METRICS],
+        actual: &mut u32,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).HitTestTextRange)(
+                windows_core::Interface::as_raw(self),
+                textposition,
+                textlength,
+                0.0,
+                0.0,
+                metrics.as_mut_ptr(),
+                metrics.len() as u32,
+                actual,
+            )
+        }
+    }
     // PecoFence addition: SetUnderline and SetDrawingEffect.
     pub(crate) unsafe fn SetUnderline(
         &self,
@@ -2441,16 +2499,32 @@ pub struct IDWriteTextLayout_Vtbl {
         unsafe extern "system" fn(*mut core::ffi::c_void, f32) -> windows_core::HRESULT,
     SetFontCollection: usize,
     SetFontFamilyName: usize,
-    SetFontWeight: usize,
-    SetFontStyle: usize,
+    pub SetFontWeight: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        DWRITE_FONT_WEIGHT,
+        DWRITE_TEXT_RANGE,
+    ) -> windows_core::HRESULT,
+    pub SetFontStyle: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        DWRITE_FONT_STYLE,
+        DWRITE_TEXT_RANGE,
+    ) -> windows_core::HRESULT,
     SetFontStretch: usize,
-    SetFontSize: usize,
+    pub SetFontSize: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        f32,
+        DWRITE_TEXT_RANGE,
+    ) -> windows_core::HRESULT,
     pub SetUnderline: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         windows_core::BOOL,
         DWRITE_TEXT_RANGE,
     ) -> windows_core::HRESULT,
-    SetStrikethrough: usize,
+    pub SetStrikethrough: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        windows_core::BOOL,
+        DWRITE_TEXT_RANGE,
+    ) -> windows_core::HRESULT,
     pub SetDrawingEffect: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
@@ -2501,7 +2575,16 @@ pub struct IDWriteTextLayout_Vtbl {
         *mut f32,
         *mut DWRITE_HIT_TEST_METRICS,
     ) -> windows_core::HRESULT,
-    HitTestTextRange: usize,
+    pub HitTestTextRange: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        u32,
+        f32,
+        f32,
+        *mut DWRITE_HIT_TEST_METRICS,
+        u32,
+        *mut u32,
+    ) -> windows_core::HRESULT,
 }
 impl windows_core::RuntimeName for IDWriteTextLayout {}
 windows_core::imp::define_interface!(

@@ -174,6 +174,41 @@ pub(super) fn on_timer_tip(
     Some(0)
 }
 
+/// While a row is dragged among its siblings (TIMER_REORDER): Esc ends the drag, and the gap
+/// follows the pointer where it rests (near an edge the rows go on scrolling). The timer ends
+/// with the drag.
+pub(super) fn on_timer_reorder(
+    h: &HandlerCtx,
+    hwnd: HWND,
+    _wparam: usize,
+    _lparam: isize,
+) -> Option<isize> {
+    let HandlerCtx { view, .. } = h;
+    let Ok(mut guard) = view.try_borrow_mut() else {
+        return Some(0);
+    };
+    let dragged = guard.as_ref().and_then(|v| match v.pressed {
+        Some(PressTarget::ScriptRow(t)) if v.reorder.is_some() => v.script_resolve(&t),
+        _ => None,
+    });
+    let (Some(v), Some((row, _))) = (guard.as_mut(), dragged) else {
+        window::kill_timer(hwnd, TIMER_REORDER);
+        return Some(0);
+    };
+    if window::key_down_async(0x1B) {
+        tracing::debug!(fence = %v.active, row, "plugin row dragged among its siblings: Esc ends the drag");
+        v.clear_pressed();
+        window::kill_timer(hwnd, TIMER_REORDER);
+        drop(guard);
+        // ReleaseCapture sends WM_CAPTURECHANGED synchronously: no borrow held.
+        window::release_capture();
+        return Some(0);
+    }
+    let at = window::screen_to_client(hwnd, window::cursor_pos());
+    v.reorder_moved(row, at.x, at.y);
+    Some(0)
+}
+
 pub(super) fn on_timer_tip_hide(
     h: &HandlerCtx,
     hwnd: HWND,

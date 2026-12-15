@@ -755,6 +755,34 @@ pub(super) fn on_lbuttonup(
         }
         None => {}
     }
+    // A row that was dragged among its siblings: let go at a gap, it goes there; anywhere else
+    // nothing moves. It is no click either way.
+    let reorder = v.reorder.take();
+    let press = match (press, reorder) {
+        (Some((PressTarget::ScriptRow(target), _)), Some((gap, _))) => {
+            if let Some(gap) = gap {
+                let before = gap.before.map(|row| {
+                    let cells = (v.script.as_ref().and_then(|s| s.rows.get(row)))
+                        .map_or(0, |r| r.cells.len());
+                    v.script_target(row, cells)
+                });
+                queue.push(Command::PluginReorder {
+                    fence: v.active,
+                    target,
+                    before,
+                });
+            }
+            Some((PressTarget::ScriptRow(target), false))
+        }
+        (press, _) => press,
+    };
+    // A plugin's row or cell that a new view took away, let go with the pointer off where it
+    // was: the press is cancelled (let go in place, the app finds it gone in its own rows).
+    if let Some((PressTarget::ScriptRow(t), false)) = press
+        && v.script_resolve(&t).is_none()
+    {
+        queue.push(Command::ScriptPressCancelled { fence: v.active });
+    }
     // Release-fired controls act only when released over the same control.
     if let Some((p, true)) = press {
         match p {
@@ -774,10 +802,9 @@ pub(super) fn on_lbuttonup(
                 line,
                 start,
             }),
-            PressTarget::ScriptRow(row, cell) => queue.push(Command::ScriptRowClicked {
+            PressTarget::ScriptRow(target) => queue.push(Command::ScriptRowClicked {
                 fence: v.active,
-                row,
-                cell,
+                target,
                 fraction: None,
                 dragging: false,
                 double: false,

@@ -1245,6 +1245,12 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::PluginHover { .. }
             // Queued by the fence's own drawing when its width changed under an open text box.
             | Command::PluginLineMoved { .. }
+            // A press on a plugin's row that a new view took away: nothing was done.
+            | Command::ScriptPressCancelled { .. }
+            // One for every key typed into a plugin's text box.
+            | Command::PluginLineTyped { .. }
+            // A row of a plugin's view dragged to another place: the plugin's own matter.
+            | Command::PluginReorder { .. }
             // One for every frame while the 「新建栅栏」 button fades away by itself.
             | Command::MarqueeOffer(crate::marquee_offer::OfferEvent::Fading(_))
             // Many during one drag or one turn of the wheel.
@@ -1500,11 +1506,27 @@ impl App {
                     match message {
                         WM_APP_COMMAND => {
                             if let Ok(mut guard) = cell.try_borrow_mut() {
-                                let paste = guard.as_mut().and_then(|app| {
+                                let (paste, popup) = guard.as_mut().map_or((None, None), |app| {
                                     app.process_commands();
-                                    app.take_shell_paste()
+                                    (app.take_shell_paste(), app.take_plugin_popup())
                                 });
                                 drop(guard);
+                                // A plugin's drop-down runs with the App free as well: the
+                                // plugin's new views are shown while its menu is open.
+                                if let Some(job) = popup {
+                                    let chosen = job.run();
+                                    match cell.try_borrow_mut() {
+                                        Ok(mut guard) => {
+                                            if let Some(app) = guard.as_mut() {
+                                                app.finish_plugin_popup(job, chosen);
+                                            }
+                                        }
+                                        Err(_) => tracing::warn!(
+                                            ?chosen,
+                                            "a plugin's drop-down closed while the App is busy: its choice is lost"
+                                        ),
+                                    }
+                                }
                                 // The shell's paste runs with the App free: its progress and
                                 // name-conflict dialogs are a modal loop, in which hotkeys,
                                 // timers and the fences' messages need the App.
@@ -4844,29 +4866,40 @@ impl App {
             // A stopped web page's rows go to the web layer first: its main.js may still run.
             Command::ScriptRowClicked {
                 fence,
-                row,
-                cell,
+                target,
                 fraction,
                 dragging,
                 double,
             } => {
+                let (row, cell) = (target.row, target.cell);
                 if self.web_row_clicked(fence, row, cell) {
                 } else if self.light_runs(fence) {
-                    self.plugin_row_clicked(fence, row, cell, fraction, dragging, double)
+                    self.plugin_row_clicked(fence, target, fraction, dragging, double)
                 } else {
                     self.script_row_clicked(fence, row, cell, fraction, dragging, double)
                 }
             }
+            Command::ScriptPressCancelled { fence } => self.plugin_press_cancelled(fence),
+            Command::PluginLineTyped {
+                fence,
+                target,
+                text,
+            } => self.plugin_line_typed(fence, target, text),
+            Command::PluginReorder {
+                fence,
+                target,
+                before,
+            } => self.plugin_reordered(fence, target, before),
             Command::ScriptPicturesReady { fence, serial } => self.rows_ready(fence, serial),
             Command::FenceInkChanged { fence, light_text } => {
                 self.plugin_ink_changed(fence, light_text)
             }
             Command::PluginLineClosed {
                 fence,
-                row,
+                target,
                 text,
                 submit,
-            } => self.plugin_line_closed(fence, row, text, submit),
+            } => self.plugin_line_closed(fence, target, text, submit),
             Command::PluginHover { fence, row } => self.plugin_hover(fence, row),
             Command::PluginLineMoved { fence, row } => self.plugin_line_moved(fence, row),
             Command::PluginWheel {

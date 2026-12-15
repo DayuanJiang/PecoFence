@@ -106,6 +106,8 @@ pub(super) struct Light {
     pub(super) menus: HashMap<FenceId, Vec<host::view::MenuItem>>,
     /// Each fence's `view.caption`: what its title row shows while it is rolled up.
     pub(super) captions: HashMap<FenceId, String>,
+    /// The events each fence's plugin has a handler for (`pf.on`), as its present start said.
+    pub(super) listens: HashMap<FenceId, Vec<String>>,
     pub(super) menu_shown: std::cell::RefCell<Vec<String>>,
     /// The id of the row whose own menu is shown (Some(null): a row without an id).
     pub(super) menu_row: std::cell::RefCell<Option<serde_json::Value>>,
@@ -213,6 +215,12 @@ impl App {
             || (self.light.stopped.contains_key(&fence) && stops < STOPS_AN_HOUR)
     }
 
+    /// Whether fence `fence`'s plugin has a handler for event `name` (`pf.on`).
+    pub(super) fn light_listens(&self, fence: FenceId, name: &str) -> bool {
+        let names = self.light.listens.get(&fence);
+        names.is_some_and(|n| n.iter().any(|n| n == name))
+    }
+
     pub(super) fn light_runs(&self, fence: FenceId) -> bool {
         self.light.running.contains_key(&fence) || self.light.stopped.contains_key(&fence)
     }
@@ -308,6 +316,8 @@ impl App {
         self.light
             .running
             .insert(fence, (None, shown, size, number, Instant::now()));
+        // What the start before had handlers for is not this one's.
+        self.light.listens.remove(&fence);
         let config = self.state.config_path_on_disk();
         let cache = config
             .parent()
@@ -394,6 +404,7 @@ impl App {
         }
         self.light.menus.remove(&fence);
         self.light.captions.remove(&fence);
+        self.light.listens.remove(&fence);
         self.light.drops.retain(|d| d.1 != fence);
         self.sync_plugin_keys();
         self.sync_media();
@@ -615,10 +626,13 @@ impl App {
             _ => return,
         };
         let mut hosts = Vec::new();
+        // The boxes to open once their views are drawn (`autofocus`).
+        let mut opens: Vec<(FenceId, usize)> = Vec::new();
         for output in outputs {
             let (host::Output::Show(fence, number, _)
             | host::Output::Post(fence, number, _)
             | host::Output::Stopped(fence, number, _)
+            | host::Output::Listens(fence, number, _)
             | host::Output::Errored(fence, number)) = output;
             let start = self.light.running.get(&fence).filter(|r| r.3 == number);
             let Some(began) = start.map(|r| r.4) else {
@@ -629,8 +643,11 @@ impl App {
                 host::Output::Show(fence, _, mut view) => {
                     let menu = std::mem::take(&mut view.menu);
                     let caption = view.caption.take();
+                    let by_user = view.user;
                     let rows = self.plugin_rows(fence, view);
                     self.plugin_line_gone(fence, &rows);
+                    // A box with `autofocus` that comes into a view the user's action made.
+                    let focus = by_user.then(|| self.autofocus_row(fence, &rows)).flatten();
                     // Shown now, or kept aside while its pictures are decoded (`hold_rows`).
                     let view = super::tools::RowsContent::Plugin(number, rows, menu, caption);
                     if let Some(super::tools::RowsContent::Plugin(number, rows, menu, caption)) =
@@ -638,6 +655,7 @@ impl App {
                     {
                         self.show_plugin_view(fence, number, rows, menu, caption);
                         hosts.push(self.state.host_of(fence));
+                        opens.extend(focus.map(|row| (fence, row)));
                     }
                 }
                 host::Output::Post(fence, _, json) => {
@@ -663,6 +681,10 @@ impl App {
                 }
                 // So do three errors that escaped a handler (logged, the plugin went on).
                 host::Output::Errored(fence, _) => self.plugin_stopped(fence, began, true),
+                host::Output::Listens(fence, _, names) => {
+                    tracing::debug!(%fence, ?names, "plugin fence: the events its plugin has a handler for");
+                    self.light.listens.insert(fence, names);
+                }
             }
         }
         hosts.dedup();
@@ -673,6 +695,9 @@ impl App {
                 self.push_tool_view(host);
             }
         });
+        for (fence, row) in opens {
+            self.open_autofocus(fence, row);
+        }
         // A hide that came without its window message still pauses the plugin.
         self.sync_light();
     }

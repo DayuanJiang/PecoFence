@@ -1,7 +1,8 @@
 # 插件的轻量层, containers (PecoFence 0.5.7): the rows a container draws are the rows the row loop
-# draws. The test plugins of assets/plugin-flex show the same eleven rows (plain, bold, large,
+# draws. The test plugins of assets/plugin-flex show the same rows (plain, bold, large,
 # small and coloured, with an emoji, with a Fluent icon, a long Chinese text that wraps, an empty
-# one-line box, a filled one, a box of three lines, a clickable row) under one plain row: flexrows
+# one-line box, a filled one, a box of three lines, to-dos, a bar, pieces, a blurred text, three
+# rows of cells: buttons, a slider, a cell that fills the room) under one plain row: flexrows
 # as top-level rows, flexrows-boxed as the rows of one column container. One fence shows one
 # after the other on a plain grey wallpaper; the two pictures are equal pixel for pixel, wide and
 # narrow, in Fluent and Liquid Glass, light and dark.
@@ -10,7 +11,7 @@
 # of two ways from one fence to the next, in the row loop too and in the build before the
 # containers: up to 10 of 255 levels in 8 pixels a frame, with the same numbers given to
 # Direct2D. There the two pictures may differ by such pixels: at most 100 of them, none by more
-# than 12 levels. The screen is tall enough for a fence of 560 DIPs (WINTEST_SIZE=1600x1200 at
+# than 12 levels. The screen is tall enough for a fence of 700 DIPs (WINTEST_SIZE=1600x1200 at
 # 150 %).
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-flex-rows.ps1
 $Assets = 'C:\pf\kit\assets\plugin-flex'
@@ -94,10 +95,10 @@ foreach ($lk in 'fluent-light', 'fluent-dark', 'glass-light', 'glass-dark') {
   # Wide, and narrow enough for the long text to wrap; in both the rows fit the fence (a fence
   # that scrolls shows its thumb, whose place follows the wheel's stops, not the rows).
   foreach ($w in 420, 320) {
-    $fid = PfPluginFence 'Rows' "60,20,$([int]($w * $K)),$([int](560 * $K))" 'flexrows-boxed'
+    $fid = PfPluginFence 'Rows' "60,20,$([int]($w * $K)),$([int](700 * $K))" 'flexrows-boxed'
     ParkMouse; Start-Sleep -Seconds 3
     $tall = (FenceGet $fid).windowRect.h
-    Check "$lk, $w wide: the fence is as tall as asked (the screen has room for it)" ($tall -ge [int](560 * $K) - 2) "$tall of $([int](560 * $K)) pixels"
+    Check "$lk, $w wide: the fence is as tall as asked (the screen has room for it)" ($tall -ge [int](700 * $K) - 2) "$tall of $([int](700 * $K)) pixels"
     $top = Shown $fid 'flexrows' "$lk-$Scale-$w-top"
     $boxed = Shown $fid 'flexrows-boxed' "$lk-$Scale-$w-boxed"
     $again = Shown $fid 'flexrows' "$lk-$Scale-$w-top-again"

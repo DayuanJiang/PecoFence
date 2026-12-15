@@ -1,0 +1,17 @@
+{
+  "id": "pieces",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": {
+    "en": "Pieces"
+  },
+  "description": {
+    "en": "A test plugin of pieces of text that take a click and of text styles (plugin-events.ps1)."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.7",
+  "permissions": {
+    "links": ["example.com"]
+  }
+}

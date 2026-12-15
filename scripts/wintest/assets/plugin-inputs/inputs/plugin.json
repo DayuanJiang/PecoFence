@@ -1,0 +1,15 @@
+{
+  "id": "inputs",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": {
+    "en": "Inputs"
+  },
+  "description": {
+    "en": "A test plugin of the inputs of a light plugin's view (plugin-inputs.ps1)."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.7",
+  "permissions": {}
+}

@@ -756,6 +756,9 @@ pub struct ScriptView {
     /// A light plugin's `view.caption`: the title row shows it in place of the name while the
     /// fence is rolled up (a clock's time, feedback #175).
     pub caption: Option<String>,
+    /// A light plugin's view: the number of the plugin's start (0 for a script's output). A
+    /// press made on the view of an earlier start does nothing in a later one's.
+    pub run: u32,
 }
 
 /// A note while its editor is open (`crate::note_edit`): the text as it stands in the
@@ -826,6 +829,8 @@ pub struct ScriptRowView {
     /// A plugin row's drag, as the app checked it: a press that leaves the drag threshold
     /// starts it, and the plugin hears `dragend`.
     pub drag: Option<RowDrag>,
+    /// The user may drag the row to another place among its siblings (`draggable`).
+    pub draggable: bool,
     /// A row inside a container (a plugin row with `children`): its container's place in the
     /// rows. A container's rows follow it. `key`: of a top-level container, a number that
     /// changes with what places its boxes. `style`: the row's CSS style.
@@ -833,6 +838,175 @@ pub struct ScriptRowView {
     pub container: bool,
     pub key: u64,
     pub style: Option<host_view::Style>,
+}
+
+/// Where a row that is dragged among its siblings would go: the line shows at the top of row
+/// `row` (`below`: at its bottom, after the last sibling), and the row would then stand before
+/// row `before` (None: at the end).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReorderGap {
+    pub row: usize,
+    pub below: bool,
+    pub before: Option<usize>,
+}
+
+/// The gap nearest to height `y` for row `dragged` of `rows` among its siblings (the rows of
+/// its container, or the top-level rows) that take the pointer: `area` gives a row's top and
+/// bottom as drawn. None where the row stands already (above itself or above the sibling
+/// after it), or when it has no sibling.
+pub fn reorder_gap(
+    rows: &[ScriptRowView],
+    area: impl Fn(usize) -> Option<(f32, f32)>,
+    dragged: usize,
+    y: f32,
+) -> Option<ReorderGap> {
+    let parent = rows.get(dragged)?.parent;
+    let siblings: Vec<(usize, (f32, f32))> = (0..rows.len())
+        .filter(|&i| rows[i].parent == parent)
+        .filter_map(|i| Some((i, area(i)?)))
+        .collect();
+    let at = siblings.iter().position(|(i, _)| *i == dragged)?;
+    // Above the first sibling whose middle is under the pointer, else after the last one.
+    let to = (siblings.iter()).position(|(_, (top, bottom))| y < (top + bottom) / 2.0);
+    let to = to.unwrap_or(siblings.len());
+    if to == at || to == at + 1 {
+        return None;
+    }
+    Some(match siblings.get(to) {
+        Some((row, _)) => ReorderGap {
+            row: *row,
+            below: false,
+            before: Some(*row),
+        },
+        None => ReorderGap {
+            row: siblings.last()?.0,
+            below: true,
+            before: None,
+        },
+    })
+}
+
+/// A row's or a cell's colour as drawn on a dark or a light plate. A plugin's may say how
+/// opaque it is; a script's is a name or `#rrggbb`.
+pub(crate) fn script_color(
+    plugin: bool,
+    color: &Option<String>,
+    dark: bool,
+) -> Option<pecofence_render::ColorF> {
+    use pecofence_core::script_output::{color_rgb, plugin_rgba};
+    let color = color.as_deref()?;
+    let [r, g, b, a] = match plugin {
+        true => plugin_rgba(color, dark)?,
+        false => color_rgb(color, dark).map(|[r, g, b]| [r, g, b, 0xFF])?,
+    };
+    Some(pecofence_render::ColorF::from_rgba8(r, g, b, a))
+}
+
+/// What a thing of a script fence that takes a click is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TargetKind {
+    /// A row (a container is one).
+    Row,
+    /// A cell of a row of cells.
+    Cell,
+    /// A row's text box.
+    Input,
+    /// A piece of a row's text that takes a click (`id` or `href`).
+    Piece,
+}
+
+/// One thing of one view of a script fence: what a press, a tip, an open text box and a
+/// click that waits for the app stand on. The view may be another by the time they act (a
+/// plugin shows a new one up to ten times a second), so the thing is looked up again in the
+/// rows of that moment ([`resolve_target`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ScriptTarget {
+    /// The start of the plugin whose view it was in ([`ScriptView::run`]).
+    pub run: u32,
+    pub kind: TargetKind,
+    /// Its id as a hash; None when it has none.
+    pub id: Option<u64>,
+    /// Where it stood: the row and the cell (a plain row's cell is 0; the row itself stands
+    /// after its last cell, and its pieces after that).
+    pub row: usize,
+    pub cell: usize,
+}
+
+/// The kind and the id of what stands at `row`, `cell` of `rows`.
+fn target_at(rows: &[ScriptRowView], row: usize, cell: usize) -> Option<(TargetKind, Option<u64>)> {
+    let hash = |id: &Option<String>| {
+        id.as_ref().map(|id| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            id.hash(&mut h);
+            h.finish()
+        })
+    };
+    let r = rows.get(row)?;
+    // A piece is known by its id, else by its address.
+    if cell > r.cells.len() {
+        let piece = r.spans.get(cell - r.cells.len() - 1)?;
+        let id = if piece.id.is_some() {
+            &piece.id
+        } else {
+            &piece.href
+        };
+        return Some((TargetKind::Piece, hash(id)));
+    }
+    let line = r.input.as_ref().filter(|i| i.is_field());
+    Some(match (r.cells.get(cell), line) {
+        (Some(c), _) => (TargetKind::Cell, hash(&c.id)),
+        (None, Some(line)) => (TargetKind::Input, hash(&line.id)),
+        (None, None) => (TargetKind::Row, hash(&r.id)),
+    })
+}
+
+/// What stands at `row`, `cell` of the rows of run `run`, as a target.
+pub fn script_target(run: u32, rows: &[ScriptRowView], row: usize, cell: usize) -> ScriptTarget {
+    let (kind, id) = target_at(rows, row, cell).unwrap_or((TargetKind::Row, None));
+    ScriptTarget {
+        run,
+        kind,
+        id,
+        row,
+        cell,
+    }
+}
+
+/// Where target `t` stands in `rows`, the rows of run `run` now: the row and the cell. A thing
+/// with an id is found by its kind and id: the only one, or among several the one at its old
+/// place, else the first. When no thing has its id, or it has none, the thing at its old
+/// place is it when that is of its kind and has no id either. None: the thing is gone (a
+/// press on it is cancelled), or the plugin was started again since.
+pub fn resolve_target(
+    run: u32,
+    rows: &[ScriptRowView],
+    t: &ScriptTarget,
+) -> Option<(usize, usize)> {
+    if run != t.run {
+        return None;
+    }
+    let here = target_at(rows, t.row, t.cell);
+    if t.id.is_some() {
+        if here == Some((t.kind, t.id)) {
+            return Some((t.row, t.cell));
+        }
+        // A row's cells; the row itself (and its text box) stands after its last cell, its
+        // pieces after that.
+        let parts = |r: &ScriptRowView| match t.kind {
+            TargetKind::Cell => 0..r.cells.len(),
+            TargetKind::Piece => r.cells.len() + 1..r.cells.len() + 1 + r.spans.len(),
+            _ => r.cells.len()..r.cells.len() + 1,
+        };
+        let mut all =
+            (rows.iter().enumerate()).flat_map(|(row, r)| parts(r).map(move |cell| (row, cell)));
+        if let Some(at) =
+            all.find(|&(row, cell)| target_at(rows, row, cell) == Some((t.kind, t.id)))
+        {
+            return Some(at);
+        }
+    }
+    (here == Some((t.kind, None))).then_some((t.row, t.cell))
 }
 
 /// The row that row `at` of `rows` stands for when the pointer is on it: `at` itself when

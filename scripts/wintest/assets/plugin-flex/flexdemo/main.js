@@ -4,8 +4,8 @@
 //   1 a column container                       6 a plain text of the card
 //   2 the card (id "card", a tip, a menu,      7 a to-do in the card, 8 a blurred text
 //     hover: "event")                          9 a line of two: 10 "left" and 11 "right"
-//   3 a text with only a tip                   12 a container that is refused (a row of cells
-//   4 a button: a text with an id and its own     inside it): one line that says why
+//   3 a text with only a tip                   12 a container that is refused (a row with a look
+//   4 a button: a text with an id and its own     under the pointer in it): one line that says why
 //     background, radius and padding
 //   5 a one-line box
 // A click on "left" takes the box out of the view six seconds later (and "right" puts it back).
@@ -37,7 +37,7 @@ function draw() {
         { text: "right", id: "right", style: { flex: 1, textAlign: "center" } },
       ] },
     ] },
-    { children: [{ cells: [{ id: "b", text: "a row of cells" }] }] },
+    { children: [{ text: "a look under the pointer", id: "look", hover: { color: "red" } }] },
   ] });
 }
 

@@ -535,6 +535,9 @@ impl FenceWindow {
                     msg::WM_TIMER if wparam == TIMER_TIP_HIDE => {
                         timers::on_timer_tip_hide(h, hwnd, wparam, lparam)
                     }
+                    msg::WM_TIMER if wparam == TIMER_REORDER => {
+                        timers::on_timer_reorder(h, hwnd, wparam, lparam)
+                    }
                     msg::WM_TIMER if wparam == TIMER_SCROLL_REPEAT => {
                         timers::on_timer_scroll_repeat(h, hwnd, wparam, lparam)
                     }

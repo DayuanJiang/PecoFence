@@ -13,7 +13,9 @@
 //! While any of them is open the plugin is neither restarted nor updated.
 
 use super::*;
-use crate::fence_window::{RowDrag, ScriptCellView, ScriptRowView, ScriptView};
+use crate::fence_window::{
+    RowDrag, ScriptCellView, ScriptRowView, ScriptTarget, ScriptView, TargetKind, resolve_target,
+};
 use pecofence_plugin_host as host;
 
 /// The restarts and stops held while a plugin fence's input is open: for each fence, the
@@ -25,8 +27,41 @@ use pecofence_plugin_host as host;
 pub(super) struct Held {
     starts: HashMap<FenceId, Option<(String, PathBuf)>>,
     notes: HashMap<FenceId, Option<String>>,
-    lines: HashMap<(FenceId, usize), (Option<String>, bool, usize)>,
+    lines: HashMap<(FenceId, ScriptTarget), (Option<String>, bool, usize)>,
+    /// The popup of a plugin's input that the control window runs next, with the App free.
+    popup: Option<PluginPopup>,
 }
+
+/// A popup of a plugin's input: Windows' own message loop runs while it is open, so it runs
+/// with no borrow of the App, and the plugin's new views are shown meanwhile. When it closes,
+/// its input is looked up again in the view of that moment ([`App::finish_plugin_popup`]).
+pub(super) struct PluginPopup {
+    fence: FenceId,
+    target: ScriptTarget,
+    owner: HWND,
+    /// Where it opens, on the screen: under its field's left end.
+    at: (i32, i32),
+    /// A drop-down's choices (value, label, whether it can be chosen) and the chosen value.
+    options: Vec<(String, String, bool)>,
+    value: String,
+}
+
+impl PluginPopup {
+    /// Shows the choices as a menu, the chosen one ticked, and waits for the user: the value
+    /// chosen, None when the menu was closed without a choice.
+    pub(super) fn run(&self) -> Option<String> {
+        let menu = pecofence_platform::tray::PopupMenu::new();
+        for (i, (value, label, enabled)) in self.options.iter().enumerate() {
+            menu.item(i as u32 + 1, label, *value == self.value, !enabled);
+        }
+        let chosen = menu.show_context(self.owner, self.at.0, self.at.1);
+        let index = (chosen as usize).checked_sub(1)?;
+        self.options.get(index).map(|o| o.0.clone())
+    }
+}
+
+/// What a click means for a plugin: the event, the id of what was clicked and its new value.
+type Clicked = (&'static str, String, Option<serde_json::Value>);
 
 impl App {
     /// The rows fence `fence`'s plugin `view` turns into. A picture is a file in the plugin's
@@ -112,7 +147,10 @@ impl App {
                         ..host::view::Row::default()
                     };
                 }
-                let line = (r.input.as_ref()).is_some_and(|i| i.kind == "line" || i.kind == "text");
+                let line = r.input.as_ref().is_some_and(host::view::Input::is_field);
+                if r.draggable && r.drag.is_some() {
+                    tracing::info!(%fence, row = ?r.id, "plugin row: it has drag and draggable, draggable is left out");
+                }
                 let canvas = r.canvas.map(|mut c| {
                     for step in &mut c.draw {
                         step.image = file(step.image.take());
@@ -148,6 +186,8 @@ impl App {
                     wheel: c.wheel,
                 });
                 ScriptRowView {
+                    // A row that is dragged out is not also dragged among its siblings.
+                    draggable: r.draggable && r.id.is_some() && r.drag.is_none(),
                     drag: drag(r.id.as_ref(), r.drag),
                     clickable: r.id.is_some() || line,
                     dbl: r.id.is_some(),
@@ -210,18 +250,19 @@ impl App {
             rows: rows.unwrap_or_default(),
             quiet,
             caption,
+            run: self.light.running.get(&fence).map_or(0, |r| r.3),
             ..ScriptView::default()
         })
     }
 
-    /// A click on row `index` (cell `cell`) of plugin fence `fence`: what it means for the
-    /// plugin, which then shows its new view. A check box, a to-do and a slider show their
-    /// new state at once.
+    /// A click on `target` of plugin fence `fence` (a row, a cell or a text box, as the window
+    /// had it): it is looked up in the newest rows, and what the click means goes to the plugin,
+    /// which then shows its new view. A check box, a to-do and a slider show their new state at
+    /// once. The newest view has no such thing any more: the press is cancelled.
     pub(super) fn plugin_row_clicked(
         &mut self,
         fence: FenceId,
-        index: usize,
-        cell: usize,
+        target: ScriptTarget,
         fraction: Option<f32>,
         dragging: bool,
         double: bool,
@@ -232,47 +273,33 @@ impl App {
             tracing::info!(%fence, "plugin fence: 重新启动 clicked");
             return self.refresh_script(fence);
         }
-        let Some(row) = self
-            .light
-            .running
-            .get_mut(&fence)
-            .and_then(|(rows, ..)| rows.as_mut()?.get_mut(index))
-        else {
+        let running = self.light.running.get(&fence);
+        let at = running.and_then(|r| resolve_target(r.3, r.0.as_deref()?, &target));
+        let Some((index, cell)) = at else {
+            return self.plugin_press_cancelled(fence);
+        };
+        let event = match target.kind {
+            TargetKind::Cell => self.plugin_cell_clicked(fence, index, cell, fraction),
+            // A piece acts once per double-click, as a plain row.
+            TargetKind::Piece if double => return,
+            TargetKind::Piece => self.plugin_piece_clicked(fence, index, cell),
+            TargetKind::Input if !double => {
+                // The box as it stands now.
+                let now = ScriptTarget {
+                    row: index,
+                    cell,
+                    ..target
+                };
+                return self.open_plugin_line(fence, now);
+            }
+            _ => self.plugin_plain_row_clicked(fence, index, double),
+        };
+        let Some((name, id, value)) = event else {
             return;
         };
-        let target = row.cells.get_mut(cell);
-        let (name, id, value) = match target {
-            Some(c) => {
-                let Some(id) = c.id.clone() else { return };
-                if let Some(at) = fraction.filter(|_| c.slider.is_some()) {
-                    c.slider = Some(at);
-                    ("change", id, Some(json!(at)))
-                } else if let Some(on) = c.checkbox {
-                    c.checkbox = Some(!on);
-                    ("change", id, Some(json!(!on)))
-                } else {
-                    ("click", id, None)
-                }
-            }
-            None if (row.input.as_ref()).is_some_and(|i| i.kind == "line" || i.kind == "text")
-                && !double =>
-            {
-                return self.open_plugin_line(fence, index);
-            }
-            None => {
-                let Some(id) = row.id.clone() else { return };
-                match row.todo {
-                    Some(done) if !double => {
-                        row.todo = Some(!done);
-                        ("change", id, Some(json!(!done)))
-                    }
-                    _ if double => ("dblclick", id, None),
-                    _ => ("click", id, None),
-                }
-            }
-        };
         if !dragging {
-            tracing::info!(%fence, index, cell, name, double, "plugin fence: row clicked");
+            let was = (target.row, target.cell);
+            tracing::info!(%fence, index, cell, ?was, name, double, "plugin fence: row clicked");
         }
         if name == "change" {
             self.push_tool_view(self.state.host_of(fence));
@@ -287,6 +314,194 @@ impl App {
                 }
             }
         }
+    }
+
+    /// A click on a piece of row `index`'s text (`cell`: its place after the row's cells and the
+    /// row itself). A piece with `href` opens the address in the browser when the plugin's
+    /// manifest names its host (`network` or `links`, the gate of `pf.open`); one with an `id`
+    /// is a `click` for the plugin.
+    fn plugin_piece_clicked(
+        &mut self,
+        fence: FenceId,
+        index: usize,
+        cell: usize,
+    ) -> Option<Clicked> {
+        let rows = self.light.running.get(&fence)?.0.as_ref()?;
+        let row = rows.get(index)?;
+        let piece = row
+            .spans
+            .get(cell.checked_sub(row.cells.len() + 1)?)?
+            .clone();
+        if let Some(href) = &piece.href {
+            let permissions = self
+                .light_host()
+                .manifest(fence)
+                .map(|m| m.permissions.clone());
+            match permissions.map(|p| host::link_address(&p, href)) {
+                Some(Ok(address)) => {
+                    let owner = self.window_for(fence).map(|w| w.hwnd());
+                    super::items::open_detached(address, owner, "plugin link", move |opened| {
+                        tracing::info!(%fence, index, ok = opened.is_ok(), "plugin fence: a piece's address opened in the browser");
+                    });
+                }
+                refused => {
+                    tracing::warn!(%fence, index, why = ?refused.and_then(|r| r.err()), "plugin fence: a piece's address is not opened");
+                }
+            }
+        }
+        Some(("click", piece.id?, None))
+    }
+
+    /// A click on cell `cell` of row `index`: the event, the cell's id and the new value. A slider
+    /// goes where it was pressed or dragged to, a check box turns over, a button is clicked.
+    fn plugin_cell_clicked(
+        &mut self,
+        fence: FenceId,
+        index: usize,
+        cell: usize,
+        fraction: Option<f32>,
+    ) -> Option<Clicked> {
+        use serde_json::json;
+        let rows = self.light.running.get_mut(&fence)?.0.as_mut()?;
+        let c = rows.get_mut(index)?.cells.get_mut(cell)?;
+        let id = c.id.clone()?;
+        Some(if let Some(at) = fraction.filter(|_| c.slider.is_some()) {
+            c.slider = Some(at);
+            ("change", id, Some(json!(at)))
+        } else if let Some(on) = c.checkbox {
+            c.checkbox = Some(!on);
+            ("change", id, Some(json!(!on)))
+        } else {
+            ("click", id, None)
+        })
+    }
+
+    /// A click on row `index` itself: the event, the row's id and the new value. A to-do turns
+    /// over; any other row is clicked, or double-clicked at the second click of a double-click.
+    fn plugin_plain_row_clicked(
+        &mut self,
+        fence: FenceId,
+        index: usize,
+        double: bool,
+    ) -> Option<Clicked> {
+        use serde_json::json;
+        let rows = self.light.running.get_mut(&fence)?.0.as_mut()?;
+        let row = rows.get_mut(index)?;
+        let id = row.id.clone()?;
+        Some(match row.todo {
+            Some(done) if !double => {
+                row.todo = Some(!done);
+                ("change", id, Some(json!(!done)))
+            }
+            _ if double => ("dblclick", id, None),
+            _ => ("click", id, None),
+        })
+    }
+
+    /// The row of `rows`, the new view of `fence`, whose box to type in has `autofocus` and
+    /// comes into the view with it: the view shown before has no box of its id with
+    /// `autofocus`. None while an input of the fence is open.
+    pub(super) fn autofocus_row(&self, fence: FenceId, rows: &[ScriptRowView]) -> Option<usize> {
+        let wants = |r: &ScriptRowView| {
+            let input = r
+                .input
+                .as_ref()
+                .filter(|i| i.kind == "line" || i.kind == "text");
+            input.filter(|i| i.autofocus).map(|i| i.id.clone())
+        };
+        let shown = self.light.running.get(&fence).and_then(|r| r.0.as_deref());
+        let before: Vec<Option<String>> =
+            shown.unwrap_or_default().iter().filter_map(wants).collect();
+        let row = rows
+            .iter()
+            .position(|r| wants(r).is_some_and(|id| !before.contains(&id)))?;
+        (!self.plugin_input_open(fence)).then_some(row)
+    }
+
+    /// Opens the box of row `row` of fence `fence`'s view, which is drawn by now (`autofocus`).
+    pub(super) fn open_autofocus(&mut self, fence: FenceId, row: usize) {
+        let Some((Some(rows), _, _, run, _)) = self.light.running.get(&fence) else {
+            return;
+        };
+        let cell = rows.get(row).map_or(0, |r| r.cells.len());
+        let target = crate::fence_window::script_target(*run, rows, row, cell);
+        tracing::info!(%fence, row, "plugin fence: a box with autofocus came into a view the user's action made, it opens");
+        self.open_plugin_line(fence, target);
+    }
+
+    /// The user dragged the `draggable` row `target` of fence `fence` to stand before row
+    /// `before` (None: at the end of its siblings): the plugin gets `reorder` {id, before} with
+    /// the two rows' ids and shows the new order itself.
+    pub(super) fn plugin_reordered(
+        &mut self,
+        fence: FenceId,
+        target: ScriptTarget,
+        before: Option<ScriptTarget>,
+    ) {
+        let Some((Some(rows), _, _, run, _)) = self.light.running.get(&fence) else {
+            return;
+        };
+        let id_of = |t: &ScriptTarget| {
+            let (row, _) = resolve_target(*run, rows, t)?;
+            rows.get(row)?.id.clone()
+        };
+        let (Some(id), before_id) = (id_of(&target), before.as_ref().map(id_of)) else {
+            return self.plugin_press_cancelled(fence);
+        };
+        // The row it was to stand before is gone: nothing is moved.
+        let Some(before_id) = before_id.map_or(Some(None), |b| b.map(Some)) else {
+            return self.plugin_press_cancelled(fence);
+        };
+        tracing::info!(%fence, id, before = ?before_id, "plugin fence: a row dragged to another place");
+        self.plugin_event(
+            fence,
+            "reorder",
+            serde_json::json!({ "id": id, "before": before_id }),
+        );
+    }
+
+    /// The popup that a click just asked for, for the control window to run with the App free.
+    pub(super) fn take_plugin_popup(&mut self) -> Option<PluginPopup> {
+        self.held.popup.take()
+    }
+
+    /// A drop-down closed with `chosen` (None: without a choice). Its input is looked up again
+    /// by the plugin's start, its kind and its id in the newest view: the choice shows at once
+    /// and goes to the plugin (`change` {id, value}). An input that is gone, or that has no
+    /// such choice any more, takes nothing.
+    pub(super) fn finish_plugin_popup(&mut self, job: PluginPopup, chosen: Option<String>) {
+        let fence = job.fence;
+        let Some(value) = chosen else {
+            return tracing::info!(%fence, "plugin fence: its drop-down closed without a choice");
+        };
+        let input = self.light.running.get_mut(&fence).and_then(|r| {
+            let run = r.3;
+            let rows = r.0.as_mut()?;
+            let (row, _) = resolve_target(run, rows, &job.target)?;
+            rows.get_mut(row)?.input.as_mut()
+        });
+        let can = |i: &host::view::Input| {
+            i.kind == "select" && i.options.iter().any(|o| o.value == value && !o.disabled)
+        };
+        let Some(input) = input.filter(|i| can(i)) else {
+            return tracing::info!(%fence, value, "plugin fence: the drop-down or its choice is not in the newest view, nothing is chosen");
+        };
+        let id = input.id.clone();
+        input.value = value.clone();
+        tracing::info!(%fence, ?id, value, "plugin fence: a choice of its drop-down");
+        self.push_tool_view(self.state.host_of(fence));
+        self.plugin_event(
+            fence,
+            "change",
+            serde_json::json!({ "id": id, "value": value }),
+        );
+    }
+
+    /// A press on a row or cell of plugin fence `fence` ended on nothing: the view that came
+    /// meanwhile has no such row or cell.
+    pub(super) fn plugin_press_cancelled(&mut self, fence: FenceId) {
+        tracing::info!(%fence, "plugin fence: the pressed row or cell is not in the newest view, the press is cancelled");
+        self.plugin_event(fence, "pointercancel", serde_json::json!({}));
     }
 
     /// The pointer went onto row `row` of plugin fence `fence`, which tells the plugin (None:
@@ -324,9 +539,10 @@ impl App {
         );
     }
 
-    /// Opens the one-line box of row `index` of plugin fence `fence` over the row (the name
-    /// box, which takes the input method as a title's does).
-    fn open_plugin_line(&mut self, fence: FenceId, index: usize) {
+    /// Opens the text box `target` of plugin fence `fence` over its row (the name box, which
+    /// takes the input method as a title's does).
+    fn open_plugin_line(&mut self, fence: FenceId, target: ScriptTarget) {
+        let index = target.row;
         let Some(line) = self
             .light
             .running
@@ -338,6 +554,25 @@ impl App {
         let Some(w) = self.window_for(fence) else {
             return;
         };
+        if line.kind == "select" {
+            // A drop-down: its choices as a menu under the field.
+            let Some(rect) = w.script_row_screen_rect(index, target.cell) else {
+                return;
+            };
+            let option = |o: &host::view::SelectOption| {
+                (o.value.clone(), o.label().to_string(), !o.disabled)
+            };
+            tracing::info!(%fence, index, id = ?line.id, options = line.options.len(), "plugin fence: its drop-down opens");
+            self.held.popup = Some(PluginPopup {
+                fence,
+                target,
+                owner: w.hwnd(),
+                at: (rect.left, rect.bottom),
+                options: line.options.iter().map(option).collect(),
+                value: line.value,
+            });
+            return;
+        }
         let Some(rect) = w.script_row_screen_rect(index, 0) else {
             return;
         };
@@ -353,12 +588,13 @@ impl App {
         crate::rename::begin_line_input(
             w.hwnd(),
             rect,
-            (fence, index),
+            (fence, target),
             (line.value, line.placeholder),
             (lines, max),
             self.queue.clone(),
             w.label_ink(self.theme_mode),
             font_dip,
+            self.light_listens(fence, "input"),
         );
         // A box inside a container: its editor closes when the box may stand elsewhere.
         let rows = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
@@ -368,14 +604,14 @@ impl App {
         {
             w.note_line_opened(index);
         }
-        self.held.lines.insert((fence, index), (id, many, max));
+        self.held.lines.insert((fence, target), (id, many, max));
     }
 
     /// The open editor of the text box of row `row` of `fence`, a box inside a container,
     /// closes with its text: the content's width or the scale changed.
     pub(super) fn plugin_line_moved(&mut self, fence: FenceId, row: usize) {
         use crate::rename::RenameTarget;
-        if matches!(crate::rename::active_target(), Some(RenameTarget::PluginLine(f, r)) if f == fence && r == row)
+        if matches!(crate::rename::active_target(), Some(RenameTarget::PluginLine(f, t)) if f == fence && t.row == row)
         {
             tracing::info!(%fence, row, "plugin fence: the fence's width or scale changed, the text box in a container closes with its text");
             crate::rename::end_active(true);
@@ -386,38 +622,38 @@ impl App {
     /// closes with its text when the view has no text box with its id at its place any more.
     pub(super) fn plugin_line_gone(&mut self, fence: FenceId, rows: &[ScriptRowView]) {
         use crate::rename::RenameTarget;
-        let Some(RenameTarget::PluginLine(f, index)) = crate::rename::active_target() else {
+        let Some(RenameTarget::PluginLine(f, target)) = crate::rename::active_target() else {
             return;
         };
-        let Some((id, ..)) = self.held.lines.get(&(fence, index)).filter(|_| f == fence) else {
+        let Some((id, ..)) = self.held.lines.get(&(fence, target)).filter(|_| f == fence) else {
             return;
         };
+        let index = target.row;
         let shown = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
         let inside = shown
             .and_then(|r| r.get(index))
             .is_some_and(|r| r.parent.is_some());
-        let still = rows.get(index).is_some_and(|r| {
-            let input = (r.input.as_ref()).filter(|i| i.kind == "line" || i.kind == "text");
-            r.parent.is_some() && input.is_some_and(|i| i.id == *id)
-        });
+        let still = resolve_target(target.run, rows, &target) == Some((index, target.cell))
+            && rows.get(index).is_some_and(|r| r.parent.is_some());
         if inside && !still {
             tracing::info!(%fence, index, ?id, "plugin fence: the new view has no such text box in its container, its editor closes with its text");
             crate::rename::end_active(true);
         }
     }
 
-    /// The text box of row `index` closed: with Enter or a click elsewhere its text goes to
+    /// The text box `target` closed: with Enter or a click elsewhere its text goes to
     /// the plugin (`text`; a box of several lines `change`, and `submit` after Ctrl+Enter) and
     /// shows in the row; Esc keeps the old one in a one-line box.
     pub(super) fn plugin_line_closed(
         &mut self,
         fence: FenceId,
-        index: usize,
+        target: ScriptTarget,
         text: Option<String>,
         submit: bool,
     ) {
-        // The input the box opened for, by its id (the row at `index` may be another by now).
-        let open = self.held.lines.remove(&(fence, index));
+        // The input the box opened for, by its id (the row at its place may be another by now).
+        let open = self.held.lines.remove(&(fence, target));
+        let index = target.row;
         if let (Some(mut text), Some((id, many, max))) = (text, open) {
             // As the edit control counted: nothing the user typed goes.
             host::view::cut_input(&mut text, max);
@@ -426,25 +662,20 @@ impl App {
                 .running
                 .get_mut(&fence)
                 .and_then(|r| r.0.as_mut());
-            let mut rows = rows.into_iter().flatten().enumerate();
-            let row = rows.find(|(i, r)| {
-                let input = r
-                    .input
-                    .as_ref()
-                    .filter(|l| l.kind == "line" || l.kind == "text");
-                input.is_some_and(|l| l.id == id && (id.is_some() || *i == index))
+            let line = rows.and_then(|rows| {
+                let (row, _) = resolve_target(target.run, rows, &target)?;
+                rows.get_mut(row)?.input.as_mut()
             });
-            if let Some(line) = row.and_then(|(_, r)| r.input.as_mut()) {
+            if let Some(line) = line {
                 line.value = text.clone();
             }
             tracing::info!(%fence, index, ?id, many, submit, chars = text.chars().count(), "plugin fence: text box sends its text");
             self.push_tool_view(self.state.host_of(fence));
             // A restart held while the box was open first: the new runtime gets the text.
             self.release_held(fence);
-            let (name, data) = match many {
-                true => ("change", serde_json::json!({ "id": id, "text": text })),
-                false => ("text", serde_json::json!({ "id": id, "text": text })),
-            };
+            // `value` as the DOM names it, beside `text`.
+            let data = serde_json::json!({ "id": id, "text": text, "value": text });
+            let name = if many { "change" } else { "text" };
             self.plugin_event(fence, name, data);
             if many && submit {
                 self.plugin_event(fence, "submit", serde_json::json!({ "id": id }));
@@ -452,6 +683,29 @@ impl App {
             return;
         }
         self.release_held(fence);
+    }
+
+    /// The open text box `target` of plugin fence `fence` holds `text` now: a plugin that
+    /// listens gets `input` {id, value, text}, as its `text` or `change` gets the text when
+    /// the box closes. The plugin host lets the last text through when they come faster than
+    /// the plugin runs.
+    pub(super) fn plugin_line_typed(
+        &mut self,
+        fence: FenceId,
+        target: ScriptTarget,
+        mut text: String,
+    ) {
+        let Some((id, many, max)) = self.held.lines.get(&(fence, target)).cloned() else {
+            return;
+        };
+        text = match many {
+            true => text.replace("\r\n", "\n"),
+            false => text.replace(['\r', '\n'], " "),
+        };
+        host::view::cut_input(&mut text, max);
+        tracing::debug!(%fence, ?id, chars = text.chars().count(), "plugin fence: typed in its text box");
+        let data = serde_json::json!({ "id": id, "value": text, "text": text });
+        self.plugin_event(fence, "input", data);
     }
 
     /// A note of a plugin fence changed (edited, ticked, a to-do moved): the plugin gets its
@@ -564,7 +818,9 @@ fn row_drag(
 #[cfg(test)]
 mod tests {
     use super::{RowDrag, host, row_drag};
-    use crate::fence_window::row_file;
+    use crate::fence_window::{
+        ScriptCellView, ScriptRowView, TargetKind, resolve_target, row_file, script_target,
+    };
     use serde_json::json;
 
     #[test]
@@ -651,5 +907,211 @@ mod tests {
         assert_eq!(row_file(&out.join("c.txt"), &data), None);
         let _ = std::fs::remove_dir(&out);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The rows of a view as far as a target reads them: the ids of rows and cells, the text
+    /// boxes.
+    fn rows_of(json: &str) -> Vec<ScriptRowView> {
+        let view = host::view::parse(json).unwrap();
+        let row = |r: host::view::Row| ScriptRowView {
+            clickable: r.id.is_some(),
+            id: r.id,
+            input: r.input,
+            cells: (r.cells.into_iter())
+                .map(|c| ScriptCellView {
+                    clickable: c.id.is_some(),
+                    id: c.id,
+                    ..ScriptCellView::default()
+                })
+                .collect(),
+            plugin: true,
+            ..ScriptRowView::default()
+        };
+        view.rows.into_iter().map(row).collect()
+    }
+
+    /// The Launcher's recorded view: one row with the id "1" whose two cells have the id "1" too.
+    const LAUNCHER: &str =
+        include_str!("../../../../scripts/wintest/assets/legacy-views/views/launcher-en-1.json");
+
+    #[test]
+    fn a_press_finds_its_row_or_cell_by_kind_and_id_in_a_new_view() {
+        let rows = rows_of(LAUNCHER);
+        assert_eq!((rows.len(), rows[0].cells.len()), (1, 2));
+        let (icon, name, row) = (
+            script_target(7, &rows, 0, 0),
+            script_target(7, &rows, 0, 1),
+            script_target(7, &rows, 0, 2),
+        );
+        assert_eq!(
+            (icon.kind, name.kind, row.kind),
+            (TargetKind::Cell, TargetKind::Cell, TargetKind::Row)
+        );
+        assert!(icon.id.is_some() && icon.id == name.id && name.id == row.id);
+        // The same view: each of the two cells with one id is the one at its place, and the row
+        // is the row, not a cell.
+        assert_eq!(resolve_target(7, &rows, &icon), Some((0, 0)));
+        assert_eq!(resolve_target(7, &rows, &name), Some((0, 1)));
+        assert_eq!(resolve_target(7, &rows, &row), Some((0, 2)));
+        // Another entry came in above it: no cell with its id at its place, so the first one
+        // with its id; the row is found one further down.
+        let mut view: serde_json::Value = serde_json::from_str(LAUNCHER).unwrap();
+        let entry = |id: &str| json!({ "id": id, "cells": [{ "icon": "x", "id": id }, { "id": id, "text": id }] });
+        view["rows"] = json!([entry("2"), entry("1")]);
+        let moved = rows_of(&view.to_string());
+        assert_eq!(resolve_target(7, &moved, &name), Some((1, 0)));
+        assert_eq!(resolve_target(7, &moved, &row), Some((1, 2)));
+        // Its entry is gone: the press is cancelled, it does not go to the entry at its place.
+        view["rows"] = json!([entry("2")]);
+        let gone = rows_of(&view.to_string());
+        assert_eq!(resolve_target(7, &gone, &name), None);
+        assert_eq!(resolve_target(7, &gone, &row), None);
+        // The plugin was started again: nothing of the earlier start's view is found.
+        assert_eq!(resolve_target(8, &rows, &name), None);
+    }
+
+    #[test]
+    fn a_thing_without_an_id_is_the_one_at_its_place_when_that_is_of_its_kind() {
+        let view = |rows: serde_json::Value| rows_of(&json!({ "rows": rows }).to_string());
+        let line = json!({ "input": { "type": "line", "value": "a" } });
+        let rows = view(json!([{ "text": "t" }, line]));
+        let t = script_target(1, &rows, 1, 0);
+        assert_eq!((t.kind, t.id), (TargetKind::Input, None));
+        // A new view of the same shape: the box at its place.
+        assert_eq!(
+            resolve_target(1, &view(json!([{ "text": "u" }, line])), &t),
+            Some((1, 0))
+        );
+        // Another kind at its place, or a box that has an id: not it.
+        let button = json!({ "text": "go", "id": "go" });
+        assert_eq!(
+            resolve_target(1, &view(json!([{ "text": "u" }, button])), &t),
+            None
+        );
+        let named = json!({ "input": { "type": "line", "id": "q", "value": "a" } });
+        assert_eq!(
+            resolve_target(1, &view(json!([{ "text": "u" }, named])), &t),
+            None
+        );
+        assert_eq!(resolve_target(1, &view(json!([{ "text": "u" }])), &t), None);
+        // A box with an id whose view lost the id: the box at its place, as before ids.
+        let q = script_target(1, &view(json!([{ "text": "t" }, named])), 1, 0);
+        assert_eq!(resolve_target(1, &rows, &q), Some((1, 0)));
+    }
+
+    #[test]
+    fn a_click_reaches_its_button_while_the_view_changes_under_it() {
+        // A plugin that shows a new view ten times a second: a count that changes, and a
+        // button that stands under one row or under two by turns.
+        let view = |n: usize| {
+            let mut rows = vec![json!({ "text": format!("count {n}") })];
+            if n % 2 == 1 {
+                rows.push(json!({ "text": "odd" }));
+            }
+            rows.push(json!({ "text": "go", "id": "go" }));
+            rows.push(json!({ "text": "stop", "id": "stop" }));
+            rows_of(&json!({ "rows": rows }).to_string())
+        };
+        for n in 0..10 {
+            // Pressed in view n; let go and looked up when view n + 1, then n + 2, is there (a
+            // new view between the release and the click's turn in the app).
+            let pressed = view(n);
+            let at = pressed
+                .iter()
+                .position(|r| r.id.as_deref() == Some("go"))
+                .unwrap();
+            let t = script_target(3, &pressed, at, 0);
+            for later in [n + 1, n + 2] {
+                let rows = view(later);
+                let found = resolve_target(3, &rows, &t).map(|(row, _)| rows[row].id.clone());
+                assert_eq!(found, Some(Some("go".to_string())), "view {n} then {later}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dragged_row_goes_to_the_gap_nearest_the_pointer_among_its_siblings() {
+        use crate::fence_window::{ReorderGap, reorder_gap};
+        // A header without an id, four rows of 20 DIPs from 20 down, and a card with two rows.
+        let view = json!({ "rows": [
+            { "text": "header" },
+            { "text": "a", "id": "a" }, { "text": "b", "id": "b" }, { "text": "c", "id": "c" }, { "text": "d", "id": "d" },
+            { "id": "card", "children": [{ "text": "x", "id": "x" }, { "text": "y", "id": "y" }] },
+        ] });
+        // The rows a container holds follow it: the card is row 5, x and y are rows 6 and 7.
+        let mut rows = rows_of(&view.to_string());
+        rows.push(ScriptRowView {
+            id: Some("x".into()),
+            parent: Some(5),
+            ..ScriptRowView::default()
+        });
+        rows.push(ScriptRowView {
+            id: Some("y".into()),
+            parent: Some(5),
+            ..ScriptRowView::default()
+        });
+        let area = |i: usize| match i {
+            1..=5 => Some((i as f32 * 20.0, i as f32 * 20.0 + 20.0)),
+            6 | 7 => Some((104.0 + (i - 6) as f32 * 8.0, 112.0 + (i - 6) as f32 * 8.0)),
+            _ => None,
+        };
+        let gap = |dragged: usize, y: f32| reorder_gap(&rows, area, dragged, y);
+        let above = |row: usize| {
+            Some(ReorderGap {
+                row,
+                below: false,
+                before: Some(row),
+            })
+        };
+        // b (row 2, from 40 to 60): above a; where it stands (above itself, above c) nothing;
+        // above d; under the card, the last of its siblings.
+        assert_eq!(gap(2, 25.0), above(1));
+        assert_eq!(
+            (gap(2, 35.0), gap(2, 45.0), gap(2, 65.0)),
+            (None, None, None)
+        );
+        assert_eq!(gap(2, 75.0), above(4));
+        assert_eq!(gap(2, 95.0), above(5));
+        assert_eq!(
+            gap(2, 500.0),
+            Some(ReorderGap {
+                row: 5,
+                below: true,
+                before: None
+            })
+        );
+        // The first and the last where they stand; the header has no place among them.
+        assert_eq!(
+            (gap(1, 0.0), gap(5, 500.0), gap(0, 50.0)),
+            (None, None, None)
+        );
+        // Inside the card only its own two rows count.
+        assert_eq!(
+            gap(6, 300.0),
+            Some(ReorderGap {
+                row: 7,
+                below: true,
+                before: None
+            })
+        );
+        assert_eq!((gap(7, 0.0), gap(7, 115.0)), (above(6), None));
+    }
+
+    #[test]
+    fn a_plugins_row_and_cell_take_a_colour_with_alpha_and_a_scripts_do_not() {
+        use crate::fence_window::script_color;
+        let color = |plugin: bool, c: &str| script_color(plugin, &Some(c.to_string()), true);
+        let half = color(true, "#ff000080").expect("a plugin's colour with alpha");
+        assert!(
+            (half.a - 128.0 / 255.0).abs() < 0.001 && half.r == 1.0,
+            "{half:?}"
+        );
+        assert_eq!(color(true, "#ff0000").map(|c| c.a), Some(1.0));
+        assert_eq!(color(true, "red"), color(false, "red"));
+        assert_eq!(color(true, "#fff"), None);
+        // A script's output: as before.
+        assert_eq!(color(false, "#ff0000").map(|c| c.a), Some(1.0));
+        assert_eq!(color(false, "#ff000080"), None);
+        assert_eq!(script_color(true, &None, true), None);
     }
 }

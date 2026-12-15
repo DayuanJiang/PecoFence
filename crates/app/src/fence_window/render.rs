@@ -2408,11 +2408,7 @@ impl FenceViewState {
         // Colour names take the shade for the plate they are on: light text means a dark one.
         let dark = picked.text_primary.r > 0.5;
         let theme = picked.with_label_color(self.behavior.label_color.get());
-        let color_of = |c: &Option<String>| {
-            c.as_deref()
-                .and_then(|c| pecofence_core::script_output::color_rgb(c, dark))
-                .map(|[cr, cg, cb]| ColorF::from_rgba8(cr, cg, cb, 0xFF))
-        };
+        let color_of = |plugin: bool, c: &Option<String>| super::script_color(plugin, c, dark);
         // A plugin row's or cell's look under the pointer (`hover: {color, text}`), in place of
         // its own.
         fn look(
@@ -2436,9 +2432,10 @@ impl FenceViewState {
                             .and_then(|h| h.text.as_deref())
                             .unwrap_or(&c.text),
                         color: color_of(
+                            r.plugin,
                             &look(hovered == Some((i, ci)), &c.hover).and_then(|h| h.color.clone()),
                         )
-                        .or(color_of(&c.color)),
+                        .or(color_of(r.plugin, &c.color)),
                         hover: c.hover.is_some() || c.wheel,
                         clickable: c.clickable,
                         slider: c.slider,
@@ -2470,12 +2467,14 @@ impl FenceViewState {
                 progress: r.progress,
                 chart: r.chart.as_ref(),
                 canvas: r.canvas.as_deref().map(|c| (c, &pictures[..])),
-                line: (r.input.as_ref())
-                    .filter(|i| i.kind == "line" || i.kind == "text")
-                    .map(|l| {
-                        let lines = if l.kind == "text" { l.lines } else { 1 };
-                        (l.value.as_str(), l.placeholder.as_str(), lines)
-                    }),
+                line: r.input.as_ref().filter(|i| i.is_field()).map(|l| {
+                    let lines = if l.kind == "text" { l.lines } else { 1 };
+                    (l.shown(), l.placeholder.as_str(), lines)
+                }),
+                dropdown: r.input.as_ref().is_some_and(|i| i.kind == "select"),
+                insert: (self.reorder.and_then(|r| r.0))
+                    .filter(|gap| gap.row == i)
+                    .map(|gap| gap.below),
                 // Also a row with a look under the pointer, the wheel or a menu of its own (a
                 // right-click finds it).
                 hover: r.plugin
@@ -2495,9 +2494,10 @@ impl FenceViewState {
                 separator: r.separator,
                 todo: r.todo,
                 color: color_of(
+                    r.plugin,
                     &look(hovered == Some((i, 0)), &r.hover).and_then(|h| h.color.clone()),
                 )
-                .or(color_of(&r.color)),
+                .or(color_of(r.plugin, &r.color)),
                 icon: r.icon.as_deref(),
                 clickable: r.clickable,
                 opens: r.opens,
@@ -2545,7 +2545,7 @@ impl FenceViewState {
             rows.get(row).is_some_and(|r| cell < r.cells.len().max(1))
         });
         let pressed = match self.pressed {
-            Some(PressTarget::ScriptRow(row, cell)) if self.press_inside => Some((row, cell)),
+            Some(PressTarget::ScriptRow(t)) if self.press_inside => self.script_resolve(&t),
             _ => None,
         };
         let text_size = self.text_size;
@@ -2593,11 +2593,7 @@ impl FenceViewState {
         let Some(drawn) = drawn else {
             return Ok(None);
         };
-        self.script_rows = drawn
-            .hits
-            .into_iter()
-            .map(|(row, cell, r)| (row, cell, [r.left, r.top, r.right, r.bottom]))
-            .collect();
+        self.script_painted = drawn.painted;
         self.script_scroll.band_top = drawn.band.top;
         self.script_scroll.band_h = drawn.band.height;
         self.script_scroll.content_h = drawn.band.content;

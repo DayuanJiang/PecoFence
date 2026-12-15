@@ -432,7 +432,7 @@ pub struct FenceViewState {
     pub(super) web: Option<Rc<crate::web_plugin::WebFence>>,
     /// Its clickable rows as last drawn: row index and (left, top, right, bottom) in content
     /// DIPs.
-    pub(super) script_rows: Vec<(usize, usize, [f32; 4])>,
+    pub(super) script_painted: pecofence_render::Records,
     /// The clickable row and cell under the pointer (cell 0 for a plain row).
     pub(super) script_hover: Option<(usize, usize)>,
     /// The row whose own area the pointer is on (in a container: the innermost one), which
@@ -463,6 +463,9 @@ pub struct FenceViewState {
     pub(super) quiet_glide: bool,
     /// A slider of the script being dragged (the mouse is captured).
     pub(super) slider_drag: Option<SliderDrag>,
+    /// A `draggable` row of a plugin's view is being dragged among its siblings (the pressed
+    /// row): where it would go now, and when the rows last scrolled for it.
+    pub(super) reorder: Option<(Option<super::ReorderGap>, Instant)>,
     /// 便签与待办: the line whose check box is under the pointer.
     pub(super) note_box_hover: Option<usize>,
     /// 便签与待办: the web address under the pointer (its line and start).
@@ -1232,10 +1235,76 @@ impl FenceViewState {
     pub(super) fn script_row_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
         let (row, cell) = self.script_node_at(x, y)?;
         let rows = &self.script.as_ref()?.rows;
-        match super::row_up(rows, row, |r| r.clickable) {
+        // A cell that takes a click is it (also in a row of a container), and so is a piece of
+        // a text.
+        let cells = &rows.get(row)?.cells;
+        if cells.get(cell).is_some_and(|c| c.clickable) || cell > cells.len() {
+            return Some((row, cell));
+        }
+        match super::row_up(rows, row, |r| r.clickable || r.drag.is_some()) {
             Some(up) if up != row => Some((up, 0)),
             _ => Some((row, cell)),
         }
+    }
+
+    /// 脚本栅栏: the pointer at client (`x`, `y`) drags row `row` among its siblings: the gap it
+    /// would go to shows as a line (none outside the fence's content, where a release moves
+    /// nothing), and near an edge of the scrolling part the rows move by a line.
+    pub(super) fn reorder_moved(&mut self, row: usize, x: i32, y: i32) {
+        let scale = self.scale();
+        let (w, h) = self.content_size_px();
+        let (px, py) = (x - self.content_x, y - self.content_y);
+        let inside = px >= 0 && py >= 0 && px < w && py < h;
+        let cy = py as f32 / scale;
+        let area = |i: usize| {
+            let cells = self.script.as_ref()?.rows.get(i)?.cells.len();
+            self.script_area(i, cells).map(|r| (r[1], r[3]))
+        };
+        let rows = self.script.as_ref().map_or(&[][..], |s| &s.rows[..]);
+        let gap = (inside.then(|| super::reorder_gap(rows, area, row, cy))).flatten();
+        let band = (
+            self.script_scroll.band_top,
+            self.script_scroll.band_top + self.script_scroll.band_h,
+        );
+        let turn = match cy {
+            _ if !inside => 0.0,
+            y if y < band.0 + 16.0 => -1.0,
+            y if y > band.1 - 16.0 => 1.0,
+            _ => 0.0,
+        };
+        let Some((shown, scrolled)) = self.reorder.as_mut() else {
+            return;
+        };
+        let changed = std::mem::replace(shown, gap) != gap;
+        if changed {
+            tracing::debug!(fence = %self.active, row, cy, ?gap, "plugin row dragged among its siblings: its gap");
+        }
+        if turn != 0.0 && scrolled.elapsed() >= std::time::Duration::from_millis(150) {
+            *scrolled = Instant::now();
+            let to = self.scroll_target() + turn * self.scroll_dims().row_step;
+            self.scroll_to_by_wheel(
+                self.tool_line_snap(to),
+                std::time::Duration::from_millis(150),
+            );
+        }
+        if changed {
+            let _ = self.redraw_content();
+        }
+    }
+
+    /// 脚本栅栏: what stands at `row`, `cell` of the view shown, as a target that a later view is
+    /// asked for.
+    pub(super) fn script_target(&self, row: usize, cell: usize) -> super::ScriptTarget {
+        let shown = self.script.as_ref();
+        let (run, rows) = shown.map_or((0, &[][..]), |s| (s.run, &s.rows[..]));
+        super::script_target(run, rows, row, cell)
+    }
+
+    /// 脚本栅栏: where target `t` stands in the view shown now (its row and cell), None when it
+    /// is gone.
+    pub(super) fn script_resolve(&self, t: &super::ScriptTarget) -> Option<(usize, usize)> {
+        let s = self.script.as_ref()?;
+        super::resolve_target(s.run, &s.rows, t)
     }
 
     /// 脚本栅栏: the row and cell whose own area holds client point (`x`, `y`): the one painted
@@ -1247,10 +1316,70 @@ impl FenceViewState {
         let scale = self.scale();
         let cx = (x - self.content_x) as f32 / scale;
         let cy = (y - self.content_y) as f32 / scale;
-        self.script_rows
-            .iter()
-            .find(|(_, _, r)| cx >= r[0] && cx < r[2] && cy >= r[1] && cy < r[3])
-            .map(|&(row, cell, _)| (row, cell))
+        let at = self.script_painted.at(cx, cy)?;
+        Some(self.script_pair(&self.script_painted.items[at]))
+    }
+
+    /// 脚本栅栏: the row and cell a painted record stands for. A row behind its cells counts as
+    /// the cell after its last one (a plain row as cell 0), a piece of its text that takes a
+    /// click as one after that.
+    fn script_pair(&self, p: &pecofence_render::Painted) -> (usize, usize) {
+        let rows = self.script.as_ref().map(|s| &s.rows);
+        let cells = rows.and_then(|r| r.get(p.row)).map_or(0, |r| r.cells.len());
+        match p.part {
+            pecofence_render::Part::Cell(c) => (p.row, c),
+            pecofence_render::Part::Row => (p.row, cells),
+            pecofence_render::Part::Piece(piece) => (p.row, cells + 1 + piece),
+        }
+    }
+
+    /// 脚本栅栏: the part of the area of row `row`, cell `cell` that shows (content DIPs).
+    pub(super) fn script_area(&self, row: usize, cell: usize) -> Option<[f32; 4]> {
+        let records = &self.script_painted;
+        let at = (records.items.iter()).position(|p| self.script_pair(p) == (row, cell))?;
+        let r = records.shown(at)?;
+        Some([r.left, r.top, r.right, r.bottom])
+    }
+
+    /// 脚本栅栏: the areas that take the pointer as the debug dump lists them (the row, the
+    /// cell, the part that shows): the rows in their order, a row's cells before the row
+    /// itself, a container's rows from the one painted last to the first.
+    pub(super) fn script_areas(&self) -> Vec<(usize, usize, [f32; 4])> {
+        let rows = self.script.as_ref().map_or(&[][..], |s| &s.rows[..]);
+        let top = |mut i: usize| {
+            while let Some(p) = rows.get(i).and_then(|r| r.parent).filter(|p| *p < i) {
+                i = p;
+            }
+            i
+        };
+        let records = &self.script_painted;
+        let mut out: Vec<(usize, usize, [f32; 4])> = Vec::new();
+        // Where the areas of the top-level row being listed start.
+        let mut group: Option<(usize, usize)> = None;
+        let close = |group: Option<(usize, usize)>, out: &mut Vec<(usize, usize, [f32; 4])>| {
+            let Some((row, from)) = group.filter(|g| g.1 < out.len()) else {
+                return;
+            };
+            let cells = rows.get(row).map_or(0, |r| r.cells.len());
+            if rows.get(row).is_some_and(|r| r.container) {
+                out[from..].reverse();
+            } else if cells > 0 && out[from].1 == cells {
+                out[from..].rotate_left(1);
+            }
+        };
+        for (i, p) in records.items.iter().enumerate() {
+            let row = top(p.row);
+            if group.map(|g| g.0) != Some(row) {
+                close(group, &mut out);
+                group = Some((row, out.len()));
+            }
+            if let Some(r) = records.shown(i) {
+                let (row, cell) = self.script_pair(p);
+                out.push((row, cell, [r.left, r.top, r.right, r.bottom]));
+            }
+        }
+        close(group, &mut out);
+        out
     }
 
     /// A plugin fence's pointer went from row `old` to row `new` (row, cell): what the App
@@ -1276,9 +1405,17 @@ impl FenceViewState {
     /// The plugin row or cell at client (x, y) whose wheel is the plugin's (`wheel: true`).
     pub(super) fn plugin_wheel_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
         let (row, cell) = self.script_node_at(x, y)?;
-        let r = self.script.as_ref()?.rows.get(row)?;
-        let on = r.cells.get(cell).map_or(r.wheel, |c| c.wheel);
-        on.then_some((row, cell))
+        let rows = &self.script.as_ref()?.rows;
+        let from = match rows.get(row)?.cells.get(cell) {
+            Some(c) if c.wheel => return Some((row, cell)),
+            // Over a cell that does not take it, its row does not either (as at top level); a
+            // container above it may.
+            Some(_) => rows[row].parent.filter(|p| *p < row)?,
+            None => row,
+        };
+        // The row itself, else the first container upward that takes the wheel.
+        let up = super::row_up(rows, from, |r| r.wheel)?;
+        Some((up, rows[up].cells.len()))
     }
 
     /// 脚本栅栏: where client x `x` is on a slider drawn in `rect` (content DIPs), 0 to 1.
@@ -1312,23 +1449,18 @@ impl FenceViewState {
         if !slider {
             return None;
         }
-        let rect = self
-            .script_rows
-            .iter()
-            .find(|(r, c, _)| *r == row && *c == cell)
-            .map(|h| h.2)?;
+        let rect = self.script_area(row, cell)?;
         let fraction = self.slider_fraction(rect, x);
+        let target = self.script_target(row, cell);
         self.slider_drag = Some(SliderDrag {
-            row,
-            cell,
+            target,
             rect,
             last: Instant::now(),
             moved: false,
         });
         Some(Command::ScriptRowClicked {
             fence: self.active,
-            row,
-            cell,
+            target,
             fraction: Some(fraction),
             dragging: false,
             double: false,
@@ -1346,8 +1478,7 @@ impl FenceViewState {
         };
         dbl.then_some(Command::ScriptRowClicked {
             fence: self.active,
-            row,
-            cell,
+            target: self.script_target(row, cell),
             fraction: None,
             dragging: false,
             double: true,
@@ -1357,19 +1488,18 @@ impl FenceViewState {
     /// 脚本栅栏: the pointer moved to client x `x` while a slider is held: the command that
     /// tells the script, at most every 80 ms.
     pub(super) fn slider_drag_move(&mut self, x: i32) -> Option<Command> {
-        let (row, cell, rect) = {
+        let (target, rect) = {
             let sd = self.slider_drag.as_mut()?;
             sd.moved = true;
             if sd.last.elapsed() < std::time::Duration::from_millis(80) {
                 return None;
             }
             sd.last = Instant::now();
-            (sd.row, sd.cell, sd.rect)
+            (sd.target, sd.rect)
         };
         Some(Command::ScriptRowClicked {
             fence: self.active,
-            row,
-            cell,
+            target,
             fraction: Some(self.slider_fraction(rect, x)),
             dragging: true,
             double: false,
@@ -1382,8 +1512,7 @@ impl FenceViewState {
         let sd = self.slider_drag.take()?;
         sd.moved.then(|| Command::ScriptRowClicked {
             fence: self.active,
-            row: sd.row,
-            cell: sd.cell,
+            target: sd.target,
             fraction: Some(self.slider_fraction(sd.rect, x)),
             dragging: false,
             double: false,
@@ -1601,8 +1730,7 @@ impl FenceViewState {
 /// A script fence's slider held down: where it is drawn (content DIPs), when the script was last
 /// told its position and whether the pointer moved since the press.
 pub(super) struct SliderDrag {
-    pub(super) row: usize,
-    pub(super) cell: usize,
+    pub(super) target: super::ScriptTarget,
     pub(super) rect: [f32; 4],
     pub(super) last: Instant,
     pub(super) moved: bool,

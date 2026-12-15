@@ -335,6 +335,31 @@ pub fn color_rgb(color: &str, dark: bool) -> Option<[u8; 3]> {
     Some(if dark { on_dark } else { light })
 }
 
+/// A colour of a light plugin's row, cell, piece of text, chart or drawing step, as red,
+/// green, blue and alpha: a name or `#rrggbb` as [`color_rgb`] reads them, or a form of
+/// [`css_rgba`] that says how opaque it is (`#rgba`, `#rrggbbaa`, `rgb()` or `rgba()` with four
+/// parts). The opaque short forms (`#rgb`, `rgb()` with three parts) and `transparent` are
+/// not read here, as before there were colours with alpha: a drawing step whose `fill` was
+/// not read keeps its outline.
+pub fn plugin_rgba(color: &str, dark: bool) -> Option<[u8; 4]> {
+    if let Some([r, g, b]) = color_rgb(color, dark) {
+        return Some([r, g, b, 255]);
+    }
+    let c = color.trim().to_ascii_lowercase();
+    let with_alpha = match c.strip_prefix('#') {
+        Some(hex) => matches!(hex.len(), 4 | 8),
+        // The function's name and its four parts.
+        None => {
+            c.starts_with("rgb")
+                && c.split(['(', ')', ',', ' ', '/'])
+                    .filter(|p| !p.is_empty())
+                    .count()
+                    == 5
+        }
+    };
+    with_alpha.then(|| css_rgba(&c, dark)).flatten()
+}
+
 /// The system colours a plugin row's `style` may name (in small letters): they are the theme's,
 /// so the drawing resolves them.
 pub const SYSTEM_COLORS: [&str; 5] = [
@@ -889,5 +914,61 @@ mod tests {
             "# <pecofence.type>streamable</pecofence.type>"
         ));
         assert!(!is_streamable("# a plain script"));
+    }
+
+    #[test]
+    fn a_plugins_colour_reads_as_before_and_with_alpha() {
+        // Every form read before colours had alpha, each as before, in both shades.
+        let names = [
+            "red", "green", "orange", "amber", "yellow", "blue", "purple", "gray", "grey",
+        ];
+        for dark in [false, true] {
+            for name in
+                names
+                    .iter()
+                    .copied()
+                    .chain(["RED", " Blue ", "#0078D4", "#0078d4", " #ffffff "])
+            {
+                let [r, g, b] = color_rgb(name, dark).unwrap_or_else(|| panic!("{name}"));
+                assert_eq!(plugin_rgba(name, dark), Some([r, g, b, 255]), "{name}");
+            }
+        }
+        assert_eq!(plugin_rgba("red", false), Some([0xC4, 0x2B, 0x1C, 255]));
+        assert_eq!(plugin_rgba("red", true), Some([0xFF, 0x99, 0xA4, 255]));
+        assert_eq!(plugin_rgba("#0078D4", true), Some([0x00, 0x78, 0xD4, 255]));
+        // What was not read before and says nothing of alpha is not read now: a drawing step
+        // with such a fill keeps its outline.
+        for not_read in [
+            "#fff",
+            "#FFF",
+            "rgb(255, 255, 255)",
+            "rgb(255 255 255)",
+            "transparent",
+            "white",
+            "",
+            "#12345",
+            "rgba(1,2)",
+        ] {
+            assert_eq!(plugin_rgba(not_read, false), None, "{not_read}");
+        }
+        // With alpha.
+        assert_eq!(
+            plugin_rgba("#0078d480", false),
+            Some([0x00, 0x78, 0xD4, 0x80])
+        );
+        assert_eq!(plugin_rgba("#f008", true), Some([255, 0, 0, 0x88]));
+        assert_eq!(
+            plugin_rgba("rgba(0, 120, 212, 0.5)", false),
+            Some([0, 120, 212, 128])
+        );
+        assert_eq!(
+            plugin_rgba("rgb(0 120 212 / 50%)", false),
+            Some([0, 120, 212, 128])
+        );
+        assert_eq!(
+            plugin_rgba("RGBA(0,120,212,1)", false),
+            Some([0, 120, 212, 255])
+        );
+        assert_eq!(plugin_rgba("#00000000", false), Some([0, 0, 0, 0]));
     }
 }

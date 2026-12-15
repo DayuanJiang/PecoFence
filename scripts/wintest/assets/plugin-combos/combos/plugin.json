@@ -1,0 +1,15 @@
+{
+  "id": "combos",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": {
+    "en": "Combos"
+  },
+  "description": {
+    "en": "A test plugin of the combinations in a light plugin's view (plugin-combos.ps1)."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.7",
+  "permissions": {}
+}

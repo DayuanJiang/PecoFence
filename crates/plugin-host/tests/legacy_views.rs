@@ -6,6 +6,40 @@ use pecofence_plugin_host::view::{self, Row, View};
 use std::fmt::Write;
 use std::path::PathBuf;
 
+/// A row's input by the fields it had before containers (a drop-down's choices came later), as
+/// its `Debug` text was then.
+struct OldInput<'a>(&'a Option<view::Input>);
+
+impl std::fmt::Debug for OldInput<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Some(i) = self.0 else {
+            return f.write_str("None");
+        };
+        write!(
+            f,
+            "Some(Input {{ kind: {:?}, id: {:?}, value: {:?}, placeholder: {:?}, lines: {:?}, max: {:?} }})",
+            i.kind, i.id, i.value, i.placeholder, i.lines, i.max
+        )
+    }
+}
+
+/// A row's pieces by the fields they had before containers (a piece's click and style came
+/// later), as their `Debug` text was then.
+struct OldSpans<'a>(&'a [view::Span]);
+
+impl std::fmt::Debug for OldSpans<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let old = |s: &view::Span| {
+            format!(
+                "Span {{ text: {:?}, color: {:?}, bold: {:?} }}",
+                s.text, s.color, s.bold
+            )
+        };
+        let all: Vec<String> = self.0.iter().map(old).collect();
+        write!(f, "[{}]", all.join(", "))
+    }
+}
+
 /// Every field a row had before containers, as text.
 fn row(r: &Row) -> String {
     let a = (
@@ -17,14 +51,24 @@ fn row(r: &Row) -> String {
         &r.icon,
         &r.tip,
         &r.id,
-        &r.spans,
+        OldSpans(&r.spans),
         r.blur,
         r.todo,
         r.separator,
     );
     let b = (
-        &r.cells, &r.image, r.height, r.progress, &r.chart, &r.canvas, &r.input, &r.pane,
-        &r.follow, &r.menu, &r.hover, r.wheel,
+        &r.cells,
+        &r.image,
+        r.height,
+        r.progress,
+        &r.chart,
+        &r.canvas,
+        OldInput(&r.input),
+        &r.pane,
+        &r.follow,
+        &r.menu,
+        &r.hover,
+        r.wheel,
     );
     format!("{a:?} {b:?} {:?}", r.drag)
 }
