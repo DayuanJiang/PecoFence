@@ -114,7 +114,8 @@ if ($Part -eq 'demo') {
   # The floor: what this build reports, what it counts as for a plugin's minPecoFence
   # (plugins::running_version in the program), and a copy of the test plugin that declares
   # the version after that.
-  $reported = [version]("$(Pf --version)" -replace '[^\d.]', '')
+  # (The build's files are in $PfBin until the first start copies them.)
+  $reported = [version]("$(& "$PfBin\pecofence-cli.exe" --version | Out-String)" -replace '[^\d.]', '')
   $counts = if ($reported -lt [version]'0.5.7') { [version]'0.5.7' } else { $reported }
   $next = "$($counts.Major).$($counts.Minor).$($counts.Build + 1)"
   Remove-Item 'C:\pf\run\flexnext' -Recurse -Force -ErrorAction SilentlyContinue
@@ -238,14 +239,14 @@ if ($Part -eq 'demo') {
   Check 'the log names it' ([bool](PfWaitLog 'plugin view: a container is not shown' 3)) ''
   FenceShot $script:D 'line-refused-en'
   $script:O = PfPluginFence 'Old' "520,20,$(Size 420 200)" 'flexold'
-  Check 'a plugin that declares 0.5.0 and shows a container: one line, no view' (WaitOut $script:O '^This view uses containers: plugin\.json must say minPecoFence 0\.5\.8\.$' 10) (FenceOut $script:O)
+  Check 'a plugin that declares 0.5.0 and shows a container: one line, no view' (WaitOut $script:O '^This view uses containers: plugin\.json must say minPecoFence 0\.5\.7\.$' 10) (FenceOut $script:O)
   FenceShot $script:O 'line-floor-en'
   # The lines are made when a view is shown: new fences in Chinese.
   Pf fence delete $script:O | Out-Null; Pf fence delete $script:D | Out-Null
   Pf settings set language zh-CN | Out-Null; Start-Sleep -Seconds 2
   $script:D = PfPluginFence 'Flex' "60,20,$(Size 420 520)" 'flexdemo'
   $script:O = PfPluginFence 'Old' "520,20,$(Size 420 200)" 'flexold'
-  Check 'the two lines in Chinese' ((WaitOut $script:O '这个视图用了容器：plugin\.json 的 minPecoFence 要写 0\.5\.8' 8) -and (WaitOut $script:D '这部分显示不了：cells inside a container' 8)) "$(FenceOut $script:O)"
+  Check 'the two lines in Chinese' ((WaitOut $script:O '这个视图用了容器：plugin\.json 的 minPecoFence 要写 0\.5\.7' 8) -and (WaitOut $script:D '这部分显示不了：cells inside a container' 8)) "$(FenceOut $script:O)"
   FenceShot $script:O 'line-floor-zh'; FenceShot $script:D 'line-refused-zh'
   Pf settings set language en | Out-Null
   Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
