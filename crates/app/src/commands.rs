@@ -644,17 +644,17 @@ pub enum Command {
         row: usize,
     },
     /// A plugin fence: the pointer went onto row `row`, which tells its plugin (`hover:
-    /// "event"`), or (None) off such a row.
+    /// "event"`), or (None) off such a row. The row as the window had it: the app looks it up
+    /// in its newest rows, as a click's.
     PluginHover {
         fence: FenceId,
-        row: Option<usize>,
+        row: Option<crate::fence_window::ScriptTarget>,
     },
-    /// A plugin fence: whole notches of the wheel over a `wheel: true` row or cell, positive
-    /// away from the user.
+    /// A plugin fence: whole notches of the wheel over a `wheel: true` row or cell (`target`,
+    /// as the window had it), positive away from the user.
     PluginWheel {
         fence: FenceId,
-        row: usize,
-        cell: usize,
+        target: crate::fence_window::ScriptTarget,
         steps: i32,
     },
     /// A click on the row under a fence's empty-state text (a smart fence that needs

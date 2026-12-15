@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// The desktop tests (debug builds): a turn of the wheel over a plugin's row waits
+/// `PECOFENCE_TEST_WHEEL_HOLD_MS` before it is handed to the app, so that a view the plugin
+/// shows meanwhile is there first (plugin-combos.ps1).
+fn test_hold_wheel() {
+    #[cfg(debug_assertions)]
+    {
+        static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let ms = *MS.get_or_init(|| {
+            let ms = std::env::var("PECOFENCE_TEST_WHEEL_HOLD_MS");
+            ms.ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+        });
+        if ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
+}
+
 // The cursor is decided here, before each mouse message (Explorer's header
 // shows IDC_SIZEWE the moment the pointer is over a divider and keeps it):
 // DefWindowProc would otherwise reset the class arrow first and the move
@@ -1561,11 +1578,11 @@ pub(super) fn on_mousewheel(
             let steps = accum.1 / msg::WHEEL_DELTA;
             accum.1 -= steps * msg::WHEEL_DELTA;
             if steps != 0 {
-                let fence = v.active;
+                let (fence, target) = (v.active, v.script_target(row, cell));
+                test_hold_wheel();
                 queue.push(Command::PluginWheel {
                     fence,
-                    row,
-                    cell,
+                    target,
                     steps,
                 });
             }

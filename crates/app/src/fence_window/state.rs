@@ -1437,7 +1437,8 @@ impl FenceViewState {
         let (old, row) = (telling(old), telling(new));
         (old != row).then_some(Command::PluginHover {
             fence: self.active,
-            row,
+            // The row itself stands after its last cell.
+            row: row.map(|i| self.script_target(i, rows[i].cells.len())),
         })
     }
 

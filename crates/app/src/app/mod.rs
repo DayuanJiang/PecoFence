@@ -4927,10 +4927,9 @@ impl App {
             Command::PluginLineMoved { fence, row } => self.plugin_line_moved(fence, row),
             Command::PluginWheel {
                 fence,
-                row,
-                cell,
+                target,
                 steps,
-            } => self.plugin_wheel(fence, row, cell, steps),
+            } => self.plugin_wheel(fence, target, steps),
             Command::EmptyActionClicked { fence } => self.smart_everything_clicked(fence),
             Command::EndNoteEdit => crate::note_edit::end_active(true),
             Command::NoteEdited { fence, text } => {

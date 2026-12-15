@@ -71,6 +71,26 @@ impl PluginPopup {
     }
 }
 
+/// The id a turn of the wheel over `target` is told with: its cell's or its row's as the
+/// rows of run `run` have it now. None: it is gone from them, or takes no wheel there.
+fn wheel_id(run: u32, rows: &[ScriptRowView], target: &ScriptTarget) -> Option<Option<String>> {
+    let (row, cell) = resolve_target(run, rows, target)?;
+    let r = rows.get(row)?;
+    match r.cells.get(cell) {
+        Some(c) if c.wheel => Some(c.id.clone()),
+        None if r.wheel => Some(r.id.clone()),
+        _ => None,
+    }
+}
+
+/// The id of the row `target` that the pointer went onto, as the rows of run `run` have it
+/// now. None: it is gone from them, or does not tell its plugin there (`hover: "event"`).
+fn hover_id(run: u32, rows: &[ScriptRowView], target: &ScriptTarget) -> Option<Option<String>> {
+    let (row, _) = resolve_target(run, rows, target)?;
+    let r = rows.get(row)?;
+    (r.hover.as_ref().is_some_and(|h| h.event)).then(|| r.id.clone())
+}
+
 /// The radio button at `at` (row, cell) of `rows` is chosen: the others of its `name` are not.
 /// One without a name is a group of its own.
 fn choose_radio(rows: &mut [ScriptRowView], name: &Option<String>, at: (usize, usize)) {
@@ -764,30 +784,25 @@ impl App {
 
     /// The pointer went onto row `row` of plugin fence `fence`, which tells the plugin (None:
     /// off such a row): `enter` {row: its id} or `leave`, which the plugin host paces.
-    pub(super) fn plugin_hover(&mut self, fence: FenceId, row: Option<usize>) {
-        let rows = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
-        let on = row.and_then(|i| rows?.get(i));
-        let on = on.filter(|r| r.hover.as_ref().is_some_and(|h| h.event));
-        tracing::debug!(%fence, ?row, on = on.is_some(), "plugin fence: the pointer onto or off a row that tells");
-        match on.map(|r| r.id.clone()) {
+    pub(super) fn plugin_hover(&mut self, fence: FenceId, row: Option<ScriptTarget>) {
+        let running = self.light.running.get(&fence);
+        let rows = running.and_then(|r| Some((r.3, r.0.as_deref()?)));
+        let on = row.and_then(|t| hover_id(rows?.0, rows?.1, &t));
+        tracing::debug!(%fence, was = ?row.map(|t| t.row), on = on.is_some(), "plugin fence: the pointer onto or off a row that tells");
+        match on {
             Some(id) => self.plugin_event(fence, "enter", serde_json::json!({ "row": id })),
             None => self.plugin_event(fence, "leave", serde_json::Value::Null),
         }
     }
 
-    /// Whole notches of the wheel over row `row`, cell `cell` of plugin fence `fence`: `wheel`
-    /// {id, steps} when the row or cell takes the wheel.
-    pub(super) fn plugin_wheel(&mut self, fence: FenceId, row: usize, cell: usize, steps: i32) {
-        let rows = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
-        let Some(r) = rows.and_then(|rows| rows.get(row)) else {
-            return;
-        };
-        let id = match r.cells.get(cell) {
-            Some(c) if c.wheel => c.id.clone(),
-            None if r.wheel => r.id.clone(),
-            _ => {
-                return tracing::debug!(%fence, row, cell, "plugin fence: wheel over a part that does not take it");
-            }
+    /// Whole notches of the wheel over the row or cell `target` of plugin fence `fence`:
+    /// `wheel` {id, steps} when it is in the newest view and takes the wheel there.
+    pub(super) fn plugin_wheel(&mut self, fence: FenceId, target: ScriptTarget, steps: i32) {
+        let running = self.light.running.get(&fence);
+        let rows = running.and_then(|r| Some((r.3, r.0.as_deref()?)));
+        let (row, cell) = (target.row, target.cell);
+        let Some(id) = rows.and_then(|(run, rows)| wheel_id(run, rows, &target)) else {
+            return tracing::debug!(%fence, row, cell, "plugin fence: wheel over a part that is gone or does not take it");
         };
         tracing::debug!(%fence, row, cell, steps, "plugin fence: wheel");
         self.plugin_event(
@@ -1095,7 +1110,7 @@ fn row_drag(
 
 #[cfg(test)]
 mod tests {
-    use super::{RowDrag, host, row_drag};
+    use super::{RowDrag, host, hover_id, row_drag, wheel_id};
     use crate::fence_window::{
         ScriptCellView, ScriptRowView, TargetKind, resolve_target, row_file, script_target,
     };
@@ -1267,6 +1282,54 @@ mod tests {
         assert_eq!(target_id(&rows, 1, 2), Some("row".to_string()));
         assert_eq!(target_id(&rows, 2, 0), Some("qrow".to_string()));
         assert_eq!(target_id(&rows, 9, 0), None);
+    }
+
+    /// The wheel and the pointer's coming onto a row name their row as the window had it: a
+    /// view that moved the rows before the app's turn gives the same row's id, where the place
+    /// alone gave the id of the row that stands there now.
+    #[test]
+    fn the_wheel_and_the_hover_find_their_row_in_a_view_that_moved_it() {
+        let view = |extra: bool| {
+            let mut rows = vec![json!({ "text": "head" })];
+            if extra {
+                rows.push(json!({ "text": "new", "id": "new" }));
+            }
+            rows.push(json!({ "text": "list", "id": "list" }));
+            rows.push(json!({ "id": "knobs", "cells": [{ "id": "vol", "text": "vol" }, { "id": "mute", "text": "mute" }] }));
+            let mut rows = rows_of(&json!({ "rows": rows }).to_string());
+            for r in &mut rows {
+                // Every row with an id takes the wheel and tells of the pointer; "vol" takes
+                // the wheel as a cell.
+                r.wheel = r.id.is_some() && r.cells.is_empty();
+                r.hover = r.id.as_ref().map(|_| host::view::Hover {
+                    event: true,
+                    ..Default::default()
+                });
+                if let Some(c) = r.cells.first_mut() {
+                    c.wheel = true;
+                }
+            }
+            rows
+        };
+        let (before, after) = (view(false), view(true));
+        // As the window had them: "list" is row 1, the cell "vol" is row 2, cell 0.
+        let list = script_target(5, &before, 1, before[1].cells.len());
+        let vol = script_target(5, &before, 2, 0);
+        let mute = script_target(5, &before, 2, 1);
+        let id = |s: &str| Some(Some(s.to_string()));
+        assert_eq!(wheel_id(5, &before, &list), id("list"));
+        assert_eq!(hover_id(5, &before, &list), id("list"));
+        // The view that came before the app's turn has "new" at row 1.
+        assert_eq!(after[1].id.as_deref(), Some("new"));
+        assert_eq!(wheel_id(5, &after, &list), id("list"));
+        assert_eq!(hover_id(5, &after, &list), id("list"));
+        assert_eq!(wheel_id(5, &after, &vol), id("vol"));
+        // A cell that takes no wheel, a row that is gone, a plugin started again: nothing.
+        assert_eq!(wheel_id(5, &after, &mute), None);
+        let gone = rows_of(&json!({ "rows": [{ "text": "head" }] }).to_string());
+        assert_eq!(wheel_id(5, &gone, &list), None);
+        assert_eq!(hover_id(5, &gone, &list), None);
+        assert_eq!(wheel_id(6, &after, &list), None);
     }
 
     #[test]

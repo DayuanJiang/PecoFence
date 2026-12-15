@@ -3,7 +3,9 @@
 #   a press follows its row, its cell and its text box when a new view moves them in the view
 #   under the pointer (they are found by kind and id); a row pressed while the view changes ten
 #   times a second is clicked; a press on a row that a new view takes away ends as
-#   pointercancel with the row's id and clicks nothing, also not the row that stands there now; turns of the wheel
+#   pointercancel with the row's id and clicks nothing, also not the row that stands there now;
+#   a turn of the wheel names its row in a view that came before the turn's own turn in the app
+#   (the wheel waits in the window for that: PECOFENCE_TEST_WHEEL_HOLD_MS); turns of the wheel
 #   that a handler of 30 ms cannot keep up with, beside a timer, do not stop the plugin, and
 #   every turn is counted; a colour with alpha in a row, in a cell and in a drawing step shows
 #   between the opaque colour and none, and a fill that is not read leaves the outline.
@@ -121,3 +123,19 @@ $strip = { param($x) $p = Pt ($cv.l + $x - 2) ($cv.t + 11); $b = [Px]::Grab($p[0
   $b.Dispose(); $far }
 $line = & $strip 90
 Check 'and has its outline' ($line -gt 60) "the strip across its left edge is at most $line levels from the background"
+
+Case 'a turn of the wheel names its row in a view that came before its turn'
+# Two turns over "go" at once. Each waits 300 ms in the window before it is handed to the app
+# (PECOFENCE_TEST_WHEEL_HOLD_MS, debug builds): the view the plugin shows for the first turn, in
+# which "go" stands one row further down, is there before the second turn's own turn. By its
+# place the second turn would be a hidden row's and be dropped.
+PfQuit
+$env:PECOFENCE_TEST_WHEEL_HOLD_MS = '300'
+PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
+Remove-Item Env:PECOFENCE_TEST_WHEEL_HOLD_MS
+$again = WaitOut $script:D 'event: - \| flips=0' 15
+[G]::MoveTo($pGo[0], $pGo[1]); Start-Sleep -Milliseconds 800
+[CW]::Wheel(1); [CW]::Wheel(1)
+$both = WaitOut $script:D 'event: wheel go \| flips=2 ' 8
+$dropped = @(Get-Content (PfLogPath) | Where-Object { $_ -match 'wheel over a part that' }).Count
+Check 'two turns over "go", the first one''s view shown before the second one''s turn: both are told as "go"' ($again -and $both -and $dropped -eq 0) "$(Ev $script:D); turns dropped in the log: $dropped"
