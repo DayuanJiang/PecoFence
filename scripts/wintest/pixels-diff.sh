@@ -15,7 +15,15 @@
 # pixel by pixel with the references' pictures (shots/<name>.png, ImageMagick's compare): one
 # that is one level apart in at most PIXELS_NEAR pixels (24) from one of them is "within one
 # level", is listed, and does not fail the run. PIXELS_NEAR=0 switches that off. Other views
-# and larger differences are different as before.
+# and larger differences are different as before; a different picture's line says how many
+# pixels and levels it is apart from the nearest reference's picture.
+#
+# One more picture of the same kind is not allowed for, since it is rare and touches every
+# view: in Fluent light the fence's plate has a faint sheen, a gradient from its top left to
+# its bottom right, and where the plate's own surface lies at its other place in the atlas
+# (3 of 96 starts) one line of that gradient comes out a level apart: every picture of the
+# run is then 42 to 46 pixels apart, by up to 2 levels, on the line 3x + 4y = 690 from the
+# window's corner (in the picture: from 180,0 down to 0,135). Run the look again.
 #
 # Prints the names that differ, that no reference has or that the run lacks, and "equal: N of
 # N". Exit code 0 when every picture is equal or within one level and the run has every
@@ -23,7 +31,7 @@
 #   pixels-diff.sh <run>/legacy-pixels <reference run>/legacy-pixels [<another reference> ...]
 # Its own test: scripts/wintest/pixels-diff-test.sh
 set -uo pipefail
-[ $# -ge 2 ] || { sed -n '2,25p' "$0"; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,33p' "$0"; exit 2; }
 KIT=$(cd "$(dirname "$0")" && pwd)
 dir=$1; run=$1/pixels.tsv; shift
 [ -f "$run" ] || { echo "no $run"; exit 2; }
@@ -32,24 +40,25 @@ refs=$(for r in "$@"; do [ -f "$r/pixels.tsv" ] || { echo "no $r/pixels.tsv" >&2
 # The views with a fit row, by their recorded view; a picture's name is <look>-<scale>-<view>.
 fit=$(grep -lE '"size": *"fit"' "$KIT"/assets/legacy-views/views/*.json 2>/dev/null | sed 's|.*/||; s|\.json$||')
 near_max=${PIXELS_NEAR:-24}
-# "<pixels> <reference>" when the run's picture is within one level of a reference's, else nothing.
-near() {
-  local name=$1 view a b n peak
-  view=$(sed -E 's/^[a-z]+-[a-z]+-[0-9]+-//' <<< "$name")
-  [ "$near_max" -gt 0 ] && grep -qxF "$view" <<< "$fit" || return 1
+# How far the run's picture is from the nearest reference's: "<pixels> <levels> <reference>",
+# nothing when no picture can be compared.
+apart() {
+  local name=$1 a b n peak best=""
   a=$dir/shots/$name.png; [ -f "$a" ] || return 1
   command -v compare > /dev/null || { echo "compare (ImageMagick) is not installed: $name is not compared pixel by pixel" >&2; return 1; }
   for r in "${refdirs[@]}"; do
     b=$r/shots/$name.png; [ -f "$b" ] || continue
     # The count of pixels that differ, then the largest difference of a channel as a part of 1.
     n=$(compare -metric AE "$a" "$b" null: 2>&1) || true
-    [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -le "$near_max" ] || continue
+    [[ "$n" =~ ^[0-9]+$ ]] || continue
+    [ -z "$best" ] || [ "$n" -lt "${best%% *}" ] || continue
     peak=$(compare -metric PAE "$a" "$b" null: 2>&1 | sed -E 's/.*\(([0-9.e-]+)\).*/\1/') || true
-    awk -v p="$peak" 'BEGIN { exit !(p + 0 <= 1 / 255 + 0.00001) }' || continue
-    echo "$n $r"; return 0
+    best="$n $(awk -v p="$peak" 'BEGIN { printf "%d", p * 255 + 0.5 }') $r"
   done
-  return 1
+  [ -n "$best" ] && echo "$best"
 }
+# A view with a fit row, by the picture's name.
+fit_view() { [ "$near_max" -gt 0 ] && grep -qxF "$(sed -E 's/^[a-z]+-[a-z]+-[0-9]+-//' <<< "$1")" <<< "$fit"; }
 refdirs=("$@")
 n=0; bad=0; close=0
 while IFS=$'\t' read -r name hash; do
@@ -57,8 +66,13 @@ while IFS=$'\t' read -r name hash; do
   if ! grep -qxF "$name"$'\t'"$hash" <<< "$refs"; then
     if ! grep -q "^$name"$'\t' <<< "$refs"; then
       bad=$((bad + 1)); echo "DIFFERENT $name (no reference has it)"
-    elif how=$(near "$name"); then
-      close=$((close + 1)); echo "WITHIN ONE LEVEL $name: ${how%% *} pixels apart from ${how#* }"
+    elif how=$(apart "$name"); then
+      read -r pixels levels ref <<< "$how"
+      if fit_view "$name" && [ "$pixels" -le "$near_max" ] && [ "$levels" -le 1 ]; then
+        close=$((close + 1)); echo "WITHIN ONE LEVEL $name: $pixels pixels apart from $ref"
+      else
+        bad=$((bad + 1)); echo "DIFFERENT $name: $pixels pixels apart, by up to $levels levels, from $ref"
+      fi
     else
       bad=$((bad + 1)); echo "DIFFERENT $name"
     fi

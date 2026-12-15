@@ -46,13 +46,14 @@ out=$(PIXELS_NEAR=0 bash "$KIT/pixels-diff.sh" "$T/near" "$T/ref" 2>&1); got=$?
 if [ "$got" -ne 1 ] || ! grep -qF "DIFFERENT $fitview" <<< "$out"; then failed=$((failed + 1)); echo "FAIL PIXELS_NEAR=0: exit $got, got: $out"; fi
 
 mkdir "$T/plain"; add "$T/plain" $fitview aaaa 0; add "$T/plain" $plain dddd 1 $ten
-check 'a view without a fit row one level apart' 1 "DIFFERENT $plain" "$T/plain" "$T/ref"
+check 'a view without a fit row one level apart' 1 "DIFFERENT $plain: 10 pixels apart, by up to 1 levels, from $T/ref" "$T/plain" "$T/ref"
 
 mkdir "$T/two"; add "$T/two" $fitview eeee 2 3,3; add "$T/two" $plain bbbb 0
-check 'a fit view two levels apart in one pixel' 1 "DIFFERENT $fitview" "$T/two" "$T/ref"
+check 'a fit view two levels apart in one pixel' 1 "DIFFERENT $fitview: 1 pixels apart, by up to 2 levels" "$T/two" "$T/ref"
 
 mkdir "$T/many"; add "$T/many" $fitview ffff 1 $thirty; add "$T/many" $plain bbbb 0
-check 'a fit view one level apart in thirty pixels' 1 "DIFFERENT $fitview" "$T/many" "$T/ref"
+check 'a fit view one level apart in thirty pixels' 1 "DIFFERENT $fitview: 30 pixels apart, by up to 1 levels" "$T/many" "$T/ref"
+check 'the nearest reference is named' 1 "DIFFERENT $fitview: 29 pixels apart, by up to 1 levels, from $T/ref2" "$T/many" "$T/ref" "$T/ref2"
 
 mkdir "$T/nopng"; add "$T/nopng" $fitview cccc 1 $ten; add "$T/nopng" $plain bbbb 0; rm "$T/nopng/shots/$fitview.png"
 check 'a fit view whose picture file is gone' 1 "DIFFERENT $fitview" "$T/nopng" "$T/ref"
