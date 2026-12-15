@@ -378,6 +378,7 @@
     background: repeating-linear-gradient(0deg, transparent 0 23px, #ffffff0d 23px 24px), repeating-linear-gradient(90deg, transparent 0 23px, #ffffff0d 23px 24px), var(--wall); }
   .mini-fence { position: relative; width: 84%; max-width: 230px; overflow: hidden; display: flex; flex-direction: column; }
   .tile-fluent .mini-fence { border-radius: 8px; background: var(--mini-panel); backdrop-filter: blur(14px) saturate(120%); border: 1px solid var(--mini-stroke); box-shadow: 0 8px 16px #0000003d; }
+  .square-fences .tile .mini-fence { border-radius: 0 !important; }
   .tile-glass .mini-fence { border-radius: 16px; box-shadow: 0 12px 22px -8px #15162250, 0 3px 6px -2px #15162224; }
   .tile-glass .mini-fence::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 2;
     padding: 1px; background: linear-gradient(145deg, #fffffff5, #ffffff25 36%, #53566338 58%, #ffffffcc 88%);
@@ -803,6 +804,8 @@
             <div class="s" id="customThemeHelp"></div>
             <div class="s error" id="customThemeError" aria-live="polite" hidden></div>
           </div></details></div>
+      <div class="card"><div class="l"><span class="ic">&#xE739;</span><div><div class="t">栅栏圆角</div><div class="s">选“直角”后，所有栅栏的四角都是直角，换主题也不变</div></div></div>
+        <select data-bind="fenceCorners"><option value="followTheme">跟随主题</option><option value="square">直角</option></select></div>
       <div class="card" id="liveRealtimeCard"><div class="l"><span class="ic" data-alt="&#xE7C4;">&#xE7C4;</span><div><div class="t">动态壁纸实时渲染</div><div class="s">Liquid Glass 栅栏里显示正在播放的壁纸；关闭后显示壁纸的静止截图或半透明玻璃</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="liveWallpaper.realtime"></div></div>
       <div class="card" id="liveFpsCard"><div class="l"><span class="ic">&#xE9D9;</span><div><div class="t">实时帧率</div><div class="s">每秒从动态壁纸取多少帧</div></div></div>
         <select data-bind="liveWallpaper.fps"><option value="15">15 fps</option><option value="30">30 fps</option><option value="60">60 fps</option></select></div>
@@ -1326,6 +1329,8 @@
     // A custom theme's base style comes with the host's next state.
     const glass = settings.customTheme ? state.styleInUse === 'liquidGlass' : settings.themeStyle === 'liquidGlass';
     document.documentElement.classList.toggle('liquid-glass', glass);
+    // 栅栏圆角 at 直角: the pictures of the styles show square fences too.
+    document.documentElement.classList.toggle('square-fences', settings.fenceCorners === 'square');
     // Liquid Glass over a live wallpaper (the host's `liveWallpaper`): how the fences look
     // there and why. A wallpaper whose picture cannot be read gives a see-through pane, one
     // that can be read a frosted still picture.

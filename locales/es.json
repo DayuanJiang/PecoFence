@@ -1217,5 +1217,8 @@
   "文件对话框意外关闭了，请再试一次。": "El cuadro de diálogo de archivos se cerró inesperadamente. Inténtalo de nuevo.",
   "无法打开属性。": "No se pudieron abrir las propiedades.",
   "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Una versión anterior guardó una distribución en la carpeta temporal. Grupos: {0}. Guardada por última vez: {1}.\n{2}\n¿Seguir usándola aquí? La carpeta original queda como está.",
-  "文件操作没有完成，请检查文件。": "La operación con los archivos no terminó. Comprueba los archivos."
+  "文件操作没有完成，请检查文件。": "La operación con los archivos no terminó. Comprueba los archivos.",
+  "栅栏圆角": "Esquinas de los grupos",
+  "直角": "Rectas",
+  "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "Con «Rectas», todos los grupos tienen esquinas rectas, sea cual sea el tema"
 }

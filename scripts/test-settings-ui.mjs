@@ -18,7 +18,7 @@ const fixture = {
   settings: {
     language: 'zh-CN', idleOpacity: 1,
     autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
-    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
+    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 'followTheme', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
@@ -1318,6 +1318,24 @@ async function runTests() {
     }
     current().menuStyleForced = null; frame.contentWindow.testRefresh(); await settle();
     assert(!sel.disabled && !card.classList.contains('disabled') && !note.offsetHeight && mark.offsetWidth && note.textContent === info, 'Not on again: ' + note.textContent);
+  });
+  await test('栅栏圆角 offers 跟随主题 (the default) and 直角 right under 主题风格, posts the choice, and the pictures of the styles follow it (GitHub #310)', async () => {
+    doc = await reset();
+    const sel = doc.querySelector('[data-bind=fenceCorners]'), card = sel.closest('.card');
+    const radii = () => [...doc.querySelectorAll('.tile .mini-fence')].map(f => frame.contentWindow.getComputedStyle(f).borderTopLeftRadius).join();
+    assert([...sel.options].map(o => o.value + '=' + o.textContent).join() === 'followTheme=跟随主题,square=直角', 'Options: ' + [...sel.options].map(o => o.value + '=' + o.textContent).join());
+    assert(sel.value === 'followTheme', 'Default not shown: ' + sel.value);
+    assert(card.querySelector('.t').textContent === '栅栏圆角' && card.previousElementSibling.querySelector('#themeStyleTitle'), 'Not right under 主题风格');
+    const round = radii();
+    assert(round.startsWith('8px,16px') && !round.split(',').includes('0px'), 'The pictures of the styles are not round: ' + round);
+    sel.value = 'square'; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle();
+    const patch = frame.contentWindow.testMessages.filter(m => m.type === 'patchSettings').at(-1);
+    assert(patch && patch.settings.fenceCorners === 'square', 'Not posted: ' + JSON.stringify(patch && patch.settings.fenceCorners));
+    // The host answers with its state, as after every change.
+    current().settings.fenceCorners = 'square'; frame.contentWindow.testRefresh(); await settle();
+    assert(radii().split(',').every(r => r === '0px'), 'The pictures of the styles are not square: ' + radii());
+    current().settings.fenceCorners = 'followTheme'; frame.contentWindow.testRefresh(); await settle();
+    assert(radii() === round, 'Not round again: ' + radii());
   });
   await test('字体 lists 默认 and the installed families, each in its face, and posts the choice (feedback #208)', async () => {
     doc = await reset();

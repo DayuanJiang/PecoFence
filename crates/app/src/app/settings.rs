@@ -1851,6 +1851,7 @@ impl App {
         let visual_changed = new.theme != old.theme
             || new.theme_style != old.theme_style
             || new.custom_theme != old.custom_theme
+            || new.fence_corners != old.fence_corners
             || new.backdrop != old.backdrop;
         let icons_changed = new.icons != old.icons;
         let font_changed = new.font != old.font;

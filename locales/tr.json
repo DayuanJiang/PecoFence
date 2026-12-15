@@ -1217,5 +1217,8 @@
   "文件对话框意外关闭了，请再试一次。": "Dosya penceresi beklenmedik şekilde kapandı. Lütfen tekrar deneyin.",
   "无法打开属性。": "Özellikler açılamadı.",
   "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Önceki bir sürüm geçici klasörde bir yerleşim bırakmış. Kutular: {0}. Son kayıt: {1}.\n{2}\nBurada kullanmayı sürdürmek ister misiniz? Özgün klasör olduğu gibi kalır.",
-  "文件操作没有完成，请检查文件。": "Dosya işlemi tamamlanmadı. Lütfen dosyaları kontrol edin."
+  "文件操作没有完成，请检查文件。": "Dosya işlemi tamamlanmadı. Lütfen dosyaları kontrol edin.",
+  "栅栏圆角": "Kutu köşeleri",
+  "直角": "Köşeli",
+  "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "“Köşeli” seçilince, tema ne olursa olsun bütün kutuların köşeleri köşeli olur"
 }
