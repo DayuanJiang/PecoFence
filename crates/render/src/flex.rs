@@ -525,9 +525,9 @@ impl FenceChrome {
     }
 
     /// Draws the container at `first` of `rows` with its top left at `origin`, `width` DIPs
-    /// wide: only the rows that meet `band` (top and bottom on the surface). Adds the areas of
-    /// its rows that report the pointer to `hits`, the last painted first and each cut to the
-    /// boxes above it, and the tops of its rows and text lines (on the surface) to `tops`.
+    /// wide: only the rows that meet `band` (top and bottom on the surface). Adds a record of
+    /// each of its rows that takes the pointer to `painted` (clipped to the boxes above the row,
+    /// inside clip `clip`), and the tops of its rows and text lines (on the surface) to `tops`.
     /// Returns its height.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_container(
@@ -543,7 +543,7 @@ impl FenceChrome {
         band: (f32, f32),
         pointer: (&[((usize, usize), f32)], Option<(usize, usize)>),
         fx: (Option<&(Brush, f32)>, &RefCell<crate::bitmaps::BitmapCache>),
-        hits: &mut Vec<ScriptHit>,
+        (painted, clip): (&mut Records, u16),
         tops: &mut Vec<f32>,
     ) -> Result<f32> {
         let (width, line_h) = size;
@@ -552,7 +552,8 @@ impl FenceChrome {
         let (hover, pressed) = pointer;
         let (halo, bitmaps) = fx;
         let brush = session.create_solid_brush(theme.text_primary)?;
-        let at = hits.len();
+        // The record of each row, for the rows in it.
+        let mut records: Vec<Option<u32>> = vec![None; boxes.nodes.len()];
         let mut todo = None;
         let mut cache = self.flex.borrow_mut();
         for (k, b) in boxes.nodes.iter().enumerate() {
@@ -581,20 +582,29 @@ impl FenceChrome {
             if row.clickable || row.hover {
                 // A text box's area is its frame: its editor opens over it.
                 let own = if row.line.is_some() { inner } else { r };
-                let c = [
-                    own[0].max(b.placed.clip[0]),
-                    own[1].max(b.placed.clip[1]),
-                    own[2].min(b.placed.clip[2]),
-                    own[3].min(b.placed.clip[3]),
-                ];
-                if c[2] > c[0] && c[3] > c[1] {
-                    let area = Rect {
-                        left: ox + c[0],
-                        top: oy + c[1],
-                        right: ox + c[2],
-                        bottom: oy + c[3],
+                let c = b.placed.clip;
+                let shows =
+                    own[2].min(c[2]) > own[0].max(c[0]) && own[3].min(c[3]) > own[1].max(c[1]);
+                if shows {
+                    let on = |r: [f32; 4]| Rect {
+                        left: ox + r[0],
+                        top: oy + r[1],
+                        right: ox + r[2],
+                        bottom: oy + r[3],
                     };
-                    hits.push((i, 0, area));
+                    let within = painted.clip(PaintClip {
+                        rect: on(c),
+                        radius: 0.0,
+                        region: None,
+                        parent: Some(clip),
+                    });
+                    // What it stands in: the first row upward that has a record.
+                    let mut up = row.parent.filter(|_| k > 0).map(|p| p - first);
+                    while let Some(p) = up.filter(|p| records[*p].is_none()) {
+                        up = rows[first + p].parent.filter(|_| p > 0).map(|p| p - first);
+                    }
+                    let parent = up.and_then(|p| records[p]);
+                    records[k] = Some(painted.push(i, Part::Row, on(own), within, parent));
                 }
             }
             // Outside the band: nothing of it shows.
@@ -667,7 +677,6 @@ impl FenceChrome {
                 )?;
             }
         }
-        hits[at..].reverse();
         Ok(boxes.height)
     }
 }

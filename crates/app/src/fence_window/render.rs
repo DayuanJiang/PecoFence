@@ -2593,11 +2593,7 @@ impl FenceViewState {
         let Some(drawn) = drawn else {
             return Ok(None);
         };
-        self.script_rows = drawn
-            .hits
-            .into_iter()
-            .map(|(row, cell, r)| (row, cell, [r.left, r.top, r.right, r.bottom]))
-            .collect();
+        self.script_painted = drawn.painted;
         self.script_scroll.band_top = drawn.band.top;
         self.script_scroll.band_h = drawn.band.height;
         self.script_scroll.content_h = drawn.band.content;

@@ -244,8 +244,8 @@ impl FenceChrome {
         })
     }
 
-    /// Draws the cells of row `row` where `laid` has them, and adds each cell's area that takes
-    /// the pointer to `hits`.
+    /// Draws the cells of row `row` where `laid` has them, and adds a record of each cell that takes
+    /// the pointer to `painted` (in clip `clip`, standing in record `parent`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn paint_cells(
         &self,
@@ -259,7 +259,7 @@ impl FenceChrome {
         laid: &CellsLaid,
         pointer: (&[((usize, usize), f32)], Option<(usize, usize)>),
         (bitmaps, halo): (&RefCell<crate::bitmaps::BitmapCache>, Option<&(Brush, f32)>),
-        hits: &mut Vec<ScriptHit>,
+        (painted, clip, parent): (&mut Records, u16, Option<u32>),
     ) -> Result<()> {
         let primary = session.create_solid_brush(theme.text_primary)?;
         let (hover, pressed) = pointer;
@@ -333,7 +333,7 @@ impl FenceChrome {
                         &primary,
                     );
                     if cell.clickable {
-                        hits.push((row, c, hit));
+                        painted.push(row, Part::Cell(c), hit, clip, parent);
                     }
                 }
                 CellPlace::Picture { x, top, w, h } => {
@@ -353,7 +353,7 @@ impl FenceChrome {
                             session
                                 .fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
                         }
-                        hits.push((row, c, plate_rect));
+                        painted.push(row, Part::Cell(c), plate_rect, clip, parent);
                     }
                     // In its own ratio, inside the cell, at the side `align` says.
                     let ratio = picture.image.width as f32 / picture.image.height.max(1) as f32;
@@ -396,7 +396,7 @@ impl FenceChrome {
                             session
                                 .fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
                         }
-                        hits.push((row, c, plate_rect));
+                        painted.push(row, Part::Cell(c), plate_rect, clip, parent);
                     } else if cell.blur || cell.hover {
                         let area = Rect::from_xywh(
                             cx,
@@ -404,7 +404,7 @@ impl FenceChrome {
                             w,
                             line_h + 2.0 * SCRIPT_ROW_PAD_Y,
                         );
-                        hits.push((row, c, area));
+                        painted.push(row, Part::Cell(c), area, clip, parent);
                     }
                     if let Some(done) = cell.checkbox {
                         todo.draw(tt, session, px, (cx, ty), line_h, done, TodoBoxState::Rest);

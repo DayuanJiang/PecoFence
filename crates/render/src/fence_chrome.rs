@@ -6,6 +6,7 @@ use crate::backdrop::Image;
 use crate::bitmaps::BitmapCache;
 use crate::gpu_bindings as b;
 use crate::name_pictures::{Drawn, NamePictures, NameText, halo_ways};
+use crate::painted::{PaintClip, Part, Records};
 use crate::panel::Clip;
 use crate::text::TextLayouts;
 use crate::text_shadow::TextShadows;
@@ -5317,10 +5318,6 @@ fn is_icon_text(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c))
 }
 
-/// What a hit-test finds in a script fence: the row, the cell in it (0 for a plain row) and
-/// the area (surface DIPs).
-pub type ScriptHit = (usize, usize, Rect);
-
 /// A script fence whose rows do not fit scrolls them under the rows it pins. Pinned rows are
 /// given up (everything scrolls) when they leave the others less room than this (DIPs).
 pub const SCRIPT_PIN_MIN_BAND: f32 = 110.0;
@@ -5350,8 +5347,9 @@ pub struct ScriptScroll<'a> {
 
 /// What [`FenceChrome::draw_script`] drew.
 pub struct ScriptDrawn {
-    /// The clickable rows and cells, and their areas (only the part that shows).
-    pub hits: Vec<ScriptHit>,
+    /// The rows and cells that take the pointer, as painted, and their clips: the pinned rows
+    /// in the surface, the others in the band.
+    pub painted: Records,
     /// The scrolling part, as drawn.
     pub band: ScriptBand,
     /// A wheel notch and an arrow of the scrollbar move the rows by this much (DIPs): a line.
@@ -5362,6 +5360,23 @@ pub struct ScriptDrawn {
     /// The offsets at which a line of the band's rows is at the band's top, as a note's text
     /// has them: a wheel notch and a thumb let go rest on one, and so does the end.
     pub tops: Vec<f32>,
+}
+
+#[cfg(test)]
+impl ScriptDrawn {
+    /// The records as the row, the cell (0 for the row itself) and the part of its area that
+    /// shows, in painting order.
+    fn hits(&self) -> Vec<(usize, usize, Rect)> {
+        let part = |i: usize| {
+            let p = self.painted.items[i];
+            let cell = match p.part {
+                Part::Cell(c) => c,
+                Part::Row => 0,
+            };
+            Some((p.row, cell, self.painted.shown(i)?))
+        };
+        (0..self.painted.items.len()).filter_map(part).collect()
+    }
 }
 
 /// Whether a row `h` tall at `y` shows: a pinned row always does, a row of the band when it
@@ -6026,7 +6041,7 @@ impl FenceChrome {
                 &secondary,
             );
             return Ok(ScriptDrawn {
-                hits: Vec::new(),
+                painted: Records::default(),
                 band: ScriptBand {
                     top: 0.0,
                     height,
@@ -6046,7 +6061,19 @@ impl FenceChrome {
         let separator_h = (SCRIPT_SEPARATOR_H * tt.k).round();
         let arrow_w = (SCRIPT_ARROW_W * tt.k).round();
         let glyph_w = (14.0 * tt.k).round();
-        let mut hits = Vec::new();
+        let mut painted = Records::default();
+        let area_clip = |top: f32, bottom: f32, parent: Option<u16>| PaintClip {
+            rect: Rect {
+                left: 0.0,
+                top,
+                right: width,
+                bottom,
+            },
+            radius: 0.0,
+            region: None,
+            parent,
+        };
+        let surface = painted.clip(area_clip(0.0, size.1, None));
         // A `fit` row's text is sized for the room the other rows leave it, as the clock's time
         // is for its fence.
         let others = (rows.iter())
@@ -6064,7 +6091,12 @@ impl FenceChrome {
         let offset = scroll.offset.max(0.0);
         let mut in_band = pinned == 0;
         let mut band_top = 0.0f32;
-        let mut pinned_hits = 0usize;
+        // The clip of the rows painted now: the surface for the pinned ones, then the band.
+        let mut clip = if in_band {
+            painted.clip(area_clip(0.0, height, Some(surface)))
+        } else {
+            surface
+        };
         // The first row's text stands where a note's first line does: a note and a script
         // fence side by side start their text on one line.
         let mut y = NOTE_PAD_TOP - if in_band { offset } else { 0.0 };
@@ -6099,7 +6131,7 @@ impl FenceChrome {
                     // Too little room for the rows left: `draw_script` draws again with
                     // everything scrolling, so these are not drawn for nothing.
                     return Ok(ScriptDrawn {
-                        hits: Vec::new(),
+                        painted: Records::default(),
                         band: ScriptBand {
                             top: band_top,
                             height: (height - band_top).max(0.0),
@@ -6111,7 +6143,7 @@ impl FenceChrome {
                         tops: Vec::new(),
                     });
                 }
-                pinned_hits = hits.len();
+                clip = painted.clip(area_clip(band_top, height, Some(surface)));
                 in_band = true;
                 band_y0 = band_top + SCRIPT_ROW_PAD_Y;
                 y = band_top + SCRIPT_ROW_PAD_Y - offset;
@@ -6154,7 +6186,7 @@ impl FenceChrome {
                     (if in_band { band_top } else { 0.0 }, height),
                     (hover, pressed),
                     (halo.as_ref(), bitmaps),
-                    &mut hits,
+                    (&mut painted, clip),
                     &mut tops,
                 )?;
                 // The wheel rests on the tops of its rows and text lines: a box's top at the
@@ -6190,7 +6222,7 @@ impl FenceChrome {
                     session.draw_bitmap(&bitmap, &Rect::from_xywh(x, y, w, h), 1.0);
                 }
                 if row.hover {
-                    hits.push((i, 0, Rect::from_xywh(x, y, w, h)));
+                    painted.push(i, Part::Row, Rect::from_xywh(x, y, w, h), clip, None);
                 }
                 y += h + 2.0 * SCRIPT_ROW_PAD_Y;
                 continue;
@@ -6219,7 +6251,7 @@ impl FenceChrome {
                     }
                 }
                 if row.hover {
-                    hits.push((i, 0, area));
+                    painted.push(i, Part::Row, area, clip, None);
                 }
                 y += h + 2.0 * SCRIPT_ROW_PAD_Y;
                 continue;
@@ -6229,6 +6261,18 @@ impl FenceChrome {
                     tops.push(y + offset - band_y0);
                 }
                 let laid = self.measure_cells(tt, (width, line_h), y, row.cells)?;
+                let h = laid.height;
+                // A row with its own menu, tip, click or `hover: "event"`: where its cells take
+                // nothing, the row has the pointer (it stands behind its cells).
+                let own = row.hover.then(|| {
+                    let area = Rect::from_xywh(
+                        NOTE_PAD_X,
+                        y - SCRIPT_ROW_PAD_Y,
+                        w,
+                        h + 2.0 * SCRIPT_ROW_PAD_Y,
+                    );
+                    painted.push(i, Part::Row, area, clip, None)
+                });
                 self.paint_cells(
                     session,
                     theme,
@@ -6240,20 +6284,8 @@ impl FenceChrome {
                     &laid,
                     (hover, pressed),
                     (bitmaps, halo.as_ref()),
-                    &mut hits,
+                    (&mut painted, clip, own),
                 )?;
-                let h = laid.height;
-                // A row with its own menu, tip, click or `hover: "event"`: where its cells take
-                // nothing, the row has the pointer (as cell `cells.len()`, after the cells).
-                if row.hover {
-                    let area = Rect::from_xywh(
-                        NOTE_PAD_X,
-                        y - SCRIPT_ROW_PAD_Y,
-                        w,
-                        h + 2.0 * SCRIPT_ROW_PAD_Y,
-                    );
-                    hits.push((i, row.cells.len(), area));
-                }
                 y += h + 2.0 * SCRIPT_ROW_PAD_Y;
                 continue;
             }
@@ -6490,7 +6522,7 @@ impl FenceChrome {
                 } else {
                     plate_rect
                 };
-                hits.push((i, 0, area));
+                painted.push(i, Part::Row, area, clip, None);
             }
             y += h + 2.0 * SCRIPT_ROW_PAD_Y;
         }
@@ -6502,18 +6534,8 @@ impl FenceChrome {
             (y + offset - band_top).max(0.0)
         } else {
             band_top = (y - SCRIPT_ROW_PAD_Y).max(0.0);
-            pinned_hits = hits.len();
             0.0
         };
-        // What the band shows may be clicked: the part of a plate under the pinned rows or the
-        // footer may not.
-        let mut clickable: Vec<ScriptHit> = hits.drain(..pinned_hits).collect();
-        for (row, cell, r) in hits {
-            let (top, bottom) = (r.top.max(band_top), r.bottom.min(height));
-            if bottom > top {
-                clickable.push((row, cell, Rect { top, bottom, ..r }));
-            }
-        }
         // Rows taller than the band end on a line's top, as a note does: the first line top from
         // which the last row shows.
         let band_h = (height - band_top).max(0.0);
@@ -6539,7 +6561,7 @@ impl FenceChrome {
             draw_scrollbar(session, theme, &self.sort_glyph_format, width, bar)?;
         }
         Ok(ScriptDrawn {
-            hits: clickable,
+            painted,
             band,
             row_step,
             follow,
@@ -7351,14 +7373,19 @@ mod tests {
         }
     }
 
-    /// The row whose area holds the point, as the app finds it: the first area in the list.
+    /// The row whose area holds the point, as the app finds it: the record painted last there.
     fn row_at(drawn: &ScriptDrawn, x: f32, y: f32) -> Option<usize> {
-        let holds = |r: &Rect| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-        drawn.hits.iter().find(|h| holds(&h.2)).map(|h| h.0)
+        let at = drawn.painted.at(x, y)?;
+        Some(drawn.painted.items[at].row)
     }
 
     fn area(drawn: &ScriptDrawn, row: usize) -> Rect {
-        drawn.hits.iter().find(|h| h.0 == row).map(|h| h.2).unwrap()
+        drawn
+            .hits()
+            .iter()
+            .find(|h| h.0 == row)
+            .map(|h| h.2)
+            .unwrap()
     }
 
     #[test]
@@ -7503,12 +7530,12 @@ mod tests {
         assert!((area(&moved, 9).top - (area(&top, 9).top - 5.0 * step)).abs() < 0.01);
         assert!(
             moved
-                .hits
+                .hits()
                 .iter()
                 .all(|h| h.0 < 2 || h.2.top >= band.top - 0.01)
         );
         assert!(
-            !moved.hits.iter().any(|h| h.0 == 5),
+            !moved.hits().iter().any(|h| h.0 == 5),
             "a row scrolled out has no area"
         );
         // The row after a follow marker is the whole container: its place is reported.
@@ -7602,10 +7629,10 @@ mod tests {
     }
 
     /// The areas of the clickable cells of one row of `cells` in a fence `width` DIPs wide.
-    fn cells_hits(width: f32, cells: &[ScriptCellDraw<'_>]) -> Vec<ScriptHit> {
+    fn cells_hits(width: f32, cells: &[ScriptCellDraw<'_>]) -> Vec<(usize, usize, Rect)> {
         let mut row = script_row("", false);
         row.cells = cells;
-        rows_drawn(width, &[row]).hits
+        rows_drawn(width, &[row]).hits()
     }
 
     /// `rows` drawn in a fence `width` x 400 DIPs.
@@ -7640,7 +7667,7 @@ mod tests {
         rows[2].canvas = Some((&canvas, &[]));
         rows[2].hover = true;
         rows[3].line = Some(("", "Type here", 1));
-        let hits = rows_drawn(320.0, &rows).hits;
+        let hits = rows_drawn(320.0, &rows).hits();
         let size = |i: usize| {
             hits.iter()
                 .find(|h| h.0 == i)
@@ -7658,7 +7685,7 @@ mod tests {
         let tall = |lines: usize| {
             let mut boxed = script_row("", true);
             boxed.line = Some((&long, "", lines));
-            rows_drawn(320.0, &[boxed]).hits[0].2.height()
+            rows_drawn(320.0, &[boxed]).hits()[0].2.height()
         };
         let (one, two, four) = (field.height(), tall(2), tall(4));
         assert!(
@@ -7744,14 +7771,14 @@ mod tests {
         assert_eq!(band.top + band.height, 300.0);
         assert!(band.content > band.height, "40 rows do not fit: {band:?}");
         // Only what shows can be clicked: the pinned rows, then the band's first rows.
-        let rows_at = |d: &ScriptDrawn| d.hits.iter().map(|h| h.0).collect::<Vec<_>>();
+        let rows_at = |d: &ScriptDrawn| d.hits().iter().map(|h| h.0).collect::<Vec<_>>();
         let top_rows = rows_at(&still);
         assert_eq!(&top_rows[..3], &[0, 1, 2]);
         assert!(
             top_rows.contains(&4) && !top_rows.contains(&42),
             "{top_rows:?}"
         );
-        for (_, _, r) in &still.hits {
+        for (_, _, r) in &still.hits() {
             assert!(r.bottom <= 300.0, "nothing past the fence's bottom");
         }
         // Scrolled by 200: the pinned rows are where they were, the band's rows moved up.
@@ -7761,7 +7788,7 @@ mod tests {
             moved.band.content, band.content,
             "the rows' height is the same"
         );
-        let first_pinned = |d: &ScriptDrawn| d.hits.iter().find(|h| h.0 == 0).map(|h| h.2.top);
+        let first_pinned = |d: &ScriptDrawn| d.hits().iter().find(|h| h.0 == 0).map(|h| h.2.top);
         assert_eq!(first_pinned(&moved), first_pinned(&still));
         let moved_rows = rows_at(&moved);
         assert!(
@@ -7769,7 +7796,7 @@ mod tests {
             "row 4 scrolled out: {moved_rows:?}"
         );
         assert!(moved_rows.len() > 3);
-        for (row, _, r) in moved.hits.iter().filter(|h| h.0 >= 3) {
+        for (row, _, r) in moved.hits().iter().filter(|h| h.0 >= 3) {
             assert!(
                 r.top >= band.top - 0.01,
                 "row {row} under the pinned rows: {r:?}"
@@ -7786,7 +7813,7 @@ mod tests {
         let (plain, _) = script_drawn(300.0, 0.0, 0, None);
         assert_eq!(plain.band.top, 0.0);
         let (scrolled, _) = script_drawn(300.0, 60.0, 0, None);
-        let top_of = |d: &ScriptDrawn| d.hits.iter().find(|h| h.0 == 0).map(|h| h.2.top);
+        let top_of = |d: &ScriptDrawn| d.hits().iter().find(|h| h.0 == 0).map(|h| h.2.top);
         assert!(top_of(&plain).is_some());
         assert!(top_of(&scrolled).is_none(), "row 0 is 60 DIPs out of sight");
     }

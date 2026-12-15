@@ -223,7 +223,7 @@ impl FenceWindow {
             tool_line_step: 0.0,
             text_size: 1,
             script: None,
-            script_rows: Vec::new(),
+            script_painted: pecofence_render::Records::default(),
             script_hover: None,
             script_node: None,
             line_opened: None,
@@ -715,13 +715,13 @@ impl FenceWindow {
             ),
             // By row (as before rows of cells), and by row * 100 + cell.
             dump_rects(
-                &v.script_rows
+                &v.script_areas()
                     .iter()
                     .map(|&(row, _, r)| (row, r))
                     .collect::<Vec<_>>()
             ),
             dump_rects(
-                &v.script_rows
+                &v.script_areas()
                     .iter()
                     .map(|&(row, cell, r)| (row * 100 + cell, r))
                     .collect::<Vec<_>>()
@@ -2122,11 +2122,7 @@ impl FenceWindow {
     pub fn script_row_screen_rect(&self, row: usize, cell: usize) -> Option<RECT> {
         let guard = self.view.borrow();
         let v = guard.as_ref()?;
-        let r = v
-            .script_rows
-            .iter()
-            .find(|(r, c, _)| *r == row && *c == cell)?
-            .2;
+        let r = v.script_area(row, cell)?;
         let win = window::window_rect(v.hwnd);
         let (x, y, scale) = (win.left + v.content_x, win.top + v.content_y, v.scale());
         let px = |dip: f32| (dip * scale).round() as i32;
@@ -2209,7 +2205,7 @@ impl FenceWindow {
         self.with_view(|v| {
             if v.script != script {
                 if script.is_none() {
-                    v.script_rows.clear();
+                    v.script_painted = pecofence_render::Records::default();
                     (v.script_hover, v.script_node) = (None, None);
                     v.slider_drag = None;
                     v.script_scroll = ScriptScrollState::default();

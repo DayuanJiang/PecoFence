@@ -432,7 +432,7 @@ pub struct FenceViewState {
     pub(super) web: Option<Rc<crate::web_plugin::WebFence>>,
     /// Its clickable rows as last drawn: row index and (left, top, right, bottom) in content
     /// DIPs.
-    pub(super) script_rows: Vec<(usize, usize, [f32; 4])>,
+    pub(super) script_painted: pecofence_render::Records,
     /// The clickable row and cell under the pointer (cell 0 for a plain row).
     pub(super) script_hover: Option<(usize, usize)>,
     /// The row whose own area the pointer is on (in a container: the innermost one), which
@@ -1247,10 +1247,72 @@ impl FenceViewState {
         let scale = self.scale();
         let cx = (x - self.content_x) as f32 / scale;
         let cy = (y - self.content_y) as f32 / scale;
-        self.script_rows
-            .iter()
-            .find(|(_, _, r)| cx >= r[0] && cx < r[2] && cy >= r[1] && cy < r[3])
-            .map(|&(row, cell, _)| (row, cell))
+        let at = self.script_painted.at(cx, cy)?;
+        Some(self.script_pair(&self.script_painted.items[at]))
+    }
+
+    /// 脚本栅栏: the row and cell a painted record stands for. A row behind its cells counts as
+    /// the cell after its last one (a plain row as cell 0).
+    fn script_pair(&self, p: &pecofence_render::Painted) -> (usize, usize) {
+        match p.part {
+            pecofence_render::Part::Cell(c) => (p.row, c),
+            pecofence_render::Part::Row => {
+                let rows = self.script.as_ref().map(|s| &s.rows);
+                (
+                    p.row,
+                    rows.and_then(|r| r.get(p.row)).map_or(0, |r| r.cells.len()),
+                )
+            }
+        }
+    }
+
+    /// 脚本栅栏: the part of the area of row `row`, cell `cell` that shows (content DIPs).
+    pub(super) fn script_area(&self, row: usize, cell: usize) -> Option<[f32; 4]> {
+        let records = &self.script_painted;
+        let at = (records.items.iter()).position(|p| self.script_pair(p) == (row, cell))?;
+        let r = records.shown(at)?;
+        Some([r.left, r.top, r.right, r.bottom])
+    }
+
+    /// 脚本栅栏: the areas that take the pointer as the debug dump lists them (the row, the
+    /// cell, the part that shows): the rows in their order, a row's cells before the row
+    /// itself, a container's rows from the one painted last to the first.
+    pub(super) fn script_areas(&self) -> Vec<(usize, usize, [f32; 4])> {
+        let rows = self.script.as_ref().map_or(&[][..], |s| &s.rows[..]);
+        let top = |mut i: usize| {
+            while let Some(p) = rows.get(i).and_then(|r| r.parent).filter(|p| *p < i) {
+                i = p;
+            }
+            i
+        };
+        let records = &self.script_painted;
+        let mut out: Vec<(usize, usize, [f32; 4])> = Vec::new();
+        // Where the areas of the top-level row being listed start.
+        let mut group: Option<(usize, usize)> = None;
+        let close = |group: Option<(usize, usize)>, out: &mut Vec<(usize, usize, [f32; 4])>| {
+            let Some((row, from)) = group.filter(|g| g.1 < out.len()) else {
+                return;
+            };
+            let cells = rows.get(row).map_or(0, |r| r.cells.len());
+            if rows.get(row).is_some_and(|r| r.container) {
+                out[from..].reverse();
+            } else if cells > 0 && out[from].1 == cells {
+                out[from..].rotate_left(1);
+            }
+        };
+        for (i, p) in records.items.iter().enumerate() {
+            let row = top(p.row);
+            if group.map(|g| g.0) != Some(row) {
+                close(group, &mut out);
+                group = Some((row, out.len()));
+            }
+            if let Some(r) = records.shown(i) {
+                let (row, cell) = self.script_pair(p);
+                out.push((row, cell, [r.left, r.top, r.right, r.bottom]));
+            }
+        }
+        close(group, &mut out);
+        out
     }
 
     /// A plugin fence's pointer went from row `old` to row `new` (row, cell): what the App
@@ -1312,11 +1374,7 @@ impl FenceViewState {
         if !slider {
             return None;
         }
-        let rect = self
-            .script_rows
-            .iter()
-            .find(|(r, c, _)| *r == row && *c == cell)
-            .map(|h| h.2)?;
+        let rect = self.script_area(row, cell)?;
         let fraction = self.slider_fraction(rect, x);
         self.slider_drag = Some(SliderDrag {
             row,
