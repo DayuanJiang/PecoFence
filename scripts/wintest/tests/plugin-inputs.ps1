@@ -7,6 +7,7 @@
 #   a box's text while the user types (the event "input"): typing faster than a handler of 30 ms
 #   does not stop the plugin and the last text arrives, the box stays open with its text over
 #   the plugin's new views, a paste, Enter right after a key (input, then text);
+#   a box of several lines is heard the same way, and Ctrl+Enter sends change and submit;
 #   autofocus: a box that a click brings into the view opens by itself, it does not open again
 #   after the user closed it, and a box that a timer brings does not open.
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-inputs.ps1
@@ -59,7 +60,7 @@ PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
 Pf settings set tools.enabled true | Out-Null
 Pf settings set theme light | Out-Null
 ClearFences | Out-Null
-$script:D = PfPluginFence 'Inputs' "60,20,$([int](420 * $K)),$([int](340 * $K))" 'inputs'
+$script:D = PfPluginFence 'Inputs' "60,20,$([int](420 * $K)),$([int](420 * $K))" 'inputs'
 Check 'the test plugin runs and its view shows' (WaitOut $script:D 'event: - \| to=ja in=a' 15) (Ev $script:D)
 ParkMouse; Start-Sleep -Seconds 1
 Check 'the two drop-downs are drawn: one at top level, one inside the card' ((Hit 1) -and (Hit 4) -and (Hit 4).l -gt (Hit 1).l + 40 -and (Hit 4).t -gt (Hit 1).b) (DumpVal (DumpOf 'Inputs' 5) 'script_cells')
@@ -121,10 +122,18 @@ Check 'a paste is heard too' (WaitEv $script:D ' q=hello world 12345! PASTED$' 8
 [G]::Type('z'); [G]::Press(0x0D); Start-Sleep -Milliseconds 800
 Check 'Enter right after a key: the typed text, then the box''s text' ((WaitEv $script:D 'event: text q \|.* q=hello world 12345! PASTEDz$' 8) -and (WaitGoneWin 'PecoFence.Rename' 3)) (Ev $script:D)
 
-Case 'autofocus: a box that the user''s action brings into the view opens'
-ClickAt (Hit 6 0)
+Case 'a box of several lines while the user types'
+ClickAt (Hit 6)
 $ed = WaitWin 'PecoFence.Rename' 5
-$box = Hit 7; $e = if ($ed -ne [IntPtr]::Zero) { Rect $ed } else { $null }
+[G]::Type('ab'); [G]::Press(0x0D); [G]::Type('cd'); Start-Sleep -Milliseconds 300
+Check 'it opens, and the plugin hears its two lines as they are typed' ($ed -ne [IntPtr]::Zero -and (WaitEv $script:D ' memo=ab/cd q=' 8)) (Ev $script:D)
+[G]::KeyDown(0x11); [G]::Press(0x0D); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 800
+Check 'Ctrl+Enter: the box closes, the plugin gets change and then submit' ((WaitEv $script:D 'event: submit memo \|.* memo=ab/cd q=' 8) -and (WaitGoneWin 'PecoFence.Rename' 3)) (Ev $script:D)
+
+Case 'autofocus: a box that the user''s action brings into the view opens'
+ClickAt (Hit 7 0)
+$ed = WaitWin 'PecoFence.Rename' 5
+$box = Hit 8; $e = if ($ed -ne [IntPtr]::Zero) { Rect $ed } else { $null }
 $bp = if ($box) { Mid $box } else { @(0, 0) }
 $over = $false
 if ($e -and $box) { $over = ($bp[0] -gt $e.L) -and ($bp[0] -lt $e.R) -and ($bp[1] -gt ($e.T - 4)) -and ($bp[1] -lt ($e.B + 4)) }
@@ -133,9 +142,9 @@ Check 'a click on Add brings a box with autofocus: its editor opens over it by i
 $n = Count $script:D 'n'
 Start-Sleep -Milliseconds 2600
 Check 'closed with Esc, it does not open again while the views that follow keep autofocus' ((Count $script:D 'n') -ge $n + 2 -and @([W]::Tops('PecoFence.Rename')).Count -eq 0) "n $n -> $(Count $script:D 'n')"
-ClickAt (Hit 6 2)
-ClickAt (Hit 6 1)
+ClickAt (Hit 7 2)
+ClickAt (Hit 7 1)
 $came = WaitOut $script:D 'event: timer ' 6
 Start-Sleep -Milliseconds 1500
-Check 'a box with autofocus that a timer brings does not open' ($came -and (Hit 7) -and @([W]::Tops('PecoFence.Rename')).Count -eq 0) (Ev $script:D)
+Check 'a box with autofocus that a timer brings does not open' ($came -and (Hit 8) -and @([W]::Tops('PecoFence.Rename')).Count -eq 0) (Ev $script:D)
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
