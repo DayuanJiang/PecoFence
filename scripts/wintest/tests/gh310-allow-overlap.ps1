@@ -12,6 +12,7 @@
 #        above the fence below; an edge dragged by hand goes past a neighbour; Win+D and the Peek
 #        keep the order; a snapshot restored keeps fences on each other
 #   off again: fences on each other move apart at once, a locked one stays, Ctrl+Z puts them back
+#   on   a restart of Explorer keeps the order and the places
 # Part M (the merge target, with the switch off): 推开 off, a fence opened over the one below it;
 #   a third fence let go on the open one's body over the covered title row joins neither.
 #   The released 0.5.6 fails this part: the third fence becomes a tab of the covered fence.
@@ -201,6 +202,19 @@ if ($Part -match 'A') {
   Start-Sleep -Milliseconds 1200; Park
   Check 'on once more: the fences that were only slid apart lie on each other again' ((Meet Alpha Beta) -and (Meet Edge Stop)) "$(RS Alpha); $(RS Beta); $(RS Edge); $(RS Stop)"
   Pf fence set Beta locked false | Out-Null
+
+  Case 'on: a restart of Explorer'
+  # Explorer ends and Windows starts it again: the fences stand on a new desktop window. The log
+  # line of the new taskbar says when PecoFence has heard of it.
+  [G]::Click((WR Alpha).x + 30, (WR Alpha).y + 14); Start-Sleep -Milliseconds 600; Park
+  $order = Front; $places = "$(RS Alpha); $(RS Beta)"; $tb = LogCount 'TaskbarCreated'
+  Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force
+  for ($i = 0; $i -lt 80 -and (LogCount 'TaskbarCreated') -le $tb; $i++) {
+    Start-Sleep -Milliseconds 500
+    if ($i -eq 12 -and -not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
+  }
+  Start-Sleep -Seconds 6; Park
+  Check 'on: after a restart of Explorer the fences are in the same order, on each other' ((LogCount 'TaskbarCreated') -gt $tb -and (Front) -eq $order -and "$(RS Alpha); $(RS Beta)" -eq $places -and (Meet Alpha Beta)) "new taskbar heard: $((LogCount 'TaskbarCreated') -gt $tb); before: $order; now: $(Front); $(RS Alpha); $(RS Beta)"
 }
 
 if ($Part -match 'M') {
