@@ -905,6 +905,13 @@ impl App {
             "display changed"
         );
         let unplaced = self.state.unplaced.clone();
+        // The rooms the push pass kept for the fences (`Behavior::expand_room`) are the old
+        // screen's. Auto height below fitted a fence to the room it had there: back from a
+        // smaller screen, where another fence stood under it, an auto-height fence was saved
+        // shorter than its rows (2560 x 1440 at 125 % to 1280 x 800 and back: 255 px for 307;
+        // found with GitHub #340). Without one a fence has the work area, as at a start; the
+        // pass at the end (`settle_unplaced`) keeps the rooms of these places.
+        self.ctx.behavior.expand_room.borrow_mut().clear();
         // A different monitor set may select a different layout: sync windows first. Their
         // auto height waits for their new places (see `apply_auto_height`).
         self.placing_layout = true;

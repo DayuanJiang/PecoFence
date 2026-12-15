@@ -9,12 +9,17 @@
 # and moved (x 19 for 24, 672 px wide for 840; x 1254 and 666 px for 1718 and 832), and the
 # layout saved for that screen held it. The same the other way round, for the layout of the
 # smaller screen.
+# Found with it, on every Windows: back from a smaller screen (1280 x 800), an auto-height fence
+# was fitted to the room the fences under it had left it there and saved shorter than its rows
+# (255 px for 307), until something else fitted it again. The last case holds it; it fails on
+# 0.5.6 on Windows Server 2025 too.
 # Manual: a console session on a box of the Windows 10 kind (Windows Server 2022: box.sh create
 # with WINTEST_AMI of a Windows_Server-2022-English-Full-Base image) with one virtual monitor
-# whose vdd_settings.xml lists 2560 x 1440 and 1920 x 1080 (count 1). On Windows Server 2025
-# Windows leaves the windows alone at the change and the steps pass on 0.5.6 too.
+# whose vdd_settings.xml lists 2560 x 1440, 1920 x 1080 and 1280 x 800 (count 1). On Windows
+# Server 2025 Windows leaves the windows alone at the change and the first two cases pass on
+# 0.5.6 too.
 #   hyperv/vdd-prep.ps1 as Administrator, once
-#   WINTEST_NO_RDP=1 run.sh --box <console box> tests/gh340-mode-change-settle.ps1      (2 min)
+#   WINTEST_NO_RDP=1 run.sh --box <console box> tests/gh340-mode-change-settle.ps1      (3 min)
 # The steps set the virtual monitor to 2560 x 1440 at 125 % first, take the box's basic display
 # out of the desktop, and end with the monitor in that mode.
 . C:\pf\kit\mon2.ps1
@@ -162,6 +167,40 @@ if ($virt.Count -ge 1) {
   Shot 'gh340-04-smaller-again'
   Change 2560 1440 ''
   Check 'at the end the fences are where they were' ((Place 'A') -eq $a0 -and (Place 'B') -eq $b0 -and (Place 'Plain') -eq $p0) "A $(Place 'A'), B $(Place 'B'), Plain $(Place 'Plain')"
+
+  # Fresh data: two columns of an ordinary folder fence over an auto-height one, a rolled fence
+  # that opens upward between them, and two fences above.
+  Case 'to 1280 x 800 and back: an auto-height fence is as tall as its rows'
+  PfFresh
+  ClearFences | Out-Null
+  $n = 9
+  foreach ($d in 'gh340-lm', 'gh340-lb', 'gh340-rm', 'gh340-rb') {
+    New-Item -ItemType Directory -Force "$PfRun\$d" | Out-Null
+    for ($k = 0; $k -lt $n; $k++) { Set-Content "$PfRun\$d\file $k.txt" 'x' -Encoding ASCII }
+    $n += 6
+  }
+  Pf fence create --portal "$PfRun\gh340-lm" --title LM --rect '24,483,840,350' | Out-Null
+  Pf fence create --portal "$PfRun\gh340-lb" --title LB --rect '24,874,840,492' | Out-Null
+  Pf fence create --portal "$PfRun\gh340-rm" --title RM --rect '1718,483,832,350' | Out-Null
+  Pf fence create --portal "$PfRun\gh340-rb" --title RB --rect '1718,874,832,492' | Out-Null
+  Pf fence create --title Mid --rect '880,483,808,883' | Out-Null
+  Pf fence create --title Upper --rect '880,60,560,300' | Out-Null
+  Pf fence create --title UpperAuto --rect '1500,60,500,300' | Out-Null
+  Pf fence set Mid expandUpward true | Out-Null
+  Pf fence roll Mid | Out-Null
+  foreach ($t in 'LB', 'RB', 'UpperAuto') { Pf fence set $t autoHeight true | Out-Null }
+  Start-Sleep -Seconds 3
+  function Rows($title) { $f = PfFence $title; return "$($f.rect.x),$($f.rect.y),$($f.rect.w),$($f.rect.h) fitting $($f.fit.fittingHeight)" }
+  $lb0 = Rows 'LB'; $rb0 = Rows 'RB'; $ua0 = Rows 'UpperAuto'
+  [Scr340]::Set($script:Mon, 1280, 800, 0, 0) | Out-Null; Start-Sleep -Seconds 10
+  Check 'PecoFence follows to 1280 x 800 at 100 %' ((Mode) -eq '1280x800@96') (Mode)
+  Log "on 1280 x 800: LB $(Rows 'LB'), RB $(Rows 'RB'), UpperAuto $(Rows 'UpperAuto')"
+  Shot 'gh340-05-small'
+  [Scr340]::Set($script:Mon, 2560, 1440, 0, 0) | Out-Null; Start-Sleep -Seconds 10
+  Check 'back, the left auto-height fence is as it was' ((Rows 'LB') -eq $lb0) "at the start $lb0 | now $(Rows 'LB')"
+  Check 'back, the right auto-height fence is as it was' ((Rows 'RB') -eq $rb0) "at the start $rb0 | now $(Rows 'RB')"
+  Check 'back, the upper auto-height fence is as it was' ((Rows 'UpperAuto') -eq $ua0) "at the start $ua0 | now $(Rows 'UpperAuto')"
+  Shot 'gh340-06-back'
   Case 'end'
   PfQuit
 }
