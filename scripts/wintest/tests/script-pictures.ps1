@@ -324,6 +324,14 @@ function SpTick() {
 function SpStream() {
   trap { PfTrap $_; continue }
   Case 'S a script that keeps printing screens with photos'
+  # Each of the twelve photos is read once before the stream begins. The checks below time how soon a screen
+  # follows its photo, and they stand on a photo that decodes in about 0.2 s. On a box in its first quarter of an
+  # hour the first read of such a file from the disk took 1 to 3.6 s now and then (18 of 120 first reads of a copy
+  # made 30 s before, by a plain loop of 4 KB reads without PecoFence; none of 60 on a box that had run for
+  # hours; 2026-12-15): Windows' own work after a start keeps the disk busy. PecoFence then decoded one photo in
+  # 1.1 to 3.2 s on its worker thread, the thread of the windows never waited over 27 ms, and two checks of this
+  # case failed in 10 of 11 runs on such boxes. Read once, a file comes from memory.
+  foreach ($f in @('sp-20mb.jpg') + @('bcdefghijkl'.ToCharArray() | ForEach-Object { "sp-20mb-$_.jpg" })) { [void][IO.File]::ReadAllBytes("$PfRun\$f") }
   Remove-Item "$PfRun\sp-stream-first.txt", "$PfRun\sp-stream-last.txt" -ErrorAction SilentlyContinue
   SpMark
   Start-Process $Cli -ArgumentList 'fence', 'create', '--script', "$PfRun\sp-stream.ps1", '--title', 'Stream', '--rect', '120,110,420,420' -WindowStyle Hidden
