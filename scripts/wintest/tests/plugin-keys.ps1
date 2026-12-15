@@ -2,7 +2,7 @@
 # kit's test plugin assets/plugin-keys/keys: a fence that has the keyboard hands its plugin
 # the keys PecoFence does not keep for itself: named keys, letters, Shift+1 as "!", Ctrl+A as
 # "a" with ctrlKey, a held key that repeats; the keys PecoFence keeps do their work (Tab,
-# Ctrl+F, F5 starts the plugin again) and are not told; an open box takes its own keys; with
+# Ctrl+F, F5 refreshes) and are not told; an open box takes its own keys; with
 # Microsoft Pinyin as the input method the fence still hears plain letters and the box still
 # takes Chinese. The pf user's language list gets zh-Hans-CN for the run and loses it again.
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-keys.ps1
@@ -87,7 +87,10 @@ $script:AddedZh = -not ($langs | Where-Object { $_.LanguageTag -like 'zh-Hans*' 
 if ($AddedZh) { $langs.Add('zh-Hans-CN'); Set-WinUserLanguageList $langs -Force }
 Check 'Microsoft Pinyin is an input method of pf' (@(Get-WinUserLanguageList | Where-Object { $_.InputMethodTips -match '0804:' }).Count -ge 1) "added=$AddedZh"
 ClickRow 0
-for ($i = 0; $i -lt 2 -and [KeyIme]::Layout() -notmatch '804$'; $i++) { [KeyIme]::Use('00000804'); Start-Sleep -Milliseconds 1200 }
+# Left Alt + Left Shift goes to the next input language, as a user's keys do.
+for ($i = 0; $i -lt 2 -and [KeyIme]::Layout() -notmatch '804$'; $i++) {
+  [G]::KeyDown(0xA4); [G]::KeyDown(0xA0); Start-Sleep -Milliseconds 60; [G]::KeyUp(0xA0); [G]::KeyUp(0xA4); Start-Sleep -Milliseconds 1000
+}
 $layout = [KeyIme]::Layout()
 $heard = Count $script:Keys 'keys'
 Key 0x44; Key 0x45; Key 0x20
@@ -99,7 +102,9 @@ Key 0x44; Key 0x45; Start-Sleep -Milliseconds 400; Key 0x20; Start-Sleep -Millis
 Key 0x0D
 $zh = WaitEv $script:Keys ' box=[^\x00-\x7F]+ ' 6
 Check 'the box still takes Chinese' ($ed -ne [IntPtr]::Zero -and $zh) (Ev $script:Keys)
-[KeyIme]::Use('00000409'); Start-Sleep -Milliseconds 800
+for ($i = 0; $i -lt 2 -and [KeyIme]::Layout() -match '804$'; $i++) {
+  [G]::KeyDown(0xA4); [G]::KeyDown(0xA0); Start-Sleep -Milliseconds 60; [G]::KeyUp(0xA0); [G]::KeyUp(0xA4); Start-Sleep -Milliseconds 1000
+}
 if ($AddedZh) {
   $langs = Get-WinUserLanguageList
   $zhl = $langs | Where-Object { $_.LanguageTag -like 'zh-Hans*' }
@@ -108,8 +113,11 @@ if ($AddedZh) {
 }
 Check 'pf''s languages are as before' (-not $AddedZh -or -not (Get-WinUserLanguageList | Where-Object { $_.LanguageTag -like 'zh-Hans*' })) ''
 
-Case 'F5 starts the plugin again'
+Case 'F5 stays PecoFence''s'
 ClickRow 0
+$heard = Count $script:Keys 'keys'
 Key 0x74
-Check 'F5 is PecoFence''s: the plugin starts again and was not told the key' (WaitEv $script:Keys 'event:  \| keys=0 ' 10) (Ev $script:Keys)
+$own = PfWaitLog 'reason="manual refresh"' 6
+Start-Sleep -Milliseconds 800
+Check 'F5 refreshes as in any fence, and the plugin is not told the key' ([bool]$own -and (Count $script:Keys 'keys') -eq $heard -and (Ev $script:Keys) -notmatch 'F5') (Ev $script:Keys)
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
