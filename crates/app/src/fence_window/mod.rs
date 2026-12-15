@@ -971,6 +971,21 @@ fn target_at(rows: &[ScriptRowView], row: usize, cell: usize) -> Option<(TargetK
     })
 }
 
+/// The id of what stands at `row`, `cell` of `rows`, as a pointer event names it: the cell's,
+/// the row's (also for its text box), the piece's, the drawn shape's.
+pub fn target_id(rows: &[ScriptRowView], row: usize, cell: usize) -> Option<String> {
+    let r = rows.get(row)?;
+    let after = cell.checked_sub(r.cells.len() + 1);
+    match (r.cells.get(cell), after) {
+        (Some(c), _) => c.id.clone(),
+        (None, None) => r.id.clone(),
+        (None, Some(p)) => match r.spans.get(p) {
+            Some(piece) => piece.id.clone(),
+            None => (r.canvas.as_ref()?.draw).get(p - r.spans.len())?.id.clone(),
+        },
+    }
+}
+
 /// What stands at `row`, `cell` of the rows of run `run`, as a target.
 pub fn script_target(run: u32, rows: &[ScriptRowView], row: usize, cell: usize) -> ScriptTarget {
     let (kind, id) = target_at(rows, row, cell).unwrap_or((TargetKind::Row, None));

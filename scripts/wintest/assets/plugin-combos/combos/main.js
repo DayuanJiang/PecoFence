@@ -46,7 +46,7 @@ pf.on("wheel", (e) => {
   draw();
 });
 pf.on("click", (e) => { clicks++; if (e.id === "back") gone = false; last = "click " + e.id; draw(); });
-pf.on("pointercancel", () => { cancels++; last = "pointercancel"; draw(); });
+pf.on("pointercancel", (e) => { cancels++; last = "pointercancel " + (e && e.id); draw(); });
 pf.on("text", (e) => { box = e.text; last = "text " + e.id; draw(); });
 pf.every(1, () => { burn(20); ticks++; });
 pf.on("start", draw);

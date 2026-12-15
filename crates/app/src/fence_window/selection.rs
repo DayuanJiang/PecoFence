@@ -617,6 +617,8 @@ impl FenceViewState {
             let (row, cell) = self
                 .script_row_at(x_px, y_px)
                 .filter(|&(row, _)| !second || self.script_row_has_cells(row))?;
+            let rows = self.script.as_ref().map(|s| &s.rows[..]);
+            self.pressed_script_id = super::target_id(rows.unwrap_or_default(), row, cell);
             PressTarget::ScriptRow(self.script_target(row, cell))
         };
         tracing::debug!(fence = %self.active, target = ?p, second, "tool control pressed");

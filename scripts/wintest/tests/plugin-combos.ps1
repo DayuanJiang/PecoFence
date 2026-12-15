@@ -3,7 +3,7 @@
 #   a press follows its row, its cell and its text box when a new view moves them in the view
 #   under the pointer (they are found by kind and id); a row pressed while the view changes ten
 #   times a second is clicked; a press on a row that a new view takes away ends as
-#   pointercancel and clicks nothing, also not the row that stands there now; turns of the wheel
+#   pointercancel with the row's id and clicks nothing, also not the row that stands there now; turns of the wheel
 #   that a handler of 30 ms cannot keep up with, beside a timer, do not stop the plugin, and
 #   every turn is counted; a colour with alpha in a row, in a cell and in a drawing step shows
 #   between the opaque colour and none, and a fill that is not read leaves the outline.
@@ -89,7 +89,7 @@ Check 'the view did change during the presses' ((Count $script:D 'flips') -ge $f
 Case 'a press on a row that a new view takes away is cancelled'
 $before = Count $script:D 'clicks'
 PressTurnRelease $pGone
-Check 'pressed on "gone", the wheel took it out of the view, let go: pointercancel, and no click (also not on "back", which stands there now)' ((WaitOut $script:D 'event: pointercancel \|.* cancels=1 gone=1') -and (Count $script:D 'clicks') -eq $before) "$(Ev $script:D) (clicks before: $before)"
+Check 'pressed on "gone", the wheel took it out of the view, let go: pointercancel with the id of the pressed row, and no click (also not on "back", which stands there now)' ((WaitOut $script:D 'event: pointercancel gone \|.* cancels=1 gone=1') -and (Count $script:D 'clicks') -eq $before) "$(Ev $script:D) (clicks before: $before)"
 [G]::Click($pGone[0], $pGone[1]); Start-Sleep -Milliseconds 700
 Check 'a click on "back" (where "gone" was) puts the row back' (WaitOut $script:D 'event: click back \|.* gone=0') (Ev $script:D)
 

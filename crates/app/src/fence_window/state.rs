@@ -275,6 +275,10 @@ pub struct FenceViewState {
     /// button semantics: the pressed fill hides when you drag off and returns when you come
     /// back; release outside cancels).
     pub(super) pressed: Option<PressTarget>,
+    /// The id of the plugin's row, cell, piece or drawn shape that was pressed last, as its
+    /// view had it then: a press that a new view cancels names it (`pointercancel`), and the
+    /// new view has no such thing to ask.
+    pub(super) pressed_script_id: Option<String>,
     pub(super) press_inside: bool,
     /// Client point of the press (a chevron press dragged past the threshold becomes a title
     /// drag, so the right end of the title row still moves the fence).

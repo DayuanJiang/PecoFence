@@ -750,10 +750,16 @@ impl App {
     }
 
     /// A press on a row or cell of plugin fence `fence` ended on nothing: the view that came
-    /// meanwhile has no such row or cell.
+    /// meanwhile has no such row or cell. The plugin hears `pointercancel` with the id the
+    /// pressed thing had (the DOM's event names its target too); a thing without one: `{}`.
     pub(super) fn plugin_press_cancelled(&mut self, fence: FenceId) {
-        tracing::info!(%fence, "plugin fence: the pressed row or cell is not in the newest view, the press is cancelled");
-        self.plugin_event(fence, "pointercancel", serde_json::json!({}));
+        let id = (self.window_for(fence)).and_then(FenceWindow::pressed_script_id);
+        tracing::info!(%fence, ?id, "plugin fence: the pressed row or cell is not in the newest view, the press is cancelled");
+        let data = match id {
+            Some(id) => serde_json::json!({ "id": id }),
+            None => serde_json::json!({}),
+        };
+        self.plugin_event(fence, "pointercancel", data);
     }
 
     /// The pointer went onto row `row` of plugin fence `fence`, which tells the plugin (None:
@@ -1240,6 +1246,27 @@ mod tests {
         assert_eq!(resolve_target(7, &gone, &row), None);
         // The plugin was started again: nothing of the earlier start's view is found.
         assert_eq!(resolve_target(8, &rows, &name), None);
+    }
+
+    /// What a cancelled press is told with: the id the pressed thing had in the view that
+    /// was pressed (the newer view no longer has the thing).
+    #[test]
+    fn a_pressed_thing_is_named_by_its_cells_or_its_rows_id() {
+        use crate::fence_window::target_id;
+        let view = json!({ "rows": [
+            { "text": "plain" },
+            { "id": "row", "cells": [{ "id": "a", "text": "a" }, { "text": "no id" }] },
+            { "id": "qrow", "input": { "type": "line", "id": "q", "value": "" } },
+        ] });
+        let rows = rows_of(&view.to_string());
+        assert_eq!(target_id(&rows, 0, 0), None);
+        assert_eq!(target_id(&rows, 1, 0), Some("a".to_string()));
+        assert_eq!(target_id(&rows, 1, 1), None);
+        // The row itself stands after its last cell; a row with a box is named by the row's id,
+        // as `pointerdown` names it.
+        assert_eq!(target_id(&rows, 1, 2), Some("row".to_string()));
+        assert_eq!(target_id(&rows, 2, 0), Some("qrow".to_string()));
+        assert_eq!(target_id(&rows, 9, 0), None);
     }
 
     #[test]

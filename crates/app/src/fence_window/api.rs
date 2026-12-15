@@ -156,6 +156,7 @@ impl FenceWindow {
             up_hovered: false,
             chevron_hovered: false,
             pressed: None,
+            pressed_script_id: None,
             press_inside: false,
             press_origin: (0, 0),
             focus_visible: false,
@@ -2117,6 +2118,12 @@ impl FenceWindow {
         // Long enough to read both sentences.
         let secs = pecofence_platform::sysparams::message_duration_secs().max(8);
         self.show_script_row_tip((index, cell), &text, secs * 1000);
+    }
+
+    /// The id of the plugin's row, cell, piece or drawn shape pressed last in this window, as
+    /// its view had it at the press.
+    pub fn pressed_script_id(&self) -> Option<String> {
+        self.view.borrow().as_ref()?.pressed_script_id.clone()
     }
 
     /// Where row `row` (cell `cell`) of the script fence shown is drawn now, on screen (px): a
