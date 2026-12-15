@@ -6460,6 +6460,59 @@ mod tests {
         state.sync_desktop(&there);
         assert_eq!(fence_of(&state, "other.pdf"), Some(inbox));
     }
+    /// GitHub #330 also asked that no file is handled twice. A save through a temporary file
+    /// (Word: the document goes to ~WRL0001.tmp, the new copy ~WRD0000.tmp takes its name) is
+    /// two renames to another extension on disk, and neither brings the rules: the first goes to
+    /// a temporary name and the second to a name that has its item, so `rename_item` takes
+    /// neither. The document stays where it stands, also where today's rules would file a new
+    /// file of its name elsewhere. And a rename that does bring the rules brings them once: the
+    /// sync after it uses the note up.
+    #[test]
+    fn a_save_through_a_temporary_file_brings_no_rules_and_a_rename_brings_them_once() {
+        use pecofence_core::rules::Rule;
+        let desk = |name: &str| PathBuf::from(format!("C:/Users/Me/Desktop/{name}"));
+        let mut state = test_state();
+        let inbox = state.inbox_id().unwrap();
+        let docs = state.new_fence("Docs", rect(20, 20, 200, 200)).unwrap();
+        let later = state.new_fence("Later", rect(250, 20, 200, 200)).unwrap();
+        // Both are filed by the default; the rules for their names come afterwards.
+        state.config.rules.list.clear();
+        let mut there = vec![
+            desktop_entry("report.docx"),
+            desktop_entry("a.pdf.fdmdownload"),
+        ];
+        state.sync_desktop(&there);
+        let doc = state.item_id_for_path(&desk("report.docx")).unwrap();
+        assert_eq!(state.config.fence_of_item(0, doc), Some(inbox));
+        let rule = |ext: &str, fence| {
+            Rule::new(ext, Target::Fence(fence), vec![Cond::Ext(vec![ext.into()])])
+        };
+        state.config.rules.list = vec![rule("docx", docs), rule("pdf", docs)];
+        // The watcher's pass, as App::fs_changed makes it.
+        let seen = |state: &mut AppState, old: &str, new: &str| {
+            let taken = state.rename_item(&desk(old), &desk(new));
+            if taken {
+                state.refile_after_rename(&desk(old), &desk(new));
+            }
+            taken
+        };
+        assert!(!seen(&mut state, "report.docx", "~WRL0001.tmp"));
+        assert!(!seen(&mut state, "~WRD0000.tmp", "report.docx"));
+        assert!(state.refile.is_empty());
+        state.sync_desktop(&there);
+        assert_eq!(state.item_id_for_path(&desk("report.docx")), Some(doc));
+        assert_eq!(state.config.fence_of_item(0, doc), Some(inbox));
+        // The finished download: asked once.
+        assert!(seen(&mut state, "a.pdf.fdmdownload", "a.pdf"));
+        there[1] = desktop_entry("a.pdf");
+        state.sync_desktop(&there);
+        let pdf = state.item_id_for_path(&desk("a.pdf")).unwrap();
+        assert_eq!(state.config.fence_of_item(0, pdf), Some(docs));
+        assert!(state.refile.is_empty());
+        state.config.rules.list = vec![rule("pdf", later)];
+        state.sync_desktop(&there);
+        assert_eq!(state.config.fence_of_item(0, pdf), Some(docs));
+    }
     /// Feedback #125: Send To › 桌面快捷方式 makes the `.lnk` empty and writes the link a
     /// moment later. A sync in between leaves it in no fence; the sync after the write routes
     /// it, and one still empty is routed like a `.tmp` once it has lasted a minute.
