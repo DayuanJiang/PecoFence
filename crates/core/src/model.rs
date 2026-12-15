@@ -895,6 +895,11 @@ pub struct SnappingSettings {
     /// centre lines its centre is on: where snapping pulled it, and where the hand alone put
     /// it (snapping off, or Alt held).
     pub guide_lines: bool,
+    /// 允许栅栏重叠: a fence let go on another one stays there, a fence that stands open neither
+    /// pushes nor stops another, and the fence pressed last is on top (`Layout::z_order`).
+    /// Off: a dropped fence moves to the nearest free place and a start pulls overlaps apart.
+    #[serde(default)]
+    pub allow_overlap: bool,
 }
 
 impl Default for SnappingSettings {
@@ -904,6 +909,7 @@ impl Default for SnappingSettings {
             gap_px: 8,
             size_to_cells: false,
             guide_lines: true,
+            allow_overlap: false,
         }
     }
 }
@@ -1501,6 +1507,12 @@ pub struct Fence {
     /// case-folded like Windows paths, in forward order.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub folder_orders: BTreeMap<String, Vec<String>>,
+    /// 允许栅栏重叠: its window's place among the fences, 1 for the lowest; the fence pressed
+    /// last has the highest. None: no place noted, and it lies above the ones that have one
+    /// (a new fence). Written and read only while `snapping.allowOverlap` is on; without it
+    /// a start stacks the windows in the order of the list, as always.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<u32>,
     #[serde(default)]
     pub items: Vec<ItemRef>,
 }
@@ -1535,6 +1547,7 @@ impl Fence {
             tool: None,
             smart: None,
             virtual_desktops: Vec::new(),
+            z: None,
             folder_views: Vec::new(),
             folder_orders: BTreeMap::new(),
             items: Vec::new(),
@@ -3606,6 +3619,26 @@ mod tests {
         assert!(legacy.undo_notices);
         assert!(!legacy.hide_inbox_when_icons_shown);
         assert!(!legacy.keep_icons_hidden);
+    }
+
+    /// 允许栅栏重叠: a configuration written before the switch existed has neither the switch
+    /// nor a fence's place in the stack, and loads with the switch off and no place. A fence
+    /// without a place writes none, so with the switch off the file is as before.
+    #[test]
+    fn a_file_from_before_allow_overlap_loads_with_the_switch_off_and_no_places() {
+        let mut settings = serde_json::to_value(Settings::default()).unwrap();
+        let snapping = settings["snapping"].as_object_mut().unwrap();
+        assert_eq!(snapping.remove("allowOverlap").unwrap(), false);
+        let old: Settings = serde_json::from_value(settings).unwrap();
+        assert!(!old.snapping.allow_overlap);
+        let fence = serde_json::to_value(Fence::new("Work", FenceKind::Virtual, geo())).unwrap();
+        assert!(fence.get("z").is_none(), "{fence}");
+        let read: Fence = serde_json::from_value(fence).unwrap();
+        assert_eq!(read.z, None);
+        let mut placed = read;
+        placed.z = Some(3);
+        let back: Fence = serde_json::from_value(serde_json::to_value(&placed).unwrap()).unwrap();
+        assert_eq!(back.z, Some(3));
     }
 
     #[test]

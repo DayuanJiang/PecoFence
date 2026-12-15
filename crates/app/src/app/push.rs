@@ -49,6 +49,10 @@ struct Slot {
     role: Role,
     /// Fences below it make room for it (not while the user drags it around).
     pushes: bool,
+    /// 允许栅栏重叠, a fence that stands open: it makes no room for itself, and when a fence
+    /// above pushes it down, the fences under its title row go down by the same amount, so
+    /// one that lies on it stays on it and one below it keeps its gap.
+    passes: bool,
     /// Its title row is at its bottom edge, which stays put (a 向上展开 fence that opened
     /// upward), and `base` is just its top now.
     upward: bool,
@@ -129,7 +133,7 @@ fn stack(slots: &mut [Slot], enabled: bool) {
         if enabled && b.role == Role::Free {
             for (i, a) in slots[..j].iter().enumerate() {
                 // `b` is below `a` when it rests under `a`'s title row.
-                let below = a.pushes
+                let below = (a.pushes || (a.passes && a.y != a.base))
                     && a.work.map(|w| w.0) == b.work.map(|w| w.0)
                     && a.left < b.right
                     && b.left < a.right
@@ -137,7 +141,11 @@ fn stack(slots: &mut [Slot], enabled: bool) {
                 if !below {
                     continue;
                 }
-                let need = a.y + a.h + down_slack(a, b);
+                let need = if a.pushes {
+                    a.y + a.h + down_slack(a, b)
+                } else {
+                    b.base + (a.y - a.base)
+                };
                 if need > y {
                     y = need;
                     binding = Some(i);
@@ -475,6 +483,9 @@ impl App {
                 } else {
                     Role::Free
                 };
+                // 允许栅栏重叠: only a fence that rests rolled makes room for itself (a hover
+                // opens it); one that stands open pushes and lifts nothing.
+                let makes_room = !self.state.overlap_allowed() || w.is_rolled();
                 slots.push(Slot {
                     hwnd,
                     id,
@@ -488,10 +499,11 @@ impl App {
                     gap: self.gap_px(hwnd),
                     work,
                     role,
-                    pushes: !is_dragged && !settles && !upward,
+                    pushes: !is_dragged && !settles && !upward && makes_room,
+                    passes: !is_dragged && !settles && !upward && !makes_room,
                     upward,
                     chooses,
-                    lifts: !is_dragged && !settles,
+                    lifts: !is_dragged && !settles && makes_room,
                     y: r.top,
                     by,
                     want: r.top,
@@ -562,10 +574,12 @@ impl App {
         // user's hands, nor while a fence under it is. A window that changed height without an
         // animation is laid out for it at once.
         let mut refit = false;
-        for s in slots
-            .iter()
-            .filter(|s| s.pushes && s.role != Role::Held && !waiting.contains(&s.hwnd))
-        {
+        // 允许栅栏重叠: a fence that stands open is held short by none; one that was (the
+        // switch just went on) takes its height again.
+        let free = self.state.overlap_allowed();
+        for s in slots.iter().filter(|s| {
+            (s.pushes || (free && !s.upward)) && s.role != Role::Held && !waiting.contains(&s.hwnd)
+        }) {
             let room = below
                 .iter()
                 .find(|(h, _)| *h == s.hwnd)
@@ -620,7 +634,12 @@ impl App {
                     room_below.unwrap_or(wa.bottom - r.top),
                 ),
                 None => {
-                    let others = self.other_fence_rects(id);
+                    // 允许栅栏重叠: no fence in the way, the work area alone bounds it.
+                    let others = if self.state.overlap_allowed() {
+                        Vec::new()
+                    } else {
+                        self.other_fence_rects(id)
+                    };
                     let gap = self.gap_px(w.hwnd());
                     let top = crate::layout::clearance::limit_above(&others, &r, gap)
                         .map_or(wa.top, |t| t.max(wa.top));
@@ -764,6 +783,7 @@ mod tests {
             work: Some((0, 0, 1000)),
             role: Role::Free,
             pushes: true,
+            passes: false,
             upward: false,
             chooses: false,
             lifts: true,
@@ -959,6 +979,39 @@ mod tests {
         get(&mut s, 1).h = TITLE;
         stack(&mut s, true);
         assert_eq!(ys(&s, &[1, 2, 3]), vec![100, 146, 192]);
+    }
+
+    /// 允许栅栏重叠: a fence that stands open pushes nothing, so the fence let go on its body
+    /// stays there. A rolled fence above them that a hover opens pushes the open one down, and
+    /// the fence on it and the fence below it go down by the same amount; all come back.
+    #[test]
+    fn with_allow_overlap_an_open_fence_pushes_nothing_and_passes_a_push_on() {
+        let open = |n, y, h| Slot {
+            pushes: false,
+            lifts: false,
+            passes: true,
+            ..slot(n, 0, y, h, h)
+        };
+        // 1 rolled at 100; 2 open at 146 (300 tall); 3 lies on 2's body; 4 below 2.
+        let mut s = vec![
+            slot(1, 0, 100, TITLE, TITLE),
+            open(2, 146, 300),
+            slot(3, 0, 250, TITLE, TITLE),
+            slot(4, 0, 454, TITLE, TITLE),
+        ];
+        stack(&mut s, true);
+        assert_eq!(ys(&s, &[1, 2, 3, 4]), vec![100, 146, 250, 454]);
+        // The hover opens 1 to 150 px: 2 goes to 258 (112 down), 3 and 4 with it.
+        get(&mut s, 1).h = 150;
+        stack(&mut s, true);
+        assert_eq!(ys(&s, &[1, 2, 3, 4]), vec![100, 258, 362, 566]);
+        get(&mut s, 1).h = TITLE;
+        stack(&mut s, true);
+        assert_eq!(ys(&s, &[1, 2, 3, 4]), vec![100, 146, 250, 454]);
+        // An open fence that is taller for a while (a room for dragged icons) moves none.
+        get(&mut s, 2).h = 400;
+        stack(&mut s, true);
+        assert_eq!(ys(&s, &[3, 4]), vec![250, 454]);
     }
 
     #[test]

@@ -204,6 +204,8 @@
   "栅栏间距": "Distanza tra i riquadri",
   "移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离": "Distanza da mantenere tra i riquadri e dai bordi dello schermo quando li sposti o ne modifichi le dimensioni",
   "栅栏间距，0 到 64 像素": "Distanza tra i riquadri, da 0 a 64 pixel",
+  "允许栅栏重叠": "Consenti la sovrapposizione dei riquadri",
+  "松手后栅栏留在原地，可以叠在别的栅栏上，最后点过的在最上面。关闭后，叠在一起的栅栏会分开": "Un riquadro resta dove lo rilasci, anche sopra un altro; quello su cui hai fatto clic per ultimo sta in primo piano. Quando disattivi l’opzione, i riquadri sovrapposti si separano",
   "调整大小时按整行整列对齐": "Ridimensiona per righe e colonne intere",
   "宽度按整列、高度按整行；关闭后可自由调整大小，图标自动铺满": "La larghezza si regola per colonne intere e l’altezza per righe intere. Se disattivata, puoi ridimensionare liberamente i riquadri e le icone si distribuiranno automaticamente per riempirli",
   "速览栅栏": "Vista rapida dei riquadri",

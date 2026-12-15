@@ -634,12 +634,16 @@ pub(super) fn on_nclbuttondblclk(
 // DefWindowProc still sees it.
 pub(super) fn on_ncrbuttondown(
     h: &HandlerCtx,
-    _hwnd: HWND,
+    hwnd: HWND,
     _wparam: usize,
     _lparam: isize,
 ) -> Option<isize> {
     h.ncrbutton_press.set(true);
     h.behavior.roll_quick.set(false);
+    // 允许栅栏重叠: as a right press inside the fence (`mouse::on_rbuttondown`).
+    if h.behavior.allow_overlap.get() {
+        h.queue.push(Command::RaiseFence(hwnd));
+    }
     None
 }
 
@@ -1193,6 +1197,7 @@ pub(super) fn on_sizing(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize
         gap: snap_gap_px(behavior.snap_gap_dip.get(), scale),
         dist: (SNAP_DIST_DIP as f32 * scale) as i32,
         align: !snap_paused(),
+        stop: !behavior.allow_overlap.get(),
     });
     let edges = SizingEdges::from_wmsz(wparam);
     let guides = size_among(

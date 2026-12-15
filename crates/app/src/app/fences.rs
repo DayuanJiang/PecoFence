@@ -183,6 +183,7 @@ impl App {
         // A deleted script fence (or one switched off) ends its streaming script now.
         self.sync_streams();
         self.show_rows_without_window();
+        self.restore_window_order();
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
             a.reanchor("windows resynced");
         }
@@ -829,7 +830,7 @@ impl App {
         // the rest of the items scroll. One whose title row is at its bottom keeps that edge
         // and stops short of a fence above instead (while it is expanded, the push pass has
         // lifted those out of its way already).
-        let push = self.state.config.settings.roll_up.push_neighbors;
+        let push = self.pushes_now(id);
         if !push && let Some(limit) = self.growth_limit_below(id, &r) {
             h = h.min(limit.max(r.bottom) - r.top);
         }
@@ -917,6 +918,12 @@ impl App {
         self.placing_layout = true;
         self.sync_fence_windows();
         self.placing_layout = false;
+        // 允许栅栏重叠: this layout's own stack.
+        if self.restore_window_order()
+            && let Some(a) = self.anchor.borrow_mut().as_mut()
+        {
+            a.reanchor("layout's window order");
+        }
         // Fences that only move (the taskbar hid itself, another resolution at the same scale)
         // glide to their new places once all of them are placed, instead of jumping.
         for w in self.fences.values() {

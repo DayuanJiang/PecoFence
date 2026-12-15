@@ -17,20 +17,23 @@ pub(super) fn merge_target_under_cursor_excluding(me: HWND, also: HWND) -> Optio
 }
 
 pub(super) fn merge_target_at(me: HWND, also: HWND, point: (i32, i32)) -> Option<HWND> {
-    desktop::windows_of_class(anchor::FENCE_CLASS)
+    // From the front: the first fence that holds the point is the one the user sees there, and
+    // only its own title row or tab column takes the merge. A fence under it never does: its
+    // title row lies covered (under a fence opened over it), and the dragged fence became a tab
+    // of a fence that was not in sight.
+    let fences: Vec<(HWND, RECT)> = desktop::windows_of_class(anchor::FENCE_CLASS)
         .into_iter()
-        .find(|&w| {
-            if w == me || w == also || !desktop::is_visible(w) {
-                return false;
-            }
-            let r = window::window_rect(w);
+        .filter(|&w| w != me && w != also && desktop::is_visible(w))
+        .map(|w| (w, window::window_rect(w)))
+        .collect();
+    let rects: Vec<RECT> = fences.iter().map(|(_, r)| *r).collect();
+    front_at(&rects, point)
+        .map(|i| fences[i])
+        .filter(|&(w, r)| {
             let title_h = (pecofence_render::theme::TITLE_HEIGHT
                 * monitors::dpi_for_window(w).max(96) as f32
                 / 96.0)
                 .round() as i32;
-            if point.0 < r.left || point.0 >= r.right || point.1 < r.top || point.1 >= r.bottom {
-                return false;
-            }
             // A fence with a left tab column has no title row: the column takes the drop.
             // This process's fence windows share its UI thread, so the message is a direct
             // call; another instance's windows (which cannot take a merge anyway) are never
@@ -48,6 +51,14 @@ pub(super) fn merge_target_at(me: HWND, also: HWND, point: (i32, i32)) -> Option
                 point.1 < r.top + title_h
             }
         })
+        .map(|(w, _)| w)
+}
+
+/// The first of `rects` (front to back) that holds `point`.
+pub(super) fn front_at(rects: &[RECT], point: (i32, i32)) -> Option<usize> {
+    rects.iter().position(|r| {
+        point.0 >= r.left && point.0 < r.right && point.1 >= r.top && point.1 < r.bottom
+    })
 }
 
 thread_local! {
@@ -87,7 +98,14 @@ pub(super) fn update_drag_feedback(
     let (covering, outline) = match merge {
         Some(target) => (true, Some(window::window_rect(target))),
         None => {
-            let others = other_fence_rects(hwnd);
+            // 允许栅栏重叠: the fence stays where it is let go, so no fence is in its way
+            // here either; the outline is left for the way back from off the screen, worked
+            // out as the release works it out (`App::move_out_of_overlap`).
+            let others = if behavior.allow_overlap.get() {
+                Vec::new()
+            } else {
+                other_fence_rects(hwnd)
+            };
             let covers = others
                 .iter()
                 .any(|o| crate::layout::clearance::overlaps(rect, o, gap));
@@ -328,6 +346,8 @@ pub(super) struct Neighbours<'a> {
     pub dist: i32,
     /// Alt is not held: edges snap to the alignment targets and guides show.
     pub align: bool,
+    /// An edge stops a gap short of a fence beyond it (not with 允许栅栏重叠).
+    pub stop: bool,
 }
 
 /// WM_SIZING: places the dragged `edges` of `rect` (where the pointer puts them; `cur` is the
@@ -385,7 +405,8 @@ pub(super) fn size_among(
     };
     // Exactly a gap short of a fence beyond the edge (fences it already overlaps do not count),
     // not a whole cell short: stacked fences keep even gaps.
-    let lim = crate::layout::clearance::sizing_limits(n.others, cur, rect, n.gap);
+    let beyond = if n.stop { n.others } else { &[] };
+    let lim = crate::layout::clearance::sizing_limits(beyond, cur, rect, n.gap);
     if edges.right
         && let Some(limit) = lim.right
     {

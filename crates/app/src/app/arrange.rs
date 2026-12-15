@@ -123,10 +123,89 @@ impl App {
             .collect()
     }
 
+    /// 允许栅栏重叠: notes how the fence windows lie after a lasting raise, so that a start
+    /// puts them back (`AppState::note_window_order`). Nothing with the switch off.
+    pub(super) fn note_window_order(&mut self) {
+        if !self.state.overlap_allowed() {
+            return;
+        }
+        let order = self.anchor.borrow().as_ref().map(|a| a.lasting_order());
+        let ids: Vec<FenceId> = (order.iter().flatten())
+            .filter_map(|h| self.fence_of_hwnd(*h))
+            .collect();
+        if self.state.note_window_order(&ids) {
+            self.schedule_save();
+        }
+    }
+
+    /// 允许栅栏重叠: the fence windows lie as noted, after windows were made or another layout
+    /// came (a start, other monitors, an import). Returns whether the order changed; the
+    /// caller anchors.
+    pub(super) fn restore_window_order(&mut self) -> bool {
+        let Some(order) = self.state.window_order() else {
+            return false;
+        };
+        let hwnds: Vec<HWND> = (order.iter().filter_map(|id| self.fences.get(id)))
+            .map(|w| w.hwnd())
+            .collect();
+        let mut anchor = self.anchor.borrow_mut();
+        anchor.as_mut().is_some_and(|a| a.set_order(&hwnds))
+    }
+
+    /// 允许栅栏重叠 was switched. On: the stack as it is now is noted, so that the next new
+    /// window does not reorder it. Off: what a start does with fences that lie on each other,
+    /// at once (one open over others is rolled up when 推开 is off, then each moves to free
+    /// room; a locked one stays, one that finds no room is made shorter or stays), as one
+    /// step of Ctrl+Z.
+    pub(super) fn overlap_switched(&mut self, on: bool) {
+        if on {
+            self.note_window_order();
+            return;
+        }
+        let hosts = self.state.host_fences();
+        let before: Vec<_> = (hosts.iter().map(|f| self.state.fence_px_rect(f))).collect();
+        self.roll_up_opened_on_top();
+        self.settle_unplaced(true);
+        let mut moved = 0;
+        for (f, b) in hosts.iter().zip(before) {
+            let now = self.state.fence(f.id).map(|f| self.state.fence_px_rect(f));
+            if now.is_some_and(|now| now != b) {
+                let (left, top, right, bottom) = (b.left, b.top, b.right, b.bottom);
+                self.note_bounds_for_undo(
+                    f.id,
+                    RECT {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    },
+                );
+                moved += 1;
+            }
+        }
+        tracing::info!(
+            moved,
+            "allow overlap switched off: fences on each other moved apart"
+        );
+    }
+
+    /// Whether host `id` makes the fences below it slide out of its way: 推开 is on, and with
+    /// 允许栅栏重叠 only a fence that rests rolled does (one a hover opens): a fence that stands
+    /// open pushes nothing, so a fence let go on it stays there.
+    pub(super) fn pushes_now(&self, id: FenceId) -> bool {
+        self.state.config.settings.roll_up.push_neighbors
+            && (!self.state.overlap_allowed()
+                || self.fences.get(&id).is_some_and(|w| w.is_rolled()))
+    }
+
     /// Where the other showing fences rest: without a push shift, and a rolled one (also while
     /// it hover-peeks or rolls up) as its title row. A drop is judged against these, so a spot
-    /// a push or a peek only lends for a while does not count as free.
+    /// a push or a peek only lends for a while does not count as free. 允许栅栏重叠: none, a
+    /// fence stays where it is let go, on another one too.
     pub(super) fn resting_fence_rects(&self, id: FenceId) -> Vec<RECT> {
+        if self.state.overlap_allowed() {
+            return Vec::new();
+        }
         self.fences
             .iter()
             .filter(|(fid, w)| {
@@ -319,7 +398,9 @@ impl App {
         // A fence saved expanded pushes the ones below it before overlaps are judged; the movers
         // sit this pass out, so one that lands inside a fence moves to free space instead.
         self.reflow_pushed_except(&movers);
-        self.resolve_overlaps(&movers, all);
+        // 允许栅栏重叠: fences that have a place keep it, on another one too; only the ones
+        // without a place on these monitors look for room.
+        self.resolve_overlaps(&movers, all && !self.state.overlap_allowed());
         for id in movers {
             let Some(w) = self.fences.get(&id) else {
                 continue;
@@ -383,6 +464,10 @@ impl App {
     /// shown yet or not (at startup none is), as the push pass counts them; one in the user's
     /// hands (`held`) limits nothing until it is let go.
     fn gap_obstacles(&self, held: &[HWND]) -> Vec<(FenceId, RECT)> {
+        // 允许栅栏重叠: no fence stops another short; it opens in full over what is there.
+        if self.state.overlap_allowed() {
+            return Vec::new();
+        }
         (self.fences.iter())
             .filter(|(fid, o)| {
                 !o.is_desktop_arranged()
@@ -598,7 +683,7 @@ impl App {
             tracing::info!(fence = %id, "cells changed in a fence that scrolls: its height stays");
             return None;
         }
-        self.fit_height_to_content(id)
+        self.fit_height_to_content(id, false)
     }
 
     /// Icon size, spacing or label lines changed on a fixed-height fence, or 适应内容大小: the
@@ -606,8 +691,11 @@ impl App {
     /// scrollbar after growing them). With 推开下方的栅栏 the fences below make room, as for an
     /// expand, and come back when it shrinks; without it the fence grows only as far as the next
     /// fence below. The bottom edge glides there like an auto-height fence's. Returns the new
-    /// height (None: nothing changed).
-    pub(super) fn fit_height_to_content(&mut self, id: FenceId) -> Option<i32> {
+    /// height (None: nothing changed). 允许栅栏重叠 and `by_user` (适应内容大小): the fence
+    /// takes its whole height, over the fences there (the press that asked for it brought it
+    /// to the top). Grown by itself it stops above the next fence below, as with 推开 off:
+    /// under a fence pressed later its new rows would not be seen.
+    pub(super) fn fit_height_to_content(&mut self, id: FenceId, by_user: bool) -> Option<i32> {
         let id = self.state.host_of(id);
         // A tool fence keeps the height the user gave it (it has no rows of icons).
         if self
@@ -627,8 +715,10 @@ impl App {
         let r = w.rect();
         let scale = monitors::dpi_for_window(w.hwnd()).max(96) as f32 / 96.0;
         let mut h = fit.fitting_height_px;
-        let push = self.state.config.settings.roll_up.push_neighbors;
+        let push = self.pushes_now(id);
+        let over = by_user && self.state.overlap_allowed();
         if !push
+            && !over
             && let Some(limit) = self.growth_limit_below(id, &r)
             && let Some(steps) = self.grid_steps(id, scale)
         {
@@ -638,7 +728,8 @@ impl App {
             }
         }
         // A fence that expands upward grows only as far as the next fence above.
-        if let Some(limit) = self.growth_limit_above(id, &r)
+        if !over
+            && let Some(limit) = self.growth_limit_above(id, &r)
             && let Some(steps) = self.grid_steps(id, scale)
         {
             let limit = limit.min(r.top);
@@ -684,7 +775,7 @@ impl App {
         }
         // The height the user asks for now is the one an icon-size step comes back to.
         self.icon_size_heights.remove(&host);
-        let to_h = self.fit_height_to_content(fence);
+        let to_h = self.fit_height_to_content(fence, true);
         tracing::info!(%fence, by, from_h, ?to_h, "fit to content");
         self.push_settings_state();
     }
