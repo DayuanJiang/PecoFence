@@ -223,11 +223,15 @@ $p = PtrPt 20 6
 [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 400
 [G]::Click($p[0], $p[1])
 Check 'a click tells the press, the release and the click, each with where it fell from the row''s top left' (WaitEv $script:Ptr 'event: pointerdown row (19|20|21),(5|6|7) --- ; pointerup row (19|20|21),(5|6|7) --- ; click row (19|20|21),(5|6|7) --- \| pointerdown=1 pointerup=1 click=1') (Ev $script:Ptr)
+# (Past the double-click time: the second press of a double-click on a row is no press of
+# its own.)
+Start-Sleep -Milliseconds 800
 [G]::KeyDown(0x10); Start-Sleep -Milliseconds 150
 [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 300
 [G]::KeyUp(0x10)
 Check 'with Shift held the three say so' (WaitEv $script:Ptr 'event: pointerdown row \d+,\d+ -S- ; pointerup row \d+,\d+ -S- ; click row \d+,\d+ -S- \| pointerdown=2 pointerup=2 click=2') (Ev $script:Ptr)
 $off = PtrPt 20 70
+Start-Sleep -Milliseconds 800
 [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
 MDown; Start-Sleep -Milliseconds 300
 for ($s = 1; $s -le 6; $s++) { [G]::MoveTo($p[0], [int]($p[1] + ($off[1] - $p[1]) * $s / 6)); Start-Sleep -Milliseconds 50 }
