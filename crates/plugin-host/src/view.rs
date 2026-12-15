@@ -46,8 +46,9 @@ pub struct View {
 /// The longest `view.caption` (characters); the rest is cut.
 pub const MAX_CAPTION: usize = 24;
 
-/// At most this many menu entries, each of at most this many characters (one line).
-pub const MAX_MENU: usize = 8;
+/// At most this many menu entries, the entries of submenus counted, each of at most this many
+/// characters (one line). (8 before PecoFence 0.5.7, which had no submenus.)
+pub const MAX_MENU: usize = 64;
 const MAX_MENU_TEXT: usize = 40;
 
 /// One entry of `view.menu`: plain text, or a separator line.
@@ -59,6 +60,9 @@ pub struct MenuItem {
     pub checked: bool,
     pub disabled: bool,
     pub separator: bool,
+    /// The entries under this one (PecoFence 0.5.7; the word of Electron's menus). The entry
+    /// itself needs no `id` then. One level: an entry of a submenu has none of its own.
+    pub submenu: Vec<MenuItem>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -883,12 +887,25 @@ pub fn cut_input(text: &mut String, max: usize) {
 }
 
 fn limit_menu(menu: &mut Vec<MenuItem>) {
-    menu.retain(|m| m.separator || (!m.id.is_empty() && !m.title.trim().is_empty()));
-    menu.truncate(MAX_MENU);
-    for m in menu {
+    limit_entries(menu, &mut { MAX_MENU }, true);
+}
+
+/// The entries of one menu that can be shown, while `left` of the menu's [`MAX_MENU`] are left:
+/// a separator, an entry with a title and an `id`, or (at the `top`) one with a title and a
+/// submenu that has entries.
+fn limit_entries(menu: &mut Vec<MenuItem>, left: &mut usize, top: bool) {
+    menu.retain_mut(|m| {
+        if !top {
+            m.submenu.clear();
+        }
+        limit_entries(&mut m.submenu, left, false);
+        let chosen = !m.id.is_empty() || !m.submenu.is_empty();
+        let keep = *left > 0 && (m.separator || (chosen && !m.title.trim().is_empty()));
+        *left -= usize::from(keep);
         let line = m.title.lines().next().unwrap_or_default();
         m.title = line.chars().take(MAX_MENU_TEXT).collect();
-    }
+        keep
+    });
 }
 
 /// `view.caption` as the title row shows it: its first line, trimmed and cut to
@@ -1507,7 +1524,7 @@ mod tests {
 
     #[test]
     fn row_menus_hover_wheel_and_the_text_box_are_read_to_their_limits() {
-        let items: Vec<String> = (0..12)
+        let items: Vec<String> = (0..70)
             .map(|i| format!(r#"{{"id":"m{i}","title":"{}"}}"#, "字".repeat(50)))
             .collect();
         let long = "長".repeat(70_000);
@@ -1818,6 +1835,34 @@ mod tests {
         assert_eq!(kids[0].style.as_ref().map(|s| s.text_align), Some(1));
         assert!(r[1].children.is_none() && r[1].style.is_none() && r[1].cells.len() == 1);
         assert!(r[2].children.is_none() && r[2].key == 0);
+    }
+
+    #[test]
+    fn a_menu_has_submenus_of_one_level_and_64_entries_in_all() {
+        let many: Vec<String> = (0..70)
+            .map(|i| format!(r#"{{"id":"e{i}","title":"E{i}"}}"#))
+            .collect();
+        let view = parse(&format!(
+            r#"{{"rows":[],"menu":[{{"title":"Sort by","submenu":[{{"id":"name","title":"Name","checked":true}},
+              {{"separator":true}},{{"id":"date","title":"Date","submenu":[{{"id":"deep","title":"Deep"}}]}},{{"title":"no id"}}]}},
+              {{"title":"Empty","submenu":[]}},{{"id":"plain","title":"Plain"}},{many}]}}"#,
+            many = many.join(",")
+        ))
+        .unwrap();
+        let sort = &view.menu[0];
+        assert_eq!(
+            (sort.title.as_str(), sort.id.as_str(), sort.submenu.len()),
+            ("Sort by", "", 3)
+        );
+        assert!(sort.submenu[0].checked && sort.submenu[1].separator);
+        // A submenu's entry has no submenu of its own; one without an id is left out, and so
+        // is an entry without an id whose submenu is empty.
+        assert!(sort.submenu[2].id == "date" && sort.submenu[2].submenu.is_empty());
+        assert_eq!(view.menu[1].id, "plain");
+        // 64 in all: the submenu's three, its own entry, "plain" and 59 of the 70.
+        let all: usize = view.menu.iter().map(|m| 1 + m.submenu.len()).sum();
+        assert_eq!((all, view.menu.len()), (MAX_MENU, 61));
+        assert_eq!(view.menu[60].id, "e58");
     }
 
     #[test]

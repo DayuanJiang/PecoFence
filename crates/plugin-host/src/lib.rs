@@ -2238,12 +2238,13 @@ mod tests {
         ] {
             assert!(text.contains(want), "{want:?} not in {text}");
         }
-        // The menu: entries with an id and a title or separators, at most 8, one line of 40.
+        // The menu: entries with an id and a title or separators (at most 64: all eleven of
+        // this one, where PecoFence 0.5.6 kept eight), one line of 40.
         let Some(Output::Show(_, _, view)) = out.iter().rfind(|o| matches!(o, Output::Show(..)))
         else {
             panic!("no view");
         };
-        assert_eq!(view.menu.len(), view::MAX_MENU);
+        assert_eq!(view.menu.len(), 11);
         assert_eq!(view.menu[0].title, "Add a program…");
         assert!(view.menu[1].separator && view.menu[2].id == "m0");
         assert_eq!(view.menu[2].title.chars().count(), 40);

@@ -23,6 +23,23 @@ impl std::fmt::Debug for OldInput<'_> {
     }
 }
 
+/// A menu by the fields its entries had before containers (submenus came later), as its `Debug`
+/// text was then.
+struct OldMenu<'a>(&'a [view::MenuItem]);
+
+impl std::fmt::Debug for OldMenu<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let old = |m: &view::MenuItem| {
+            format!(
+                "MenuItem {{ id: {:?}, title: {:?}, checked: {:?}, disabled: {:?}, separator: {:?} }}",
+                m.id, m.title, m.checked, m.disabled, m.separator
+            )
+        };
+        let all: Vec<String> = self.0.iter().map(old).collect();
+        write!(f, "[{}]", all.join(", "))
+    }
+}
+
 /// A row's drawing by the fields its steps had before containers (SVG's shapes came later), as
 /// its `Debug` text was then.
 struct OldCanvas<'a>(&'a Option<view::Canvas>);
@@ -102,7 +119,7 @@ fn row(r: &Row) -> String {
         OldInput(&r.input),
         &r.pane,
         &r.follow,
-        &r.menu,
+        OldMenu(&r.menu),
         &r.hover,
         r.wheel,
     );
@@ -110,7 +127,7 @@ fn row(r: &Row) -> String {
 }
 
 fn dump(v: &View, dropped: &[String]) -> String {
-    let mut out = format!("{:?} {:?} {:?}", v.menu, v.caption, dropped);
+    let mut out = format!("{:?} {:?} {:?}", OldMenu(&v.menu), v.caption, dropped);
     for r in &v.rows {
         let _ = write!(out, "\n{}", row(r));
     }
