@@ -331,6 +331,20 @@ impl Panel {
             result
         };
         let flushed = started.elapsed();
+        // The size of the texture the surface lies in (DirectComposition's atlas), for the
+        // trace line below. Without a graphics card a few edge pixels of a large text come out
+        // one level apart from one place and one texture size to the next, so the line names
+        // both: two pictures of one view that differ so can be told from a change of ours.
+        let atlas = if tracing::enabled!(target: "pecofence::render_timing", tracing::Level::TRACE)
+        {
+            context
+                .cast::<crate::gpu_bindings::ID2D1DeviceContext>()
+                // SAFETY: `c` is the live device context of this draw, on its thread.
+                .map(|c| unsafe { c.GetPixelSize() })
+                .ok()
+        } else {
+            None
+        };
         std::mem::forget(guard);
         let end_result = surface.end_draw();
         let ended = started.elapsed();
@@ -344,6 +358,10 @@ impl Panel {
             flush_us = (flushed - called).as_micros(),
             end_us = (ended - flushed).as_micros(),
             release_us = (started.elapsed() - ended).as_micros(),
+            at_x = offset_x,
+            at_y = offset_y,
+            atlas_w = atlas.map_or(0, |a| a.width),
+            atlas_h = atlas.map_or(0, |a| a.height),
             "surface draw"
         );
         crate::stack::note_draw();
