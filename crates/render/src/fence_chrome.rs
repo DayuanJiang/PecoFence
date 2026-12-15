@@ -7401,6 +7401,137 @@ mod tests {
         (drawn.unwrap(), seen.get(), target.read_pixels().unwrap())
     }
 
+    /// What the pixel proof of the recorded views rests on (scripts/wintest/pixels-diff.sh),
+    /// held against Direct2D without a graphics card, where the proof runs. A fence's rows
+    /// are drawn on a surface that DirectComposition puts at one of two places of an atlas
+    /// texture of one of several sizes. Rows of normal text are the same pixels at every
+    /// place and size, so their pictures are compared by a hash. A row whose text is sized
+    /// to the fence is drawn from the text's outlines, and a few of its edge pixels follow
+    /// the place and the texture's size: the proof allows such a view one level of 255 in at
+    /// most 24 pixels. On a graphics card the test says so and ends.
+    #[test]
+    fn a_fit_rows_pixels_follow_the_place_and_the_texture_by_one_level_in_a_few_pixels() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        // Microsoft's software adapter (WARP, the Basic Render Driver): PCI vendor 0x1414.
+        let software = {
+            use crate::gpu_bindings as b;
+            use windows_core::Interface;
+            let dxgi: b::IDXGIDevice = gpu.d3d_device().cast().unwrap();
+            let mut desc = b::DXGI_ADAPTER_DESC::default();
+            // SAFETY: plain DXGI queries on a live device; `desc` is a local of the stated type.
+            unsafe { dxgi.GetAdapter().unwrap().GetDesc(&mut desc).ok().unwrap() };
+            desc.VendorId == 0x1414
+        };
+        if !software {
+            println!("a graphics card draws here: not checked");
+            return;
+        }
+        let chrome = FenceChrome::new().unwrap();
+        let mut theme = Theme::dark();
+        theme.text_halo = true;
+        let bitmaps = RefCell::new(crate::bitmaps::BitmapCache::new());
+        // The fence of legacy-pixels.ps1 at 100 %: its content is 420 x 524.
+        let (w, h) = (420usize, 524usize);
+        let mut fit = script_row("25:00", false);
+        fit.fit = Some("25");
+        let big = [script_row("Focus", false), fit, script_row("Start", true)];
+        let plain: Vec<ScriptRowDraw<'_>> = [
+            "Monday 15 December",
+            "The quick brown fox jumps over the lazy dog",
+            "0123456789 %",
+            "一行中文，后面跟着 English words",
+        ]
+        .iter()
+        .map(|t| script_row(t, false))
+        .collect();
+        // The atlas sizes seen for that fence on the boxes, and its two places in them.
+        let sizes = [
+            (864u32, 544u32),
+            (864, 576),
+            (928, 576),
+            (992, 576),
+            (1184, 640),
+        ];
+        let mut pictures: [Vec<Vec<u8>>; 2] = Default::default();
+        for (tw, th) in sizes {
+            let target = gpu.create_render_target(tw, th).unwrap();
+            for ox in [1usize, 423] {
+                for (kind, rows) in [&big[..], &plain[..]].into_iter().enumerate() {
+                    let bar = |_: ScriptBand| None;
+                    let scroll = ScriptScroll {
+                        pinned_rows: 0,
+                        offset: 0.0,
+                        follow_row: None,
+                        bar: &bar,
+                    };
+                    target
+                        .draw(|s| {
+                            s.clear(ColorF::TRANSPARENT);
+                            s.set_transform(&Matrix3x2::translation(ox as f32, 2.0));
+                            chrome.draw_script(
+                                s,
+                                &theme,
+                                1.0,
+                                w as f32,
+                                h as f32,
+                                1,
+                                rows,
+                                &[],
+                                None,
+                                &bitmaps,
+                                "",
+                                "",
+                                &scroll,
+                            )?;
+                            s.set_transform(&Matrix3x2::identity());
+                            Ok(())
+                        })
+                        .unwrap();
+                    let all = target.read_pixels().unwrap();
+                    let mut crop = Vec::with_capacity(w * h * 4);
+                    for y in 0..h {
+                        let at = ((y + 2) * tw as usize + ox) * 4;
+                        crop.extend_from_slice(&all[at..at + w * 4]);
+                    }
+                    pictures[kind].push(crop);
+                }
+            }
+        }
+        let [big, plain] = pictures;
+        assert!(
+            plain.iter().all(|p| *p == plain[0]),
+            "rows of normal text are the same pixels at every place and texture size"
+        );
+        // Two pictures of the fit row: the pixels that differ and the most levels between them.
+        let apart = |a: &[u8], b: &[u8]| {
+            let differ = a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b);
+            let levels = (a.iter().zip(b)).map(|(a, b)| a.abs_diff(*b)).max();
+            (differ.count(), levels.unwrap_or(0))
+        };
+        let mut distinct: Vec<&Vec<u8>> = Vec::new();
+        let (mut most, mut levels) = (0, 0);
+        for (i, a) in big.iter().enumerate() {
+            if !distinct.contains(&a) {
+                distinct.push(a);
+            }
+            for b in &big[i + 1..] {
+                let (n, l) = apart(a, b);
+                (most, levels) = (most.max(n), levels.max(l));
+            }
+        }
+        println!(
+            "the fit row: {} pictures of {}, at most {most} pixels apart, by {levels}",
+            distinct.len(),
+            big.len()
+        );
+        assert!(
+            levels <= 1 && most <= 24,
+            "two pictures of a fit row are {most} pixels apart by up to {levels} levels: \
+             more than pixels-diff.sh allows (PIXELS_NEAR)"
+        );
+    }
+
     /// A plugin's colour with alpha reaches the pixels: of a row's text, of a cell's text and
     /// of a drawing step. A fill in a form that is not read leaves the step its outline.
     #[test]
