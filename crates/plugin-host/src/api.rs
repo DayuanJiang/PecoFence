@@ -213,6 +213,16 @@ pub fn url_host(url: &str) -> Option<String> {
     WebAddress::parse(url).map(|a| a.host)
 }
 
+/// The address a click on a piece of text with `href` opens: as `pf.open` would get it, or why
+/// the manifest `p` does not allow it.
+pub fn link_address(p: &Permissions, href: &str) -> Result<String, String> {
+    let args = serde_json::json!([href]);
+    match refusal(p, "open", &args) {
+        Some(why) => Err(why),
+        None => Ok(normalised(args)[0].as_str().unwrap_or_default().to_string()),
+    }
+}
+
 /// `args` with its first value, an address the check read, written back as it was read: what
 /// WinHTTP and the browser get is exactly what was checked.
 fn normalised(mut args: Value) -> Value {

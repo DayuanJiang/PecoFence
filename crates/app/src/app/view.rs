@@ -280,6 +280,9 @@ impl App {
         };
         let event = match target.kind {
             TargetKind::Cell => self.plugin_cell_clicked(fence, index, cell, fraction),
+            // A piece acts once per double-click, as a plain row.
+            TargetKind::Piece if double => return,
+            TargetKind::Piece => self.plugin_piece_clicked(fence, index, cell),
             TargetKind::Input if !double => {
                 // The box as it stands now.
                 let now = ScriptTarget {
@@ -311,6 +314,42 @@ impl App {
                 }
             }
         }
+    }
+
+    /// A click on a piece of row `index`'s text (`cell`: its place after the row's cells and the
+    /// row itself). A piece with `href` opens the address in the browser when the plugin's
+    /// manifest names its host (`network` or `links`, the gate of `pf.open`); one with an `id`
+    /// is a `click` for the plugin.
+    fn plugin_piece_clicked(
+        &mut self,
+        fence: FenceId,
+        index: usize,
+        cell: usize,
+    ) -> Option<Clicked> {
+        let rows = self.light.running.get(&fence)?.0.as_ref()?;
+        let row = rows.get(index)?;
+        let piece = row
+            .spans
+            .get(cell.checked_sub(row.cells.len() + 1)?)?
+            .clone();
+        if let Some(href) = &piece.href {
+            let permissions = self
+                .light_host()
+                .manifest(fence)
+                .map(|m| m.permissions.clone());
+            match permissions.map(|p| host::link_address(&p, href)) {
+                Some(Ok(address)) => {
+                    let owner = self.window_for(fence).map(|w| w.hwnd());
+                    super::items::open_detached(address, owner, "plugin link", move |opened| {
+                        tracing::info!(%fence, index, ok = opened.is_ok(), "plugin fence: a piece's address opened in the browser");
+                    });
+                }
+                refused => {
+                    tracing::warn!(%fence, index, why = ?refused.and_then(|r| r.err()), "plugin fence: a piece's address is not opened");
+                }
+            }
+        }
+        Some(("click", piece.id?, None))
     }
 
     /// A click on cell `cell` of row `index`: the event, the cell's id and the new value. A slider

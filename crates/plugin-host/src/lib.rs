@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod api;
 pub mod flex;
 pub mod view;
-pub use api::{Host, MAX_ANSWER, Note, perform, refusal, url_host};
+pub use api::{Host, MAX_ANSWER, Note, link_address, perform, refusal, url_host};
 pub use view::{Row, View};
 
 pub const MEMORY_LIMIT: usize = 8 * 1024 * 1024;

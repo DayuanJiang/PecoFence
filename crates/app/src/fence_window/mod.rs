@@ -908,6 +908,8 @@ pub enum TargetKind {
     Cell,
     /// A row's text box.
     Input,
+    /// A piece of a row's text that takes a click (`id` or `href`).
+    Piece,
 }
 
 /// One thing of one view of a script fence: what a press, a tip, an open text box and a
@@ -921,7 +923,8 @@ pub struct ScriptTarget {
     pub kind: TargetKind,
     /// Its id as a hash; None when it has none.
     pub id: Option<u64>,
-    /// Where it stood: the row and the cell (a plain row's cell is 0).
+    /// Where it stood: the row and the cell (a plain row's cell is 0; the row itself stands
+    /// after its last cell, and its pieces after that).
     pub row: usize,
     pub cell: usize,
 }
@@ -937,6 +940,16 @@ fn target_at(rows: &[ScriptRowView], row: usize, cell: usize) -> Option<(TargetK
         })
     };
     let r = rows.get(row)?;
+    // A piece is known by its id, else by its address.
+    if cell > r.cells.len() {
+        let piece = r.spans.get(cell - r.cells.len() - 1)?;
+        let id = if piece.id.is_some() {
+            &piece.id
+        } else {
+            &piece.href
+        };
+        return Some((TargetKind::Piece, hash(id)));
+    }
     let line = r.input.as_ref().filter(|i| i.is_field());
     Some(match (r.cells.get(cell), line) {
         (Some(c), _) => (TargetKind::Cell, hash(&c.id)),
@@ -975,9 +988,11 @@ pub fn resolve_target(
         if here == Some((t.kind, t.id)) {
             return Some((t.row, t.cell));
         }
-        // A row's cells; the row itself (and its text box) stands after its last cell.
+        // A row's cells; the row itself (and its text box) stands after its last cell, its
+        // pieces after that.
         let parts = |r: &ScriptRowView| match t.kind {
             TargetKind::Cell => 0..r.cells.len(),
+            TargetKind::Piece => r.cells.len() + 1..r.cells.len() + 1 + r.spans.len(),
             _ => r.cells.len()..r.cells.len() + 1,
         };
         let mut all =

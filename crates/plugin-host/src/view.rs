@@ -217,6 +217,10 @@ pub struct Style {
     pub color: Option<String>,
     pub font_size: Len,
     pub bold: Option<bool>,
+    /// `fontStyle`: italic or normal. `textDecoration`: 1 underline, 2 line-through, 3 both,
+    /// 0 none.
+    pub italic: Option<bool>,
+    pub decoration: Option<u8>,
     /// `overflow: "hidden"`, `whiteSpace: "nowrap"`, `textOverflow: "ellipsis"`.
     pub hidden: bool,
     pub nowrap: bool,
@@ -440,6 +444,25 @@ impl Style {
                     _ => return None,
                 })
             }
+            "fontStyle" => {
+                self.italic = Some(match word? {
+                    "italic" => true,
+                    "normal" => false,
+                    _ => return None,
+                })
+            }
+            "textDecoration" => {
+                let mut lines = 0;
+                for w in word?.split_whitespace() {
+                    lines |= match w {
+                        "none" => 0,
+                        "underline" => 1,
+                        "line-through" => 2,
+                        _ => return None,
+                    };
+                }
+                self.decoration = Some(lines);
+            }
             "overflow" => {
                 self.hidden = match word? {
                     "hidden" => true,
@@ -489,6 +512,8 @@ impl Style {
                 Some(false) => 1,
                 Some(true) => 2,
             },
+            self.italic.map_or(0, |i| 1 + u8::from(i)),
+            self.decoration.map_or(0, |d| 1 + d),
         ]);
         let lens = [
             self.basis,
@@ -567,6 +592,19 @@ pub struct Span {
     pub text: String,
     pub color: Option<String>,
     pub bold: bool,
+    /// The piece takes a click (PecoFence 0.5.7): `id` names it in `click`, `href` is an http
+    /// or https address a click opens (a host of `network` or `links`), as an `a` of HTML.
+    pub id: Option<String>,
+    pub href: Option<String>,
+    /// The piece's own `color`, `fontWeight`, `fontSize`, `fontStyle` and `textDecoration`.
+    pub style: Option<Style>,
+}
+
+impl Span {
+    /// It has what a piece gained with PecoFence 0.5.7: its row is one text with ranges.
+    pub fn rich(&self) -> bool {
+        self.id.is_some() || self.href.is_some() || self.style.is_some()
+    }
 }
 
 /// One cell of a row of cells: a button (with an `id`), an icon button (`icon`), a check box
@@ -776,7 +814,13 @@ impl Row {
     fn hash_layout(&self, h: &mut DefaultHasher) {
         (&self.text, &self.icon, self.bold, &self.size).hash(h);
         (self.todo.is_some(), self.progress.is_some()).hash(h);
-        self.spans.iter().for_each(|s| (&s.text, s.bold).hash(h));
+        for s in &self.spans {
+            (&s.text, s.bold, s.id.is_some() || s.href.is_some()).hash(h);
+            if let Some(style) = &s.style {
+                h.write_u8(1);
+                style.hash(h);
+            }
+        }
         (&self.image, self.height.map(f32::to_bits)).hash(h);
         let chart = self.chart.as_ref().map(|c| c.height.map(f32::to_bits));
         let canvas = self.canvas.as_ref().map(|c| c.height.to_bits());
@@ -848,6 +892,11 @@ impl Row {
                 dropped.push(format!("style.{name}"));
             }
         }
+        for style in self.spans.iter_mut().filter_map(|s| s.style.as_mut()) {
+            for name in style.unknown.drain(..) {
+                dropped.push(format!("spans.style.{name}"));
+            }
+        }
         let width = (self.style.as_ref()).is_some_and(|s| !matches!(s.width, Len::Auto));
         let Some(children) = &mut self.children else {
             // A picture and a drawing have the width their style says.
@@ -882,7 +931,11 @@ impl Row {
         cut_some(&mut self.short);
         cut_some(&mut self.tip);
         self.spans.truncate(MAX_PARTS);
-        self.spans.iter_mut().for_each(|s| cut(&mut s.text));
+        for s in &mut self.spans {
+            cut(&mut s.text);
+            cut_some(&mut s.id);
+            cut_some(&mut s.href);
+        }
         self.cells.truncate(MAX_PARTS);
         for c in &mut self.cells {
             cut(&mut c.text);
@@ -963,17 +1016,19 @@ pub fn read(json: &str) -> serde_json::Result<(View, Vec<String>)> {
         if let Some(mut row) = row {
             row.limit();
             // A top-level row with a style is a container of that one row, so `style` means
-            // the same everywhere. A row that only the top level has takes none.
-            if row.children.is_none() && row.style.is_some() {
+            // the same everywhere; so is one with a piece that takes a click or has a style
+            // (one text with ranges is a container's). A row that only the top level has takes
+            // no style.
+            let rich = row.spans.iter().any(Span::rich);
+            if row.children.is_none() && (row.style.is_some() || rich) {
                 let own = !row.cells.is_empty()
                     || row.separator
                     || row.size.as_deref() == Some("fit")
                     || row.input.as_ref().is_some_and(|i| i.kind == "note");
-                if own {
-                    row.style = None;
+                if own && row.style.take().is_some() {
                     dropped
                         .push("style (on a row of cells, a separator, a fit row or a note)".into());
-                } else {
+                } else if !own {
                     let (pane, follow) = (row.pane.take(), row.follow.take());
                     let column = Style {
                         direction: 1,
@@ -1610,6 +1665,56 @@ mod tests {
         assert_eq!(kids[0].style.as_ref().map(|s| s.text_align), Some(1));
         assert!(r[1].children.is_none() && r[1].style.is_none() && r[1].cells.len() == 1);
         assert!(r[2].children.is_none() && r[2].key == 0);
+    }
+
+    #[test]
+    fn a_piece_takes_a_click_and_a_style_and_makes_its_row_a_container() {
+        let (r, dropped) = rows(
+            r##"{"rows":[{"spans":[{"text":"Read "},{"text":"the manual","href":"https://example.com/"},
+                {"text":" or ask","id":"ask","style":{"fontStyle":"italic","textDecoration":"underline line-through",
+                 "fontWeight":"bold","fontSize":"1.2em","color":"#f00","letterSpacing":2}}]},
+              {"spans":[{"text":"a","bold":true},{"text":"b","color":"red"}]},
+              {"text":"done","style":{"textDecoration":"line-through","fontStyle":"normal"}},
+              {"children":[{"text":"x","style":{"textDecoration":"blink"}}]}]}"##,
+        );
+        assert_eq!(
+            dropped,
+            ["spans.style.letterSpacing", "style.textDecoration"]
+        );
+        let piece = &r[0].children.as_ref().expect("a container of itself")[0].spans;
+        assert!(!piece[0].rich() && piece[1].rich());
+        assert_eq!(piece[1].href.as_deref(), Some("https://example.com/"));
+        let s = piece[2].style.as_ref().expect("its style");
+        assert_eq!(piece[2].id.as_deref(), Some("ask"));
+        assert_eq!(
+            (s.italic, s.decoration, s.bold),
+            (Some(true), Some(3), Some(true))
+        );
+        assert_eq!(
+            (s.font_size, s.color.as_deref()),
+            (Len::Em(1.2), Some("#f00"))
+        );
+        // Pieces as they were stay a row of the top level.
+        assert!(r[1].children.is_none() && r[1].key == 0);
+        let done = &r[2].children.as_ref().expect("a container of itself")[0];
+        let s = done.style.as_ref().expect("its style");
+        assert_eq!((s.italic, s.decoration), (Some(false), Some(2)));
+        // The key of the boxes follows a piece's style and whether it takes a click.
+        let key = |piece: &str| {
+            rows(&format!(
+                r#"{{"rows":[{{"children":[{{"spans":[{piece}]}}]}}]}}"#
+            ))
+            .0[0]
+                .key
+        };
+        let base = key(r#"{"text":"a"}"#);
+        assert_eq!(base, key(r#"{"text":"a","color":"red"}"#));
+        assert_ne!(base, key(r#"{"text":"a","id":"x"}"#));
+        assert_ne!(base, key(r#"{"text":"a","style":{"fontStyle":"italic"}}"#));
+        assert_ne!(
+            key(r#"{"text":"a","style":{"fontSize":12}}"#),
+            key(r#"{"text":"a","style":{"fontSize":14}}"#)
+        );
     }
 
     #[test]

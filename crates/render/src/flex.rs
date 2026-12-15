@@ -227,10 +227,80 @@ fn css_color(theme: &Theme, color: &str) -> Option<ColorF> {
     }
 }
 
-fn leaf_key(text: &str, format: &TextFormat, align: u8, scale: f32) -> u64 {
+/// A stretch of a row's text with a look of its own or a click of its own: where it is in the
+/// text (UTF-16 units), which of the row's pieces it is, and what differs from the row's
+/// format. `tinted`: it has a colour of its own; `takes`: a click on it is its own.
+#[derive(Clone, Copy, Hash)]
+struct Mark {
+    start: u32,
+    len: u32,
+    at: usize,
+    bold: Option<bool>,
+    italic: bool,
+    /// The font size in 64ths of a DIP.
+    size: Option<u32>,
+    underline: bool,
+    strike: bool,
+    tinted: bool,
+    takes: bool,
+}
+
+/// The text of a row that is drawn as one text with ranges, and its ranges: a row with a piece
+/// that takes a click or has a style, and a text that is italic, underlined or struck through
+/// as a whole. None: the row is drawn as before PecoFence 0.5.7 (`rem`: the fence's text size).
+fn marks(row: &ScriptRowDraw<'_>, rem: f32) -> Option<(String, Vec<Mark>)> {
+    let css = row.style;
+    let slant = css.and_then(|s| s.italic).unwrap_or(false);
+    let lines = css.and_then(|s| s.decoration).unwrap_or(0);
+    if !slant && lines == 0 && !row.spans.iter().any(Span::rich) {
+        return None;
+    }
+    let whole = [Span {
+        text: row.text.to_string(),
+        ..Span::default()
+    }];
+    let pieces = if row.spans.is_empty() {
+        &whole[..]
+    } else {
+        row.spans
+    };
+    let (mut text, mut marks) = (String::new(), Vec::with_capacity(pieces.len()));
+    let mut start = 0;
+    for (at, s) in pieces.iter().enumerate() {
+        let own = s.style.as_ref();
+        let len = s.text.encode_utf16().count() as u32;
+        // A link is underlined, as in a browser, unless its style says otherwise.
+        let deco = (own.and_then(|o| o.decoration)).unwrap_or(lines | u8::from(s.href.is_some()));
+        let size = own.and_then(|o| match o.font_size {
+            Len::Px(v) => Some(v),
+            Len::Rem(v) | Len::Em(v) | Len::Percent(v) => Some(v * rem),
+            Len::Auto => None,
+        });
+        marks.push(Mark {
+            start,
+            len,
+            at,
+            bold: own.and_then(|o| o.bold).or(s.bold.then_some(true)),
+            italic: own.and_then(|o| o.italic).unwrap_or(slant),
+            size: size.map(|v| (v.clamp(1.0, 400.0) * 64.0) as u32),
+            underline: deco & 1 != 0,
+            strike: deco & 2 != 0,
+            tinted: s.color.is_some() || s.href.is_some() || own.is_some_and(|o| o.color.is_some()),
+            takes: s.id.is_some() || s.href.is_some(),
+        });
+        text.push_str(&s.text);
+        start += len;
+    }
+    if text.is_empty() {
+        text.push(' ');
+    }
+    Some((text, marks))
+}
+
+fn leaf_key(text: &str, format: &TextFormat, align: u8, scale: f32, marks: &[Mark]) -> u64 {
     let mut h = DefaultHasher::new();
     let id = format.raw().as_raw() as usize;
-    (text, id, align, scale.to_bits()).hash(&mut h);
+    (text, id, align, scale.to_bits(), marks).hash(&mut h);
     h.finish()
 }
 
@@ -261,18 +331,27 @@ impl FenceChrome {
         Ok((format, dip))
     }
 
-    /// The kept text `text` in `format` (made now when it is new): its key.
+    /// The kept text `text` in `format` with the ranges `marks` (made now when it is new): its
+    /// key.
     fn flex_leaf(
         &self,
         leaves: &mut HashMap<u64, Leaf>,
         text: &str,
         format: &TextFormat,
-        align: u8,
-        scale: f32,
+        (align, scale): (u8, f32),
+        marks: &[Mark],
     ) -> Result<u64> {
-        let key = leaf_key(text, format, align, scale);
+        let key = leaf_key(text, format, align, scale, marks);
         if let std::collections::hash_map::Entry::Vacant(new) = leaves.entry(key) {
             let layout = TextLayout::new(text, format, f32::MAX, f32::MAX)?;
+            for m in marks {
+                let weight = m.bold.map(|b| FontWeight(if b { 600 } else { 400 }));
+                let size = m.size.map(|s| s as f32 / 64.0);
+                layout.set_range_font((m.start, m.len), weight, m.italic, size, m.strike);
+                if m.underline {
+                    layout.set_range_underline(m.start, m.len);
+                }
+            }
             let m = layout.metrics();
             new.insert(Leaf {
                 layout,
@@ -324,7 +403,7 @@ impl FenceChrome {
             } else {
                 &tt.body
             };
-            let key = self.flex_leaf(leaves, icon, font, 0, scale)?;
+            let key = self.flex_leaf(leaves, icon, font, (0, scale), &[])?;
             lead += leaves.get(&key).map_or(0.0, |l| l.advance) + 6.0 * tt.k;
             icon_key = Some(key);
         }
@@ -335,10 +414,19 @@ impl FenceChrome {
         // top level; one with a font size of its own is as tall as its font.
         let own = row.style.is_some_and(|s| !matches!(s.font_size, Len::Auto));
         let floor = if own { 0.0 } else { line_h };
-        let kind = if row.spans.is_empty() {
-            let align = row.style.map_or(0, |s| s.text_align);
+        let align = row.style.map_or(0, |s| s.text_align);
+        let kind = if let Some((text, marks)) = marks(row, TOOL_TEXT_SIZES[1] * tt.k) {
+            // One text with ranges: it wraps as a text does.
+            let leaf = self.flex_leaf(leaves, &text, &f, (align, scale), &marks)?;
+            Kind::Text {
+                leaf,
+                lead,
+                floor,
+                under,
+            }
+        } else if row.spans.is_empty() {
             let text = if row.text.is_empty() { " " } else { row.text };
-            let leaf = self.flex_leaf(leaves, text, &f, align, scale)?;
+            let leaf = self.flex_leaf(leaves, text, &f, (align, scale), &[])?;
             Kind::Text {
                 leaf,
                 lead,
@@ -351,7 +439,7 @@ impl FenceChrome {
             let (mut w, mut h) = (lead, floor);
             for span in row.spans {
                 let font = if span.bold { &bold } else { &f };
-                let key = self.flex_leaf(leaves, &span.text, font, 0, scale)?;
+                let key = self.flex_leaf(leaves, &span.text, font, (0, scale), &[])?;
                 let piece = leaves.get(&key);
                 w += piece.map_or(0.0, |l| l.advance);
                 h = h.max(piece.map_or(0.0, |l| l.line_h));
@@ -492,7 +580,14 @@ impl FenceChrome {
                     );
                     let cut = css.is_some_and(|s| s.nowrap && s.hidden && s.ellipsis);
                     let (mut leaf, mut wrap_w, mut shift, mut lines) = (*leaf, f32::MAX, 0.0, 1);
-                    let text = if row.text.is_empty() { " " } else { row.text };
+                    // One text with ranges is not cut to an ellipsis: it is clipped.
+                    let rich = marks(row, rem).map(|m| m.0);
+                    let cut = cut && rich.is_none();
+                    let text = match &rich {
+                        Some(text) => text.as_str(),
+                        None if row.text.is_empty() => " ",
+                        None => row.text,
+                    };
                     let mut blurred = shown(text);
                     if room + 0.01 >= max_w {
                         let align = css.map_or(0.0, |s| f32::from(s.text_align) / 2.0);
@@ -500,7 +595,8 @@ impl FenceChrome {
                     } else if cut {
                         // One line that ends with an ellipsis where it leaves its room.
                         let fitted = self.fit_width(text, format, room.max(0.0));
-                        leaf = self.flex_leaf(&mut cache.leaves, &fitted, format, 0, scale)?;
+                        leaf =
+                            self.flex_leaf(&mut cache.leaves, &fitted, format, (0, scale), &[])?;
                         blurred = shown(&fitted);
                     } else if !nowrap && let Some(l) = cache.leaves.get_mut(&leaf) {
                         l.wrap(room);
@@ -605,6 +701,12 @@ impl FenceChrome {
                 right: ox + r[2],
                 bottom: oy + r[3],
             };
+            // What it stands in: the first row upward that has a record.
+            let mut up = row.parent.filter(|_| k > 0).map(|p| p - first);
+            while let Some(p) = up.filter(|p| records[*p].is_none()) {
+                up = rows[first + p].parent.filter(|_| p > 0).map(|p| p - first);
+            }
+            let parent = up.and_then(|p| records[p]);
             if row.clickable || row.hover {
                 // A text box's area is its frame: its editor opens over it.
                 let own = if row.line.is_some() { inner } else { r };
@@ -618,12 +720,6 @@ impl FenceChrome {
                         region: None,
                         parent: Some(clip),
                     });
-                    // What it stands in: the first row upward that has a record.
-                    let mut up = row.parent.filter(|_| k > 0).map(|p| p - first);
-                    while let Some(p) = up.filter(|p| records[*p].is_none()) {
-                        up = rows[first + p].parent.filter(|_| p > 0).map(|p| p - first);
-                    }
-                    let parent = up.and_then(|p| records[p]);
                     records[k] = Some(painted.push(i, Part::Row, on(own), within, parent));
                 }
             }
@@ -713,12 +809,24 @@ impl FenceChrome {
                 self.draw_canvas(session, theme, canvas, pictures, content, bitmaps)?;
             } else if let Some(t) = &b.text {
                 let leaves = &mut cache.leaves;
+                // A piece that takes a click stands in its row's record and in its row's clip.
+                let pieces = if row.spans.iter().any(|s| s.id.is_some() || s.href.is_some()) {
+                    let within = painted.clip(PaintClip {
+                        rect: on(b.placed.clip),
+                        radius: 0.0,
+                        region: None,
+                        parent: Some(clip),
+                    });
+                    Some((&mut *painted, within, records[k].or(parent)))
+                } else {
+                    None
+                };
                 self.paint_text(
                     &p,
                     (i, row),
                     (b.plated, t),
                     (rect, content),
-                    &mut todo,
+                    (&mut todo, pieces),
                     leaves,
                 )?;
             }
@@ -844,7 +952,10 @@ impl FenceChrome {
         (i, row): (usize, &ScriptRowDraw<'_>),
         (plated, t): (bool, &TextBox),
         (rect, content): (Rect, Rect),
-        todo: &mut Option<TodoBrushes>,
+        (todo, pieces): (
+            &mut Option<TodoBrushes>,
+            Option<(&mut Records, u16, Option<u32>)>,
+        ),
         leaves: &mut HashMap<u64, Leaf>,
     ) -> Result<()> {
         let own = (row.style)
@@ -903,6 +1014,47 @@ impl FenceChrome {
         if let Some(leaf) = t.leaf.and_then(|key| leaves.get_mut(&key)) {
             leaf.wrap(t.wrap_w);
             let spot = Vector2::new(x + t.shift, content.top);
+            // The ranges of one text with ranges: each piece in a colour of its own has a
+            // brush, set on the layout at every painting (the brushes are this session's). A
+            // link is in the colour of a link in a note.
+            let marks = marks(row, TOOL_TEXT_SIZES[1] * p.tt.k).map_or(Vec::new(), |m| m.1);
+            let mut tints = Vec::new();
+            for m in marks.iter().filter(|m| m.tinted) {
+                let tint = row.spans.get(m.at).and_then(|s| {
+                    (s.style.as_ref())
+                        .and_then(|o| css_color(p.theme, o.color.as_deref()?))
+                        .or_else(|| plugin_color(p.theme, s.color.as_deref()))
+                        .or(s.href.is_some().then(|| p.theme.link_ink()))
+                });
+                tints.push((m, p.session.create_solid_brush(tint.unwrap_or(color))?));
+            }
+            if let (Some((halo, down)), false) = (bare, row.blur) {
+                // The halo is the fence text's: a piece in a colour of its own has none.
+                if !tints.is_empty() {
+                    let clear = p.session.create_solid_brush(with_alpha(color, 0.0))?;
+                    for (m, _) in &tints {
+                        leaf.layout.set_range_brush(m.start, m.len, &clear);
+                    }
+                }
+                let under = Vector2::new(spot.x, spot.y + down);
+                p.session.draw_text_layout(under, &leaf.layout, halo);
+            }
+            for (m, tint) in &tints {
+                leaf.layout.set_range_brush(m.start, m.len, tint);
+            }
+            if let Some((painted, within, parent)) = pieces {
+                for m in marks.iter().filter(|m| m.takes) {
+                    for r in leaf.layout.range_rects(m.start, m.len) {
+                        let on = Rect {
+                            left: spot.x + r.left,
+                            top: spot.y + r.top,
+                            right: spot.x + r.right,
+                            bottom: spot.y + r.bottom,
+                        };
+                        painted.push(i, Part::Piece(m.at), on, within, parent);
+                    }
+                }
+            }
             if row.blur {
                 let (format, _) = self.flex_format(p.tt, row)?;
                 self.draw_text_blurred(
@@ -915,10 +1067,6 @@ impl FenceChrome {
                     reveal,
                 )?;
             } else {
-                if let Some((halo, down)) = bare {
-                    let under = Vector2::new(spot.x, spot.y + down);
-                    p.session.draw_text_layout(under, &leaf.layout, halo);
-                }
                 p.brush.set_color(color);
                 p.session
                     .draw_text_layout_color(spot, &leaf.layout, p.brush);
@@ -1000,7 +1148,9 @@ mod tests {
         let mut leaves = HashMap::new();
         // The narrowest and the natural width of a text, and its height on one line.
         let mut sizes = |text: &str| {
-            let key = chrome.flex_leaf(&mut leaves, text, &body, 0, 1.0).unwrap();
+            let key = chrome
+                .flex_leaf(&mut leaves, text, &body, (0, 1.0), &[])
+                .unwrap();
             let leaf = leaves.get_mut(&key).unwrap();
             (leaf.min_w(1.0), leaf.max_w, leaf.line_h)
         };
@@ -1018,7 +1168,13 @@ mod tests {
         let (min, max, _) = sizes("一行比较长的中文，没有空格");
         assert!(min < max / 5.0, "{min} {max}");
         // Wrapped in place to half its width: more lines; back on one line: its line's height.
-        let key = chrome.flex_leaf(&mut leaves, "a wordsworthian piece of text", &body, 0, 1.0);
+        let key = chrome.flex_leaf(
+            &mut leaves,
+            "a wordsworthian piece of text",
+            &body,
+            (0, 1.0),
+            &[],
+        );
         let leaf = leaves.get_mut(&key.unwrap()).unwrap();
         let half = leaf.height_at(leaf.max_w / 2.0);
         assert!(
@@ -1027,5 +1183,45 @@ mod tests {
         );
         assert_eq!(leaf.height_at(leaf.max_w), line);
         assert_eq!(leaf.width, whole(leaf.max_w / 2.0));
+    }
+
+    #[test]
+    fn a_text_with_ranges_is_a_leaf_of_its_own_and_a_piece_on_two_lines_stands_in_two_areas() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let chrome = FenceChrome::new().unwrap();
+        let body = chrome.tool_text(1).body.clone();
+        let mut leaves = HashMap::new();
+        let text = "a piece of text that goes on to a second line";
+        let mark = Mark {
+            start: 2,
+            len: 43,
+            at: 1,
+            bold: Some(true),
+            italic: true,
+            size: Some(24 * 64),
+            underline: true,
+            strike: true,
+            tinted: false,
+            takes: true,
+        };
+        let mut leaf = |marks: &[Mark]| {
+            let key = (chrome.flex_leaf(&mut leaves, text, &body, (0, 1.0), marks)).unwrap();
+            (key, leaves[&key].max_w, leaves[&key].line_h)
+        };
+        // A larger, bold piece makes the text wider and its line taller.
+        let (plain, rich) = (leaf(&[]), leaf(&[mark]));
+        assert!(plain.0 != rich.0 && rich.1 > 1.3 * plain.1 && rich.2 > 1.3 * plain.2);
+        assert_eq!(rich.0, leaf(&[mark]).0);
+        // On one line the piece stands in one area, right of the "a " before it; wrapped to
+        // half the width in two or more, one under the other.
+        let l = leaves.get_mut(&rich.0).unwrap();
+        let one = l.layout.range_rects(mark.start, mark.len);
+        assert!(one.len() == 1 && one[0].left > 1.0 && one[0].right <= rich.1 + 1.0);
+        l.wrap(rich.1 / 2.0);
+        let two = l.layout.range_rects(mark.start, mark.len);
+        assert!(
+            two.len() >= 2 && two[1].top >= two[0].bottom - 0.5,
+            "{two:?}"
+        );
     }
 }

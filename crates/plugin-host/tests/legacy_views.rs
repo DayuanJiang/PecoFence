@@ -23,6 +23,23 @@ impl std::fmt::Debug for OldInput<'_> {
     }
 }
 
+/// A row's pieces by the fields they had before containers (a piece's click and style came
+/// later), as their `Debug` text was then.
+struct OldSpans<'a>(&'a [view::Span]);
+
+impl std::fmt::Debug for OldSpans<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let old = |s: &view::Span| {
+            format!(
+                "Span {{ text: {:?}, color: {:?}, bold: {:?} }}",
+                s.text, s.color, s.bold
+            )
+        };
+        let all: Vec<String> = self.0.iter().map(old).collect();
+        write!(f, "[{}]", all.join(", "))
+    }
+}
+
 /// Every field a row had before containers, as text.
 fn row(r: &Row) -> String {
     let a = (
@@ -34,7 +51,7 @@ fn row(r: &Row) -> String {
         &r.icon,
         &r.tip,
         &r.id,
-        &r.spans,
+        OldSpans(&r.spans),
         r.blur,
         r.todo,
         r.separator,

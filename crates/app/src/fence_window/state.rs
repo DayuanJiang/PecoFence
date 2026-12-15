@@ -1235,8 +1235,10 @@ impl FenceViewState {
     pub(super) fn script_row_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
         let (row, cell) = self.script_node_at(x, y)?;
         let rows = &self.script.as_ref()?.rows;
-        // A cell that takes a click is it (also in a row of a container).
-        if (rows.get(row)?.cells.get(cell)).is_some_and(|c| c.clickable) {
+        // A cell that takes a click is it (also in a row of a container), and so is a piece of
+        // a text.
+        let cells = &rows.get(row)?.cells;
+        if cells.get(cell).is_some_and(|c| c.clickable) || cell > cells.len() {
             return Some((row, cell));
         }
         match super::row_up(rows, row, |r| r.clickable || r.drag.is_some()) {
@@ -1319,17 +1321,15 @@ impl FenceViewState {
     }
 
     /// 脚本栅栏: the row and cell a painted record stands for. A row behind its cells counts as
-    /// the cell after its last one (a plain row as cell 0).
+    /// the cell after its last one (a plain row as cell 0), a piece of its text that takes a
+    /// click as one after that.
     fn script_pair(&self, p: &pecofence_render::Painted) -> (usize, usize) {
+        let rows = self.script.as_ref().map(|s| &s.rows);
+        let cells = rows.and_then(|r| r.get(p.row)).map_or(0, |r| r.cells.len());
         match p.part {
             pecofence_render::Part::Cell(c) => (p.row, c),
-            pecofence_render::Part::Row => {
-                let rows = self.script.as_ref().map(|s| &s.rows);
-                (
-                    p.row,
-                    rows.and_then(|r| r.get(p.row)).map_or(0, |r| r.cells.len()),
-                )
-            }
+            pecofence_render::Part::Row => (p.row, cells),
+            pecofence_render::Part::Piece(piece) => (p.row, cells + 1 + piece),
         }
     }
 

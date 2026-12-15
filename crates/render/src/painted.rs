@@ -17,6 +17,9 @@ pub enum Part {
     Row,
     /// A cell of a row of cells.
     Cell(usize),
+    /// A piece of a row's text that takes a click (its place in the row's pieces): a record
+    /// for each line it is on.
+    Piece(usize),
 }
 
 /// One painted thing. A thing painted in several pieces (a text on several lines) has a

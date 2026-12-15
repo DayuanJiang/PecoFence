@@ -470,6 +470,11 @@ fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
                 out.push(("change", json!({ "id": id, "value": 0.5 })));
             }
         }
+        // A piece of text with an id is clicked.
+        let spans = row.get("spans").and_then(Value::as_array);
+        for id in (spans.into_iter().flatten()).filter_map(|s| s.get("id")) {
+            out.push(("click", json!({ "id": id })));
+        }
         if let Some(input) = row.get("input") {
             let id = input.get("id").or(row.get("id")).cloned();
             let kind = input.get("type").and_then(Value::as_str);
@@ -685,6 +690,12 @@ fn check(a: Args) -> Result<bool, String> {
     // A drag out of each row with one, and the drags PecoFence would refuse.
     let mut drag_refused = Vec::new();
     for row in &nodes(&view) {
+        // The address of a piece of text: a click opens it by `pf.open`'s rule.
+        let spans = row.get("spans").and_then(Value::as_array);
+        for href in (spans.into_iter().flatten()).filter_map(|s| s.get("href")?.as_str()) {
+            let why = pecofence_plugin_host::link_address(p, href).err();
+            drag_refused.extend(why.map(|w| format!("a piece's href: {w}")));
+        }
         let Some(d) = row.get("drag") else { continue };
         let (url, file) = (d.get("url"), d.get("file").and_then(Value::as_str));
         let why = match (url, file) {
@@ -1013,6 +1024,20 @@ mod tests {
         let (passed, json) = run("select", "0.5.7", main);
         assert!(passed, "{json}");
         assert_eq!(json["lastView"]["rows"][0]["text"], "chosen ja", "{json}");
+    }
+
+    #[test]
+    fn a_piece_with_an_id_is_clicked_and_an_address_that_is_not_declared_fails() {
+        let main = "let asked = 0;
+            const draw = () => pf.show({ rows: [{ text: 'asked ' + asked }, { spans: [{ text: 'Read ' },
+                { text: 'the manual', href: 'https://example.com/' }, { text: ' or ask', id: 'ask' }] }] });
+            pf.on('start', draw);
+            pf.on('click', (e) => { if (e.id === 'ask') asked += 1; draw(); });";
+        let (passed, json) = run("piece", "0.5.7", main);
+        assert!(!passed, "{json}");
+        assert_eq!(json["lastView"]["rows"][0]["text"], "asked 1", "{json}");
+        let main = "pf.on('start', () => pf.show({ rows: [{ spans: [{ text: 'plain', style: { fontStyle: 'italic' } }] }] }));";
+        assert!(run("piece-style", "0.5.7", main).0);
     }
 
     #[test]

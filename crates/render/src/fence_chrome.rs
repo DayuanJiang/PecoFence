@@ -5377,6 +5377,7 @@ impl ScriptDrawn {
             let p = self.painted.items[i];
             let cell = match p.part {
                 Part::Cell(c) => c,
+                Part::Piece(c) => 1 + c,
                 Part::Row => 0,
             };
             Some((p.row, cell, self.painted.shown(i)?))
