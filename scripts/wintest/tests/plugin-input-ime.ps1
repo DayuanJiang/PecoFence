@@ -5,7 +5,7 @@
 #   Space takes the first candidate: one "input" with the Chinese text;
 #   the plugin's new views arrive while a second word is composed: the composition stays and
 #   the box keeps its text;
-#   Enter right after a commit: the "input" with the word, then the box's "text".
+#   Enter 60 ms after a commit: the "input" with the word, then the box's "text".
 # The pf user's language list gets zh-Hans-CN for the run and loses it again at the end (as
 # fb-peek-keys-ime.ps1). A box whose input method is hung (every key waits 10 s and arrives as
 # a plain letter in every program) fails the first check: box.sh ime-reset <box>.
@@ -125,13 +125,16 @@ function Round([string]$what, [int]$row, [string]$id, [string]$keys2, [string]$w
   $kept = Hex (BoxText)
   Shot "$id-composing-over-views"
   $seq = Seq $fid
-  # Space commits it and Enter follows at once.
-  [G]::Press(0x20); [G]::Press(0x0D)
+  # Space commits it and Enter follows 60 ms later, sooner than a person's next key. With no
+  # time between the two keys Windows' input method loses the race now and then on a box (7
+  # of 240 rounds: the Enter reaches the box before the word, 5, or is taken by the input
+  # method, 2; Notepad lost the Enter once in 200 rounds); with 60 ms, none of 110.
+  [G]::Press(0x20); Start-Sleep -Milliseconds 60; [G]::Press(0x0D)
   $both = "4f60,597d,$(Hex $word2)"
   $text = WaitEv $fid "event: text $id=$both \|" 8
   $gone = WaitGoneWin 'PecoFence.Rename' 3
   Check "$($what): the plugin's new views come while a second word is composed: the composition stays and the box keeps its text" ($open -and $n1 -ge $n0 + 2 -and $i3 -eq $i2 -and $kept -eq '4f60,597d' -and $text) "n $n0 -> $n1; inputs $i2 -> $i3; the box held $kept and was open: $open; $(Ev $fid)"
-  Check "$($what): Enter right after the commit: the input with the word, then the box's text" ($text -and $gone -and (Seq $fid) -eq "$($seq)it" -and (Ev $fid) -match " $id=$both ") "the order of events $seq -> $(Seq $fid); $(Ev $fid); the box is closed: $gone"
+  Check "$($what): Enter 60 ms after the commit: the input with the word, then the box's text" ($text -and $gone -and (Seq $fid) -eq "$($seq)it" -and (Ev $fid) -match " $id=$both ") "the order of events $seq -> $(Seq $fid); $(Ev $fid); the box is closed: $gone"
 }
 
 Case 'setup'
