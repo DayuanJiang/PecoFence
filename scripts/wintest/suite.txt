@@ -174,6 +174,8 @@ plugin-ui          3   ec2    debug   plugin-ui.ps1
 # Containers in a light plugin's view (CSS flexbox, PecoFence 0.5.7): 16 kinds of row in a column container against the same rows at top level, pixel for pixel at 100 %, at two widths in four looks; a card with a button, a text box, a to-do and a blurred text: clicks, tips, the menu, hover "event", the editor's two closes, the two lines of a container that cannot be shown.
 plugin-flex-rows   3   ec2    debug   plugin-flex-rows.ps1
 plugin-flex        3   ec2    debug   plugin-flex.ps1                --var Part=demo
+# The combinations no single part of the light view owns (it grows with the parts): a press follows its row, cell and text box to their new place when the view changes under the pointer; a click while the view changes ten times a second; a press on a row that a new view takes away is cancelled (pointercancel); wheel turns that a 30 ms handler cannot keep up with do not stop the plugin; colours with alpha in a row, a cell and a drawing.
+plugin-combos      3   ec2    debug   plugin-combos.ps1
 # Manual: the three examples (the Translator, the calendar, the cards of plugin pull request #53) need copies of their plugins beside the kit (--extra <folder>, the steps file's header); the recorded views of the store's 20 light plugins are compared with pixels-diff.sh against runs of the build before a change.
 plugin-flex-examples 3 manual debug   plugin-flex.ps1                --var Part=examples
 legacy-pixels      4   manual debug   legacy-pixels.ps1
