@@ -598,6 +598,13 @@ pub enum Command {
         text: Option<String>,
         submit: bool,
     },
+    /// A plugin fence: the user dragged a `draggable` row to stand before another row of its
+    /// siblings (None: at their end).
+    PluginReorder {
+        fence: FenceId,
+        target: crate::fence_window::ScriptTarget,
+        before: Option<crate::fence_window::ScriptTarget>,
+    },
     /// A plugin fence's open text box: its text changed under the user's hands (sent for a
     /// plugin that listens to `input`).
     PluginLineTyped {

@@ -103,6 +103,9 @@ pub struct Row {
     pub wheel: bool,
     /// What a drag of the row carries out (PecoFence starts it, then sends `dragend`).
     pub drag: Option<Drag>,
+    /// HTML's `draggable`: the user may drag the row to another place among the rows beside
+    /// it (`reorder` {id, before}). A row needs an `id` for it.
+    pub draggable: bool,
     /// A container (the key is there, also with an empty list): its rows, laid out as a CSS
     /// flexbox (PecoFence 0.5.7). `style`: CSS properties in camelCase, on a container and on
     /// a row inside one.

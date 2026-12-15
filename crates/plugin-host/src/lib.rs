@@ -62,7 +62,7 @@ pub const ERRORS_TOLD: u32 = 3;
 /// The last view goes into the fence's cache file at most this often (and when it stops).
 const CACHE_GAP: Duration = Duration::from_secs(60);
 /// The events PecoFence sends ([`Command::Event`] takes one of these names).
-pub const EVENTS: [&str; 28] = [
+pub const EVENTS: [&str; 29] = [
     "start",
     "show",
     "hide",
@@ -103,6 +103,9 @@ pub const EVENTS: [&str; 28] = [
     // An open text box's text as the user types ({id, value, text}): the last one that the
     // plugin has time for.
     "input",
+    // A `draggable` row was dragged to another place among its siblings ({id, before}: the id
+    // of the row it stands before now, null at the end).
+    "reorder",
 ];
 
 /// What the user does on the fence: such an event waits for its turn in the plugin's queue,
@@ -124,6 +127,7 @@ fn user_event(name: &str) -> bool {
             | "pointer"
             | "pointercancel"
             | "input"
+            | "reorder"
     )
 }
 /// `enter` and `leave` reach a plugin at most 10 times a second, `wheel` 20 times: what comes

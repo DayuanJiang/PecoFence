@@ -2472,6 +2472,9 @@ impl FenceViewState {
                     (l.shown(), l.placeholder.as_str(), lines)
                 }),
                 dropdown: r.input.as_ref().is_some_and(|i| i.kind == "select"),
+                insert: (self.reorder.and_then(|r| r.0))
+                    .filter(|gap| gap.row == i)
+                    .map(|gap| gap.below),
                 // Also a row with a look under the pointer, the wheel or a menu of its own (a
                 // right-click finds it).
                 hover: r.plugin

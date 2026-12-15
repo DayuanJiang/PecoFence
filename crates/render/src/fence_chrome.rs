@@ -5253,6 +5253,9 @@ pub struct ScriptRowDraw<'a> {
     pub line: Option<(&'a str, &'a str, usize)>,
     /// The box (`line`) is a drop-down: a chevron stands at its right end.
     pub dropdown: bool,
+    /// A row that is dragged among its siblings would go here: a line at this row's top
+    /// (false) or bottom (true).
+    pub insert: Option<bool>,
     pub hover: bool,
     /// A row inside a container (a plugin row with `children`): its container's place in the
     /// rows. A container's rows follow it. `key`: of a top-level container, a number that
@@ -6564,6 +6567,19 @@ impl FenceChrome {
             offset,
         };
         // The bar is drawn over the rows, outside their clip.
+        // Where a row that is dragged would go: a line along the top or the bottom of the row
+        // that marks the gap, inside the band.
+        for (i, p) in painted.items.iter().enumerate() {
+            let below = rows.get(p.row).and_then(|r| r.insert);
+            if let (Some(below), Part::Row, Some(shown)) = (below, p.part, painted.shown(i)) {
+                let y = if below { p.rect.bottom } else { p.rect.top };
+                if y >= shown.top - 1.0 && y <= shown.bottom + 1.0 {
+                    let accent = session.create_solid_brush(theme.accent)?;
+                    let line = Rect::from_xywh(p.rect.left, y - 1.0, p.rect.width(), 2.0);
+                    session.fill_rounded_rect(&RoundedRect::uniform(line, 1.0), &accent);
+                }
+            }
+        }
         drop(band_clip);
         if let Some(bar) = (scroll.bar)(band) {
             draw_scrollbar(session, theme, &self.sort_glyph_format, width, bar)?;
@@ -7294,6 +7310,7 @@ mod tests {
             canvas: None,
             line: None,
             dropdown: false,
+            insert: None,
             hover: false,
             parent: None,
             container: false,

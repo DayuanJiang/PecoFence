@@ -463,6 +463,9 @@ pub struct FenceViewState {
     pub(super) quiet_glide: bool,
     /// A slider of the script being dragged (the mouse is captured).
     pub(super) slider_drag: Option<SliderDrag>,
+    /// A `draggable` row of a plugin's view is being dragged among its siblings (the pressed
+    /// row): where it would go now, and when the rows last scrolled for it.
+    pub(super) reorder: Option<(Option<super::ReorderGap>, Instant)>,
     /// 便签与待办: the line whose check box is under the pointer.
     pub(super) note_box_hover: Option<usize>,
     /// 便签与待办: the web address under the pointer (its line and start).
@@ -1239,6 +1242,48 @@ impl FenceViewState {
         match super::row_up(rows, row, |r| r.clickable || r.drag.is_some()) {
             Some(up) if up != row => Some((up, 0)),
             _ => Some((row, cell)),
+        }
+    }
+
+    /// 脚本栅栏: the pointer at client (`x`, `y`) drags row `row` among its siblings: the gap it
+    /// would go to shows as a line (none outside the fence's content, where a release moves
+    /// nothing), and near an edge of the scrolling part the rows move by a line.
+    pub(super) fn reorder_moved(&mut self, row: usize, x: i32, y: i32) {
+        let scale = self.scale();
+        let (w, h) = self.content_size_px();
+        let (px, py) = (x - self.content_x, y - self.content_y);
+        let inside = px >= 0 && py >= 0 && px < w && py < h;
+        let cy = py as f32 / scale;
+        let area = |i: usize| {
+            let cells = self.script.as_ref()?.rows.get(i)?.cells.len();
+            self.script_area(i, cells).map(|r| (r[1], r[3]))
+        };
+        let rows = self.script.as_ref().map_or(&[][..], |s| &s.rows[..]);
+        let gap = (inside.then(|| super::reorder_gap(rows, area, row, cy))).flatten();
+        let band = (
+            self.script_scroll.band_top,
+            self.script_scroll.band_top + self.script_scroll.band_h,
+        );
+        let turn = match cy {
+            _ if !inside => 0.0,
+            y if y < band.0 + 16.0 => -1.0,
+            y if y > band.1 - 16.0 => 1.0,
+            _ => 0.0,
+        };
+        let Some((shown, scrolled)) = self.reorder.as_mut() else {
+            return;
+        };
+        let changed = std::mem::replace(shown, gap) != gap;
+        if turn != 0.0 && scrolled.elapsed() >= std::time::Duration::from_millis(150) {
+            *scrolled = Instant::now();
+            let to = self.scroll_target() + turn * self.scroll_dims().row_step;
+            self.scroll_to_by_wheel(
+                self.tool_line_snap(to),
+                std::time::Duration::from_millis(150),
+            );
+        }
+        if changed {
+            let _ = self.redraw_content();
         }
     }
 

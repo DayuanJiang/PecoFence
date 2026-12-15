@@ -228,6 +228,7 @@ impl FenceWindow {
             script_node: None,
             line_opened: None,
             slider_drag: None,
+            reorder: None,
             script_scroll: ScriptScrollState::default(),
             quiet_glide: false,
             script_images: Vec::new(),
@@ -2220,6 +2221,11 @@ impl FenceWindow {
                 let caption_changed = v.script.as_ref().and_then(|s| s.caption.as_deref())
                     != script.as_ref().and_then(|s| s.caption.as_deref());
                 v.script = script;
+                // A row is being dragged among its siblings: its gap is found again in the new
+                // rows at the pointer's next move.
+                if let Some(drag) = v.reorder.as_mut() {
+                    drag.0 = None;
+                }
                 if first_result && v.content_swap_shows() {
                     tracing::debug!(fence = %v.active, "script fence: the first result fades in");
                     v.begin_content_swap(0);

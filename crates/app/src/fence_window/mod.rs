@@ -826,6 +826,8 @@ pub struct ScriptRowView {
     /// A plugin row's drag, as the app checked it: a press that leaves the drag threshold
     /// starts it, and the plugin hears `dragend`.
     pub drag: Option<RowDrag>,
+    /// The user may drag the row to another place among its siblings (`draggable`).
+    pub draggable: bool,
     /// A row inside a container (a plugin row with `children`): its container's place in the
     /// rows. A container's rows follow it. `key`: of a top-level container, a number that
     /// changes with what places its boxes. `style`: the row's CSS style.
@@ -833,6 +835,52 @@ pub struct ScriptRowView {
     pub container: bool,
     pub key: u64,
     pub style: Option<host_view::Style>,
+}
+
+/// Where a row that is dragged among its siblings would go: the line shows at the top of row
+/// `row` (`below`: at its bottom, after the last sibling), and the row would then stand before
+/// row `before` (None: at the end).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReorderGap {
+    pub row: usize,
+    pub below: bool,
+    pub before: Option<usize>,
+}
+
+/// The gap nearest to height `y` for row `dragged` of `rows` among its siblings (the rows of
+/// its container, or the top-level rows) that take the pointer: `area` gives a row's top and
+/// bottom as drawn. None where the row stands already (above itself or above the sibling
+/// after it), or when it has no sibling.
+pub fn reorder_gap(
+    rows: &[ScriptRowView],
+    area: impl Fn(usize) -> Option<(f32, f32)>,
+    dragged: usize,
+    y: f32,
+) -> Option<ReorderGap> {
+    let parent = rows.get(dragged)?.parent;
+    let siblings: Vec<(usize, (f32, f32))> = (0..rows.len())
+        .filter(|&i| rows[i].parent == parent)
+        .filter_map(|i| Some((i, area(i)?)))
+        .collect();
+    let at = siblings.iter().position(|(i, _)| *i == dragged)?;
+    // Above the first sibling whose middle is under the pointer, else after the last one.
+    let to = (siblings.iter()).position(|(_, (top, bottom))| y < (top + bottom) / 2.0);
+    let to = to.unwrap_or(siblings.len());
+    if to == at || to == at + 1 {
+        return None;
+    }
+    Some(match siblings.get(to) {
+        Some((row, _)) => ReorderGap {
+            row: *row,
+            below: false,
+            before: Some(*row),
+        },
+        None => ReorderGap {
+            row: siblings.last()?.0,
+            below: true,
+            before: None,
+        },
+    })
 }
 
 /// A row's or a cell's colour as drawn on a dark or a light plate. A plugin's may say how

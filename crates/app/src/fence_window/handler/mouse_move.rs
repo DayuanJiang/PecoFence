@@ -667,6 +667,27 @@ pub(super) fn on_mousemove(
             return Some(0);
         }
     }
+    // A press on a row that can be put in order (`draggable`), past the drag threshold: the row
+    // is dragged inside its fence, and a line shows where it would go.
+    if let Some(PressTarget::ScriptRow(t)) = v.pressed
+        && let Some((row, _)) = v.script_resolve(&t)
+    {
+        let draggable =
+            (v.script.as_ref().and_then(|s| s.rows.get(row))).is_some_and(|r| r.draggable);
+        if v.reorder.is_none() && draggable {
+            let (tx, ty) = window::drag_threshold();
+            let (sx, sy) = v.press_origin;
+            if (x - sx).abs() > tx || (y - sy).abs() > ty {
+                tracing::debug!(fence = %v.active, row, "plugin row: dragged among its siblings");
+                v.reorder = Some((None, std::time::Instant::now()));
+                v.hide_tip();
+            }
+        }
+        if v.reorder.is_some() {
+            v.reorder_moved(row, x, y);
+            return Some(0);
+        }
+    }
     // A release-fired button is held: track whether the pointer is still
     // over it (Win32 button semantics: pressed fill and hover fill both go
     // when the pointer leaves, both return with it); no tip updates

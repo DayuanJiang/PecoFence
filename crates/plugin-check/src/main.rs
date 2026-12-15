@@ -436,12 +436,18 @@ fn nodes(view: &Value) -> Vec<Value> {
 /// pointer and the wheel.
 fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
     let mut out = Vec::new();
+    let mut moved = false;
     for row in &nodes(view) {
         let cells = row.get("cells").and_then(Value::as_array).cloned();
         let row_id = row.get("id").cloned().unwrap_or_default();
         let menu = row.get("menu").and_then(Value::as_array).cloned();
         for m in menu.unwrap_or_default().iter().filter_map(|m| m.get("id")) {
             out.push(("command", json!({ "id": m, "via": "menu", "row": row_id })));
+        }
+        // The first row that can be dragged goes to the end of its siblings.
+        if row.get("draggable").and_then(Value::as_bool) == Some(true) && !moved {
+            moved = true;
+            out.push(("reorder", json!({ "id": row_id, "before": null })));
         }
         if row.get("hover").and_then(Value::as_str) == Some("event") {
             out.push(("enter", json!({ "row": row_id })));
@@ -1007,6 +1013,18 @@ mod tests {
         let (passed, json) = run("select", "0.5.7", main);
         assert!(passed, "{json}");
         assert_eq!(json["lastView"]["rows"][0]["text"], "chosen ja", "{json}");
+    }
+
+    #[test]
+    fn the_first_row_that_can_be_dragged_is_moved_to_the_end() {
+        let main = "let order = ['a', 'b', 'c'];
+            const draw = () => pf.show({ rows: [{ text: order.join('') },
+                ...order.map((id) => ({ text: id, id, draggable: true }))] });
+            pf.on('start', draw);
+            pf.on('reorder', (e) => { order = order.filter((id) => id !== e.id); order.push(e.id); draw(); });";
+        let (passed, json) = run("reorder", "0.5.7", main);
+        assert!(passed, "{json}");
+        assert_eq!(json["lastView"]["rows"][0]["text"], "bca", "{json}");
     }
 
     #[test]

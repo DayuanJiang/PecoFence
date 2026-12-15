@@ -148,6 +148,9 @@ impl App {
                     };
                 }
                 let line = r.input.as_ref().is_some_and(host::view::Input::is_field);
+                if r.draggable && r.drag.is_some() {
+                    tracing::info!(%fence, row = ?r.id, "plugin row: it has drag and draggable, draggable is left out");
+                }
                 let canvas = r.canvas.map(|mut c| {
                     for step in &mut c.draw {
                         step.image = file(step.image.take());
@@ -183,6 +186,8 @@ impl App {
                     wheel: c.wheel,
                 });
                 ScriptRowView {
+                    // A row that is dragged out is not also dragged among its siblings.
+                    draggable: r.draggable && r.id.is_some() && r.drag.is_none(),
                     drag: drag(r.id.as_ref(), r.drag),
                     clickable: r.id.is_some() || line,
                     dbl: r.id.is_some(),
@@ -383,6 +388,37 @@ impl App {
         let target = crate::fence_window::script_target(*run, rows, row, cell);
         tracing::info!(%fence, row, "plugin fence: a box with autofocus came into a view the user's action made, it opens");
         self.open_plugin_line(fence, target);
+    }
+
+    /// The user dragged the `draggable` row `target` of fence `fence` to stand before row
+    /// `before` (None: at the end of its siblings): the plugin gets `reorder` {id, before} with
+    /// the two rows' ids and shows the new order itself.
+    pub(super) fn plugin_reordered(
+        &mut self,
+        fence: FenceId,
+        target: ScriptTarget,
+        before: Option<ScriptTarget>,
+    ) {
+        let Some((Some(rows), _, _, run, _)) = self.light.running.get(&fence) else {
+            return;
+        };
+        let id_of = |t: &ScriptTarget| {
+            let (row, _) = resolve_target(*run, rows, t)?;
+            rows.get(row)?.id.clone()
+        };
+        let (Some(id), before_id) = (id_of(&target), before.as_ref().map(id_of)) else {
+            return self.plugin_press_cancelled(fence);
+        };
+        // The row it was to stand before is gone: nothing is moved.
+        let Some(before_id) = before_id.map_or(Some(None), |b| b.map(Some)) else {
+            return self.plugin_press_cancelled(fence);
+        };
+        tracing::info!(%fence, id, before = ?before_id, "plugin fence: a row dragged to another place");
+        self.plugin_event(
+            fence,
+            "reorder",
+            serde_json::json!({ "id": id, "before": before_id }),
+        );
     }
 
     /// The popup that a click just asked for, for the control window to run with the App free.
@@ -952,6 +988,74 @@ mod tests {
                 assert_eq!(found, Some(Some("go".to_string())), "view {n} then {later}");
             }
         }
+    }
+
+    #[test]
+    fn a_dragged_row_goes_to_the_gap_nearest_the_pointer_among_its_siblings() {
+        use crate::fence_window::{ReorderGap, reorder_gap};
+        // A header without an id, four rows of 20 DIPs from 20 down, and a card with two rows.
+        let view = json!({ "rows": [
+            { "text": "header" },
+            { "text": "a", "id": "a" }, { "text": "b", "id": "b" }, { "text": "c", "id": "c" }, { "text": "d", "id": "d" },
+            { "id": "card", "children": [{ "text": "x", "id": "x" }, { "text": "y", "id": "y" }] },
+        ] });
+        // The rows a container holds follow it: the card is row 5, x and y are rows 6 and 7.
+        let mut rows = rows_of(&view.to_string());
+        rows.push(ScriptRowView {
+            id: Some("x".into()),
+            parent: Some(5),
+            ..ScriptRowView::default()
+        });
+        rows.push(ScriptRowView {
+            id: Some("y".into()),
+            parent: Some(5),
+            ..ScriptRowView::default()
+        });
+        let area = |i: usize| match i {
+            1..=5 => Some((i as f32 * 20.0, i as f32 * 20.0 + 20.0)),
+            6 | 7 => Some((104.0 + (i - 6) as f32 * 8.0, 112.0 + (i - 6) as f32 * 8.0)),
+            _ => None,
+        };
+        let gap = |dragged: usize, y: f32| reorder_gap(&rows, area, dragged, y);
+        let above = |row: usize| {
+            Some(ReorderGap {
+                row,
+                below: false,
+                before: Some(row),
+            })
+        };
+        // b (row 2, from 40 to 60): above a; where it stands (above itself, above c) nothing;
+        // above d; under the card, the last of its siblings.
+        assert_eq!(gap(2, 25.0), above(1));
+        assert_eq!(
+            (gap(2, 35.0), gap(2, 45.0), gap(2, 65.0)),
+            (None, None, None)
+        );
+        assert_eq!(gap(2, 75.0), above(4));
+        assert_eq!(gap(2, 95.0), above(5));
+        assert_eq!(
+            gap(2, 500.0),
+            Some(ReorderGap {
+                row: 5,
+                below: true,
+                before: None
+            })
+        );
+        // The first and the last where they stand; the header has no place among them.
+        assert_eq!(
+            (gap(1, 0.0), gap(5, 500.0), gap(0, 50.0)),
+            (None, None, None)
+        );
+        // Inside the card only its own two rows count.
+        assert_eq!(
+            gap(6, 300.0),
+            Some(ReorderGap {
+                row: 7,
+                below: true,
+                before: None
+            })
+        );
+        assert_eq!((gap(7, 0.0), gap(7, 115.0)), (above(6), None));
     }
 
     #[test]

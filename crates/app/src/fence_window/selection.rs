@@ -637,6 +637,8 @@ impl FenceViewState {
 
     /// Clears a pressed control (capture loss, Esc), repainting it at rest.
     pub(super) fn clear_pressed(&mut self) -> Option<(PressTarget, bool)> {
+        // A row dragged among its siblings is the pressed row: its drag ends with the press.
+        self.reorder = None;
         let r = self.take_pressed()?;
         self.redraw_for_press(r.0);
         Some(r)
