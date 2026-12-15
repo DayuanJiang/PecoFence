@@ -46,6 +46,8 @@ struct Log {
     not_shown: BTreeMap<String, usize>,
     /// The ids two rows, two cells or two text boxes of one view shared, and in how many views.
     repeated: BTreeMap<String, usize>,
+    /// The `d` of canvas paths that do not read (their start), and in how many views.
+    unread_paths: BTreeMap<String, usize>,
     rest_show_calls: usize,
     js_ms: f64,
     rest_js_ms: f64,
@@ -318,6 +320,9 @@ impl Host for Fake {
                     for id in repeated_ids(&log.last_view) {
                         *log.repeated.entry(id).or_default() += 1;
                     }
+                    for d in unread_paths(&log.last_view) {
+                        *log.unread_paths.entry(d).or_default() += 1;
+                    }
                 }
                 if let Some(why) = refused {
                     log.refused.push(format!("{name} {}: {why}", short(&args)));
@@ -414,6 +419,27 @@ fn repeated_ids(view: &Value) -> Vec<String> {
     twice
         .map(|((kind, id), _)| format!("{kind} {id:?}"))
         .collect()
+}
+
+/// The `d` of the canvas paths of a view that PecoFence cannot read (the first 40 characters
+/// of each): such a step draws nothing. Read as PecoFence reads it, by kurbo's SVG path reader.
+fn unread_paths(view: &Value) -> Vec<String> {
+    fn walk(rows: &[host::view::Row], out: &mut Vec<String>) {
+        for r in rows {
+            let steps = r.canvas.iter().flat_map(|c| &c.draw);
+            let bad = steps
+                .filter_map(|s| s.path.as_deref())
+                .filter(|d| kurbo::BezPath::from_svg(d).is_err());
+            out.extend(bad.map(|d| d.chars().take(40).collect::<String>()));
+            walk(r.children.as_deref().unwrap_or_default(), out);
+        }
+    }
+    let Ok(view) = host::view::parse(&view.to_string()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    walk(&view.rows, &mut out);
+    out
 }
 
 /// The first 20 rows of a view, each followed by what its container holds: 100 in all.
@@ -900,6 +926,14 @@ fn check(a: Args) -> Result<bool, String> {
             ids.join(", ")
         ));
     }
+    if !log.unread_paths.is_empty() {
+        let paths: Vec<String> = (log.unread_paths.keys().map(|d| format!("{d:?}"))).collect();
+        warns.push(format!(
+            "a canvas path's d is not read ({}): the step draws nothing; d takes the commands \
+             of SVG's path",
+            paths.join(", ")
+        ));
+    }
     let mut refused: BTreeMap<&String, usize> = BTreeMap::new();
     for r in &log.refused {
         *refused.entry(r).or_default() += 1;
@@ -952,6 +986,7 @@ fn check(a: Args) -> Result<bool, String> {
             "slowest": log.slowest.1, "memoryBytes": log.memory, "stopped": stops,
             "errors": log.errors, "viewsWithContainer": log.containers,
             "containersNotShown": log.not_shown, "repeatedIds": log.repeated,
+            "unreadPaths": log.unread_paths,
             "warnings": warns, "failures": fails, "lastView": log.last_view,
         });
         let text = serde_json::to_string_pretty(&result).unwrap_or_default();
@@ -1084,6 +1119,32 @@ mod tests {
             })
         });
         assert!(warned, "{json}");
+    }
+
+    #[test]
+    fn a_canvas_path_that_does_not_read_is_a_warning() {
+        // One path that reads (every kind of command), one whose d is no path, one cut short.
+        let main = "pf.on('start', () => pf.show({ rows: [{ canvas: { height: 40, draw: [\
+            { path: 'M2 2 L20 2 A9 9 0 0 1 20 20 Q10 30 2 20 Z', fill: 'red' },\
+            { path: 'circle at 10 10' }, { path: 'M2 2 L' }] } },\
+            { children: [{ canvas: { height: 20, draw: [{ path: 'M0 0 X 5' }] }, style: { width: 40 } }] }] }));";
+        let (passed, json) = run("paths", "0.5.7", main);
+        assert!(passed, "{json}");
+        assert_eq!(
+            json["unreadPaths"],
+            json!({ "circle at 10 10": 1, "M2 2 L": 1, "M0 0 X 5": 1 }),
+            "{json}"
+        );
+        let warned = json["warnings"]
+            .to_string()
+            .contains("a canvas path's d is not read");
+        assert!(warned, "{json}");
+        // A view whose paths all read: no warning.
+        let fine = "pf.on('start', () => pf.show({ rows: [{ canvas: { height: 40, draw: [\
+            { path: 'M2 2 h10 v10 z' }, { rect: [0, 0, 5, 5] }] } }] }));";
+        let (passed, json) = run("paths-fine", "0.5.7", fine);
+        assert!(passed, "{json}");
+        assert_eq!(json["unreadPaths"], json!({}), "{json}");
     }
 
     #[test]

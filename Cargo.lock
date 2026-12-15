@@ -519,6 +519,7 @@ dependencies = [
 name = "pecofence-plugin-check"
 version = "0.5.6"
 dependencies = [
+ "kurbo",
  "pecofence-core",
  "pecofence-plugin-host",
  "serde_json",
