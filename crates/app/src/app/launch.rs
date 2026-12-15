@@ -49,6 +49,18 @@ impl App {
             })?)
         });
         *self.light.menu_row.borrow_mut() = own.map(|r| json!(r.id));
+        // The DOM's `contextmenu`: the plugin hears which row the menu opened on (the row
+        // under the pointer, or the first one upward with an id); it cannot stop the menu.
+        if self.light_listens(fence, "contextmenu") {
+            let on = row.and_then(|(i, _)| {
+                let rows = rows?;
+                rows.get(crate::fence_window::row_up(rows, i, |r| r.id.is_some())?)
+            });
+            self.queue.push(Command::PluginContextMenu {
+                fence,
+                row: on.and_then(|r| r.id.clone()),
+            });
+        }
         if let Some(r) = own {
             tracing::info!(%fence, row = ?row, id = ?r.id, entries = r.menu.len(), "plugin fence: the row's own menu");
         }

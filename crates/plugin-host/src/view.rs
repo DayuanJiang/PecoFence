@@ -16,6 +16,8 @@ const MAX_TEXT: usize = 4096;
 const MAX_PARTS: usize = 64;
 /// At most this many values in a chart and steps in a canvas.
 const MAX_VALUES: usize = 1000;
+/// The steps of one canvas that take the pointer by themselves.
+const MAX_STEP_IDS: usize = 200;
 /// The texts of the paths of one canvas, in bytes.
 const MAX_PATH_TEXT: usize = 64 * 1024;
 /// The tallest picture, chart or canvas (DIPs).
@@ -689,6 +691,10 @@ pub struct Step {
     pub stroke_dashoffset: Option<f32>,
     pub text_anchor: Option<String>,
     pub dominant_baseline: Option<String>,
+    /// A step with an `id` takes the pointer by itself (PecoFence 0.5.7), as an element of an
+    /// SVG: a click on it is `click` with its id, and `tip` is its tooltip.
+    pub id: Option<String>,
+    pub tip: Option<String>,
     pub line: Option<Vec<f32>>,
     pub rect: Option<Vec<f32>>,
     pub circle: Option<Vec<f32>>,
@@ -1085,7 +1091,14 @@ impl Row {
             // The texts of a canvas' paths: 64 KB in all, a path past that is left out; a
             // shape of points has at most 4,096 numbers.
             let mut room = MAX_PATH_TEXT;
+            let mut ids = 0;
             for step in &mut canvas.draw {
+                // At most 200 steps of a canvas take the pointer; the ones after them are drawn.
+                ids += usize::from(step.id.is_some());
+                if ids > MAX_STEP_IDS {
+                    step.id = None;
+                }
+                cut_some(&mut step.tip);
                 cut_some(&mut step.text);
                 step.image = name(step.image.take());
                 step.path = step.path.take().filter(|d| d.len() <= room);
@@ -1885,6 +1898,17 @@ mod tests {
         // 64 KB of path text in a canvas: the path that passes it is left out, a later short one
         // is drawn.
         assert!(d[6].path.is_some() && d[7].path.is_none() && d[8].path.is_some());
+        // A step with an id takes the pointer by itself: at most 200 of a canvas.
+        let dots = vec![r#"{"circle":[5,5,3],"id":"d","tip":"a dot"}"#; 201].join(",");
+        let (r, _) = rows(&format!(
+            r#"{{"rows":[{{"canvas":{{"height":9,"draw":[{dots}]}}}}]}}"#
+        ));
+        let d = &r[0].canvas.as_ref().expect("a canvas").draw;
+        assert_eq!(
+            (d[0].id.as_deref(), d[0].tip.as_deref()),
+            (Some("d"), Some("a dot"))
+        );
+        assert!(d[199].id.is_some() && d[200].id.is_none() && d[200].circle.is_some());
     }
 
     #[test]

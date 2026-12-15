@@ -1330,7 +1330,39 @@ impl FenceViewState {
             pecofence_render::Part::Cell(c) => (p.row, c),
             pecofence_render::Part::Row => (p.row, cells),
             pecofence_render::Part::Piece(piece) => (p.row, cells + 1 + piece),
+            // A step of the row's drawing stands after the pieces.
+            pecofence_render::Part::Shape(step) => {
+                let pieces = rows.and_then(|r| r.get(p.row)).map_or(0, |r| r.spans.len());
+                (p.row, cells + 1 + pieces + step)
+            }
         }
+    }
+
+    /// A plugin fence: what its plugin hears of a press (`up`: of the release after one) on
+    /// target `t`, with the pointer at client (`x`, `y`): where that is from the target's top
+    /// left, in DIPs, and the modifier keys held. None for a script fence, and for a target
+    /// that the view shown now does not have.
+    pub(super) fn plugin_pointer(
+        &self,
+        t: super::ScriptTarget,
+        up: bool,
+        (x, y): (i32, i32),
+    ) -> Option<Command> {
+        use pecofence_platform::msg::{VK_CONTROL, VK_MENU, VK_SHIFT};
+        let at = self.script_resolve(&t)?;
+        (self.script.as_ref()?.rows.get(at.0)).filter(|r| r.plugin)?;
+        let records = &self.script_painted.items;
+        let own = records.iter().find(|p| self.script_pair(p) == at)?.rect;
+        let scale = self.scale();
+        let cx = (x - self.content_x) as f32 / scale - own.left;
+        let cy = (y - self.content_y) as f32 / scale - own.top;
+        Some(Command::PluginPointer {
+            fence: self.active,
+            target: t,
+            up,
+            at: (cx, cy),
+            keys: [VK_CONTROL, VK_SHIFT, VK_MENU].map(window::key_down),
+        })
     }
 
     /// 脚本栅栏: the part of the area of row `row`, cell `cell` that shows (content DIPs).

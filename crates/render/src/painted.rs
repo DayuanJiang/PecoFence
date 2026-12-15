@@ -8,6 +8,7 @@
 //! the rows of the view carry the whole chain (their own `parent`), which the app walks.
 //! Keyboard focus and the place of an open editor are not looked up by a point.
 
+use std::rc::Rc;
 use windows_canvas::Rect;
 
 /// The part of a row a record stands for.
@@ -20,6 +21,35 @@ pub enum Part {
     /// A piece of a row's text that takes a click (its place in the row's pieces): a record
     /// for each line it is on.
     Piece(usize),
+    /// A step of a row's canvas that takes the pointer (its place in the steps).
+    Shape(usize),
+}
+
+/// The outline of a painted thing that is no rectangle, a shape of a canvas: the point is on
+/// it when it is inside its filled area (`closed`: the outline with every figure closed, and
+/// whether the nonzero rule fills it, else the even-odd one) or within `stroke` DIPs of its
+/// line (half the line's width; a dashed line counts in its gaps too). `origin`: where the
+/// outline's (0, 0) is on the surface.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HitShape {
+    pub outline: Rc<kurbo::BezPath>,
+    pub closed: Option<(Rc<kurbo::BezPath>, bool)>,
+    pub stroke: f32,
+    pub origin: (f32, f32),
+}
+
+impl HitShape {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        use kurbo::{ParamCurveNearest, Shape};
+        let p = kurbo::Point::new(f64::from(x - self.origin.0), f64::from(y - self.origin.1));
+        let filled = self.closed.as_ref().is_some_and(|(path, winding)| {
+            let turns = path.winding(p);
+            if *winding { turns != 0 } else { turns % 2 != 0 }
+        });
+        let reach = f64::from(self.stroke).powi(2);
+        let on_line = || (self.outline.segments()).any(|s| s.nearest(p, 0.1).distance_sq <= reach);
+        filled || (self.stroke > 0.0 && on_line())
+    }
 }
 
 /// One painted thing. A thing painted in several pieces (a text on several lines) has a
@@ -35,6 +65,8 @@ pub struct Painted {
     pub clip: u16,
     /// The record of what it stands in, when that has one.
     pub parent: Option<u32>,
+    /// Its outline inside `rect`, in [`Records::shapes`]; None: the whole rectangle.
+    pub shape: Option<u32>,
 }
 
 /// A clip: a rectangle with rounded corners, inside its parent clip.
@@ -51,6 +83,7 @@ pub struct PaintClip {
 pub struct Records {
     pub items: Vec<Painted>,
     pub clips: Vec<PaintClip>,
+    pub shapes: Vec<HitShape>,
 }
 
 impl Records {
@@ -79,8 +112,17 @@ impl Records {
             rect,
             clip,
             parent,
+            shape: None,
         });
         (self.items.len() - 1) as u32
+    }
+
+    /// Gives the record added last an outline inside its rectangle.
+    pub fn shape_last(&mut self, shape: HitShape) {
+        if let Some(last) = self.items.last_mut() {
+            self.shapes.push(shape);
+            last.shape = Some((self.shapes.len() - 1) as u32);
+        }
     }
 
     /// Whether (`x`, `y`) is inside clip `clip` and the clips it stands in.
@@ -107,7 +149,13 @@ impl Records {
     pub fn at(&self, x: f32, y: f32) -> Option<usize> {
         self.items.iter().rposition(|p| {
             let r = p.rect;
-            x >= r.left && x < r.right && y >= r.top && y < r.bottom && self.inside(p.clip, x, y)
+            let on = |s: u32| (self.shapes.get(s as usize)).is_some_and(|s| s.contains(x, y));
+            x >= r.left
+                && x < r.right
+                && y >= r.top
+                && y < r.bottom
+                && self.inside(p.clip, x, y)
+                && p.shape.is_none_or(on)
         })
     }
 
@@ -147,6 +195,76 @@ impl Records {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shape_holds_the_points_in_its_fill_and_on_its_line() {
+        use kurbo::Shape;
+        let path = |d: &str| Rc::new(kurbo::BezPath::from_svg(d).unwrap());
+        // A filled triangle that stands at (100, 50) on the surface.
+        let triangle = path("M 0 40 L 20 0 L 40 40 Z");
+        let filled = HitShape {
+            outline: triangle.clone(),
+            closed: Some((triangle.clone(), true)),
+            stroke: 0.0,
+            origin: (100.0, 50.0),
+        };
+        assert!(filled.contains(120.0, 80.0) && !filled.contains(102.0, 55.0));
+        // Its outline alone, 4 DIPs wide: on the line, not inside, not 3 DIPs off the line.
+        let line = HitShape {
+            closed: None,
+            stroke: 2.0,
+            ..filled.clone()
+        };
+        assert!(line.contains(120.0, 91.0) && !line.contains(120.0, 80.0));
+        assert!(!line.contains(120.0, 93.5));
+        // One square inside another: the nonzero rule fills the middle, the even-odd rule
+        // leaves a hole there.
+        let squares = path("M 0 0 H 40 V 40 H 0 Z M 10 10 H 30 V 30 H 10 Z");
+        let rule = |winding: bool| HitShape {
+            outline: squares.clone(),
+            closed: Some((squares.clone(), winding)),
+            stroke: 0.0,
+            origin: (0.0, 0.0),
+        };
+        assert!(rule(true).contains(20.0, 20.0) && !rule(false).contains(20.0, 20.0));
+        assert!(rule(false).contains(5.0, 20.0));
+        // A circle as a canvas makes it: the corner of its box is outside.
+        let circle = Rc::new(kurbo::Circle::new((20.0, 20.0), 10.0).to_path(0.05));
+        let dot = HitShape {
+            outline: circle.clone(),
+            closed: Some((circle, true)),
+            stroke: 0.0,
+            origin: (0.0, 0.0),
+        };
+        assert!(dot.contains(20.0, 20.0) && !dot.contains(11.5, 11.5));
+        // Of two records at a point, the one painted last is the thing there; a point in a
+        // shape's box and outside the shape belongs to what is under it.
+        let mut records = Records::default();
+        let whole = records.clip(PaintClip {
+            rect: Rect::from_xywh(0.0, 0.0, 200.0, 100.0),
+            radius: 0.0,
+            region: None,
+            parent: None,
+        });
+        records.push(
+            0,
+            Part::Row,
+            Rect::from_xywh(0.0, 0.0, 200.0, 100.0),
+            whole,
+            None,
+        );
+        records.push(
+            0,
+            Part::Shape(0),
+            Rect::from_xywh(10.0, 10.0, 20.0, 20.0),
+            whole,
+            Some(0),
+        );
+        records.shape_last(dot);
+        let part = |x: f32, y: f32| records.at(x, y).map(|i| records.items[i].part);
+        assert_eq!(part(20.0, 20.0), Some(Part::Shape(0)));
+        assert_eq!(part(11.5, 11.5), Some(Part::Row));
+    }
 
     fn clip(rect: [f32; 4], radius: f32, parent: Option<u16>) -> PaintClip {
         PaintClip {
