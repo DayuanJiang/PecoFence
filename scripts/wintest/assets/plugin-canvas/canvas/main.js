@@ -4,6 +4,8 @@
 //   3 o'clock clockwise, with "65%" in its middle;
 //   a red triangle (110,90 140,20 170,90);
 //   a magenta square with a square hole (even-odd), from (190, 20) to (250, 80).
+//   a bar from (10, 93) to (290, 99) filled with a gradient from red to blue;
+//   a cyan bar turned a quarter about (270, 47): it stands from (267, 39) to (273, 55);
 //   two circles with an id that overlap: "under" round (300, 30) and "over" round (320, 30),
 //   each of radius 20; a click on one is a click with its id.
 // The second canvas has 200 paths, which move a little every second.
@@ -24,6 +26,8 @@ function draw() {
       { text: "65%", at: [50, 50], size: 16, textAnchor: "middle", dominantBaseline: "central" },
       { polygon: "110,90 140,20 170,90", fill: "#ff0000" },
       { path: "M 190 20 H 250 V 80 H 190 Z M 205 35 H 235 V 65 H 205 Z", fill: "#ff00ff", fillRule: "evenodd" },
+      { rect: [10, 93, 280, 6], fill: "linear-gradient(90deg, #ff0000, #0000ff)" },
+      { rect: [262, 44, 16, 6], fill: "#00ffff", transform: "rotate(90 270 47)" },
       { circle: [300, 30, 20], fill: "#808080", id: "under", tip: "the lower one" },
       { circle: [320, 30, 20], fill: "#404040", id: "over" },
     ] } },

@@ -1,7 +1,7 @@
 # 插件的轻量层, SVG's shapes in a light plugin's canvas (PecoFence 0.5.7). With the kit's test
 # plugin assets/plugin-canvas/canvas: a ring of 65 % (a dashed circle that starts at 3 o'clock
 # and runs clockwise) with a text in its middle, a filled polygon, a path with a hole by the
-# even-odd rule, two circles with an id that overlap (a click goes to the one painted last, a
+# even-odd rule, a bar filled with a gradient, a bar turned by a transform, two circles with an id that overlap (a click goes to the one painted last, a
 # point in a circle's box and outside the circle is no click), and a canvas of 200 paths that
 # is drawn again every second.
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-canvas.ps1
@@ -57,6 +57,10 @@ $my = if ($ys.Count) { (($ys | Measure-Object -Minimum).Minimum + ($ys | Measure
 Check 'the text stands with its middle at the middle of the ring' ($xs.Count -gt 20 -and [math]::Abs($mx - 50) -le 3 -and [math]::Abs($my - 50) -le 4) "ink=$($xs.Count) middle=$mx,$my"
 Check 'the polygon is filled in its colour' ((Red (At $g $o 140 70)) -and -not (Red (At $g $o 115 30))) "inside=$(At $g $o 140 70) outside=$(At $g $o 115 30)"
 Check 'the path with two squares has its hole by the even-odd rule' ((Magenta (At $g $o 197 27)) -and -not (Magenta (At $g $o 220 50))) "frame=$(At $g $o 197 27) hole=$(At $g $o 220 50)"
+$gl = At $g $o 20 96; $gm = At $g $o 150 96; $gr = At $g $o 280 96
+Check 'a gradient runs from red on the left to blue on the right' ($gl.R -gt $gl.B + 100 -and $gr.B -gt $gr.R + 100 -and [math]::Abs($gm.R - $gm.B) -lt 70) "left=$gl middle=$gm right=$gr"
+$tin = At $g $o 270 53; $tout = At $g $o 264 47
+Check 'a step with a transform is drawn turned about its point' (($tin.G -gt 200 -and $tin.B -gt 200 -and $tin.R -lt 80) -and -not ($tout.G -gt 200 -and $tout.B -gt 200 -and $tout.R -lt 80)) "turned=$tin where it was=$tout"
 $g.Dispose()
 
 Case 'shapes that answer the pointer'
