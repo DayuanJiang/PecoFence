@@ -328,6 +328,7 @@ impl App {
     /// meanwhile has no such row or cell.
     pub(super) fn plugin_press_cancelled(&mut self, fence: FenceId) {
         tracing::info!(%fence, "plugin fence: the pressed row or cell is not in the newest view, the press is cancelled");
+        self.plugin_event(fence, "pointercancel", serde_json::json!({}));
     }
 
     /// The pointer went onto row `row` of plugin fence `fence`, which tells the plugin (None:
