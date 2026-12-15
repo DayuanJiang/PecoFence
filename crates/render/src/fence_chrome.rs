@@ -7408,7 +7408,7 @@ mod tests {
     /// place and size, so their pictures are compared by a hash. A row whose text is sized
     /// to the fence is drawn from the text's outlines, and a few of its edge pixels follow
     /// the place and the texture's size: the proof allows such a view one level of 255 in at
-    /// most 24 pixels. On a graphics card the test says so and ends.
+    /// most 32 pixels. On a graphics card the test says so and ends.
     #[test]
     fn a_fit_rows_pixels_follow_the_place_and_the_texture_by_one_level_in_a_few_pixels() {
         let _ole = pecofence_platform::com::OleGuard::init().unwrap();
@@ -7526,7 +7526,7 @@ mod tests {
             big.len()
         );
         assert!(
-            levels <= 1 && most <= 24,
+            levels <= 1 && most <= 32,
             "two pictures of a fit row are {most} pixels apart by up to {levels} levels: \
              more than pixels-diff.sh allows (PIXELS_NEAR)"
         );

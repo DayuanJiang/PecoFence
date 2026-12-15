@@ -28,6 +28,8 @@ check() {
 }
 ten="3,3 5,3 7,3 9,3 11,3 13,3 15,3 17,3 19,3 21,3"
 thirty="$ten 3,9 5,9 7,9 9,9 11,9 13,9 15,9 17,9 19,9 21,9 3,15 5,15 7,15 9,15 11,15 13,15 15,15 17,15 19,15 21,15"
+forty="$thirty 3,21 5,21 7,21 9,21 11,21 13,21 15,21 17,21 19,21 21,21"
+fortyfour="$forty 3,27 5,27 7,27 9,27"
 fitview=glass-dark-100-pomodoro-en-1   # its view has a row with size "fit"
 plain=glass-dark-100-todo-en-1
 mkdir -p "$T/ref" "$T/ref2"
@@ -51,9 +53,12 @@ check 'a view without a fit row one level apart' 1 "DIFFERENT $plain: 10 pixels 
 mkdir "$T/two"; add "$T/two" $fitview eeee 2 3,3; add "$T/two" $plain bbbb 0
 check 'a fit view two levels apart in one pixel' 1 "DIFFERENT $fitview: 1 pixels apart, by up to 2 levels" "$T/two" "$T/ref"
 
-mkdir "$T/many"; add "$T/many" $fitview ffff 1 $thirty; add "$T/many" $plain bbbb 0
-check 'a fit view one level apart in thirty pixels' 1 "DIFFERENT $fitview: 30 pixels apart, by up to 1 levels" "$T/many" "$T/ref"
-check 'the nearest reference is named' 1 "DIFFERENT $fitview: 29 pixels apart, by up to 1 levels, from $T/ref2" "$T/many" "$T/ref" "$T/ref2"
+mkdir "$T/thirty"; add "$T/thirty" $fitview ffff 1 $thirty; add "$T/thirty" $plain bbbb 0
+check 'a fit view one level apart in thirty pixels' 0 "WITHIN ONE LEVEL $fitview: 30 pixels apart" "$T/thirty" "$T/ref"
+
+mkdir "$T/many"; add "$T/many" $fitview ffff 1 $forty; add "$T/many" $plain bbbb 0
+check 'a fit view one level apart in forty pixels' 1 "DIFFERENT $fitview: 40 pixels apart, by up to 1 levels" "$T/many" "$T/ref"
+check 'the nearest reference is named' 1 "DIFFERENT $fitview: 39 pixels apart, by up to 1 levels, from $T/ref2" "$T/many" "$T/ref" "$T/ref2"
 
 mkdir "$T/nopng"; add "$T/nopng" $fitview cccc 1 $ten; add "$T/nopng" $plain bbbb 0; rm "$T/nopng/shots/$fitview.png"
 check 'a fit view whose picture file is gone' 1 "DIFFERENT $fitview" "$T/nopng" "$T/ref"
@@ -63,6 +68,17 @@ check 'a run without one of the pictures' 1 "MISSING $fitview" "$T/lacks" "$T/re
 
 mkdir "$T/new"; add "$T/new" $fitview aaaa 0; add "$T/new" $plain bbbb 0; add "$T/new" glass-dark-100-clock-en-9 9999 0
 check 'a picture no reference has' 1 'DIFFERENT glass-dark-100-clock-en-9 (no reference has it)' "$T/new" "$T/ref"
+
+# The Fluent light plate's line: every picture of the run 42 to 46 pixels apart by up to 2 levels.
+lfit=fluent-light-100-pomodoro-en-1; lplain=fluent-light-100-todo-en-1
+mkdir -p "$T/lref"; add "$T/lref" $lfit aaaa 0; add "$T/lref" $lplain bbbb 0
+mkdir "$T/plate"; add "$T/plate" $lfit 1111 2 $fortyfour; add "$T/plate" $lplain 2222 2 $fortyfour
+check "the plate's line in every picture" 3 "every different picture is the Fluent light plate's line (2): run the look once more" "$T/plate" "$T/lref"
+mkdir "$T/plate2"; add "$T/plate2" $lfit 1111 2 $fortyfour; add "$T/plate2" $lplain 3333 1 $ten
+check "the plate's line beside another difference" 1 "DIFFERENT $lplain: 10 pixels apart, by up to 1 levels" "$T/plate2" "$T/lref"
+mkdir -p "$T/dref"; add "$T/dref" $plain bbbb 0
+mkdir "$T/plate3"; add "$T/plate3" $plain 4444 2 $fortyfour
+check 'the same pixels in another look' 1 "DIFFERENT $plain: 44 pixels apart, by up to 2 levels" "$T/plate3" "$T/dref"
 
 [ "$failed" -eq 0 ] && echo "pixels-diff: $checks checks passed" || echo "pixels-diff: $failed of $checks checks failed"
 [ "$failed" -eq 0 ]

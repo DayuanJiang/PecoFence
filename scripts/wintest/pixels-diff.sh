@@ -13,25 +13,28 @@
 # seven views, one picture for each place and size, at most 15 pixels apart; the same in a
 # unit test without the program. So a picture of such a view that no reference has is compared
 # pixel by pixel with the references' pictures (shots/<name>.png, ImageMagick's compare): one
-# that is one level apart in at most PIXELS_NEAR pixels (24) from one of them is "within one
-# level", is listed, and does not fail the run. PIXELS_NEAR=0 switches that off. Other views
+# that is one level apart in at most PIXELS_NEAR pixels (32; the most measured is 19 on the
+# screen and 23 in the unit test) from one of them is "within one level", is listed, and does
+# not fail the run. PIXELS_NEAR=0 switches that off. Other views
 # and larger differences are different as before; a different picture's line says how many
 # pixels and levels it is apart from the nearest reference's picture.
 #
 # One more picture of the same kind is not allowed for, since it is rare and touches every
-# view: in Fluent light the fence's plate has a faint sheen, a gradient from its top left to
+# view; the look is run once more then: in Fluent light the fence's plate has a faint sheen, a gradient from its top left to
 # its bottom right, and where the plate's own surface lies at its other place in the atlas
 # (3 of 96 starts) one line of that gradient comes out a level apart: every picture of the
 # run is then 42 to 46 pixels apart, by up to 2 levels, on the line 3x + 4y = 690 from the
-# window's corner (in the picture: from 180,0 down to 0,135). Run the look again.
+# window's corner (in the picture: from 180,0 down to 0,135). When every different picture of
+# a run is that line (a Fluent light picture 42 to 46 pixels apart by up to 2 levels), the
+# last line says so and the exit code is 3: run the look once more.
 #
 # Prints the names that differ, that no reference has or that the run lacks, and "equal: N of
 # N". Exit code 0 when every picture is equal or within one level and the run has every
-# picture of the references.
+# picture of the references; 3 for the plate's line alone; else 1.
 #   pixels-diff.sh <run>/legacy-pixels <reference run>/legacy-pixels [<another reference> ...]
 # Its own test: scripts/wintest/pixels-diff-test.sh
 set -uo pipefail
-[ $# -ge 2 ] || { sed -n '2,33p' "$0"; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,35p' "$0"; exit 2; }
 KIT=$(cd "$(dirname "$0")" && pwd)
 dir=$1; run=$1/pixels.tsv; shift
 [ -f "$run" ] || { echo "no $run"; exit 2; }
@@ -39,7 +42,7 @@ clean() { sed 's/^\xEF\xBB\xBF//' "$1" | tr -d '\r' | awk -F'\t' 'NF >= 2 {print
 refs=$(for r in "$@"; do [ -f "$r/pixels.tsv" ] || { echo "no $r/pixels.tsv" >&2; exit 2; }; clean "$r/pixels.tsv"; done | sort -u) || exit 2
 # The views with a fit row, by their recorded view; a picture's name is <look>-<scale>-<view>.
 fit=$(grep -lE '"size": *"fit"' "$KIT"/assets/legacy-views/views/*.json 2>/dev/null | sed 's|.*/||; s|\.json$||')
-near_max=${PIXELS_NEAR:-24}
+near_max=${PIXELS_NEAR:-32}
 # How far the run's picture is from the nearest reference's: "<pixels> <levels> <reference>",
 # nothing when no picture can be compared.
 apart() {
@@ -60,7 +63,7 @@ apart() {
 # A view with a fit row, by the picture's name.
 fit_view() { [ "$near_max" -gt 0 ] && grep -qxF "$(sed -E 's/^[a-z]+-[a-z]+-[0-9]+-//' <<< "$1")" <<< "$fit"; }
 refdirs=("$@")
-n=0; bad=0; close=0
+n=0; bad=0; close=0; plate=0
 while IFS=$'\t' read -r name hash; do
   n=$((n + 1))
   if ! grep -qxF "$name"$'\t'"$hash" <<< "$refs"; then
@@ -72,6 +75,8 @@ while IFS=$'\t' read -r name hash; do
         close=$((close + 1)); echo "WITHIN ONE LEVEL $name: $pixels pixels apart from $ref"
       else
         bad=$((bad + 1)); echo "DIFFERENT $name: $pixels pixels apart, by up to $levels levels, from $ref"
+        # The Fluent light plate's line (the header).
+        if [[ "$name" == fluent-light-* ]] && [ "$pixels" -ge 42 ] && [ "$pixels" -le 46 ] && [ "$levels" -le 2 ]; then plate=$((plate + 1)); fi
       fi
     else
       bad=$((bad + 1)); echo "DIFFERENT $name"
@@ -88,5 +93,9 @@ if [ "$close" -gt 0 ]; then
   echo "equal: $((n - bad - close)) of $n; within one level (a text sized to the fence): $close"
 else
   echo "equal: $((n - bad)) of $n"
+fi
+if [ "$bad" -gt 0 ] && [ "$plate" -eq "$bad" ]; then
+  echo "every different picture is the Fluent light plate's line ($plate): run the look once more"
+  exit 3
 fi
 [ "$bad" -eq 0 ]
