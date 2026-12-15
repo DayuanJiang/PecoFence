@@ -235,6 +235,7 @@ const REPORTED_SETTINGS: &[&str] = &[
     "menuColor",
     "menuStyle",
     "themeStyle",
+    "fenceCorners",
     "labelColor",
     "titleAlign",
     "tabBar",

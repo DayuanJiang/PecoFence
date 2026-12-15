@@ -80,6 +80,41 @@ Check 'far, 30 px off: no pull, it stays where it was dropped' ($p2.y - $w.y -eq
 Pf fence move Photos --rect '900,500,240,200' | Out-Null
 Pf fence move Work --rect '420,120,300,250' | Out-Null; Start-Sleep -Milliseconds 700
 
+Case 'guide lines where the hand alone lines a fence up (GitHub #269, item 3)'
+# Without snapping (the switch off, or Alt held) the fence stays where the pointer puts it; an edge that is then
+# exactly level with another fence's gets its guide all the same, and one pixel off gets none.
+Pf fence move Work --rect '100,120,300,250' | Out-Null; Start-Sleep -Milliseconds 700
+$w = FR 'Work'
+function HandDrag([int]$off, [switch]$Alt) {
+  Pf fence move Photos --rect '1000,520,240,200' | Out-Null; Start-Sleep -Milliseconds 700
+  $ph = FR 'Photos'
+  $sx = $ph.x + 100; $sy = $ph.y + 16; $tx = 1100; $ty = $w.y + $off + 16
+  [G]::MoveTo($sx, $sy); Start-Sleep -Milliseconds 150; MDown; Start-Sleep -Milliseconds 150
+  if ($Alt) { [G]::KeyDown(0x12); Start-Sleep -Milliseconds 100 }
+  Glide $sx $sy $tx $ty 24 25; Start-Sleep -Milliseconds 600
+  $g = GuideOn
+  if ($off -eq 0) { Shot "hand-level$(if ($Alt) { '-alt' })-mid-drag" }
+  # Alt goes up well after the button: the release itself is still a move of the drag, and one that
+  # finds Alt up snaps (a first run let both go together, and the fence 3 px off ended level).
+  MUp; if ($Alt) { Start-Sleep -Milliseconds 400; [G]::KeyUp(0x12) }; Start-Sleep -Milliseconds 900
+  return @{ guides = $g; top = (FR 'Photos').y - $w.y }
+}
+Pf settings set snapping.enabled false | Out-Null; Start-Sleep -Milliseconds 600
+$level = HandDrag 0; $one = HandDrag 1; $three = HandDrag 3
+Check 'snapping off, the top put level by hand: a guide shows, and the fence stays there' ($level.guides -ge 1 -and $level.top -eq 0) "guide windows $($level.guides), dropped top offset $($level.top)"
+Check 'snapping off, 1 px and 3 px off: no guide, no pull' ($one.guides -eq 0 -and $one.top -eq 1 -and $three.guides -eq 0 -and $three.top -eq 3) "1 px: guide windows $($one.guides), top offset $($one.top); 3 px: $($three.guides), $($three.top)"
+Pf settings set snapping.guideLines false | Out-Null; Start-Sleep -Milliseconds 600
+$none = HandDrag 0
+Check 'snapping off and the guide lines switched off too: no guide' ($none.guides -eq 0 -and $none.top -eq 0) "guide windows $($none.guides), top offset $($none.top)"
+Pf settings set snapping.guideLines true | Out-Null
+Pf settings set snapping.enabled true | Out-Null; Start-Sleep -Milliseconds 600
+$altLevel = HandDrag 0 -Alt; $altThree = HandDrag 3 -Alt
+Check 'snapping on with Alt held: level by hand shows a guide, 3 px off shows none and is not pulled' ($altLevel.guides -ge 1 -and $altLevel.top -eq 0 -and $altThree.guides -eq 0 -and $altThree.top -eq 3) "level: guide windows $($altLevel.guides), top offset $($altLevel.top); 3 px: $($altThree.guides), $($altThree.top)"
+$pulled = HandDrag 3
+Check 'snapping on, no key: 3 px off is pulled level and shows its guide, as before' ($pulled.guides -ge 1 -and $pulled.top -eq 0) "guide windows $($pulled.guides), top offset $($pulled.top)"
+Pf fence move Photos --rect '900,500,240,200' | Out-Null
+Pf fence move Work --rect '420,120,300,250' | Out-Null; Start-Sleep -Milliseconds 700
+
 Case 'U16 Ctrl+wheel with a fence right below'
 Pf fence move Photos --rect '1100,500,240,200' | Out-Null
 Pf fence create --title Below --rect '420,378,300,200' | Out-Null; Start-Sleep -Seconds 1

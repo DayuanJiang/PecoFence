@@ -244,7 +244,9 @@ another PC (`config import`) is matched to this PC's desktops by name, then by p
 `documents`, `images`, `music`, `video`, `archives`, `namespace`, `other`; the same tests the `type`
 rule condition uses), `ext`, `size`, `modified`, `created` (Unix seconds), `openCount`, `lastOpened`,
 `shortcutTarget` (resolved `.lnk` path or `.url` URL), `shortcutArguments` (a `.lnk`'s command-line
-arguments), `fileName`, `assignedBy` and `rule` (the rule that filed it). Two shortcuts are
+arguments), `cloud` (a file of a cloud folder such as OneDrive: `online` when it is only online, `here`
+when it is on this PC, `kept` when it is always kept on this PC; `null` for any other file),
+`fileName`, `assignedBy` and `rule` (the rule that filed it). Two shortcuts are
 duplicates only when both `shortcutTarget` and `shortcutArguments` match: the same `ModOrganizer.exe`
 with another profile argument launches something else. `--kind` and `--ext` filter the list on the
 client. Most of a messy desktop can be sorted from these fields alone; open a file
@@ -357,6 +359,9 @@ or tab with a `titleColor` of its own keeps it; default auto),
 `builtin:midnight`, or the name of a theme file in the `themes` folder next to `config.json`,
 without `.json`; while it loads, its base style takes the place of `themeStyle`; `null` = the
 built-in style; see [THEMES.md](THEMES.md)),
+`fenceCorners` (「栅栏圆角」: followTheme/square: the corners of every fence as the style or the theme
+file gives them (Fluent 8 DIPs, Liquid Glass 16, a theme file's `cornerRadius`), or square
+whatever the theme says; default followTheme),
 `font` (「字体」 on the settings page: the family of the fence titles, tabs and item names, such as
 `"Malgun Gothic"` or `"微软雅黑"`; it takes the place of the theme file's fonts and of Windows'
 fonts at their sizes and weights; a family that is not installed is left aside; `null` = 默认),
@@ -390,10 +395,10 @@ bar shows the name only; double-clicking the title and the fence menu still roll
 chevron; it opens to its own width, which `rect` keeps; default off), `snapping.enabled`, `snapping.gapPx` (the gap, in DIPs,
 fences keep to each other and the screen edges while snapping; 0 to 64, default 8),
 `snapping.sizeToCells` (resizing keeps whole icon columns and rows), `snapping.guideLines`
-(alignment guides while dragging, default on), `snapping.allowOverlap` (「允许栅栏重叠」: a fence stays
-where it is let go, also on another fence; a fence that stands open pushes and stops none; the
-fence pressed last is on top and a restart keeps that order; switched off, fences that lie on
-each other move apart at once; default off), `icons.chameleon`,
+(alignment guides while dragging or resizing, with and without snapping, default on),
+`snapping.allowOverlap` (「允许栅栏重叠」: a fence stays where it is let go, also on another fence; a fence
+that stands open pushes and stops none; the fence pressed last is on top and a restart keeps that
+order; switched off, fences that lie on each other move apart at once; default off), `icons.chameleon`,
 `icons.shortcutArrows` (Windows' shortcut arrow on the icons of shortcuts, default on), `peek.customHotkey` (the Peek
 shortcut as text such as `Ctrl+Shift+F` or `Win+Alt+Space`: Ctrl, Alt or Win plus a letter, digit,
 F1 to F24, Num0 to Num9, Space, Enter, Tab, Esc, Backspace, Insert, Delete, Home, End, PageUp,

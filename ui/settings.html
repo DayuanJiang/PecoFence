@@ -378,6 +378,7 @@
     background: repeating-linear-gradient(0deg, transparent 0 23px, #ffffff0d 23px 24px), repeating-linear-gradient(90deg, transparent 0 23px, #ffffff0d 23px 24px), var(--wall); }
   .mini-fence { position: relative; width: 84%; max-width: 230px; overflow: hidden; display: flex; flex-direction: column; }
   .tile-fluent .mini-fence { border-radius: 8px; background: var(--mini-panel); backdrop-filter: blur(14px) saturate(120%); border: 1px solid var(--mini-stroke); box-shadow: 0 8px 16px #0000003d; }
+  .square-fences .tile .mini-fence { border-radius: 0 !important; }
   .tile-glass .mini-fence { border-radius: 16px; box-shadow: 0 12px 22px -8px #15162250, 0 3px 6px -2px #15162224; }
   .tile-glass .mini-fence::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 2;
     padding: 1px; background: linear-gradient(145deg, #fffffff5, #ffffff25 36%, #53566338 58%, #ffffffcc 88%);
@@ -803,6 +804,8 @@
             <div class="s" id="customThemeHelp"></div>
             <div class="s error" id="customThemeError" aria-live="polite" hidden></div>
           </div></details></div>
+      <div class="card"><div class="l"><span class="ic">&#xE739;</span><div><div class="t">栅栏圆角</div><div class="s">选“直角”后，所有栅栏的四角都是直角，换主题也不变</div></div></div>
+        <select data-bind="fenceCorners"><option value="followTheme">跟随主题</option><option value="square">直角</option></select></div>
       <div class="card" id="liveRealtimeCard"><div class="l"><span class="ic" data-alt="&#xE7C4;">&#xE7C4;</span><div><div class="t">动态壁纸实时渲染</div><div class="s">Liquid Glass 栅栏里显示正在播放的壁纸；关闭后显示壁纸的静止截图或半透明玻璃</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="liveWallpaper.realtime"></div></div>
       <div class="card" id="liveFpsCard"><div class="l"><span class="ic">&#xE9D9;</span><div><div class="t">实时帧率</div><div class="s">每秒从动态壁纸取多少帧</div></div></div>
         <select data-bind="liveWallpaper.fps"><option value="15">15 fps</option><option value="30">30 fps</option><option value="60">60 fps</option></select></div>
@@ -868,7 +871,7 @@
       </div>
       <div class="card"><div class="l"><span class="ic">&#xE74B;</span><div><div class="t">展开时把下面的栅栏推开</div><div class="s">收起后它们会回到原位</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.pushNeighbors"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE73F;</span><div><div class="t">收起时缩到标题的宽度</div><div class="s">收起的栅栏只有名称或标签页那么宽，展开后恢复原来的宽度</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.compactRolled"></div></div>
-      <div class="card"><div class="l"><span class="ic">&#xE740;</span><div><div class="t">双击空白处放大栅栏</div><div class="s">双击栅栏里没有图标的地方，栅栏放大到屏幕正中，图标一起变大；再双击回到原位。放大时不能拖动，也不能改大小；“像桌面一样排列”的栅栏不参与</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="zoom.enabled"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE740;</span><div><div class="t">双击空白处放大栅栏</div><div class="s">双击栅栏里没有图标的地方，或用鼠标中键点栅栏里任意位置（图标上也行），栅栏放大到屏幕正中，图标一起变大；再双击空白处或再点一下中键回到原位。放大时不能拖动，也不能改大小；“像桌面一样排列”的栅栏不参与</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="zoom.enabled"></div></div>
       <h3>标题栏与标签页</h3>
       <div class="card"><div class="l"><span class="ic">&#xE737;</span><div><div class="t">鼠标悬停时才显示标题栏</div><div class="s">平时只显示图标，让桌面更清爽；每个栅栏可在“栅栏”页单独设置</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.titleOnHover"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE70E;</span><div><div class="t">隐藏标题栏右侧的项目数和折叠箭头</div><div class="s">标题栏只显示名称；双击标题或用右键菜单收起和展开</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.hideCountAndChevron"></div></div>
@@ -927,7 +930,7 @@
       <div class="card"><div class="l"><span class="ic">&#xE721;</span><div><div class="t">标题前显示放大镜</div><div class="s">一眼看出这个栅栏会自己更新</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="portalTitleIcon"></div></div>
       </div>
       <h3>外观</h3>
-      <div class="card"><div class="l"><span class="ic">&#xE744;</span><div><div class="t">不透明度</div><div class="s">全透明：平时不显示玻璃，鼠标悬停或栅栏收起时显示。更透明：底色更淡。更厚实：多一层底色</div></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE744;</span><div><div class="t">不透明度</div><div class="s">全透明：平时不显示玻璃，鼠标悬停时显示；收起后只留标题，鼠标移上去才显示玻璃。更透明：底色更淡。更厚实：多一层底色</div></div></div>
         <select id="fenceOpacity" data-fence="opacity"><option value="transparent">全透明</option><option value="clear">更透明</option><option value="default">默认</option><option value="solid">更厚实</option></select></div>
       <div class="card" id="fenceTransparentOnHover" hidden><div class="l"><span class="ic">&#xE962;</span><div><div class="t">鼠标移入时保持透明</div><div class="s">鼠标移到栅栏上时，玻璃和隐藏着的标题栏都不出现。按住标题栏原来的位置仍可拖动栅栏，拖动边缘仍可调整大小</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="transparentOnHover"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE790;</span><div><div class="t">色调</div><div class="s">给玻璃染上一层颜色，标签页的色条随之变化</div></div></div>
@@ -1327,6 +1330,8 @@
     // A custom theme's base style comes with the host's next state.
     const glass = settings.customTheme ? state.styleInUse === 'liquidGlass' : settings.themeStyle === 'liquidGlass';
     document.documentElement.classList.toggle('liquid-glass', glass);
+    // 栅栏圆角 at 直角: the pictures of the styles show square fences too.
+    document.documentElement.classList.toggle('square-fences', settings.fenceCorners === 'square');
     // Liquid Glass over a live wallpaper (the host's `liveWallpaper`): how the fences look
     // there and why. A wallpaper whose picture cannot be read gives a see-through pane, one
     // that can be read a frosted still picture.
@@ -2052,11 +2057,12 @@
       }
     });
   }
-  // Only these rows depend on their master switch: guide lines need snapping, hiding the inbox
-  // beside the Windows icons needs those icons shown ('!': while the master is off), and the
-  // shortcut rows (renderPeekHotkey) are what Peek's switch turns on. Gap, whole-cell sizing
-  // and dimming apply without them. A child starting with '#' is a button's id.
-  const DEPENDENT = [['snapping.guideLines', 'snapping.enabled'], ['#everythingAction', 'tools.everything']];
+  // Only these rows depend on their master switch: Everything's button needs its switch ('!'
+  // before a master: while it is off), and the shortcut rows (renderPeekHotkey) are what Peek's
+  // switch turns on. Guide lines (shown also where the hand alone lines a fence up, GitHub
+  // #269), gap, whole-cell sizing and dimming apply without them. A child starting with '#' is
+  // a button's id.
+  const DEPENDENT = [['#everythingAction', 'tools.everything']];
   // 「小工具」 page.
   function renderTools() {
     // Scripts of an imported configuration wait for the switch: its card says so and lists

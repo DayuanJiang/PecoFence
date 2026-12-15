@@ -420,7 +420,7 @@ impl FenceViewState {
         match live.as_ref().or(self.backdrop_crop.as_ref()) {
             Some(image) if self.is_clear() => {
                 // Captions sit on bare wallpaper at rest, on the default plate while it shows
-                // (the pointer over the fence, rolled up, a Peek): the ink is picked for what
+                // (the pointer over the fence, a Peek): the ink is picked for what
                 // is behind them now. The two agree unless the plate is much darker or
                 // lighter than the wallpaper (a dark theme file over a light wallpaper, light
                 // mode over a dark photo); `redraw_chrome_only` draws the content again then.
@@ -3031,6 +3031,7 @@ impl FenceViewState {
                 drop_target: 0.0,
                 alpha: l.alpha.value_at(now),
                 icon_alpha: 1.0,
+                cloud: None,
                 full_label: None,
                 label_inset: label_inset(l.label_wide),
             })
@@ -3061,6 +3062,7 @@ impl FenceViewState {
                 drop_target: fade.2,
                 alpha: alpha * fade.3,
                 icon_alpha: item.icon_fade.map_or(1.0, |t| t.value_at(now)),
+                cloud: item.cloud,
                 full_label: if unfold == Some(i) { full } else { None },
                 label_inset: label_inset(item.label_wide),
             }
@@ -3487,6 +3489,7 @@ impl FenceViewState {
                 drop_target: 0.0,
                 alpha: l.alpha.value_at(now),
                 icon_alpha: 1.0,
+                cloud: None,
             })
             .collect();
         let drawn = placed.iter().zip(&keys).zip(&alphas);
@@ -3511,6 +3514,7 @@ impl FenceViewState {
                 drop_target: fade.2,
                 alpha: alpha * fade.3,
                 icon_alpha: item.icon_fade.map_or(1.0, |t| t.value_at(now)),
+                cloud: item.cloud,
             }
         }));
         let group_headers = group_header_draws(&layout, scroll, metrics.header_h);

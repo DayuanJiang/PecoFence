@@ -18,7 +18,7 @@ const fixture = {
   settings: {
     language: 'zh-CN', idleOpacity: 1,
     autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
-    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
+    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 'followTheme', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
@@ -431,6 +431,20 @@ async function runTests() {
     await open();
     box.value = '12'; key('Enter'); await settle();
     assert(patches().length === count && select.value === '12', 'The same gap typed again must post nothing');
+    // Esc, then the blur that follows it: nothing is posted, and zero is not taken for blank.
+    await open();
+    box.value = '40'; key('Escape'); box.dispatchEvent(new win.Event('blur')); await settle();
+    assert(patches().length === count && select.value === '12' && box.hidden, 'Esc followed by a blur posted the typed gap');
+    await open();
+    box.value = '0'; key('Enter'); box.dispatchEvent(new win.Event('blur')); await settle();
+    assert(patches().length === count + 1 && patches().at(-1).settings.snapping.gapPx === 0, 'A typed 0 must post 0, once');
+    // A state the host sends while the box is open leaves the box and what is typed in it.
+    await open();
+    box.value = '3';
+    win.testRefresh(); await settle();
+    assert(!box.hidden && select.hidden && box.value === '3', 'A refresh closed the box or lost the typed number');
+    key('Enter'); await settle();
+    assert(patches().at(-1).settings.snapping.gapPx === 3 && select.value === '3' && box.hidden && !select.hidden, 'The number typed across a refresh was not set');
     doc = await reset();
   });
   await test('Notification icons render glyphs rather than escaped code text', async () => {
@@ -1325,6 +1339,24 @@ async function runTests() {
     current().menuStyleForced = null; frame.contentWindow.testRefresh(); await settle();
     assert(!sel.disabled && !card.classList.contains('disabled') && !note.offsetHeight && mark.offsetWidth && note.textContent === info, 'Not on again: ' + note.textContent);
   });
+  await test('栅栏圆角 offers 跟随主题 (the default) and 直角 right under 主题风格, posts the choice, and the pictures of the styles follow it (GitHub #310)', async () => {
+    doc = await reset();
+    const sel = doc.querySelector('[data-bind=fenceCorners]'), card = sel.closest('.card');
+    const radii = () => [...doc.querySelectorAll('.tile .mini-fence')].map(f => frame.contentWindow.getComputedStyle(f).borderTopLeftRadius).join();
+    assert([...sel.options].map(o => o.value + '=' + o.textContent).join() === 'followTheme=跟随主题,square=直角', 'Options: ' + [...sel.options].map(o => o.value + '=' + o.textContent).join());
+    assert(sel.value === 'followTheme', 'Default not shown: ' + sel.value);
+    assert(card.querySelector('.t').textContent === '栅栏圆角' && card.previousElementSibling.querySelector('#themeStyleTitle'), 'Not right under 主题风格');
+    const round = radii();
+    assert(round.startsWith('8px,16px') && !round.split(',').includes('0px'), 'The pictures of the styles are not round: ' + round);
+    sel.value = 'square'; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle();
+    const patch = frame.contentWindow.testMessages.filter(m => m.type === 'patchSettings').at(-1);
+    assert(patch && patch.settings.fenceCorners === 'square', 'Not posted: ' + JSON.stringify(patch && patch.settings.fenceCorners));
+    // The host answers with its state, as after every change.
+    current().settings.fenceCorners = 'square'; frame.contentWindow.testRefresh(); await settle();
+    assert(radii().split(',').every(r => r === '0px'), 'The pictures of the styles are not square: ' + radii());
+    current().settings.fenceCorners = 'followTheme'; frame.contentWindow.testRefresh(); await settle();
+    assert(radii() === round, 'Not round again: ' + radii());
+  });
   await test('字体 lists 默认 and the installed families, each in its face, and posts the choice (feedback #208)', async () => {
     doc = await reset();
     const sel = doc.getElementById('fontFamily');
@@ -2125,15 +2157,16 @@ async function runTests() {
   });
   await test('Dependent rows are disabled while their master switch is off', async () => {
     const guides = doc.querySelector('[data-bind="snapping.guideLines"]'), hotkey = doc.getElementById('peekHotkey');
+    // Guide lines show without snapping too (an edge the hand puts level gets its line, GitHub #269 item 3): the row stays usable.
     doc.querySelector('[data-bind="snapping.enabled"]').click(); await settle();
-    assert(!current().settings.snapping.enabled && guides.closest('.card').classList.contains('disabled'), 'Guide lines stay active without snapping');
+    assert(!current().settings.snapping.enabled && !guides.closest('.card').classList.contains('disabled') && guides.tabIndex === 0 && guides.getAttribute('aria-disabled') !== 'true', 'Guide lines are greyed out without snapping');
     const before = current().settings.snapping.guideLines;
     guides.click(); await settle();
-    assert(current().settings.snapping.guideLines === before, 'A disabled switch still changed its setting');
-    assert(guides.getAttribute('aria-disabled') === 'true' && guides.tabIndex === -1, 'Disabled switch is still announced as enabled');
+    assert(current().settings.snapping.guideLines === !before, 'The guide lines switch took no click while snapping is off');
+    guides.click(); await settle();
     assert(!doc.querySelector('[data-bind="snapping.gapPx"]').disabled && !doc.querySelector('[data-bind="snapping.sizeToCells"]').closest('.card').classList.contains('disabled'), 'Independent snapping options were disabled');
     doc.querySelector('[data-bind="snapping.enabled"]').click(); await settle();
-    assert(!guides.closest('.card').classList.contains('disabled') && guides.tabIndex === 0, 'Guide lines did not return');
+    assert(current().settings.snapping.enabled && current().settings.snapping.guideLines === before, 'Snapping or the guide lines did not come back as they were');
     doc.querySelector('[data-bind="peek.enabled"]').click(); await settle();
     assert(hotkey.disabled && doc.getElementById('peekHotkeyWin').disabled && doc.getElementById('peekHotkeyChoice').disabled
       && !doc.querySelector('[data-bind="peek.dim"]').closest('.card').classList.contains('disabled'), 'Peek hotkey/dim dependency wrong');
@@ -4194,11 +4227,15 @@ async function runTests() {
   await test('A row that its master switch greys out fades with that switch', async () => {
     doc = await reset();
     assert(await motionReady(), 'The page never allowed transitions');
-    const row = doc.querySelector('[data-bind="snapping.guideLines"]').closest('.card');
-    doc.querySelector('[data-bind="snapping.enabled"]').click();
-    assert(row.classList.contains('disabled'), '显示对齐参考线 is not greyed out while 吸附 is off');
+    // Everything's card under its switch (速览与搜索): the one row left that a master switch greys out.
+    doc.querySelector('[data-page=peek]').click(); await settle();
+    const master = doc.querySelector('[data-bind="tools.everything"]'), row = doc.getElementById('everythingCard');
+    if (row.classList.contains('disabled')) { master.click(); await until(() => !row.classList.contains('disabled') && !doc.getAnimations().some(a => row.contains(a.effect.target))); }
+    assert(!row.classList.contains('disabled'), "Everything's card is greyed out while its switch is on");
+    master.click();
+    assert(row.classList.contains('disabled'), "Everything's card is not greyed out while its switch is off");
     const fading = doc.getAnimations().filter(a => a.transitionProperty === 'color' && row.contains(a.effect.target)).map(a => a.effect.target.className);
-    assert(fading.includes('t') && fading.includes('switch-label'), 'The text of the row turns grey in one frame while its switch fades: ' + fading.join());
+    assert(fading.includes('t'), 'The text of the row turns grey in one frame while its switch fades: ' + fading.join());
     doc = await reset();
   });
   await test('The arrow of 「新建规则」 turns for as long as its body opens or closes', async () => {

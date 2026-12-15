@@ -396,7 +396,7 @@
   "这是“{0}”中的一个标签页，外观、锁定和自动高度对整组标签页生效": "Esta é uma aba de “{0}”; a aparência, o bloqueio e a altura automática valem para todas as abas",
   "桌面上还没有栅栏。可以从托盘菜单新建，或在桌面空白处拖出一个矩形。": "Ainda não há grupos. Crie um pelo menu do ícone na bandeja ou desenhe um retângulo em um espaço vazio da área de trabalho.",
   "桌面上还没有栅栏。可以在桌面空白处拖出一个矩形来新建。": "Ainda não há grupos. Desenhe um retângulo em um espaço vazio da área de trabalho para criar um.",
-  "全透明：平时不显示玻璃，鼠标悬停或栅栏收起时显示。更透明：底色更淡。更厚实：多一层底色": "Totalmente transparente: sem vidro em repouso; ele aparece ao passar o mouse e enquanto o grupo está recolhido. Mais transparente: uma camada de cor mais suave. Mais opaco: adiciona uma camada de cor",
+  "全透明：平时不显示玻璃，鼠标悬停时显示；收起后只留标题，鼠标移上去才显示玻璃。更透明：底色更淡。更厚实：多一层底色": "Totalmente transparente: sem vidro em repouso; ele aparece ao passar o mouse. Recolhido, fica só o título até o ponteiro estar sobre ele. Mais transparente: uma camada de cor mais suave. Mais opaco: adiciona uma camada de cor",
   "鼠标移入时保持透明": "Manter transparente ao passar o mouse",
   "鼠标移到栅栏上时，玻璃和隐藏着的标题栏都不出现。按住标题栏原来的位置仍可拖动栅栏，拖动边缘仍可调整大小": "Com o ponteiro sobre o grupo, nem o vidro nem a barra de título oculta aparecem. Você ainda pode arrastar o grupo pelo lugar da barra de título e redimensioná-lo pelas bordas",
   "给玻璃染上一层颜色，标签页的色条随之变化": "Colorir o vidro e os indicadores das abas",
@@ -1189,7 +1189,7 @@
   "第一次删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。之后不再显示，在栅栏上按 Ctrl+Z 照样能撤销。关闭后一次也不显示": "Na primeira vez que você exclui um grupo, organiza por regras ou envia um grupo para outra área de trabalho virtual, um aviso com Desfazer aparece no canto por 10 segundos. Depois ele não aparece mais, e Ctrl+Z em um grupo continua desfazendo. Desativado, não aparece nenhuma vez",
   "搜索别名\u0004撤销卡片|删除提示|通知|弹窗": "cartão desfazer|aviso de exclusão|notificações|pop-up",
   "双击空白处放大栅栏": "Duplo clique no espaço vazio para ampliar o grupo",
-  "双击栅栏里没有图标的地方，栅栏放大到屏幕正中，图标一起变大；再双击回到原位。放大时不能拖动，也不能改大小；“像桌面一样排列”的栅栏不参与": "Dê um duplo clique onde não há ícones: o grupo cresce no centro da tela, ícones incluídos; outro duplo clique o devolve. Ampliado, ele não pode ser arrastado nem redimensionado, e os grupos com “Organizar como a área de trabalho” ficam de fora.",
+  "双击栅栏里没有图标的地方，或用鼠标中键点栅栏里任意位置（图标上也行），栅栏放大到屏幕正中，图标一起变大；再双击空白处或再点一下中键回到原位。放大时不能拖动，也不能改大小；“像桌面一样排列”的栅栏不参与": "Dê um duplo clique onde não há ícones, ou clique com o botão do meio do mouse em qualquer ponto do grupo (até sobre um ícone): o grupo cresce no centro da tela, ícones incluídos; repita o gesto para devolvê-lo. Ampliado, ele não pode ser arrastado nem redimensionado, e os grupos com “Organizar como a área de trabalho” ficam de fora.",
   "以管理员身份运行\tCtrl+Shift+Enter": "Executar como administrador\tCtrl+Shift+Enter",
   "无法以管理员身份运行。": "Não foi possível executar como administrador.",
   "“开始”的固定和取消固定只能在 Windows 自己的桌面上做。请在托盘菜单选“临时显示 Windows 桌面”，再右键这个图标。": "Só a área de trabalho do Windows fixa ou desafixa em Iniciar. Menu: “Mostrar temporariamente a área de trabalho do Windows”.",
@@ -1219,5 +1219,8 @@
   "文件对话框意外关闭了，请再试一次。": "A caixa de diálogo de arquivos foi fechada inesperadamente. Tente novamente.",
   "无法打开属性。": "Não foi possível abrir as propriedades.",
   "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Uma versão anterior guardou um layout na pasta temporária. Grupos: {0}. Salvo pela última vez: {1}.\n{2}\nContinuar usando aqui? A pasta original fica como está.",
-  "文件操作没有完成，请检查文件。": "A operação com os arquivos não foi concluída. Verifique os arquivos."
+  "文件操作没有完成，请检查文件。": "A operação com os arquivos não foi concluída. Verifique os arquivos.",
+  "栅栏圆角": "Cantos dos grupos",
+  "直角": "Retos",
+  "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "Com “Retos”, todos os grupos ficam com cantos retos, seja qual for o tema"
 }

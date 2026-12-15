@@ -1411,6 +1411,7 @@ impl App {
             state.config.settings.theme_style,
             custom_theme.as_ref(),
             accent.as_ref(),
+            state.config.settings.fence_corners,
         );
         // Decoded on a worker while the rest of startup runs; in place before the first fence.
         let start_wake = sync::StartWake::default();

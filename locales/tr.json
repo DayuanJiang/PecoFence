@@ -420,7 +420,7 @@
   "这是“{0}”中的一个标签页，外观、锁定和自动高度对整组标签页生效": "Bu, “{0}” içinde bir sekme. Görünüm, kilit ve otomatik yükseklik tüm sekme grubuna uygulanır",
   "桌面上还没有栅栏。可以从托盘菜单新建，或在桌面空白处拖出一个矩形。": "Henüz kutu yok. Oluşturmak için bildirim alanı menüsünü kullanın veya masaüstünde bir dikdörtgen çizin.",
   "桌面上还没有栅栏。可以在桌面空白处拖出一个矩形来新建。": "Henüz kutu yok. Oluşturmak için masaüstünde bir dikdörtgen çizin.",
-  "全透明：平时不显示玻璃，鼠标悬停或栅栏收起时显示。更透明：底色更淡。更厚实：多一层底色": "Tamamen saydam: normalde cam yoktur; üzerine gelince ve kutu toplanmışken görünür. Daha saydam: daha hafif bir zemin. Daha opak: düz bir zemin ekler",
+  "全透明：平时不显示玻璃，鼠标悬停时显示；收起后只留标题，鼠标移上去才显示玻璃。更透明：底色更淡。更厚实：多一层底色": "Tamamen saydam: normalde cam yoktur; üzerine gelince görünür. Kutu toplanmışken yalnızca başlığı kalır, işaretçi üzerine gelince cam görünür. Daha saydam: daha hafif bir zemin. Daha opak: düz bir zemin ekler",
   "鼠标移入时保持透明": "İşaretçi altındayken saydam kal",
   "鼠标移到栅栏上时，玻璃和隐藏着的标题栏都不出现。按住标题栏原来的位置仍可拖动栅栏，拖动边缘仍可调整大小": "İşaretçi kutunun üzerindeyken ne cam ne de gizli başlık çubuğu görünür. Kutuyu yine başlık çubuğunun olduğu yerden sürükleyebilir, kenarlarından boyutlandırabilirsiniz",
   "给玻璃染上一层颜色，标签页的色条随之变化": "Camı ve uyumlu sekme göstergelerini renklendir",
@@ -1189,7 +1189,7 @@
   "第一次删除栅栏、按规则整理或把栅栏移到别的虚拟桌面后，右下角显示可以撤销的提示，10 秒后消失。之后不再显示，在栅栏上按 Ctrl+Z 照样能撤销。关闭后一次也不显示": "Bir kutuyu ilk kez sildiğinizde, öğeleri kurallara göre sıraladığınızda veya bir kutuyu başka bir sanal masaüstüne gönderdiğinizde köşede 10 saniye Geri Al bildirimi görünür. Sonrasında görünmez ve bir kutuda Ctrl+Z yine geri alır. Kapalıyken hiç görünmez",
   "搜索别名\u0004撤销卡片|删除提示|通知|弹窗": "geri al kartı|silme bildirimi|bildirimler|açılır pencere",
   "双击空白处放大栅栏": "Kutuyu büyütmek için boş alana çift tıkla",
-  "双击栅栏里没有图标的地方，栅栏放大到屏幕正中，图标一起变大；再双击回到原位。放大时不能拖动，也不能改大小；“像桌面一样排列”的栅栏不参与": "Bir kutuda simge olmayan bir yere çift tıklayın: simgeleriyle birlikte ekranın ortasına büyür; geri koymak için tekrar çift tıklayın. Büyütülmüşken sürüklenemez veya boyutlandırılamaz; masaüstü gibi dizilen kutular bunun dışındadır.",
+  "双击栅栏里没有图标的地方，或用鼠标中键点栅栏里任意位置（图标上也行），栅栏放大到屏幕正中，图标一起变大；再双击空白处或再点一下中键回到原位。放大时不能拖动，也不能改大小；“像桌面一样排列”的栅栏不参与": "Bir kutuda simge olmayan bir yere çift tıklayın veya kutunun herhangi bir yerine (bir simgenin üstüne de) farenin orta düğmesiyle tıklayın: simgeleriyle birlikte ekranın ortasına büyür; geri koymak için aynısını tekrar yapın. Büyütülmüşken sürüklenemez veya boyutlandırılamaz; masaüstü gibi dizilen kutular bunun dışındadır.",
   "以管理员身份运行\tCtrl+Shift+Enter": "Yönetici olarak çalıştır\tCtrl+Shift+Enter",
   "无法以管理员身份运行。": "Yönetici olarak çalıştırılamadı.",
   "“开始”的固定和取消固定只能在 Windows 自己的桌面上做。请在托盘菜单选“临时显示 Windows 桌面”，再右键这个图标。": "Başlangıç’a sabitleme ve kaldırma yalnızca Windows masaüstünde olur. Tepsi menüsü: “Windows masaüstünü geçici olarak göster”.",
@@ -1219,5 +1219,8 @@
   "文件对话框意外关闭了，请再试一次。": "Dosya penceresi beklenmedik şekilde kapandı. Lütfen tekrar deneyin.",
   "无法打开属性。": "Özellikler açılamadı.",
   "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Önceki bir sürüm geçici klasörde bir yerleşim bırakmış. Kutular: {0}. Son kayıt: {1}.\n{2}\nBurada kullanmayı sürdürmek ister misiniz? Özgün klasör olduğu gibi kalır.",
-  "文件操作没有完成，请检查文件。": "Dosya işlemi tamamlanmadı. Lütfen dosyaları kontrol edin."
+  "文件操作没有完成，请检查文件。": "Dosya işlemi tamamlanmadı. Lütfen dosyaları kontrol edin.",
+  "栅栏圆角": "Kutu köşeleri",
+  "直角": "Köşeli",
+  "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "“Köşeli” seçilince, tema ne olursa olsun bütün kutuların köşeleri köşeli olur"
 }

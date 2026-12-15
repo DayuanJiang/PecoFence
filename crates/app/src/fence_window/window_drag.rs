@@ -145,6 +145,8 @@ pub(super) fn flush_window_drag(
             snap_gap_px(gap_dip, scale),
             (SNAP_DIST_DIP as f32 * scale) as i32,
         );
+    } else if target == 0 {
+        guides = guides_where_it_stands(&rect, target_hwnd);
     }
     let snap_done = Instant::now();
     let (queue, hint_changed, requests, applied) = {

@@ -237,6 +237,9 @@ pub struct Settings {
     /// While it loads, its `base` takes the place of `themeStyle`.
     #[serde(default)]
     pub custom_theme: Option<String>,
+    /// 栅栏圆角 (GitHub #310): the theme's corners, or square ones whatever the theme says.
+    #[serde(default)]
+    pub fence_corners: FenceCorners,
     /// 字体 (feedback #208): the font family of the fence titles, tabs and item names. None
     /// keeps the theme file's fonts, else Windows' (Segoe UI Variable for titles, the desktop
     /// icon font for names). A family that is not installed is ignored.
@@ -585,6 +588,7 @@ impl Default for Settings {
             idle_opacity: 1.0,
             theme_style: ThemeStyle::Fluent,
             custom_theme: None,
+            fence_corners: FenceCorners::FollowTheme,
             font: None,
             label_color: LabelColor::Auto,
             title_align: TitleAlign::Left,
@@ -661,6 +665,19 @@ pub enum MenuStyle {
     Compact,
     /// Rows 32 DIPs tall with a rounded highlight, as Windows 11 draws its own menus.
     Windows11,
+}
+
+/// 栅栏圆角. The choice wins over the theme: a theme file's `cornerRadius` counts only with
+/// `followTheme`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum FenceCorners {
+    /// 跟随主题: the radius of the style or of the theme file (Fluent 8, Liquid Glass 16).
+    #[default]
+    FollowTheme,
+    /// 直角: no rounding, as a theme file with `cornerRadius` 0 gives.
+    Square,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -874,8 +891,9 @@ pub struct SnappingSettings {
     pub gap_px: i32,
     /// Resizing keeps whole icon columns and rows.
     pub size_to_cells: bool,
-    /// While snapping, guide lines along the edges a dragged or resized fence lines up with
-    /// and the screen centre lines it snapped to.
+    /// Guide lines along the edges a dragged or resized fence is level with and the screen
+    /// centre lines its centre is on: where snapping pulled it, and where the hand alone put
+    /// it (snapping off, or Alt held).
     pub guide_lines: bool,
     /// 允许栅栏重叠: a fence let go on another one stays there, a fence that stands open neither
     /// pushes nor stops another, and the fence pressed last is on top (`Layout::z_order`).
@@ -3633,8 +3651,10 @@ mod tests {
         json.as_object_mut().unwrap().remove("customTheme");
         json.as_object_mut().unwrap().remove("menuColor");
         json.as_object_mut().unwrap().remove("menuStyle");
+        json.as_object_mut().unwrap().remove("fenceCorners");
         let legacy: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(legacy.theme_style, ThemeStyle::Fluent);
+        assert_eq!(legacy.fence_corners, FenceCorners::FollowTheme);
         assert_eq!(legacy.menu_color, MenuColor::FollowMode);
         assert_eq!(legacy.menu_style, MenuStyle::Compact);
         assert_eq!(legacy.custom_theme, None);
@@ -3653,10 +3673,12 @@ mod tests {
                 label_color: LabelColor::White,
                 menu_color: MenuColor::Light,
                 menu_style: MenuStyle::Windows11,
+                fence_corners: FenceCorners::Square,
                 ..legacy.clone()
             };
             let json = serde_json::to_value(&settings).unwrap();
             assert_eq!(json["themeStyle"], "liquidGlass");
+            assert_eq!(json["fenceCorners"], "square");
             assert_eq!(json["menuColor"], "light");
             assert_eq!(json["menuStyle"], "windows11");
             assert_eq!(json["labelColor"], "white");

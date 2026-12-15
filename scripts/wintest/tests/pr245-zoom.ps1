@@ -10,10 +10,13 @@
 #   R  the review's cases: a double-click while a fence opens, 适应内容大小, auto height after the
 #      zoom, the switch off while zoomed, a fence under another, a large icon size, our own menu.
 #   T  a fence with tabs (a double-click on its tabs while zoomed keeps its size), animations off.
+#   M  the middle button (GitHub #325): a press anywhere in a fence, also on an icon, zooms it and
+#      a second one puts it back; nothing with the switch off, in a tool, rolled, during a Peek,
+#      in a web plugin's fence.
 #   P  cost: the frames of the tween (WM_SIZE frame times), the icon extractions of one zoom, CPU
 #      at rest while zoomed, memory after five zooms. Fluent and Liquid Glass.
 # 1600x900 box at 100 % (the same checks hold at 150 %: run with WINTEST_SCALE=150).
-if (-not (Get-Variable Part -ErrorAction SilentlyContinue) -or -not $Part) { $Part = 'ZTFGPR' }
+if (-not (Get-Variable Part -ErrorAction SilentlyContinue) -or -not $Part) { $Part = 'ZTFGPRM' }
 
 Case 'setup'
 CloseWindows
@@ -426,6 +429,114 @@ function PartA() {
   RecStop
 }
 
+# M: the middle button (GitHub #325). A fence full of icons has no empty spot to double-click: a
+# press of the middle button anywhere in it zooms it, also on an icon (which is not opened), on
+# the title row and on empty space; a second press puts it back. Nothing with the switch off, in
+# a tool fence, in a rolled fence, during a Peek; a web plugin's page keeps the button.
+function MClickAt($x, $y, $ms = 900) { [G]::MoveTo($x, $y); Start-Sleep -Milliseconds 150; [G]::mouse_event(0x20, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40; [G]::mouse_event(0x40, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds $ms }
+function Turns() { return @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'middle button in a fence: the zoom turns' }).Count }
+# The presses a fence's window got and refused (the press reached the fence, and nothing zoomed).
+function Refused() { return @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'middle button in a fence: no zoom here' }).Count }
+function PartM() {
+  trap { PfTrap $_; continue }
+  Case 'M the middle button zooms a full fence'
+  ClearFences | Out-Null
+  $a = NewPlain '中键A' '200,150,260,240' @('zm1.txt', 'zm2.txt', 'zm3.txt', 'zm4.txt', 'zm5.txt', 'zm6.txt')
+  $b = NewPlain '中键B' '1360,150,220,240' @('zn1.txt')
+  $ha = WinOf $a; $hb = WinOf $b
+  Check 'M two fences made' ($ha -ne [IntPtr]::Zero -and $hb -ne [IntPtr]::Zero) "a=$ha b=$hb"
+  $r0 = R4 $ha; $s0 = Saved $a
+  $p = CellPt '中键A' 4
+  MClickAt $p[0] $p[1]
+  $r1 = R4 $ha
+  Check 'M a middle click on an icon zooms the fence to the middle of the screen' (IsZoomed $r1) "before=$($r0 -join ',') after=$($r1 -join ',') at $($p -join ',')"
+  Check 'M the icon under the click is not opened' (-not (NotepadTitles)) "Notepad: '$(NotepadTitles)'"
+  Check 'M the saved rect stays the one it had' (Same (Saved $a) $s0) "saved=$((Saved $a) -join ',') was $($s0 -join ',')"
+  Shot 'M-zoomed'
+  MClickAt ([int](($r1[0] + $r1[2]) / 2)) ([int](($r1[1] + $r1[3]) / 2))
+  Check 'M a second middle click puts it back exactly' (Same (R4 $ha) $r0) "back=$((R4 $ha) -join ',') was $($r0 -join ',')"
+  MClickAt ($r0[0] + 60) ($r0[1] + 14)
+  $rt = R4 $ha
+  Check 'M a middle click on the title row zooms it too' (IsZoomed $rt) "now=$($rt -join ',')"
+  MClickAt ($rt[0] + 60) ($rt[1] + 14)
+  Check 'M and on the title row of the zoomed fence puts it back' (Same (R4 $ha) $r0) "now=$((R4 $ha) -join ',')"
+  $q = Blank $hb
+  MClickAt $q[0] $q[1]
+  Check 'M a middle click on empty space zooms as well' (IsZoomed (R4 $hb)) "b=$((R4 $hb) -join ',')"
+  MClickAt $p[0] $p[1]
+  Start-Sleep -Milliseconds 400
+  Check 'M a middle click in another fence puts the first back and zooms that one' ((Same (R4 $hb) @(1360, 150, 1580, 390) 2) -and (IsZoomed (R4 $ha))) "a=$((R4 $ha) -join ',') b=$((R4 $hb) -join ',')"
+  MClickAt $p[0] $p[1]
+  Check 'M and a middle click puts that one back' (Same (R4 $ha) $r0) "a=$((R4 $ha) -join ',')"
+  MClickAt $q[0] $q[1]
+  DblBlank $hb
+  Check 'M a double-click on its empty space puts a fence back that the middle button zoomed' (Same (R4 $hb) @(1360, 150, 1580, 390) 2) "b=$((R4 $hb) -join ',')"
+  Check 'M no file was opened on the way' (-not (NotepadTitles)) "Notepad: '$(NotepadTitles)'"
+
+  Case 'M where the middle button does nothing'
+  $n = Turns; $f = Refused
+  Pf settings set zoom.enabled false | Out-Null; Start-Sleep -Milliseconds 600
+  MClickAt $p[0] $p[1]
+  Check 'M switched off: the fence gets the press and nothing zooms' ((Same (R4 $ha) $r0) -and (Turns) -eq $n -and (Refused) -eq $f + 1) "now=$((R4 $ha) -join ',') turns $n -> $(Turns) refused $f -> $(Refused)"
+  Pf settings set zoom.enabled true | Out-Null; Start-Sleep -Milliseconds 600
+  Pf fence roll $a | Out-Null; Start-Sleep -Milliseconds 1500
+  $rr = R4 $ha
+  MClickAt ($rr[0] + 60) ($rr[1] + 14)
+  # The pointer on a rolled fence may open it (悬停展开): open or not, it is not zoomed.
+  Check 'M a rolled fence: no zoom' (-not (IsZoomed (R4 $ha)) -and (Turns) -eq $n -and (Refused) -eq $f + 2) "now=$((R4 $ha) -join ',') rolled=$($rr -join ',') turns $n -> $(Turns) refused $f -> $(Refused)"
+  Pf fence unroll $a | Out-Null; Start-Sleep -Milliseconds 1500
+  $c = "$((PfJson fence create --tool clock --rect '700,560,240,140').fence.id)"
+  Start-Sleep -Milliseconds 1200
+  $hc = WinOf $c; $rc = R4 $hc
+  MClickAt ([int](($rc[0] + $rc[2]) / 2)) ([int](($rc[1] + $rc[3]) / 2))
+  Check 'M a tool fence: nothing' ((Same (R4 $hc) $rc) -and (Turns) -eq $n -and (Refused) -eq $f + 3) "clock=$((R4 $hc) -join ',') was $($rc -join ',') turns $n -> $(Turns) refused $f -> $(Refused)"
+  PeekKey; Start-Sleep -Milliseconds 1500
+  $peek = [G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value)
+  MClickAt $p[0] $p[1]
+  Check 'M during a Peek: nothing' ($peek -ne [IntPtr]::Zero -and (Same (R4 $ha) $r0) -and (Turns) -eq $n -and (Refused) -eq $f + 4) "peek=$peek now=$((R4 $ha) -join ',') turns $n -> $(Turns) refused $f -> $(Refused)"
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 900
+
+  Case 'M a web plugin page keeps the button'
+  PfQuit
+  PfPlacePlugin 'C:\pf\kit\assets\webdemo' 'webdemo'
+  PfStart -Script (DumpScript 300 25 3000) -LogLevel $Lvl
+  Start-Sleep -Seconds 2
+  $w = PfPluginFence 'Web' '700,300,360,300' 'webdemo'
+  $loaded = PfWaitLog 'web plugin: page loading' 30
+  Start-Sleep -Seconds 3
+  $hw = WinOf $w; $rw = R4 $hw
+  $n = Turns; $f = Refused
+  MClickAt ($rw[0] + 180) ($rw[1] + 180)
+  Check 'M a web plugin fence: the page takes the press, the fence neither zooms nor refuses' ($null -ne $loaded -and $hw -ne [IntPtr]::Zero -and (Same (R4 $hw) $rw) -and (Turns) -eq $n -and (Refused) -eq $f) "loaded=$($null -ne $loaded) web=$((R4 $hw) -join ',') was $($rw -join ',') turns $n -> $(Turns) refused $f -> $(Refused)"
+  $ha = WinOf $a
+  $p = CellPt '中键A' 4
+  MClickAt $p[0] $p[1]
+  Check 'M the zoom is still on after the restart: an icon fence zooms' (IsZoomed (R4 $ha)) "a=$((R4 $ha) -join ',')"
+  MClickAt $p[0] $p[1] 1200
+}
+
+# V: a recording for the owner (no checks): a small fence full of icons, a middle click on an
+# icon, a second one. --var Side=before|after names the recording; on the release before the
+# clicks do nothing.
+function PartV() {
+  trap { PfTrap $_; continue }
+  Case 'V recording'
+  . C:\pf\kit\rec.ps1
+  ClearFences | Out-Null
+  $a = NewPlain '常用' '300,180,260,240' @('报告.txt', '预算.txt', '会议记录.txt', '图片.txt', '合同.txt', '计划.txt')
+  $ha = WinOf $a
+  ParkMouse 1500 820
+  $p = CellPt '常用' 4
+  RecStart "V-$Side" -X 160 -Y 60 -W 1280 -H 720 -Fps 15
+  RecMark '栅栏里放满了图标，没有空白处可以双击'
+  [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 1200
+  RecMark '在图标上点一下鼠标中键'
+  MClickAt $p[0] $p[1] 1600
+  RecMark '再点一下中键'
+  MClickAt $p[0] $p[1] 1600
+  RecStop
+}
+
 if ($Part -match 'A') { PartA }
 if ($Part -match 'R') { PartR }
 if ($Part -match 'Z') { PartZ }
@@ -433,5 +544,7 @@ if ($Part -match 'T') { PartT }
 if ($Part -match 'F') { PartF }
 if ($Part -match 'G') { PartG }
 if ($Part -match 'P') { PartP }
+if ($Part -match 'M') { PartM }
+if ($Part -match 'V') { PartV }
 CloseWindows
 [Anim]::Set($false)
