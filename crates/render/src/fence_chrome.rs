@@ -7749,17 +7749,20 @@ mod tests {
                 inner,
                 script_row("after", true),
             ];
-            let (flat, boxed) = (
-                rows_drawn(width, &flat).hits(),
-                rows_drawn(width, &boxed).hits(),
-            );
-            let part = |hits: &[(usize, usize, Rect)], row: usize, cell: usize| {
-                let hit = hits.iter().find(|h| h.0 == row && h.1 == cell);
-                hit.map(|h| h.2)
-                    .unwrap_or_else(|| panic!("no area of {row}, {cell}: {hits:?}"))
+            let (flat, boxed) = (rows_drawn(width, &flat), rows_drawn(width, &boxed));
+            // As painted: a plate may reach a DIP out of its container's box, which cuts only
+            // where the pointer finds it.
+            let part = |drawn: &ScriptDrawn, row: usize, part: Part| {
+                let found = (drawn.painted.items.iter()).find(|p| p.row == row && p.part == part);
+                found
+                    .map(|p| p.rect)
+                    .unwrap_or_else(|| panic!("no record of {row}, {part:?}"))
             };
             for c in 0..cells.len() {
-                let (a, b) = (part(&flat, 1, c), part(&boxed, 2, c));
+                let (a, b) = (
+                    part(&flat, 1, Part::Cell(c)),
+                    part(&boxed, 2, Part::Cell(c)),
+                );
                 let near = |x: f32, y: f32| (x - y).abs() < 0.01;
                 assert!(
                     near(a.left, b.left)
@@ -7769,7 +7772,8 @@ mod tests {
                     "width {width}, cell {c}: {a:?} at top level, {b:?} in the container"
                 );
             }
-            let (after, after_boxed) = (part(&flat, 2, 0).top, part(&boxed, 3, 0).top);
+            let after = part(&flat, 2, Part::Row).top;
+            let after_boxed = part(&boxed, 3, Part::Row).top;
             assert!(
                 (after - after_boxed).abs() < 0.01,
                 "width {width}: {after} {after_boxed}"
