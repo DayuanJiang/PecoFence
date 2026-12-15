@@ -755,6 +755,13 @@ pub(super) fn on_lbuttonup(
         }
         None => {}
     }
+    // A plugin's row or cell that a new view took away, let go with the pointer off where it
+    // was: the press is cancelled (let go in place, the app finds it gone in its own rows).
+    if let Some((PressTarget::ScriptRow(t), false)) = press
+        && v.script_resolve(&t).is_none()
+    {
+        queue.push(Command::ScriptPressCancelled { fence: v.active });
+    }
     // Release-fired controls act only when released over the same control.
     if let Some((p, true)) = press {
         match p {
@@ -774,10 +781,9 @@ pub(super) fn on_lbuttonup(
                 line,
                 start,
             }),
-            PressTarget::ScriptRow(row, cell) => queue.push(Command::ScriptRowClicked {
+            PressTarget::ScriptRow(target) => queue.push(Command::ScriptRowClicked {
                 fence: v.active,
-                row,
-                cell,
+                target,
                 fraction: None,
                 dragging: false,
                 double: false,

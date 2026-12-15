@@ -2158,7 +2158,7 @@ impl FenceWindow {
     fn show_script_row_tip(&self, at: (usize, usize), text: &str, ms: u32) {
         self.with_view(|v| {
             v.hide_tip();
-            v.tip_target = Some(TipTarget::ScriptRow(at.0, at.1));
+            v.tip_target = Some(TipTarget::ScriptRow(v.script_target(at.0, at.1)));
             let (x, y, above) = pointer_tip_place(v.scale());
             v.show_tip_text_at(text, x, y, above);
             window::set_timer(v.hwnd, TIMER_TIP_HIDE, ms);

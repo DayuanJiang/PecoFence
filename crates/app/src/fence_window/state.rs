@@ -1238,6 +1238,21 @@ impl FenceViewState {
         }
     }
 
+    /// 脚本栅栏: what stands at `row`, `cell` of the view shown, as a target that a later view is
+    /// asked for.
+    pub(super) fn script_target(&self, row: usize, cell: usize) -> super::ScriptTarget {
+        let shown = self.script.as_ref();
+        let (run, rows) = shown.map_or((0, &[][..]), |s| (s.run, &s.rows[..]));
+        super::script_target(run, rows, row, cell)
+    }
+
+    /// 脚本栅栏: where target `t` stands in the view shown now (its row and cell), None when it
+    /// is gone.
+    pub(super) fn script_resolve(&self, t: &super::ScriptTarget) -> Option<(usize, usize)> {
+        let s = self.script.as_ref()?;
+        super::resolve_target(s.run, &s.rows, t)
+    }
+
     /// 脚本栅栏: the row and cell whose own area holds client point (`x`, `y`): the one painted
     /// last there.
     pub(super) fn script_node_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
@@ -1376,17 +1391,16 @@ impl FenceViewState {
         }
         let rect = self.script_area(row, cell)?;
         let fraction = self.slider_fraction(rect, x);
+        let target = self.script_target(row, cell);
         self.slider_drag = Some(SliderDrag {
-            row,
-            cell,
+            target,
             rect,
             last: Instant::now(),
             moved: false,
         });
         Some(Command::ScriptRowClicked {
             fence: self.active,
-            row,
-            cell,
+            target,
             fraction: Some(fraction),
             dragging: false,
             double: false,
@@ -1404,8 +1418,7 @@ impl FenceViewState {
         };
         dbl.then_some(Command::ScriptRowClicked {
             fence: self.active,
-            row,
-            cell,
+            target: self.script_target(row, cell),
             fraction: None,
             dragging: false,
             double: true,
@@ -1415,19 +1428,18 @@ impl FenceViewState {
     /// 脚本栅栏: the pointer moved to client x `x` while a slider is held: the command that
     /// tells the script, at most every 80 ms.
     pub(super) fn slider_drag_move(&mut self, x: i32) -> Option<Command> {
-        let (row, cell, rect) = {
+        let (target, rect) = {
             let sd = self.slider_drag.as_mut()?;
             sd.moved = true;
             if sd.last.elapsed() < std::time::Duration::from_millis(80) {
                 return None;
             }
             sd.last = Instant::now();
-            (sd.row, sd.cell, sd.rect)
+            (sd.target, sd.rect)
         };
         Some(Command::ScriptRowClicked {
             fence: self.active,
-            row,
-            cell,
+            target,
             fraction: Some(self.slider_fraction(rect, x)),
             dragging: true,
             double: false,
@@ -1440,8 +1452,7 @@ impl FenceViewState {
         let sd = self.slider_drag.take()?;
         sd.moved.then(|| Command::ScriptRowClicked {
             fence: self.active,
-            row: sd.row,
-            cell: sd.cell,
+            target: sd.target,
             fraction: Some(self.slider_fraction(sd.rect, x)),
             dragging: false,
             double: false,
@@ -1659,8 +1670,7 @@ impl FenceViewState {
 /// A script fence's slider held down: where it is drawn (content DIPs), when the script was last
 /// told its position and whether the pointer moved since the press.
 pub(super) struct SliderDrag {
-    pub(super) row: usize,
-    pub(super) cell: usize,
+    pub(super) target: super::ScriptTarget,
     pub(super) rect: [f32; 4],
     pub(super) last: Instant,
     pub(super) moved: bool,

@@ -641,7 +641,8 @@ pub(super) fn on_mousemove(
     }
     // A press on a plugin row with a drag that leaves the drag threshold: PecoFence drags out
     // what the row carries, and its plugin hears `dragend`.
-    if let Some(PressTarget::ScriptRow(row, _)) = v.pressed
+    if let Some(PressTarget::ScriptRow(t)) = v.pressed
+        && let Some((row, _)) = v.script_resolve(&t)
         && let Some(r) = v.script.as_ref().and_then(|s| s.rows.get(row))
         && let Some(drag) = r.drag.clone()
     {
@@ -714,8 +715,8 @@ pub(super) fn on_mousemove(
                 PressTarget::Header(c) => v.header_hover = inside.then_some(c),
                 PressTarget::NoteBox(l) => v.note_box_hover = inside.then_some(l),
                 PressTarget::NoteLink(l, s) => v.note_link_hover = inside.then_some((l, s)),
-                PressTarget::ScriptRow(r, c) => {
-                    v.script_hover = inside.then_some((r, c));
+                PressTarget::ScriptRow(t) => {
+                    v.script_hover = v.script_resolve(&t).filter(|_| inside);
                     // Off the pressed row, no row is under the pointer either.
                     v.script_node = v.script_node.filter(|_| inside);
                 }
@@ -810,7 +811,7 @@ pub(super) fn on_mousemove(
         Some(TipTarget::Spill)
     } else {
         v.tip_target_at(x, y, hit.filter(|_| behavior.info_tips.get()))
-            .or(script_node.map(|(row, cell)| TipTarget::ScriptRow(row, cell)))
+            .or(script_node.map(|(row, cell)| TipTarget::ScriptRow(v.script_target(row, cell))))
     };
     v.update_tip_target(tip, x, y);
     let header = if divider.is_some() || on_control {

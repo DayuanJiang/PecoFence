@@ -26,7 +26,7 @@ pub enum RenameTarget {
     Fence(FenceId),
     Item(ItemId),
     /// A plugin fence's one-line box: the fence and the row.
-    PluginLine(FenceId, usize),
+    PluginLine(FenceId, crate::fence_window::ScriptTarget),
 }
 
 struct RenameSession {
@@ -267,7 +267,7 @@ pub fn begin_inline_rename(
 pub fn begin_line_input(
     fence_hwnd: HWND,
     rect: RECT,
-    at: (FenceId, usize),
+    at: (FenceId, crate::fence_window::ScriptTarget),
     (current, placeholder): (String, String),
     (lines, max): (usize, usize),
     queue: CommandQueue,
@@ -1016,14 +1016,14 @@ pub fn end_active(commit: bool) {
                         restore_focus: had_keyboard.then_some(s.fence),
                     })
                 }
-                RenameTarget::PluginLine(fence, row) => {
+                RenameTarget::PluginLine(fence, target) => {
                     let text = match s.item_box.is_some_and(|b| b.breaks) {
                         true => text.replace("\r\n", "\n"),
                         false => text.replace(['\r', '\n'], " "),
                     };
                     s.queue.push(Command::PluginLineClosed {
                         fence,
-                        row,
+                        target,
                         text: Some(text),
                         submit: s.submit,
                     })
@@ -1038,10 +1038,10 @@ pub fn end_active(commit: bool) {
                         restore_focus: had_keyboard,
                     });
                 }
-                RenameTarget::PluginLine(fence, row) => {
+                RenameTarget::PluginLine(fence, target) => {
                     s.queue.push(Command::PluginLineClosed {
                         fence,
-                        row,
+                        target,
                         text: None,
                         submit: false,
                     });

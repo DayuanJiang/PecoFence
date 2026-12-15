@@ -4840,29 +4840,30 @@ impl App {
             // A stopped web page's rows go to the web layer first: its main.js may still run.
             Command::ScriptRowClicked {
                 fence,
-                row,
-                cell,
+                target,
                 fraction,
                 dragging,
                 double,
             } => {
+                let (row, cell) = (target.row, target.cell);
                 if self.web_row_clicked(fence, row, cell) {
                 } else if self.light_runs(fence) {
-                    self.plugin_row_clicked(fence, row, cell, fraction, dragging, double)
+                    self.plugin_row_clicked(fence, target, fraction, dragging, double)
                 } else {
                     self.script_row_clicked(fence, row, cell, fraction, dragging, double)
                 }
             }
+            Command::ScriptPressCancelled { fence } => self.plugin_press_cancelled(fence),
             Command::ScriptPicturesReady { fence, serial } => self.rows_ready(fence, serial),
             Command::FenceInkChanged { fence, light_text } => {
                 self.plugin_ink_changed(fence, light_text)
             }
             Command::PluginLineClosed {
                 fence,
-                row,
+                target,
                 text,
                 submit,
-            } => self.plugin_line_closed(fence, row, text, submit),
+            } => self.plugin_line_closed(fence, target, text, submit),
             Command::PluginHover { fence, row } => self.plugin_hover(fence, row),
             Command::PluginLineMoved { fence, row } => self.plugin_line_moved(fence, row),
             Command::PluginWheel {

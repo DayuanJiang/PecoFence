@@ -753,6 +753,9 @@ pub struct ScriptView {
     /// A light plugin's `view.caption`: the title row shows it in place of the name while the
     /// fence is rolled up (a clock's time, feedback #175).
     pub caption: Option<String>,
+    /// A light plugin's view: the number of the plugin's start (0 for a script's output). A
+    /// press made on the view of an earlier start does nothing in a later one's.
+    pub run: u32,
 }
 
 /// A note while its editor is open (`crate::note_edit`): the text as it stands in the
@@ -830,6 +833,98 @@ pub struct ScriptRowView {
     pub container: bool,
     pub key: u64,
     pub style: Option<host_view::Style>,
+}
+
+/// What a thing of a script fence that takes a click is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TargetKind {
+    /// A row (a container is one).
+    Row,
+    /// A cell of a row of cells.
+    Cell,
+    /// A row's text box.
+    Input,
+}
+
+/// One thing of one view of a script fence: what a press, a tip, an open text box and a
+/// click that waits for the app stand on. The view may be another by the time they act (a
+/// plugin shows a new one up to ten times a second), so the thing is looked up again in the
+/// rows of that moment ([`resolve_target`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ScriptTarget {
+    /// The start of the plugin whose view it was in ([`ScriptView::run`]).
+    pub run: u32,
+    pub kind: TargetKind,
+    /// Its id as a hash; None when it has none.
+    pub id: Option<u64>,
+    /// Where it stood: the row and the cell (a plain row's cell is 0).
+    pub row: usize,
+    pub cell: usize,
+}
+
+/// The kind and the id of what stands at `row`, `cell` of `rows`.
+fn target_at(rows: &[ScriptRowView], row: usize, cell: usize) -> Option<(TargetKind, Option<u64>)> {
+    let hash = |id: &Option<String>| {
+        id.as_ref().map(|id| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            id.hash(&mut h);
+            h.finish()
+        })
+    };
+    let r = rows.get(row)?;
+    let line = (r.input.as_ref()).filter(|i| i.kind == "line" || i.kind == "text");
+    Some(match (r.cells.get(cell), line) {
+        (Some(c), _) => (TargetKind::Cell, hash(&c.id)),
+        (None, Some(line)) => (TargetKind::Input, hash(&line.id)),
+        (None, None) => (TargetKind::Row, hash(&r.id)),
+    })
+}
+
+/// What stands at `row`, `cell` of the rows of run `run`, as a target.
+pub fn script_target(run: u32, rows: &[ScriptRowView], row: usize, cell: usize) -> ScriptTarget {
+    let (kind, id) = target_at(rows, row, cell).unwrap_or((TargetKind::Row, None));
+    ScriptTarget {
+        run,
+        kind,
+        id,
+        row,
+        cell,
+    }
+}
+
+/// Where target `t` stands in `rows`, the rows of run `run` now: the row and the cell. A thing
+/// with an id is found by its kind and id: the only one, or among several the one at its old
+/// place, else the first. When no thing has its id, or it has none, the thing at its old
+/// place is it when that is of its kind and has no id either. None: the thing is gone (a
+/// press on it is cancelled), or the plugin was started again since.
+pub fn resolve_target(
+    run: u32,
+    rows: &[ScriptRowView],
+    t: &ScriptTarget,
+) -> Option<(usize, usize)> {
+    if run != t.run {
+        return None;
+    }
+    let here = target_at(rows, t.row, t.cell);
+    if t.id.is_some() {
+        if here == Some((t.kind, t.id)) {
+            return Some((t.row, t.cell));
+        }
+        // A row's cells; the row itself (and its text box) stands after its last cell.
+        let parts = |r: &ScriptRowView| match t.kind {
+            TargetKind::Cell => 0..r.cells.len(),
+            _ => r.cells.len()..r.cells.len() + 1,
+        };
+        let mut all =
+            (rows.iter().enumerate()).flat_map(|(row, r)| parts(r).map(move |cell| (row, cell)));
+        if let Some(at) =
+            all.find(|&(row, cell)| target_at(rows, row, cell) == Some((t.kind, t.id)))
+        {
+            return Some(at);
+        }
+    }
+    (here == Some((t.kind, None))).then_some((t.row, t.cell))
 }
 
 /// The row that row `at` of `rows` stands for when the pointer is on it: `at` itself when

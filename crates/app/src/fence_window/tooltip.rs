@@ -28,8 +28,8 @@ pub(super) enum TipTarget {
     Up,
     /// The Task View glyph of a single title: the desktops the fence shows on.
     Desktops,
-    /// A script fence's clickable row and cell (cell 0 for a plain row).
-    ScriptRow(usize, usize),
+    /// A script fence's row or cell: the tip follows it when the view changes under it.
+    ScriptRow(super::ScriptTarget),
     /// A filter tag too narrow for all of the filter.
     FilterTag,
     /// The lock glyph of a locked fence: how to unlock it.
@@ -240,7 +240,8 @@ impl FenceViewState {
                     .collect::<Vec<_>>()
                     .join("  ")
             }),
-            TipTarget::ScriptRow(i, c) => {
+            TipTarget::ScriptRow(t) => {
+                let (i, c) = self.script_resolve(&t)?;
                 let rows = &self.script.as_ref()?.rows;
                 match rows.get(i)?.cells.get(c) {
                     Some(cell) => cell.tip.clone(),

@@ -122,8 +122,8 @@ pub(super) enum PressTarget {
     Chevron,
     NoteBox(usize),
     NoteLink(usize, usize),
-    /// A script fence's row, and its cell when the row is a row of cells (else 0).
-    ScriptRow(usize, usize),
+    /// A script fence's row or cell: the press follows it when the view changes under it.
+    ScriptRow(super::ScriptTarget),
 }
 
 /// How a keyboard navigation key moves the cursor (Explorer): plain = select the target,
@@ -617,7 +617,7 @@ impl FenceViewState {
             let (row, cell) = self
                 .script_row_at(x_px, y_px)
                 .filter(|&(row, _)| !second || self.script_row_has_cells(row))?;
-            PressTarget::ScriptRow(row, cell)
+            PressTarget::ScriptRow(self.script_target(row, cell))
         };
         tracing::debug!(fence = %self.active, target = ?p, second, "tool control pressed");
         self.pressed = Some(p);

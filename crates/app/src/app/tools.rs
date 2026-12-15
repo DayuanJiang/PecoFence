@@ -410,6 +410,7 @@ impl App {
                 footer_short: String::new(),
                 quiet: false,
                 caption: None,
+                run: 0,
             };
         };
         let plugin = super::plugins::plugin_id(&spec.path);
@@ -428,6 +429,7 @@ impl App {
                 footer_short: String::new(),
                 quiet: false,
                 caption: None,
+                run: 0,
             };
         }
         if let Some(view) = plugin.and_then(|_| self.light_view(id)) {
@@ -448,6 +450,7 @@ impl App {
                 footer_short: String::new(),
                 quiet: true,
                 caption: None,
+                run: 0,
             };
         };
         let when = pecofence_platform::fileinfo::format_local_time(*at);
@@ -503,6 +506,7 @@ impl App {
             footer_short: short,
             quiet: false,
             caption: None,
+            run: 0,
         }
     }
 

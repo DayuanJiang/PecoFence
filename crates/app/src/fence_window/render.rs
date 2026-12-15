@@ -2545,7 +2545,7 @@ impl FenceViewState {
             rows.get(row).is_some_and(|r| cell < r.cells.len().max(1))
         });
         let pressed = match self.pressed {
-            Some(PressTarget::ScriptRow(row, cell)) if self.press_inside => Some((row, cell)),
+            Some(PressTarget::ScriptRow(t)) if self.press_inside => self.script_resolve(&t),
             _ => None,
         };
         let text_size = self.text_size;

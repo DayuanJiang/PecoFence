@@ -618,7 +618,10 @@ impl FenceViewState {
             PressTarget::Tab(t) => self.tab_at(x_px, y_px) == Some(t),
             PressTarget::NoteBox(l) => self.note_box_at(x_px, y_px) == Some(l),
             PressTarget::NoteLink(l, s) => self.note_link_at(x_px, y_px) == Some((l, s)),
-            PressTarget::ScriptRow(r, c) => self.script_row_at(x_px, y_px) == Some((r, c)),
+            PressTarget::ScriptRow(t) => {
+                let at = self.script_resolve(&t);
+                at.is_some() && self.script_row_at(x_px, y_px) == at
+            }
         }
     }
 
