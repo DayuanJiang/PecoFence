@@ -313,12 +313,13 @@ impl App {
             })
             .collect();
         let matched = started.elapsed();
+        let arrows = self.state.config.settings.icons.shortcut_arrows;
         let views: Vec<ItemView> = kept
             .into_iter()
             .map(|it| {
                 let path = PathBuf::from(it.path().unwrap_or(""));
                 let (_, icon_only) = crate::icons::icon_key_for(&path, it.is_folder, it.mtime);
-                ItemView::new(
+                let mut view = ItemView::new(
                     it.id,
                     path,
                     it.display_name.clone(),
@@ -327,7 +328,14 @@ impl App {
                     icon_only,
                     it.mtime,
                     it.size,
-                )
+                );
+                view.cloud = shell::cloud_mark(it.attrs, it.is_folder).map(|mark| {
+                    let link = (view.path.extension()).is_some_and(|e| {
+                        e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url")
+                    });
+                    (mark, arrows && link)
+                });
+                view
             })
             .collect();
         // What a list of thousands costs before the window gets it, part by part.

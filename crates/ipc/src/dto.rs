@@ -382,6 +382,11 @@ pub struct ItemDto {
     /// Command-line arguments of a `.lnk` (`null` when it has none).
     #[serde(default)]
     pub shortcut_arguments: Option<String>,
+    /// Where a file of a cloud folder (OneDrive) is: `online` (only online), `here` (on this
+    /// PC), `kept` (always kept on this PC); `null` for any other file, and for a folder
+    /// whose attributes do not say.
+    #[serde(default)]
+    pub cloud: Option<String>,
     pub fence: Uuid,
     pub fence_title: String,
     /// `user` | `rule` | `migration` | `portal` (folder portal contents are not assigned).

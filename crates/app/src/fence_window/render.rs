@@ -3031,6 +3031,7 @@ impl FenceViewState {
                 drop_target: 0.0,
                 alpha: l.alpha.value_at(now),
                 icon_alpha: 1.0,
+                cloud: None,
                 full_label: None,
                 label_inset: label_inset(l.label_wide),
             })
@@ -3061,6 +3062,7 @@ impl FenceViewState {
                 drop_target: fade.2,
                 alpha: alpha * fade.3,
                 icon_alpha: item.icon_fade.map_or(1.0, |t| t.value_at(now)),
+                cloud: item.cloud,
                 full_label: if unfold == Some(i) { full } else { None },
                 label_inset: label_inset(item.label_wide),
             }
@@ -3487,6 +3489,7 @@ impl FenceViewState {
                 drop_target: 0.0,
                 alpha: l.alpha.value_at(now),
                 icon_alpha: 1.0,
+                cloud: None,
             })
             .collect();
         let drawn = placed.iter().zip(&keys).zip(&alphas);
@@ -3511,6 +3514,7 @@ impl FenceViewState {
                 drop_target: fade.2,
                 alpha: alpha * fade.3,
                 icon_alpha: item.icon_fade.map_or(1.0, |t| t.value_at(now)),
+                cloud: item.cloud,
             }
         }));
         let group_headers = group_header_draws(&layout, scroll, metrics.header_h);

@@ -10,6 +10,7 @@ use crate::panel::Clip;
 use crate::text::TextLayouts;
 use crate::text_shadow::TextShadows;
 use crate::theme::{TextFx, Theme, font_display, font_small, font_text, lerp, with_alpha};
+use pecofence_platform::shell::CloudMark;
 use pecofence_plugin_host::view::{Canvas, Chart, Span};
 use std::cell::{Cell, Ref, RefCell};
 use std::mem::ManuallyDrop;
@@ -212,6 +213,9 @@ pub struct ItemCell<'a> {
     pub alpha: f32,
     /// Icon bitmap opacity 0..=1 while it cross-fades in over the loading tile (167 ms).
     pub icon_alpha: f32,
+    /// The mark of a cloud file on its icon, and whether it stands beside a shortcut's arrow
+    /// (see `draw_item_icon`).
+    pub cloud: Option<(CloudMark, bool)>,
     /// The selected / focused item's full name (Windows desktop: the focused icon's label
     /// unfolds past the two-line limit, overlapping the row below). Painted last.
     pub full_label: Option<(&'a str, u32)>,
@@ -261,6 +265,8 @@ pub struct RowCell<'a> {
     pub alpha: f32,
     /// Icon cross-fade (see [`ItemCell::icon_alpha`]).
     pub icon_alpha: f32,
+    /// The mark of a cloud file (see [`ItemCell::cloud`]).
+    pub cloud: Option<(CloudMark, bool)>,
 }
 
 /// Overlay scrollbar in content DIPs (WinUI ScrollBar). `width` runs 2 (resting indicator)
@@ -1953,9 +1959,90 @@ fn draw_insert_caret(
     }
 }
 
+/// The pictures of the three marks of a cloud file (GitHub #185), with their bitmap keys:
+/// `px` pixels square, made from shapes once per kind and size, in the looks File Explorer
+/// has for them. Only online: a white cloud with a blue outline. On this PC: a white disc with
+/// a green ring and tick. Always kept: a green disc with a white tick.
+fn cloud_mark_picture(mark: CloudMark, px: u32) -> Rc<(String, Image)> {
+    thread_local! {
+        static MADE: RefCell<std::collections::HashMap<(CloudMark, u32), Rc<(String, Image)>>> =
+            Default::default();
+    }
+    MADE.with_borrow_mut(|made| {
+        made.entry((mark, px))
+            .or_insert_with(|| {
+                Rc::new((format!("cloud:{mark:?}@{px}"), cloud_mark_image(mark, px)))
+            })
+            .clone()
+    })
+}
+
+/// See [`cloud_mark_picture`]. Each pixel takes its share of the shapes from its distance to
+/// their edges, so the picture is smooth at every size.
+pub fn cloud_mark_image(mark: CloudMark, px: u32) -> Image {
+    const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
+    const GREEN: [f32; 3] = [0.06, 0.48, 0.06];
+    const BLUE: [f32; 3] = [0.0, 0.40, 0.75];
+    let s = px as f32;
+    let line = (s / 10.0).max(1.0);
+    let (fill, ink) = match mark {
+        CloudMark::Online => (WHITE, BLUE),
+        CloudMark::Here => (WHITE, GREEN),
+        CloudMark::Kept => (GREEN, WHITE),
+    };
+    let cover = |distance: f32| (0.5 - distance).clamp(0.0, 1.0);
+    let mut bgra = vec![0u8; (px * px * 4) as usize];
+    for (i, out) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = ((i as u32 % px) as f32 + 0.5, (i as u32 / px) as f32 + 0.5);
+        // Distances in pixels from this pixel to a point and to a stretch between two points,
+        // which are given in parts of the picture.
+        let to = |(cx, cy): (f32, f32)| (x - cx * s).hypot(y - cy * s);
+        let stretch = |a: (f32, f32), b: (f32, f32)| {
+            let (dx, dy) = ((b.0 - a.0) * s, (b.1 - a.1) * s);
+            let t =
+                (((x - a.0 * s) * dx + (y - a.1 * s) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+            to((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t))
+        };
+        // How far outside the mark's body the pixel is, and how far from its tick.
+        let (body, tick) = match mark {
+            CloudMark::Online => (
+                (to((0.30, 0.60)) - 0.24 * s)
+                    .min(to((0.54, 0.44)) - 0.30 * s)
+                    .min(to((0.76, 0.62)) - 0.20 * s)
+                    .min(stretch((0.30, 0.70), (0.76, 0.70)) - 0.14 * s),
+                f32::MAX,
+            ),
+            _ => (
+                to((0.5, 0.5)) - (s / 2.0 - 0.5),
+                stretch((0.27, 0.52), (0.43, 0.67)).min(stretch((0.43, 0.67), (0.73, 0.35))),
+            ),
+        };
+        // The ring runs just inside the edge; the filled disc has none.
+        let ring = match mark {
+            CloudMark::Kept => 0.0,
+            _ => cover((body + line / 2.0).abs() - line / 2.0),
+        };
+        let inked = ring.max(cover(tick - line * 0.6));
+        let alpha = cover(body);
+        for (c, value) in out[..3].iter_mut().enumerate() {
+            let colour = fill[2 - c] * (1.0 - inked) + ink[2 - c] * inked;
+            *value = (colour * alpha * 255.0).round() as u8;
+        }
+        out[3] = (alpha * 255.0).round() as u8;
+    }
+    Image {
+        width: px,
+        height: px,
+        bgra,
+    }
+}
+
 /// Icon box of an item: the bitmap (aspect-preserved inside `size`), cross-faded over the
 /// loading tile while `icon_alpha` < 1; a generic document glyph when extraction failed;
-/// the tile alone while the icon is still pending. `alpha` fades the whole thing.
+/// the tile alone while the icon is still pending. `alpha` fades the whole thing. `cloud`: the
+/// mark of a cloud file, over the bottom-left corner of the box as on Windows' desktop, a
+/// third of the icon and at least 12 DIPs, in whole pixels; true: one such width to the right,
+/// beside the arrow of a shortcut.
 #[allow(clippy::too_many_arguments)]
 fn draw_item_icon(
     session: &DrawingSession<'_>,
@@ -1972,7 +2059,10 @@ fn draw_item_icon(
     y: f32,
     size: f32,
     tile_radius: f32,
+    cloud: Option<(CloudMark, bool)>,
+    px: Px,
 ) -> Result<()> {
+    let dim = if dimmed { 0.5 } else { 1.0 };
     let tile = |a: f32| {
         if a <= 0.0 {
             return;
@@ -1993,7 +2083,6 @@ fn draw_item_icon(
         let k = (size / iw).min(size / ih);
         let (dw, dh) = (iw * k, ih * k);
         let dest = Rect::from_xywh(x + (size - dw) / 2.0, y + (size - dh) / 2.0, dw, dh);
-        let dim = if dimmed { 0.5 } else { 1.0 };
         session.draw_bitmap(&bmp, &dest, dim * alpha * icon_alpha);
     } else if failed {
         // No icon obtainable (broken shortcut, missing handler): a generic document glyph
@@ -2011,6 +2100,15 @@ fn draw_item_icon(
     } else {
         // Placeholder while the icon loads.
         tile(alpha);
+    }
+    if let Some((mark, beside_arrow)) = cloud {
+        let edge = ((size / 3.0).max(12.0) * px.scale).round();
+        let picture = cloud_mark_picture(mark, edge as u32);
+        let bmp = bitmaps.get_or_upload(session, &picture.0, &picture.1)?;
+        let edge = edge / px.scale;
+        let left = px.snap(x) + if beside_arrow { edge } else { 0.0 };
+        let dest = Rect::from_xywh(left, px.snap(y + size) - edge, edge, edge);
+        session.draw_bitmap(&bmp, &dest, dim * alpha);
     }
     Ok(())
 }
@@ -4581,6 +4679,8 @@ impl FenceChrome {
                     icon_y,
                     rows.icon_size,
                     3.0,
+                    row.cloud,
+                    px,
                 )?;
                 let text_x = icon_x + rows.icon_size + 8.0;
                 let name_w = (cols.name_x + cols.name_w - text_x).max(0.0);
@@ -7284,6 +7384,8 @@ impl FenceChrome {
             icon_y,
             content.icon_size,
             4.0,
+            cell.cloud,
+            px,
         )?;
         if content.label_lines == 0 {
             return Ok(false);
@@ -8125,6 +8227,48 @@ mod tests {
             chrome.lone_title_place("工作", None, None, 1, Left, w, TitleDeco::default(), 0.0);
         assert_eq!(fitted, "工作");
         assert!(w < 16.0 + 40.0 + TITLE_RIGHT_RESERVE);
+    }
+
+    /// GitHub #185: the three marks of a cloud file are whole pictures at every size a mark is
+    /// drawn in (12 DIPs at 100 % to a third of the largest icon at 200 %): nothing in the
+    /// corners, the kept one mostly green, the one for "on this PC" white with green, the cloud
+    /// white with blue and no green.
+    #[test]
+    fn the_marks_of_cloud_files_are_whole_pictures_at_every_size() {
+        for px in [12u32, 15, 16, 18, 24, 32, 48, 64] {
+            let inks = |mark| {
+                let img = cloud_mark_image(mark, px);
+                assert_eq!((img.width, img.height), (px, px));
+                let pixels = img.bgra.as_chunks::<4>().0;
+                assert_eq!(pixels.len() as u32, px * px);
+                // Colours multiplied by their alpha, and an empty corner.
+                assert!(pixels.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])));
+                assert_eq!(pixels[0][3], 0, "{mark:?} at {px}");
+                let count =
+                    |is: fn(&[u8; 4]) -> bool| pixels.iter().filter(|p| is(p)).count() as u32;
+                (
+                    count(|p| p[1] > p[2].saturating_add(50) && p[1] > p[0].saturating_add(50)),
+                    count(|p| p[0] > p[2].saturating_add(60) && p[0] > p[1].saturating_add(30)),
+                    count(|p| p[..3].iter().all(|c| *c > 235)),
+                )
+            };
+            let (green, blue, white) = inks(CloudMark::Kept);
+            assert!(
+                green > px * px / 3 && blue == 0,
+                "kept at {px}: {green} {blue} {white}"
+            );
+            let kept_white = white;
+            let (green, blue, white) = inks(CloudMark::Here);
+            assert!(
+                green > px && blue == 0 && white > px * px / 12 && white > kept_white,
+                "here at {px}: {green} {blue} {white}"
+            );
+            let (green, blue, white) = inks(CloudMark::Online);
+            assert!(
+                green == 0 && blue > px && white > px * px / 12,
+                "online at {px}: {green} {blue} {white}"
+            );
+        }
     }
 
     /// The narrowest width counts what sits at the right end of the title row: a smart fence's

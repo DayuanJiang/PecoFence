@@ -605,6 +605,9 @@ pub struct ItemView {
     /// Last write time (Unix seconds) and size in bytes, for the details columns.
     pub mtime: i64,
     pub size: u64,
+    /// The mark of a cloud file on its icon (`shell::cloud_mark`), and whether the icon is a
+    /// shortcut that shows its arrow: the mark then stands beside the arrow.
+    pub cloud: Option<(pecofence_platform::shell::CloudMark, bool)>,
     /// Local calendar day of `mtime` ("按时间分组" sections); namespace items have none.
     local_date: Option<CivilDate>,
     /// Label fitted to the cell width (computed lazily).
@@ -717,6 +720,7 @@ impl ItemView {
             icon_only,
             mtime,
             size,
+            cloud: None,
             local_date,
             label: None,
             label_wide: false,

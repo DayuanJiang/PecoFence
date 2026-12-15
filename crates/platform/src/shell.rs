@@ -699,6 +699,7 @@ pub fn enumerate_folder(dir: &Path) -> Vec<DesktopEntry> {
 
 /// False when `dir` could not be read in full.
 fn enumerate_dir_into(dir: &Path, origin: EntryOrigin, out: &mut Vec<DesktopEntry>) -> bool {
+    let shown = PlaceholdersShown::in_cloud_folder(dir);
     let Ok(rd) = std::fs::read_dir(dir) else {
         return false;
     };
@@ -711,7 +712,13 @@ fn enumerate_dir_into(dir: &Path, origin: EntryOrigin, out: &mut Vec<DesktopEntr
             complete = false;
             continue;
         };
-        let attrs = meta.file_attributes();
+        // A symbolic link in a cloud folder is no file of the cloud folder's.
+        let attrs = match &shown {
+            Some(_) if !meta.file_type().is_symlink() => {
+                PlaceholdersShown::noted(meta.file_attributes())
+            }
+            _ => meta.file_attributes(),
+        };
         if attrs & (FILE_ATTRIBUTE_HIDDEN as u32 | FILE_ATTRIBUTE_SYSTEM as u32) != 0 {
             continue;
         }
@@ -735,8 +742,12 @@ fn enumerate_dir_into(dir: &Path, origin: EntryOrigin, out: &mut Vec<DesktopEntr
 
 /// Reads one entry (for watcher events). `None` if it vanished or is hidden/system.
 pub fn stat_entry(path: &Path, origin: EntryOrigin) -> Option<DesktopEntry> {
+    let shown = path.parent().and_then(PlaceholdersShown::in_cloud_folder);
     let meta = std::fs::metadata(path).ok()?;
-    let attrs = meta.file_attributes();
+    let attrs = match shown {
+        Some(_) => PlaceholdersShown::noted(meta.file_attributes()),
+        None => meta.file_attributes(),
+    };
     if attrs & (FILE_ATTRIBUTE_HIDDEN as u32 | FILE_ATTRIBUTE_SYSTEM as u32) != 0 {
         return None;
     }
@@ -1385,6 +1396,92 @@ pub fn is_online_only(path: &Path) -> bool {
 /// [`is_online_only`] for file attributes already read.
 pub fn attrs_online_only(attrs: u32) -> bool {
     attrs & ATTRS_RECALL != 0
+}
+
+/// In the attributes of a listing ([`DesktopEntry::attributes`]): the file or folder is one a
+/// cloud folder has taken as its own (OneDrive's Files On-Demand). Windows shows such a file
+/// to a program like this one as a plain file: one that is on this disk has the attributes
+/// of a file the cloud folder has not taken. The listings read a cloud folder with the reparse
+/// points of its files shown ([`PlaceholdersShown`]) and note what they saw here, in the bit
+/// of `FILE_ATTRIBUTE_VIRTUAL`, which no listing returns; the other bits stay as this program
+/// sees them everywhere else.
+pub const ATTR_IN_CLOUD: u32 = 0x1_0000;
+const ATTR_REPARSE_POINT: u32 = 0x400;
+/// What a cloud file shows more with its reparse point shown: that, `OFFLINE` and `SPARSE`.
+const ATTRS_OF_PLACEHOLDER: u32 = ATTR_REPARSE_POINT | 0x1000 | 0x200;
+
+/// Where a cloud file is, as File Explorer marks it on the icon (GitHub #185).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CloudMark {
+    /// Only online (a cloud): opening it downloads it.
+    Online,
+    /// On this PC (a green tick).
+    Here,
+    /// Always kept on this PC (a white tick on green).
+    Kept,
+}
+
+/// The mark for the attributes of a listing; None for a file no cloud folder has taken. A
+/// folder's attributes do not say whether everything in it is on this PC, so a folder has a
+/// mark only where they do say something: not here at all, or always kept.
+pub fn cloud_mark(attrs: u32, is_folder: bool) -> Option<CloudMark> {
+    const PINNED: u32 = 0x8_0000;
+    match attrs {
+        a if a & ATTR_IN_CLOUD == 0 => None,
+        a if a & ATTRS_RECALL != 0 => Some(CloudMark::Online),
+        a if a & PINNED != 0 => Some(CloudMark::Kept),
+        _ => (!is_folder).then_some(CloudMark::Here),
+    }
+}
+
+/// While it lives, the calling thread sees the reparse points of cloud files; made for a
+/// listing of a cloud folder only, so every other listing is as it was.
+struct PlaceholdersShown(i8);
+
+windows_core::link!("ntdll.dll" "system" fn RtlSetThreadPlaceholderCompatibilityMode(mode: i8) -> i8);
+windows_core::link!("kernel32.dll" "system" fn FindFirstFileW(name: PCWSTR, data: *mut WIN32_FIND_DATAW) -> HANDLE);
+windows_core::link!("kernel32.dll" "system" fn FindClose(find: HANDLE) -> windows_core::BOOL);
+
+impl PlaceholdersShown {
+    /// For a listing of `dir`: None when `dir` is not a cloud folder's (its own reparse
+    /// point is not a cloud file's, `IO_REPARSE_TAG_CLOUD` to `_CLOUD_F`).
+    fn in_cloud_folder(dir: &Path) -> Option<Self> {
+        const PHCM_EXPOSE_PLACEHOLDERS: i8 = 2;
+        let wide = path_wide(dir);
+        let mut data = WIN32_FIND_DATAW::default();
+        // SAFETY: the mode is the calling thread's own and `Drop` puts the old one back;
+        // `wide` ends with a NUL and `data` is a find record for the call to fill.
+        unsafe {
+            let shown = Self(RtlSetThreadPlaceholderCompatibilityMode(
+                PHCM_EXPOSE_PLACEHOLDERS,
+            ));
+            let find = FindFirstFileW(PCWSTR(wide.as_ptr()), &mut data);
+            if find.0 as isize == -1 {
+                return None;
+            }
+            let _ = FindClose(find);
+            (data.dwFileAttributes & ATTR_REPARSE_POINT != 0
+                && data.dwReserved0 & 0xFFFF_0FFF == 0x9000_001A)
+                .then_some(shown)
+        }
+    }
+
+    /// The attributes of one of the folder's files as the listings keep them.
+    fn noted(attrs: u32) -> u32 {
+        if attrs & ATTR_REPARSE_POINT == 0 {
+            return attrs;
+        }
+        attrs & !ATTRS_OF_PLACEHOLDER | ATTR_IN_CLOUD
+    }
+}
+
+impl Drop for PlaceholdersShown {
+    fn drop(&mut self) {
+        // SAFETY: the calling thread's own mode, as it was before.
+        unsafe {
+            RtlSetThreadPlaceholderCompatibilityMode(self.0);
+        }
+    }
 }
 
 /// The file attributes of `path` (of a link itself, not of what it points to); 0 when they
@@ -3619,6 +3716,41 @@ mod move_tests {
         names.sort();
         assert_eq!(names, ["renamed.lnk", "renamed.txt"]);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// GitHub #185. The attributes are the ones a cloud folder made without an account had on a
+    /// test PC, read with the reparse points shown (0x420 on this PC, 0x80420 always kept,
+    /// 0x401620 only online; OneDrive's own only-online file has 0x501620), as a listing notes
+    /// them.
+    #[test]
+    fn the_mark_of_a_cloud_file_follows_its_attributes() {
+        let noted = PlaceholdersShown::noted;
+        assert_eq!(noted(0x0040_1620), 0x0040_0020 | ATTR_IN_CLOUD);
+        assert_eq!(
+            cloud_mark(noted(0x0040_1620), false),
+            Some(CloudMark::Online)
+        );
+        assert_eq!(
+            cloud_mark(noted(0x0050_1620), false),
+            Some(CloudMark::Online)
+        );
+        assert_eq!(cloud_mark(noted(0x0000_0420), false), Some(CloudMark::Here));
+        assert_eq!(cloud_mark(noted(0x0008_0420), false), Some(CloudMark::Kept));
+        // A file the cloud folder has not taken keeps its attributes and has no mark.
+        assert_eq!(noted(0x20), 0x20);
+        assert_eq!(cloud_mark(0x20, false), None);
+        // Outside a cloud folder nothing is noted: a symbolic link (0x420 as any program sees
+        // it), a file with `attrib +P`, a file on offline storage.
+        for attrs in [0x420, 0x0008_0020, 0x1020] {
+            assert_eq!(cloud_mark(attrs, false), None, "{attrs:#x}");
+        }
+        // A folder: only what its attributes say.
+        assert_eq!(cloud_mark(noted(0x410), true), None);
+        assert_eq!(cloud_mark(noted(0x0008_0410), true), Some(CloudMark::Kept));
+        assert_eq!(
+            cloud_mark(noted(0x0040_0410), true),
+            Some(CloudMark::Online)
+        );
     }
 
     #[test]

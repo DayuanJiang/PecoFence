@@ -244,7 +244,9 @@ another PC (`config import`) is matched to this PC's desktops by name, then by p
 `documents`, `images`, `music`, `video`, `archives`, `namespace`, `other`; the same tests the `type`
 rule condition uses), `ext`, `size`, `modified`, `created` (Unix seconds), `openCount`, `lastOpened`,
 `shortcutTarget` (resolved `.lnk` path or `.url` URL), `shortcutArguments` (a `.lnk`'s command-line
-arguments), `fileName`, `assignedBy` and `rule` (the rule that filed it). Two shortcuts are
+arguments), `cloud` (a file of a cloud folder such as OneDrive: `online` when it is only online, `here`
+when it is on this PC, `kept` when it is always kept on this PC; `null` for any other file),
+`fileName`, `assignedBy` and `rule` (the rule that filed it). Two shortcuts are
 duplicates only when both `shortcutTarget` and `shortcutArguments` match: the same `ModOrganizer.exe`
 with another profile argument launches something else. `--kind` and `--ext` filter the list on the
 client. Most of a messy desktop can be sorted from these fields alone; open a file

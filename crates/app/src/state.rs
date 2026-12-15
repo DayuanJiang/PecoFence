@@ -1969,6 +1969,11 @@ impl AppState {
                         item.size = entry.size;
                         changed = true;
                     }
+                    // What a cloud folder says of the file (`shell::cloud_mark`) changes here.
+                    if item.attrs != entry.attributes {
+                        item.attrs = entry.attributes;
+                        changed = true;
+                    }
                     // A deleted file's record is reused by a folder of the same name (or the
                     // other way round) while it is still catalogued.
                     if item.is_folder != entry.is_folder {
@@ -6697,6 +6702,26 @@ mod tests {
         assert_eq!(report.removed, 1);
         assert!(state.config.items[&shared].orphaned_since.is_none());
         assert!(state.config.items[&mine].orphaned_since.is_some());
+    }
+
+    /// GitHub #185: what a cloud folder says of a file is in the attributes of the listing, and
+    /// a change of them alone (`attrib +P`: always kept) reaches the item, so its icon's mark
+    /// follows without a restart.
+    #[test]
+    fn a_desktop_item_takes_the_changed_attributes_of_its_file() {
+        use shell::{ATTR_IN_CLOUD, CloudMark, cloud_mark};
+        let mut state = test_state();
+        let mut entry = desktop_entry("report.txt");
+        entry.attributes = 0x20 | ATTR_IN_CLOUD;
+        state.sync_desktop(std::slice::from_ref(&entry));
+        let id = state.item_id_for_path(&entry.path).unwrap();
+        let mark = |state: &AppState| cloud_mark(state.config.items[&id].attrs, false);
+        assert_eq!(mark(&state), Some(CloudMark::Here));
+        entry.attributes |= 0x8_0000;
+        let report = state.sync_desktop(std::slice::from_ref(&entry));
+        assert_eq!((report.added, report.removed, report.updated), (0, 0, 1));
+        assert_eq!(mark(&state), Some(CloudMark::Kept));
+        assert_eq!(state.sync_desktop(std::slice::from_ref(&entry)).updated, 0);
     }
 
     #[test]
