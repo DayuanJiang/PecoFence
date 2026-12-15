@@ -4255,17 +4255,19 @@ async function runTests() {
     doc = await openEditor('fence=new');
     assert(await motionReady(), 'The editor never allowed transitions');
     const w = doc.getElementById('seWindow'), number = () => w.querySelector('.se-count .se-n');
-    const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     const shade = () => Number(ew().getComputedStyle(number()).opacity);
     seType(rowsOf(doc)[1].querySelector('.se-text'), 'rep');
     assert(await until(() => number() && /\d/.test(number().textContent)), 'No first count');
-    // The next answer is kept back. The count is asked 350 ms after the key.
+    // The next answer is kept back. The count is asked 350 ms after the key, and the number
+    // starts to dim 250 ms after that. Both reads follow the page (the moment the count is asked,
+    // the moment the number is dim): two fixed waits of 450 ms missed them once in a while, in a
+    // browser whose timers ran late (pull request #337: 187 of 188 on a repeat in Edge).
     ew().testHoldCount = true;
     seType(rowsOf(doc)[1].querySelector('.se-text'), 'repo');
-    await pause(450);
-    assert(w.querySelector('.se-count').classList.contains('busy') && shade() === 1, 'The number dims the moment the count is asked (it blinks when the answer is fast): opacity ' + shade());
-    await pause(450);
-    assert(shade() < 0.7, 'The number is not dimmed while a slow count is on its way: opacity ' + shade());
+    assert(await until(() => w.querySelector('.se-count').classList.contains('busy')), 'The count was never asked');
+    const dimming = number().getAnimations().map(a => a.transitionProperty + ' ' + a.effect.getComputedTiming().delay + ' ' + a.effect.getComputedTiming().duration).join();
+    assert(dimming === 'opacity 250 83', 'The number dims the moment the count is asked (it blinks when the answer is fast): ' + (dimming || 'no transition') + ', opacity ' + shade());
+    assert(await until(() => shade() < 0.7), 'The number is not dimmed while a slow count is on its way: opacity ' + shade());
     ew().testHoldCount = false;
     ew().testReceive(ew().testHeld.at(-1));
     assert(shade() === 1 && !w.querySelector('.se-count').classList.contains('busy'), 'The new number is dim');

@@ -1911,7 +1911,11 @@ impl DesktopAnchor {
         let windows = desktop::top_level_windows();
         let at = |w: HWND| windows.iter().position(|&x| x == w);
         let own = std::process::id();
-        let program = desktop::window_pid(front) != own && !is_explorer_window(front);
+        // A folder window is File Explorer's, in the process of the desktop, and a program's
+        // window all the same: GitHub #273 names a folder opened from a fence whose window "may
+        // appear behind the fences".
+        let program = desktop::window_pid(front) != own
+            && (!is_explorer_window(front) || pecofence_platform::dialogs::is_explorer(front));
         let fences_above = match at(front) {
             Some(front_at) if program && !self.show_desktop_active => {
                 let rect = window::window_rect(front);

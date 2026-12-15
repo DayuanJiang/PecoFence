@@ -14,7 +14,12 @@ pub fn from_wide(buf: &[u16]) -> String {
 /// Decodes text in the system's ANSI code page (what a console program writes when it was
 /// not asked for UTF-8).
 pub fn from_ansi(bytes: &[u8]) -> String {
-    use crate::bindings::{CP_ACP, MultiByteToWideChar};
+    from_code_page(bytes, crate::bindings::CP_ACP as u32)
+}
+
+/// Decodes text in the Windows code page `code_page` (936 is GBK).
+pub fn from_code_page(bytes: &[u8], code_page: u32) -> String {
+    use crate::bindings::MultiByteToWideChar;
     if bytes.is_empty() {
         return String::new();
     }
@@ -22,13 +27,13 @@ pub fn from_ansi(bytes: &[u8]) -> String {
     // SAFETY: the input pointer and length describe `bytes`; the first call only measures, the
     // second writes at most `n` units into a buffer of that size.
     unsafe {
-        let n = MultiByteToWideChar(CP_ACP as u32, 0, bytes.as_ptr().cast(), len, None, 0);
+        let n = MultiByteToWideChar(code_page, 0, bytes.as_ptr().cast(), len, None, 0);
         if n <= 0 {
             return String::from_utf8_lossy(bytes).into_owned();
         }
         let mut buf = vec![0u16; n as usize];
         let n = MultiByteToWideChar(
-            CP_ACP as u32,
+            code_page,
             0,
             bytes.as_ptr().cast(),
             len,

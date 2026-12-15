@@ -994,9 +994,13 @@ fn url_icon_source(path: &Path) -> Option<(PathBuf, i32)> {
 
 /// The text of an Internet shortcut (`.url`).
 fn url_file_text(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
+    Some(url_text(std::fs::read(path).ok()?, CP_ACP as u32))
+}
+
+/// The text of a `.url` file's bytes; `ansi` is the code page of bytes that are not UTF-8.
+fn url_text(bytes: Vec<u8>, ansi: u32) -> String {
     // .url files are ANSI or UTF-8 in practice; a UTF-16 one starts with a BOM.
-    Some(if bytes.starts_with(&[0xFF, 0xFE]) {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
         let units: Vec<u16> = bytes[2..]
             .as_chunks::<2>()
             .0
@@ -1007,28 +1011,10 @@ fn url_file_text(path: &Path) -> Option<String> {
     } else {
         match String::from_utf8(bytes) {
             Ok(text) => text,
-            // Not UTF-8: the system ANSI code page (GBK on a Chinese Windows).
-            Err(e) => ansi_to_string(e.as_bytes()),
+            // Not UTF-8: the system ANSI code page (GBK on a Chinese Windows), as Windows
+            // itself reads the file.
+            Err(e) => crate::wide::from_code_page(e.as_bytes(), ansi),
         }
-    })
-}
-
-/// Decodes `bytes` in the system ANSI code page.
-fn ansi_to_string(bytes: &[u8]) -> String {
-    if bytes.is_empty() {
-        return String::new();
-    }
-    // SAFETY: the first call only measures; the second writes at most `n` units into `w`.
-    unsafe {
-        let text = bytes.as_ptr().cast();
-        let len = bytes.len() as i32;
-        let n = MultiByteToWideChar(CP_ACP as u32, 0, text, len, None, 0);
-        if n <= 0 {
-            return String::from_utf8_lossy(bytes).into_owned();
-        }
-        let mut w = vec![0u16; n as usize];
-        let n = MultiByteToWideChar(CP_ACP as u32, 0, text, len, Some(PWSTR(w.as_mut_ptr())), n);
-        String::from_utf16_lossy(&w[..n.max(0) as usize])
     }
 }
 
@@ -3241,7 +3227,7 @@ mod app_data_tests {
 
 #[cfg(test)]
 mod url_tests {
-    use super::url_shortcut_target;
+    use super::{url_shortcut_target, url_text};
 
     /// PowerShell 5.1 writes UTF-16 with a BOM; an ANSI file may hold bytes that are not UTF-8.
     #[test]
@@ -3254,21 +3240,24 @@ mod url_tests {
             bytes.extend(unit.to_le_bytes());
         }
         std::fs::write(&utf16, bytes).unwrap();
-        // The URL ends in 桌面 in GBK: decoded in the system code page, whichever it is, not
-        // as broken UTF-8.
+        // The URL ends in 桌面 in GBK. The bytes are read with a Chinese Windows' code page (936)
+        // whatever this PC's is: where the system code page is UTF-8 (65001, "Beta: Use Unicode
+        // UTF-8") they are not text, for Windows' own reading of the file too (GitHub #333).
+        let gbk = b"[InternetShortcut]\r\nURL=https://example.com/\xd7\xc0\xc3\xe6\r\nIconFile=C:\\a.ico\r\n";
+        let text = url_text(gbk.to_vec(), 936);
+        assert!(
+            text.contains("URL=https://example.com/桌面\r\n"),
+            "{text:?}"
+        );
+        // The file itself goes through the system's code page: the URL is found in any.
         let ansi = dir.join("ansi.url");
-        std::fs::write(
-            &ansi,
-            b"[InternetShortcut]\r\nURL=https://example.com/\xd7\xc0\xc3\xe6\r\nIconFile=C:\\a.ico\r\n",
-        )
-        .unwrap();
+        std::fs::write(&ansi, gbk).unwrap();
         assert_eq!(
             url_shortcut_target(&utf16).as_deref(),
             Some("https://github.com/")
         );
         let target = url_shortcut_target(&ansi).unwrap();
-        let tail = target.strip_prefix("https://example.com/").unwrap();
-        assert!(!tail.is_empty() && !tail.contains('\u{FFFD}'), "{target:?}");
+        assert!(target.starts_with("https://example.com/"), "{target:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
