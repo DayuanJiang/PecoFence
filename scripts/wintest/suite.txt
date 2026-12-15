@@ -532,6 +532,8 @@ cpu-threads        9   manual release 251-cpu-threads.ps1
 zoom-ZTF           2   ec2    release pr245-zoom.ps1                --var Part=ZTF
 zoom-R             2   ec2    release pr245-zoom.ps1                --var Part=R
 zoom-GP            3   ec2    release pr245-zoom.ps1                --var Part=GP
+# GitHub #325: a press of the middle button anywhere in a fence that shows icons zooms it, also on an icon (not opened), on the title row and on empty space, and a second press puts it back; nothing with 双击空白处放大栅栏 off, in a rolled fence, a tool fence, during a Peek; a web plugin's page keeps the button (on 0.5.6 the button does nothing in a fence).
+zoom-M             2   ec2    release pr245-zoom.ps1                --var Part=M
 # GitHub #269: fully transparent empty fences hide the idle invitation in every layout.
 empty-fence-hint   1   ec2    release empty-fence-hint.ps1
 # Plugins in the Store edition: a test-signed package and the portable exe in one Hyper-V guest (manual: see the header of tests/msix-plugins.ps1).

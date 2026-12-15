@@ -1236,6 +1236,29 @@ pub(super) fn on_rbuttonup(
 
 pub(super) const WM_XBUTTONDOWN: u32 = 0x020B;
 pub(super) const WM_XBUTTONUP: u32 = 0x020C;
+pub(super) const WM_NCMBUTTONDOWN: u32 = 0x00A7;
+
+/// The middle button pressed in a fence, in its content, on its title row or on an edge
+/// (GitHub #325): the zoom of `fence_window/zoom.rs`, and a second press puts the fence
+/// back. Nothing else in a fence takes this button; where the zoom is refused the press goes
+/// on to Windows as before, which does nothing with it.
+pub(super) fn on_mbuttondown(h: &HandlerCtx, hwnd: HWND) -> Option<isize> {
+    let mut guard = h.view.borrow_mut();
+    let v = guard.as_mut()?;
+    let enabled = v.behavior.zoom_enabled.get();
+    if !v.zoom_by_middle_button() {
+        tracing::debug!(fence = %h.fence_id, enabled, "middle button in a fence: no zoom here");
+        return None;
+    }
+    tracing::debug!(fence = %h.fence_id, enabled, zoomed = v.zoom_open(), "middle button in a fence: the zoom turns");
+    v.cancel_pending_rename();
+    v.hide_tip_now("middle press");
+    v.zoom_toggle(hwnd, Instant::now());
+    drop(guard);
+    // Above the other fences, where the first press of a double-click puts it.
+    h.queue.push(Command::RaiseFence(hwnd));
+    Some(0)
+}
 
 /// The mouse's back and forward buttons (feedback #116): back goes up a folder as Backspace
 /// does, forward goes into the folder the last back left. Handled (TRUE) either way, so the
