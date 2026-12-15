@@ -44,6 +44,8 @@ struct Log {
     /// of a view, with how often.
     containers: usize,
     not_shown: BTreeMap<String, usize>,
+    /// The ids two rows, two cells or two text boxes of one view shared, and in how many views.
+    repeated: BTreeMap<String, usize>,
     rest_show_calls: usize,
     js_ms: f64,
     rest_js_ms: f64,
@@ -313,6 +315,9 @@ impl Host for Fake {
                     for w in why {
                         *log.not_shown.entry(w).or_default() += 1;
                     }
+                    for id in repeated_ids(&log.last_view) {
+                        *log.repeated.entry(id).or_default() += 1;
+                    }
                 }
                 if let Some(why) = refused {
                     log.refused.push(format!("{name} {}: {why}", short(&args)));
@@ -382,6 +387,33 @@ fn containers(view: &Value) -> (bool, Vec<String>) {
             .filter_map(|r| r.refused.clone())
             .collect(),
     )
+}
+
+/// The ids that two rows, two cells or two text boxes of a view share (`cell "1"`): PecoFence
+/// finds what was pressed by its kind and id when the view changes under the pointer.
+fn repeated_ids(view: &Value) -> Vec<String> {
+    fn walk(rows: &[host::view::Row], seen: &mut BTreeMap<(&'static str, String), usize>) {
+        for r in rows {
+            let input = r.input.as_ref().and_then(|i| i.id.clone());
+            let cells = r.cells.iter().filter_map(|c| c.id.clone());
+            let ids = (r.id.clone().map(|id| ("row", id)).into_iter())
+                .chain(cells.map(|id| ("cell", id)))
+                .chain(input.map(|id| ("text box", id)));
+            for id in ids {
+                *seen.entry(id).or_default() += 1;
+            }
+            walk(r.children.as_deref().unwrap_or_default(), seen);
+        }
+    }
+    let Ok(view) = host::view::parse(&view.to_string()) else {
+        return Vec::new();
+    };
+    let mut seen = BTreeMap::new();
+    walk(&view.rows, &mut seen);
+    let twice = seen.into_iter().filter(|(_, n)| *n > 1);
+    twice
+        .map(|((kind, id), _)| format!("{kind} {id:?}"))
+        .collect()
 }
 
 /// The first 20 rows of a view, each followed by what its container holds: 100 in all.
@@ -761,6 +793,14 @@ fn check(a: Args) -> Result<bool, String> {
         ),
     ];
     warns.extend(soft.into_iter().filter(|(over, _)| *over).map(|(_, w)| w));
+    if !log.repeated.is_empty() {
+        let ids: Vec<&str> = log.repeated.keys().map(String::as_str).collect();
+        warns.push(format!(
+            "an id is used twice in one view ({}): a press finds its row, cell or text box by \
+             its id when the view changes under the pointer, so give each its own",
+            ids.join(", ")
+        ));
+    }
     let mut refused: BTreeMap<&String, usize> = BTreeMap::new();
     for r in &log.refused {
         *refused.entry(r).or_default() += 1;
@@ -812,7 +852,7 @@ fn check(a: Args) -> Result<bool, String> {
             "jsMs": log.js_ms, "jsMsPerSecondAtRest": rest_ms, "slowestMs": log.slowest.0,
             "slowest": log.slowest.1, "memoryBytes": log.memory, "stopped": stops,
             "errors": log.errors, "viewsWithContainer": log.containers,
-            "containersNotShown": log.not_shown,
+            "containersNotShown": log.not_shown, "repeatedIds": log.repeated,
             "warnings": warns, "failures": fails, "lastView": log.last_view,
         });
         let text = serde_json::to_string_pretty(&result).unwrap_or_default();
@@ -901,6 +941,30 @@ mod tests {
             !passed && fails.contains("a container is not shown: cells inside a container"),
             "{fails}"
         );
+    }
+
+    #[test]
+    fn an_id_used_twice_within_a_kind_is_a_warning() {
+        // The Launcher's shape: a row and its two cells with one id (one row, two cells: only
+        // the cells repeat), and two rows with one id, one of them inside a container.
+        let main = "pf.on('start', () => pf.show({ rows: [\
+            { id: '1', cells: [{ icon: 'x', id: '1' }, { id: '1', text: 'notes.txt' }] },\
+            { id: 'a', text: 'one' }, { children: [{ id: 'a', text: 'two' }] },\
+            { id: 'b', text: 'alone' }] }));";
+        let (passed, json) = run("ids", "0.5.7", main);
+        assert!(passed, "{json}");
+        assert_eq!(
+            json["repeatedIds"],
+            json!({ "cell \"1\"": 1, "row \"a\"": 1 }),
+            "{json}"
+        );
+        let warned = json["warnings"].as_array().is_some_and(|w| {
+            w.iter().any(|w| {
+                w.as_str()
+                    .is_some_and(|w| w.contains("cell \"1\", row \"a\""))
+            })
+        });
+        assert!(warned, "{json}");
     }
 
     #[test]
