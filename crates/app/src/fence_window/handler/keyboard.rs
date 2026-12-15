@@ -158,6 +158,14 @@ pub(super) fn on_keydown(
     const VK_F5: u32 = 0x74;
     const VK_F6: u32 = 0x75;
     const VK_SPACE: u32 = 0x20;
+    // A plugin that hears the keys gets every key PecoFence does not keep for itself here; the
+    // character such a key makes is not typed into the fence.
+    v.key_to_plugin = false;
+    if let Some(cmd) = plugin_key(v, vk, lparam, (ctrl, shift), !ids.is_empty()) {
+        v.key_to_plugin = true;
+        queue.push(cmd);
+        return Some(0);
+    }
     let mode = cursor_mode(shift, ctrl);
     // Navigation keys are swallowed while the scrollbar thumb / track /
     // arrow is held: the direct manipulation owns the offset (Esc below
@@ -400,9 +408,83 @@ pub(super) fn on_keydown(
 
 // Type-to-select: printable characters accumulate into a prefix (control
 // codes — Ctrl+letter, Enter, Esc, Backspace, Tab — were handled as keys).
+/// The DOM's name of a key that makes no character.
+pub(crate) fn key_name(vk: u32) -> Option<&'static str> {
+    const F: [&str; 12] = [
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+    ];
+    Some(match vk {
+        0x08 => "Backspace",
+        0x09 => "Tab",
+        0x0D => "Enter",
+        0x1B => "Escape",
+        0x21 => "PageUp",
+        0x22 => "PageDown",
+        0x23 => "End",
+        0x24 => "Home",
+        0x25 => "ArrowLeft",
+        0x26 => "ArrowUp",
+        0x27 => "ArrowRight",
+        0x28 => "ArrowDown",
+        0x2D => "Insert",
+        0x2E => "Delete",
+        0x70..=0x7B => F[(vk - 0x70) as usize],
+        _ => return None,
+    })
+}
+
+/// The key `vk` as the `keydown` of a plugin that hears the keys in the fence shown, or None:
+/// no such plugin, the Peek is up, or the key is PecoFence's own there. PecoFence keeps Esc
+/// while something is held (a press, a slider, a row that is dragged), Delete with a
+/// selection, Ctrl+F, Ctrl+V, Ctrl+Z, Ctrl+Y, Tab, F5, F6, the menu key and Shift+F10; a
+/// modifier or a lock key alone tells nothing. `key` is the character the key makes (Shift and
+/// the layout count, Ctrl does not), "Dead" for a dead key, or the DOM's name of the key.
+fn plugin_key(
+    v: &FenceViewState,
+    vk: u32,
+    lparam: isize,
+    (ctrl, shift): (bool, bool),
+    selected: bool,
+) -> Option<Command> {
+    use pecofence_platform::ime::{KeyText, key_text};
+    if !v.script.as_ref().is_some_and(|s| s.keys) || v.peeking {
+        return None;
+    }
+    let held = v.pressed.is_some() || v.slider_drag.is_some() || v.reorder.is_some();
+    let kept = match vk {
+        0x1B => held,
+        0x2E => selected,
+        0x46 | 0x56 | 0x59 | 0x5A => ctrl,
+        0x09 | 0x74 | 0x75 | 0x5D => true,
+        0x79 => shift,
+        // Shift, Ctrl, Alt, the Windows keys, Caps Lock, Num Lock, Scroll Lock.
+        0x10..=0x12 | 0x5B | 0x5C | 0x14 | 0x90 | 0x91 | 0xA0..=0xA5 => true,
+        _ => false,
+    };
+    if kept {
+        return None;
+    }
+    let key = match (key_name(vk), key_text(vk, lparam)) {
+        (Some(name), _) => name.to_string(),
+        (None, KeyText::Text(text)) => text,
+        (None, KeyText::Dead) => "Dead".to_string(),
+        (None, KeyText::None) => return None,
+    };
+    Some(Command::PluginKey {
+        fence: v.active,
+        key,
+        keys: [ctrl, shift, window::key_down(msg::VK_MENU)],
+        repeat: lparam & (1 << 30) != 0,
+    })
+}
+
 pub(super) fn on_char(h: &HandlerCtx, _hwnd: HWND, wparam: usize, lparam: isize) -> Option<isize> {
     let HandlerCtx { view, .. } = h;
     let code = wparam as u32;
+    // The character of a key that went to a plugin is the plugin's key, not typed text.
+    if (view.borrow().as_ref()).is_some_and(|v| v.key_to_plugin) {
+        return Some(0);
+    }
     if code < 0x20 || code == 0x7F {
         return None;
     }
@@ -546,4 +628,35 @@ pub(super) fn on_contextmenu(
         keys: true,
     });
     Some(0)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn keys_without_a_character_have_the_doms_names() {
+        let name = super::key_name;
+        assert_eq!(
+            (name(0x0D), name(0x1B), name(0x08)),
+            (Some("Enter"), Some("Escape"), Some("Backspace"))
+        );
+        assert_eq!(
+            (name(0x26), name(0x28)),
+            (Some("ArrowUp"), Some("ArrowDown"))
+        );
+        assert_eq!(
+            (name(0x25), name(0x27)),
+            (Some("ArrowLeft"), Some("ArrowRight"))
+        );
+        assert_eq!(
+            (name(0x21), name(0x22), name(0x24), name(0x23)),
+            (Some("PageUp"), Some("PageDown"), Some("Home"), Some("End"))
+        );
+        assert_eq!(
+            (name(0x2D), name(0x2E), name(0x09)),
+            (Some("Insert"), Some("Delete"), Some("Tab"))
+        );
+        assert_eq!((name(0x70), name(0x7B)), (Some("F1"), Some("F12")));
+        // A key that makes a character has none: its character is its `key`.
+        assert_eq!((name(0x41), name(0x20), name(0x31)), (None, None, None));
+    }
 }

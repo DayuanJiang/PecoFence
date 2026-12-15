@@ -747,6 +747,11 @@ fn check(a: Args) -> Result<bool, String> {
         let drop = json!({ "files": files, "text": text, "url": url, "row": null, "drop": 1 });
         clicks.push(("drop", drop));
     }
+    // Three keys for a plugin that hears them (the DOM's `keydown`).
+    for key in ["ArrowDown", "Enter", "a"] {
+        let data = json!({ "key": key, "ctrlKey": false, "shiftKey": false, "altKey": false, "repeat": false });
+        clicks.push(("keydown", data));
+    }
     // A drag out of each row with one, and the drags PecoFence would refuse.
     let mut drag_refused = Vec::new();
     for row in &nodes(&view) {

@@ -1252,6 +1252,7 @@ fn not_recorded(cmd: &Command) -> bool {
             // A row of a plugin's view dragged to another place: the plugin's own matter.
             | Command::PluginReorder { .. }
             | Command::PluginPointer { .. }
+            | Command::PluginKey { .. }
             | Command::PluginContextMenu { .. }
             // One for every frame while the 「新建栅栏」 button fades away by itself.
             | Command::MarqueeOffer(crate::marquee_offer::OfferEvent::Fading(_))
@@ -4890,6 +4891,16 @@ impl App {
                 at,
                 keys,
             } => self.plugin_pointer(fence, target, up, at, keys),
+            Command::PluginKey {
+                fence,
+                key,
+                keys,
+                repeat,
+            } => {
+                let data = serde_json::json!({ "key": key, "ctrlKey": keys[0], "shiftKey": keys[1],
+                    "altKey": keys[2], "repeat": repeat });
+                self.plugin_event(fence, "keydown", data)
+            }
             Command::PluginContextMenu { fence, row } => {
                 self.plugin_event(fence, "contextmenu", serde_json::json!({ "id": row }))
             }

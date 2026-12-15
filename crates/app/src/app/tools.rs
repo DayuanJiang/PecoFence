@@ -403,6 +403,7 @@ impl App {
             .filter(|s| !s.path.is_empty())
         else {
             return ScriptView {
+                keys: false,
                 rows: ScriptRowView::plain(i18n::text(
                     "还没有选择脚本。右键这个栅栏，选“选择脚本…”。",
                 )),
@@ -424,6 +425,7 @@ impl App {
         // A plugin that is not installed (an import, a restore) or was taken down says so.
         if let Some(text) = plugin.and_then(|id| self.plugin_blocked_text(id)) {
             return ScriptView {
+                keys: false,
                 rows: ScriptRowView::plain(&text),
                 footer: name,
                 footer_short: String::new(),
@@ -445,6 +447,7 @@ impl App {
         let Some((outcome, at)) = self.script_runs.last.get(&id) else {
             // The first run: the body says that it runs, where the rows will be.
             return ScriptView {
+                keys: false,
                 rows: Vec::new(),
                 footer: name,
                 footer_short: String::new(),
@@ -501,6 +504,7 @@ impl App {
             _ => ScriptRowView::plain(&text),
         };
         ScriptView {
+            keys: false,
             rows,
             footer: status,
             footer_short: short,

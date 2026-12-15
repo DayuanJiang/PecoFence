@@ -62,7 +62,7 @@ pub const ERRORS_TOLD: u32 = 3;
 /// The last view goes into the fence's cache file at most this often (and when it stops).
 const CACHE_GAP: Duration = Duration::from_secs(60);
 /// The events PecoFence sends ([`Command::Event`] takes one of these names).
-pub const EVENTS: [&str; 32] = [
+pub const EVENTS: [&str; 33] = [
     "start",
     "show",
     "hide",
@@ -113,6 +113,9 @@ pub const EVENTS: [&str; 32] = [
     "pointerdown",
     "pointerup",
     "contextmenu",
+    // A key went down in a fence that has the keyboard, one PecoFence does not keep for itself
+    // ({key, ctrlKey, shiftKey, altKey, repeat}, as the DOM's).
+    "keydown",
 ];
 
 /// What the user does on the fence: such an event waits for its turn in the plugin's queue,
@@ -138,6 +141,7 @@ fn user_event(name: &str) -> bool {
             | "pointerdown"
             | "pointerup"
             | "contextmenu"
+            | "keydown"
     )
 }
 /// `enter` and `leave` reach a plugin at most 10 times a second, `wheel` 20 times: what comes
@@ -877,8 +881,10 @@ impl Plugin {
             return Ok(());
         }
         let data = (!data.is_null()).then(|| data.to_string());
-        self.click
-            .set(matches!(name, "click" | "dblclick" | "command" | "submit"));
+        self.click.set(matches!(
+            name,
+            "click" | "dblclick" | "command" | "submit" | "keydown"
+        ));
         self.dropping.set(drop.filter(|_| name == "drop"));
         let result = self.emit(name, data);
         self.click.set(false);

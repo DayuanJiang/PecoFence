@@ -683,7 +683,14 @@ impl App {
                 host::Output::Errored(fence, _) => self.plugin_stopped(fence, began, true),
                 host::Output::Listens(fence, _, names) => {
                     tracing::debug!(%fence, ?names, "plugin fence: the events its plugin has a handler for");
+                    // A plugin that begins or ends to listen to keys: its fence's window is
+                    // told with its view.
+                    let keys = names.iter().any(|n| n == "keydown");
+                    let before = self.light_listens(fence, "keydown");
                     self.light.listens.insert(fence, names);
+                    if keys != before {
+                        hosts.push(self.state.host_of(fence));
+                    }
                 }
             }
         }

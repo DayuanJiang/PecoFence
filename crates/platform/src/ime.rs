@@ -10,6 +10,9 @@ windows_core::link!("imm32.dll" "system" fn ImmNotifyIME(himc: isize, action: u3
 windows_core::link!("imm32.dll" "system" fn ImmGetVirtualKey(hwnd: HWND) -> u32);
 windows_core::link!("imm32.dll" "system" fn ImmGetCompositionStringW(himc: isize, index: u32, buf: *mut core::ffi::c_void, len: u32) -> i32);
 windows_core::link!("user32.dll" "system" fn GetMessageExtraInfo() -> isize);
+windows_core::link!("imm32.dll" "system" fn ImmAssociateContextEx(hwnd: HWND, himc: isize, flags: u32) -> windows_core::BOOL);
+windows_core::link!("user32.dll" "system" fn GetKeyboardState(state: *mut u8) -> windows_core::BOOL);
+windows_core::link!("user32.dll" "system" fn ToUnicodeEx(vk: u32, scan: u32, state: *const u8, text: *mut u16, len: i32, flags: u32, layout: HKL) -> i32);
 
 /// wParam of a `WM_KEYDOWN` the input method took for a composition.
 pub const VK_PROCESSKEY: u32 = 0xE5;
@@ -46,6 +49,59 @@ pub fn composing(hwnd: HWND) -> bool {
         let open = ImmGetCompositionStringW(himc, GCS_COMPSTR, std::ptr::null_mut(), 0) > 0;
         let _ = ImmReleaseContext(hwnd, himc);
         open
+    }
+}
+
+/// Takes the input method off window `hwnd` (`on` false) or gives it back. A window that
+/// hands its keys to a plugin has none, as a web page has none outside a text field: letters
+/// arrive as keys. Another window (an editor's popup) keeps its own.
+pub fn set_enabled(hwnd: HWND, on: bool) {
+    const IACE_DEFAULT: u32 = 0x0010;
+    // SAFETY: a plain call on a window of this thread.
+    unsafe {
+        let _ = ImmAssociateContextEx(hwnd, 0, if on { IACE_DEFAULT } else { 0 });
+    }
+}
+
+/// What a key makes as text with the keyboard as it stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyText {
+    Text(String),
+    /// A dead key: an accent that waits for its letter.
+    Dead,
+    None,
+}
+
+/// The text the key of a `WM_KEYDOWN` (`vk`, the message's `lparam`) makes: Shift, Caps Lock
+/// and the keyboard's layout count; Ctrl does not (Ctrl+A is "a"), AltGr does. The keyboard's
+/// state is left as it is (a dead key that waits still waits).
+pub fn key_text(vk: u32, lparam: isize) -> KeyText {
+    const VK_CTRL: [usize; 3] = [0x11, 0xA2, 0xA3];
+    const VK_RMENU: usize = 0xA5;
+    let mut state = [0u8; 256];
+    let mut text = [0u16; 8];
+    // SAFETY: the buffers are as long as the calls are told.
+    let n = unsafe {
+        let _ = GetKeyboardState(state.as_mut_ptr());
+        if state[VK_RMENU] & 0x80 == 0 {
+            VK_CTRL.iter().for_each(|k| state[*k] = 0);
+        }
+        let scan = ((lparam >> 16) & 0xFF) as u32;
+        // Flag 4: the call does not change the keyboard's state.
+        ToUnicodeEx(
+            vk,
+            scan,
+            state.as_ptr(),
+            text.as_mut_ptr(),
+            8,
+            4,
+            GetKeyboardLayout(0),
+        )
+    };
+    match n {
+        n if n < 0 => KeyText::Dead,
+        0 => KeyText::None,
+        n => KeyText::Text(String::from_utf16_lossy(&text[..(n as usize).min(8)])),
     }
 }
 
