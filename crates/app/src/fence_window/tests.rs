@@ -1671,6 +1671,26 @@ fn rc(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
 
 /// A fence dragged near the middle of the work area snaps to be centred on it, and the centre
 /// guides span the work area; far from the middle it stays where the pointer put it.
+/// A fence dragged over two fences that lie on each other (one opened over the other) joins
+/// only the one in front: the fence whose title row lies covered under the open one's body
+/// is not looked at. A point the front one does not hold reaches the one behind.
+#[test]
+fn a_merge_looks_at_the_front_fence_under_the_pointer_only() {
+    let open_in_front = rc(100, 100, 400, 500);
+    let covered = rc(100, 300, 400, 336);
+    let rects = [open_in_front, covered];
+    // On the front fence's body, where the covered title row is.
+    assert_eq!(front_at(&rects, (200, 310)), Some(0));
+    assert_eq!(front_at(&[covered, open_in_front], (200, 310)), Some(0));
+    // Beside the front fence nothing is in the way of the one behind.
+    assert_eq!(
+        front_at(&[rc(100, 100, 150, 500), covered], (200, 310)),
+        Some(1)
+    );
+    assert_eq!(front_at(&rects, (50, 310)), None);
+    assert_eq!(front_at(&rects, (400, 310)), None);
+}
+
 #[test]
 fn drag_snaps_to_the_work_area_centre_lines() {
     let work = rc(0, 0, 3840, 2064);
