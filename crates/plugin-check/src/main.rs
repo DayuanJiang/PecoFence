@@ -474,14 +474,23 @@ fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
                 if let Some(value) = pick.and_then(|o| o.get("value")) {
                     out.push(("change", json!({ "id": id, "value": value })));
                 }
-            } else if kind == Some("text") {
-                out.push((
-                    "change",
-                    json!({ "id": id, "text": "typed by\nthe checker" }),
-                ));
+                continue;
+            }
+            // A box: typed key by key (a note has no box), then left.
+            let typed: &[&str] = match kind {
+                Some("line" | "text") => &["t", "ty", "typed by the checker"],
+                _ => &[],
+            };
+            for text in typed {
+                out.push(("input", json!({ "id": id, "value": text, "text": text })));
+            }
+            if kind == Some("text") {
+                let text = "typed by\nthe checker";
+                out.push(("change", json!({ "id": id, "text": text, "value": text })));
                 out.push(("submit", json!({ "id": id })));
             } else {
-                out.push(("text", json!({ "id": id, "text": "typed by the checker" })));
+                let text = "typed by the checker";
+                out.push(("text", json!({ "id": id, "text": text, "value": text })));
             }
         }
     }

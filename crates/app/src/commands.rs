@@ -598,6 +598,13 @@ pub enum Command {
         text: Option<String>,
         submit: bool,
     },
+    /// A plugin fence's open text box: its text changed under the user's hands (sent for a
+    /// plugin that listens to `input`).
+    PluginLineTyped {
+        fence: FenceId,
+        target: crate::fence_window::ScriptTarget,
+        text: String,
+    },
     /// A plugin fence: the text box of row `row`, which stands inside a container, may stand
     /// elsewhere now (the content's width or the scale changed): its open editor closes, with
     /// its text.

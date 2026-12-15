@@ -62,7 +62,7 @@ pub const ERRORS_TOLD: u32 = 3;
 /// The last view goes into the fence's cache file at most this often (and when it stops).
 const CACHE_GAP: Duration = Duration::from_secs(60);
 /// The events PecoFence sends ([`Command::Event`] takes one of these names).
-pub const EVENTS: [&str; 27] = [
+pub const EVENTS: [&str; 28] = [
     "start",
     "show",
     "hide",
@@ -100,6 +100,9 @@ pub const EVENTS: [&str; 27] = [
     // The button was let go on a row or cell that a new view had taken away: the press ends
     // with this in place of a click.
     "pointercancel",
+    // An open text box's text as the user types ({id, value, text}): the last one that the
+    // plugin has time for.
+    "input",
 ];
 
 /// What the user does on the fence: such an event waits for its turn in the plugin's queue,
@@ -120,6 +123,7 @@ fn user_event(name: &str) -> bool {
             | "wheel"
             | "pointer"
             | "pointercancel"
+            | "input"
     )
 }
 /// `enter` and `leave` reach a plugin at most 10 times a second, `wheel` 20 times: what comes
@@ -328,7 +332,7 @@ impl Paced {
             last.0 == name
                 && match name {
                     "pointer" => true,
-                    "change" | "wheel" => {
+                    "change" | "wheel" | "input" => {
                         data.get("id").is_some() && last.1.get("id") == data.get("id")
                     }
                     _ => false,
@@ -573,6 +577,7 @@ impl Plugin {
             n.set("settings", s.init["settings"].to_string())?;
             n.set("fence", s.init["fence"].to_string())?;
             let (to, note_, plugin) = (shared.clone(), note.clone(), id.clone());
+            let by_user = click.clone();
             let show = move |json: String| {
                 if noting {
                     note_("show", json!([serde_json::from_str::<Value>(&json).unwrap_or_default()]));
@@ -585,6 +590,10 @@ impl Plugin {
                                 tracing::info!(%fence, plugin, field, "plugin view: a field of the wrong type is left out, the rest shows");
                             }
                         }
+                        // The user's action marks the view, and the view that takes the
+                        // place of a marked one that has not gone out yet.
+                        let mut view = view;
+                        view.user = by_user.get() || s.view.as_ref().is_some_and(|v| v.user);
                         (s.view, s.json) = (Some(view), Some(json));
                     }
                     Err(e) => tracing::debug!(error = %e, "plugin view not read"),
@@ -1825,6 +1834,55 @@ mod tests {
         assert!(
             runs.len() == 14 && runs.iter().all(|ms| *ms < 50.0),
             "{runs:?}"
+        );
+    }
+
+    #[test]
+    fn a_view_made_by_the_users_action_carries_its_mark() {
+        let code = "const show = (t) => pf.show({ rows: [{ text: t }] });
+            pf.on('start', () => show('start')); pf.on('click', () => show('click'));
+            pf.on('settings', () => show('settings')); pf.every(1, () => show('timer'));";
+        let views = |then: Vec<Command>, ms: u64| -> Vec<(String, bool)> {
+            let out = outputs(code, true, ms, then);
+            let shown = out.iter().filter_map(|o| match o {
+                Output::Show(_, _, v) => Some((v.rows[0].text.clone(), v.user)),
+                _ => None,
+            });
+            shown.collect()
+        };
+        let mark = |name: &str, user: bool| (name.to_string(), user);
+        // A click's view has the mark; the start's and a timer's have none.
+        let seen = views(vec![event("click"), event("click")], 600);
+        assert_eq!(
+            seen[..2],
+            [mark("start", false), mark("click", true)],
+            "{seen:?}"
+        );
+        assert!(seen.contains(&mark("timer", false)), "{seen:?}");
+        // A view of another run that takes the place of the click's view before that went
+        // out (views go out at most ten a second) keeps the mark.
+        let seen = views(vec![event("click"), event("settings")], 30);
+        assert_eq!(seen, [mark("start", false), mark("settings", true)]);
+    }
+
+    #[test]
+    fn the_text_typed_into_a_box_waits_as_one_event_ahead_of_its_close() {
+        let mut p = Paced::default();
+        let typed = |text: &str| json!({ "id": "q", "value": text, "text": text });
+        for text in ["h", "he", "hel"] {
+            p.queue("input", typed(text));
+        }
+        p.queue("text", typed("hel"));
+        p.queue("input", json!({ "id": "other", "value": "x" }));
+        let got: Vec<(&str, Value)> = p.waiting.iter().cloned().collect();
+        let other = json!({ "id": "other", "value": "x" });
+        assert_eq!(
+            got,
+            [
+                ("input", typed("hel")),
+                ("text", typed("hel")),
+                ("input", other)
+            ]
         );
     }
 

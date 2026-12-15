@@ -45,6 +45,8 @@ struct RenameSession {
     item_box: Option<ItemBox>,
     /// A plugin's box of several lines was left with Ctrl+Enter: the plugin also gets `submit`.
     submit: bool,
+    /// A plugin's box whose plugin listens to `input`: it hears the text as it is typed.
+    live: bool,
 }
 
 /// Most lines the box of an icon's name grows to: the lines a selected icon's name unfolds to
@@ -273,6 +275,7 @@ pub fn begin_line_input(
     queue: CommandQueue,
     ink: ColorF,
     font_dip: f32,
+    live: bool,
 ) {
     let dpi = monitors::dpi_for_window(fence_hwnd).max(96);
     let px = |dip: f32| (dip * dpi as f32 / 96.0).round() as i32;
@@ -308,7 +311,8 @@ pub fn begin_line_input(
         ink,
     );
     ACTIVE.with(|a| {
-        if let Some(s) = a.borrow().as_ref() {
+        if let Some(s) = a.borrow_mut().as_mut() {
+            s.live = live;
             s.edit.set_cue(&placeholder);
             s.edit.set_limit(max);
             if lines > 1 {
@@ -653,6 +657,23 @@ fn begin_rename_at(
                             fit_item_box(&s.window, &s.edit, b);
                         }
                     });
+                    // A plugin that listens hears its box's text as it is typed: not while
+                    // the input method composes (the text is not the user's yet).
+                    ACTIVE.with(|a| {
+                        if let Ok(a) = a.try_borrow()
+                            && let Some(s) = a.as_ref()
+                            && let RenameTarget::PluginLine(fence, target) = s.target
+                            && s.live
+                            && !s.edit.composing()
+                        {
+                            let text = s.edit.text();
+                            s.queue.push(Command::PluginLineTyped {
+                                fence,
+                                target,
+                                text,
+                            });
+                        }
+                    });
                     Some(0)
                 }
                 edit::WM_CTLCOLOREDIT_MSG => {
@@ -787,6 +808,7 @@ fn begin_rename_at(
             committed: false,
             item_box,
             submit: false,
+            live: false,
         })
     });
     // Painted now and on screen before the caller takes the name off the icon or the title:

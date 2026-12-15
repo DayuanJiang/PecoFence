@@ -1247,6 +1247,8 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::PluginLineMoved { .. }
             // A press on a plugin's row that a new view took away: nothing was done.
             | Command::ScriptPressCancelled { .. }
+            // One for every key typed into a plugin's text box.
+            | Command::PluginLineTyped { .. }
             // One for every frame while the 「新建栅栏」 button fades away by itself.
             | Command::MarqueeOffer(crate::marquee_offer::OfferEvent::Fading(_))
             // Many during one drag or one turn of the wheel.
@@ -4872,6 +4874,11 @@ impl App {
                 }
             }
             Command::ScriptPressCancelled { fence } => self.plugin_press_cancelled(fence),
+            Command::PluginLineTyped {
+                fence,
+                target,
+                text,
+            } => self.plugin_line_typed(fence, target, text),
             Command::ScriptPicturesReady { fence, serial } => self.rows_ready(fence, serial),
             Command::FenceInkChanged { fence, light_text } => {
                 self.plugin_ink_changed(fence, light_text)

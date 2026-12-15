@@ -502,6 +502,11 @@ impl EditControl {
         self.text_color = color;
     }
 
+    /// Whether the input method is composing in the box now (its text is not final).
+    pub fn composing(&self) -> bool {
+        crate::ime::composing(self.hwnd)
+    }
+
     pub fn text(&self) -> String {
         window_text(self.hwnd)
     }

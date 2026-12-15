@@ -215,6 +215,12 @@ impl App {
             || (self.light.stopped.contains_key(&fence) && stops < STOPS_AN_HOUR)
     }
 
+    /// Whether fence `fence`'s plugin has a handler for event `name` (`pf.on`).
+    pub(super) fn light_listens(&self, fence: FenceId, name: &str) -> bool {
+        let names = self.light.listens.get(&fence);
+        names.is_some_and(|n| n.iter().any(|n| n == name))
+    }
+
     pub(super) fn light_runs(&self, fence: FenceId) -> bool {
         self.light.running.contains_key(&fence) || self.light.stopped.contains_key(&fence)
     }
@@ -620,6 +626,8 @@ impl App {
             _ => return,
         };
         let mut hosts = Vec::new();
+        // The boxes to open once their views are drawn (`autofocus`).
+        let mut opens: Vec<(FenceId, usize)> = Vec::new();
         for output in outputs {
             let (host::Output::Show(fence, number, _)
             | host::Output::Post(fence, number, _)
@@ -635,8 +643,11 @@ impl App {
                 host::Output::Show(fence, _, mut view) => {
                     let menu = std::mem::take(&mut view.menu);
                     let caption = view.caption.take();
+                    let by_user = view.user;
                     let rows = self.plugin_rows(fence, view);
                     self.plugin_line_gone(fence, &rows);
+                    // A box with `autofocus` that comes into a view the user's action made.
+                    let focus = by_user.then(|| self.autofocus_row(fence, &rows)).flatten();
                     // Shown now, or kept aside while its pictures are decoded (`hold_rows`).
                     let view = super::tools::RowsContent::Plugin(number, rows, menu, caption);
                     if let Some(super::tools::RowsContent::Plugin(number, rows, menu, caption)) =
@@ -644,6 +655,7 @@ impl App {
                     {
                         self.show_plugin_view(fence, number, rows, menu, caption);
                         hosts.push(self.state.host_of(fence));
+                        opens.extend(focus.map(|row| (fence, row)));
                     }
                 }
                 host::Output::Post(fence, _, json) => {
@@ -683,6 +695,9 @@ impl App {
                 self.push_tool_view(host);
             }
         });
+        for (fence, row) in opens {
+            self.open_autofocus(fence, row);
+        }
         // A hide that came without its window message still pauses the plugin.
         self.sync_light();
     }

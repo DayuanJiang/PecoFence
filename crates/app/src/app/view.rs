@@ -354,6 +354,37 @@ impl App {
         })
     }
 
+    /// The row of `rows`, the new view of `fence`, whose box to type in has `autofocus` and
+    /// comes into the view with it: the view shown before has no box of its id with
+    /// `autofocus`. None while an input of the fence is open.
+    pub(super) fn autofocus_row(&self, fence: FenceId, rows: &[ScriptRowView]) -> Option<usize> {
+        let wants = |r: &ScriptRowView| {
+            let input = r
+                .input
+                .as_ref()
+                .filter(|i| i.kind == "line" || i.kind == "text");
+            input.filter(|i| i.autofocus).map(|i| i.id.clone())
+        };
+        let shown = self.light.running.get(&fence).and_then(|r| r.0.as_deref());
+        let before: Vec<Option<String>> =
+            shown.unwrap_or_default().iter().filter_map(wants).collect();
+        let row = rows
+            .iter()
+            .position(|r| wants(r).is_some_and(|id| !before.contains(&id)))?;
+        (!self.plugin_input_open(fence)).then_some(row)
+    }
+
+    /// Opens the box of row `row` of fence `fence`'s view, which is drawn by now (`autofocus`).
+    pub(super) fn open_autofocus(&mut self, fence: FenceId, row: usize) {
+        let Some((Some(rows), _, _, run, _)) = self.light.running.get(&fence) else {
+            return;
+        };
+        let cell = rows.get(row).map_or(0, |r| r.cells.len());
+        let target = crate::fence_window::script_target(*run, rows, row, cell);
+        tracing::info!(%fence, row, "plugin fence: a box with autofocus came into a view the user's action made, it opens");
+        self.open_plugin_line(fence, target);
+    }
+
     /// The popup that a click just asked for, for the control window to run with the App free.
     pub(super) fn take_plugin_popup(&mut self) -> Option<PluginPopup> {
         self.held.popup.take()
@@ -488,6 +519,7 @@ impl App {
             self.queue.clone(),
             w.label_ink(self.theme_mode),
             font_dip,
+            self.light_listens(fence, "input"),
         );
         // A box inside a container: its editor closes when the box may stand elsewhere.
         let rows = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
@@ -566,10 +598,9 @@ impl App {
             self.push_tool_view(self.state.host_of(fence));
             // A restart held while the box was open first: the new runtime gets the text.
             self.release_held(fence);
-            let (name, data) = match many {
-                true => ("change", serde_json::json!({ "id": id, "text": text })),
-                false => ("text", serde_json::json!({ "id": id, "text": text })),
-            };
+            // `value` as the DOM names it, beside `text`.
+            let data = serde_json::json!({ "id": id, "text": text, "value": text });
+            let name = if many { "change" } else { "text" };
             self.plugin_event(fence, name, data);
             if many && submit {
                 self.plugin_event(fence, "submit", serde_json::json!({ "id": id }));
@@ -577,6 +608,29 @@ impl App {
             return;
         }
         self.release_held(fence);
+    }
+
+    /// The open text box `target` of plugin fence `fence` holds `text` now: a plugin that
+    /// listens gets `input` {id, value, text}, as its `text` or `change` gets the text when
+    /// the box closes. The plugin host lets the last text through when they come faster than
+    /// the plugin runs.
+    pub(super) fn plugin_line_typed(
+        &mut self,
+        fence: FenceId,
+        target: ScriptTarget,
+        mut text: String,
+    ) {
+        let Some((id, many, max)) = self.held.lines.get(&(fence, target)).cloned() else {
+            return;
+        };
+        text = match many {
+            true => text.replace("\r\n", "\n"),
+            false => text.replace(['\r', '\n'], " "),
+        };
+        host::view::cut_input(&mut text, max);
+        tracing::debug!(%fence, ?id, chars = text.chars().count(), "plugin fence: typed in its text box");
+        let data = serde_json::json!({ "id": id, "value": text, "text": text });
+        self.plugin_event(fence, "input", data);
     }
 
     /// A note of a plugin fence changed (edited, ticked, a to-do moved): the plugin gets its

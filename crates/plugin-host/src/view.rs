@@ -32,6 +32,11 @@ pub struct View {
     /// What the fence's title row shows in place of its name while the fence is rolled up (a
     /// clock's time, the days to a date): one line of at most [`MAX_CAPTION`] characters.
     pub caption: Option<String>,
+    /// Made in a run that the user's action started (a click, a menu entry, a shortcut), or in
+    /// place of such a view that had not gone out yet: a box with `autofocus` may open. Set by
+    /// the plugin host, never read from the plugin.
+    #[serde(skip)]
+    pub user: bool,
 }
 
 /// The longest `view.caption` (characters); the rest is cut.
@@ -647,6 +652,9 @@ pub struct Input {
     pub max: Option<usize>,
     /// `type: "select"`: the choices of a drop-down; `value` is the chosen one's.
     pub options: Vec<SelectOption>,
+    /// HTML's `autofocus` on a box to type in: it opens when it comes into the view, in a view
+    /// that the user's action made.
+    pub autofocus: bool,
 }
 
 /// One choice of a drop-down, as HTML's `option`: its value, the text shown for it (the value
@@ -1675,6 +1683,11 @@ mod tests {
         let many = r[1].input.as_ref().expect("the second");
         assert_eq!((many.options.len(), many.shown()), (MAX_OPTIONS, ""));
         assert_eq!(many.options[7].label(), "v7");
+        // A box's autofocus is read; the mark of the user's action is never the plugin's to set.
+        let (view, _) =
+            read(r#"{"user":true,"rows":[{"input":{"type":"line","id":"new","autofocus":true}}]}"#)
+                .unwrap();
+        assert!(!view.user && view.rows[0].input.as_ref().is_some_and(|i| i.autofocus));
         // In a container too.
         let kids = r[2].children.as_ref().expect("its rows");
         assert!(r[2].refused.is_none() && kids[0].input.as_ref().is_some_and(|i| i.shown() == "a"));
