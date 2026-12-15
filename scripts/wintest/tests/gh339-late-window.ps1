@@ -26,9 +26,9 @@
 #   n1 n2  PecoFence not running: the same program started by a double-click on Windows' own desktop
 #          icon after Win+D, without and with a click on the bare desktop 1 s later (Windows alone
 #          leaves the window below the raised desktop too)
-# In the trials with one more press (k3 p3 kt pt ct eq, and ep when Edge is slower than the press)
-# the window stays below the raised desktop until its taskbar button is clicked: recorded in the
-# job's log (SUMMARY lines), not checked.
+# In the trials with one more press (k3 p3 kt pt ct eq) PecoFence passes the foreground on to the
+# window that asked for it: the window is in front at once, or when the button is let go. On 0.5.6
+# it stays below the raised desktop for the whole sample (7 and 13 s) and those six checks fail.
 # run.sh --var Only=eq,b3 runs those trials alone; --var Repeat=8 runs eq that many times (a window
 # that Windows refuses the foreground lands above the raised desktop in some starts of Edge and
 # below it in others).
@@ -276,12 +276,12 @@ $OneClick = {
 }
 
 Case 'a press on a fence after the double-click: a window shown and activated the plain way'
-Trial 'k3' 10000 $Held $null $false
-Trial 'p3' 10000 $OneClick $null $false
+Trial 'k3' 10000 $Held
+Trial 'p3' 10000 $OneClick
 
 Case 'a press on a fence after the double-click: a window raised as Chromium raises its window'
-Trial 'kt' 10000 $Held $null $false
-Trial 'pt' 10000 $OneClick $null $false
+Trial 'kt' 10000 $Held
+Trial 'pt' 10000 $OneClick
 
 Case 'an icon dropped on another fence, that window shows right after the drop'
 Trial 'ct' 10000 {
@@ -292,7 +292,7 @@ Trial 'ct' 10000 {
   Glide $zz[0] $zz[1] $two[0] $two[1] 30 40
   Nap 300; MUp; [Ov]::Mark('release')
   Set-Content "$PfRun\late.go" 1
-} $null $false
+}
 Pf item move (Join-Path $PfDesk 'zz.txt') --to Run | Out-Null
 Start-Sleep -Milliseconds 800
 $zz = ItemPt 'Run' 'zz'
@@ -307,13 +307,13 @@ Trial 'ep' 14000 {
   MDown; [Ov]::Mark('press')
   while ($sw.ElapsedMilliseconds -lt 2600) { Nap 20 }
   MUp; [Ov]::Mark('release')
-} $null $false
+}
 foreach ($round in 1..([int]$Repeat)) { Trial 'eq' 14000 {
   param($sw)
   Nap 40
   [G]::MoveTo($zz[0], $zz[1]); Nap 40
   MDown; Nap 40; MUp; [Ov]::Mark('click')
-} $null $false }
+} }
 [Ov]::Title = 'PFLate'
 
 Case 'without PecoFence: Windows alone'

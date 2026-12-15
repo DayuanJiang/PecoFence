@@ -59,6 +59,9 @@ const SHELL_REORDER_WATCH_MS: u128 = 1000;
 /// How long `own_window_opened` waits for Explorer to lower the desktop: 1 to 9 ms on the test
 /// boxes (Server 2025). Past it, the z-order event and the 2 s check put the fences back.
 const PARKED_LOWER_WAIT: Duration = Duration::from_millis(250);
+/// How long after a start from a fence a window that asks for the foreground under show desktop
+/// is taken for that program's (`hand_front_over`).
+const STARTED_FRONT_FOR: Duration = Duration::from_secs(60);
 const QUICKHIDE_DELAY_MS: u32 = 300;
 /// While a rectangle is drawn on the desktop: Esc is looked for this often (the desktop has
 /// the keyboard, not PecoFence).
@@ -558,6 +561,11 @@ pub struct DesktopAnchor {
     parked_over_raised: bool,
     /// The window the last `on_foreground` was about (the poll compares with it).
     last_foreground: isize,
+    /// When an icon was last started from a fence (`note_started`).
+    started_at: Option<Instant>,
+    /// A window of another program that asked for the foreground under show desktop while a
+    /// fence had it (`hand_front_over`).
+    asked_front: Option<isize>,
     /// Looks at the foreground left after a virtual-desktop switch (`TIMER_FOREGROUND_AFTER_SWITCH`).
     switch_looks: u8,
     /// Windows 10 (the legacy desktop): the virtual desktop the foreground poll saw last (see
@@ -872,6 +880,8 @@ impl DesktopAnchor {
             poll_desktop: pecofence_platform::wallpaper::desktop_id_kept(),
             desktop_front: false,
             dialog_from: None,
+            started_at: None,
+            asked_front: None,
             last_foreground_at: Instant::now(),
             reorder_hook: None,
             cell: Rc::downgrade(&cell),
@@ -1754,12 +1764,53 @@ impl DesktopAnchor {
         })
     }
 
+    /// An icon was started from a fence just now.
+    pub fn note_started(&mut self) {
+        self.started_at = Some(Instant::now());
+    }
+
+    /// Show desktop goes on, a fence has the foreground, and Windows reported that a window of
+    /// another program asked for it (`asked_front`): the program started from a fence, whose
+    /// window came after one more press on a fence. Windows refuses a new program the foreground
+    /// once the user's input went elsewhere after its start, and under show desktop it leaves
+    /// that window below the raised desktop: nothing of it shows, only its taskbar button
+    /// flashes, until that button is clicked (GitHub #339; build 26100, a stand-in window and
+    /// Microsoft Edge: 7 and 13 s, as long as was looked; Windows alone does the same after a
+    /// click on the bare desktop). PecoFence has the foreground then and passes it on: the
+    /// window comes to the front and show desktop ends as with any window. While a button is
+    /// held (a press or a drag on a fence) the show desktop poll asks again.
+    fn hand_front_over(&mut self) {
+        let Some(asked) = self.asked_front else {
+            return;
+        };
+        let window = HWND(asked as *mut core::ffi::c_void);
+        let front = desktop::root_ancestor(desktop::foreground_window());
+        if !desktop::has_visible_surface(window) || desktop::class_name(front) != FENCE_CLASS {
+            // That window is gone or not shown yet, or the user went on to something else (a
+            // menu, a rename box, the desktop).
+            self.asked_front = None;
+            return;
+        }
+        if window::primary_button_down_async() {
+            return;
+        }
+        self.asked_front = None;
+        self.started_at = None;
+        let class = desktop::class_name(window);
+        window::bring_to_front(window);
+        tracing::info!(
+            %class,
+            "show desktop: the window of a program started from a fence asked for the foreground while a fence had it; handed over"
+        );
+    }
+
     /// Leaves the topmost band straight into the fences' place above the desktop: the windows
     /// Windows restores (and the one that came to the front) stay above them. Taking the topmost
     /// flag away first put the fences over every window until the next check.
     fn end_show_desktop(&mut self, reason: &'static str) {
         self.show_desktop_active = false;
         self.show_desktop_under = None;
+        self.asked_front = None;
         self.topmost_refused = false;
         self.band_logged = false;
         let front = desktop::root_ancestor(desktop::foreground_window());
@@ -2111,6 +2162,17 @@ impl DesktopAnchor {
         self.ensure_anchored("foreground");
         self.retry_step = 0;
         self.sentinel.set_timer(TIMER_RETRY, RETRY_DELAYS_MS[0]);
+        if self.show_desktop_active
+            && self
+                .started_at
+                .is_some_and(|at| at.elapsed() < STARTED_FRONT_FOR)
+            && !is_desktop
+            && desktop::window_pid(root) != std::process::id()
+            && !is_explorer_window(root)
+        {
+            self.asked_front = Some(root.0 as isize);
+            self.hand_front_over();
+        }
         if let Some(fence) = back_to {
             // As Explorer's window gets the keyboard back when its Properties close.
             let claimed = window::claim_foreground(fence);
@@ -3612,6 +3674,7 @@ impl DesktopAnchor {
                 // under the fences for about a quarter of a second, not until the 2 s check.
                 if self.show_desktop_active && self.behavior == ShowDesktopBehavior::KeepVisible {
                     self.ensure_anchored("show desktop poll");
+                    self.hand_front_over();
                 }
                 // Windows 10 reports no foreground change when Win+Ctrl+Left/Right shows another
                 // virtual desktop, and the desktop comes to the front only with the first click on

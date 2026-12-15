@@ -2395,6 +2395,9 @@ impl App {
     /// the fence; false opens it in Explorer (one of several items opened at once, a Peek search
     /// match).
     pub(super) fn launch(&mut self, item: ItemId, from: FenceId, inside: bool) {
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.note_started();
+        }
         self.launch_decided(item, from, inside, false);
     }
 
