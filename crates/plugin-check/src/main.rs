@@ -934,13 +934,26 @@ mod tests {
     #[test]
     fn a_container_that_pecofence_would_not_show_fails() {
         let main = "pf.on('start', () => pf.show({ rows: [{ style: { gap: 4 }, children: [
-                        { cells: [{ text: 'a', id: 'a' }] }] }] }));";
+                        { input: { type: 'note', id: 'n' } }] }] }));";
         let (passed, json) = run("refused", "0.5.7", main);
         let fails = json["failures"].to_string();
         assert!(
-            !passed && fails.contains("a container is not shown: cells inside a container"),
+            !passed && fails.contains("a container is not shown: a note inside a container"),
             "{fails}"
         );
+    }
+
+    #[test]
+    fn a_row_of_cells_inside_a_container_is_shown_and_its_cells_are_clicked() {
+        let main = "let last = 'none';
+            const draw = () => pf.show({ rows: [{ text: last }, { style: { gap: 4 }, children: [
+                { cells: [{ text: 'a', id: 'a' }] }] }] });
+            pf.on('start', draw);
+            pf.on('click', (e) => { last = 'clicked ' + e.id; draw(); });";
+        let (passed, json) = run("cells", "0.5.7", main);
+        assert!(passed, "{json}");
+        assert_eq!(json["containersNotShown"], json!({}), "{json}");
+        assert_eq!(json["lastView"]["rows"][0]["text"], "clicked a", "{json}");
     }
 
     #[test]

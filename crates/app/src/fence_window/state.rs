@@ -1232,7 +1232,11 @@ impl FenceViewState {
     pub(super) fn script_row_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
         let (row, cell) = self.script_node_at(x, y)?;
         let rows = &self.script.as_ref()?.rows;
-        match super::row_up(rows, row, |r| r.clickable) {
+        // A cell that takes a click is it (also in a row of a container).
+        if (rows.get(row)?.cells.get(cell)).is_some_and(|c| c.clickable) {
+            return Some((row, cell));
+        }
+        match super::row_up(rows, row, |r| r.clickable || r.drag.is_some()) {
             Some(up) if up != row => Some((up, 0)),
             _ => Some((row, cell)),
         }
@@ -1353,9 +1357,17 @@ impl FenceViewState {
     /// The plugin row or cell at client (x, y) whose wheel is the plugin's (`wheel: true`).
     pub(super) fn plugin_wheel_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
         let (row, cell) = self.script_node_at(x, y)?;
-        let r = self.script.as_ref()?.rows.get(row)?;
-        let on = r.cells.get(cell).map_or(r.wheel, |c| c.wheel);
-        on.then_some((row, cell))
+        let rows = &self.script.as_ref()?.rows;
+        let from = match rows.get(row)?.cells.get(cell) {
+            Some(c) if c.wheel => return Some((row, cell)),
+            // Over a cell that does not take it, its row does not either (as at top level); a
+            // container above it may.
+            Some(_) => rows[row].parent.filter(|p| *p < row)?,
+            None => row,
+        };
+        // The row itself, else the first container upward that takes the wheel.
+        let up = super::row_up(rows, from, |r| r.wheel)?;
+        Some((up, rows[up].cells.len()))
     }
 
     /// 脚本栅栏: where client x `x` is on a slider drawn in `rect` (content DIPs), 0 to 1.

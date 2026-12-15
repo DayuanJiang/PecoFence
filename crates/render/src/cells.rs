@@ -22,6 +22,49 @@ pub(super) enum CellPlace {
     },
 }
 
+/// The room a row of cells stands in: its left and right edge, and the width between them.
+#[derive(Clone, Copy)]
+pub(super) struct CellsRoom {
+    left: f32,
+    right: f32,
+    area: f32,
+}
+
+impl CellsRoom {
+    /// A top-level row's room in a fence `width` DIPs wide: the text's margins at both sides.
+    pub(super) fn of_fence(width: f32) -> Self {
+        Self {
+            left: NOTE_PAD_X,
+            right: width - NOTE_PAD_X,
+            area: width - 2.0 * NOTE_PAD_X,
+        }
+    }
+
+    /// The room from `left` on, `area` DIPs wide (a row of cells in a container).
+    pub(super) fn from(left: f32, area: f32) -> Self {
+        Self {
+            left,
+            right: left + area,
+            area,
+        }
+    }
+}
+
+/// What the cells of a row measure by themselves: each text's layout, the columns (a cell
+/// under another stands in the column of the one above it: `leader`, with the column's count
+/// and width at the leader's place), the height of a line, and for the line as a whole the
+/// columns that stretch, the width of the others and of the gaps.
+struct CellSizes {
+    layouts: Vec<Option<TextLayout>>,
+    leader: Vec<usize>,
+    members: Vec<usize>,
+    group_w: Vec<f32>,
+    cell_h: f32,
+    stretchers: usize,
+    fixed: f32,
+    gaps: f32,
+}
+
 /// A row of cells, measured for a width.
 pub(super) struct CellsLaid {
     /// By cell; None for a cell that is not drawn (past the right edge of a row with sliders).
@@ -34,21 +77,13 @@ pub(super) struct CellsLaid {
 }
 
 impl FenceChrome {
-    /// A row of cells side by side from the left: buttons and text take their own width, the
-    /// sliders share what is left (at least [`SCRIPT_SLIDER_MIN_W`]). A row without sliders
-    /// goes on to a new line when the next cell does not fit the width; with sliders the cells
-    /// past the right edge are not drawn. `size` is the fence width and the line height, `top`
-    /// the row's top.
-    pub(super) fn measure_cells(
+    /// What the cells of a row measure by themselves, whatever the room.
+    fn cell_sizes(
         &self,
         tt: &ToolText,
-        size: (f32, f32),
-        top: f32,
+        line_h: f32,
         cells: &[ScriptCellDraw<'_>],
-    ) -> Result<CellsLaid> {
-        let (width, line_h) = size;
-        let mut y = top;
-        let mut lines = 1usize;
+    ) -> Result<CellSizes> {
         let pad = (SCRIPT_CELL_PAD_X * tt.k).round();
         let step = 2.0 * pad + SCRIPT_CELL_GAP;
         // Natural width of every cell (a slider has none: it takes what is left).
@@ -118,7 +153,6 @@ impl FenceChrome {
                 cell_h = cell_h.max(stack_h(lead));
             }
         }
-        let area = width - 2.0 * NOTE_PAD_X;
         // The space after a cell: the usual one, or the cell's own (`gap=`).
         let gap_after = |cell: &ScriptCellDraw<'_>| cell.gap.map_or(step, |g| (g * tt.k).round());
         // Sliders and `fill=true` cells share what the others leave, so what follows them is
@@ -136,6 +170,72 @@ impl FenceChrome {
             .take(columns.len().saturating_sub(1))
             .map(|&c| gap_after(&cells[c]))
             .sum();
+        Ok(CellSizes {
+            layouts,
+            leader,
+            members,
+            group_w,
+            cell_h,
+            stretchers,
+            fixed,
+            gaps,
+        })
+    }
+
+    /// How wide a row of cells is on one line (a slider at its least width), and the least
+    /// width it can stand in: its widest column, with sliders at least a slider's width.
+    pub(super) fn cells_widths(
+        &self,
+        tt: &ToolText,
+        line_h: f32,
+        cells: &[ScriptCellDraw<'_>],
+    ) -> Result<(f32, f32)> {
+        let s = self.cell_sizes(tt, line_h, cells)?;
+        let natural = s.fixed + s.gaps + s.stretchers as f32 * SCRIPT_SLIDER_MIN_W;
+        let stretches = |c: usize| cells[c].slider.is_some() || cells[c].fill;
+        let widest = (0..cells.len())
+            .filter(|&c| s.leader[c] == c && !stretches(c))
+            .map(|c| s.group_w[c])
+            .fold(0.0f32, f32::max);
+        let narrowest = match s.stretchers {
+            0 => widest.min(natural),
+            _ => widest.max(SCRIPT_SLIDER_MIN_W),
+        };
+        Ok((natural, narrowest))
+    }
+
+    /// A row of cells side by side from the left: buttons and text take their own width, the
+    /// sliders share what is left (at least [`SCRIPT_SLIDER_MIN_W`]). A row without sliders
+    /// goes on to a new line when the next cell does not fit the room; with sliders the cells
+    /// past the right edge are not drawn. `top` is the row's top.
+    pub(super) fn measure_cells(
+        &self,
+        tt: &ToolText,
+        within: CellsRoom,
+        line_h: f32,
+        top: f32,
+        cells: &[ScriptCellDraw<'_>],
+    ) -> Result<CellsLaid> {
+        let mut y = top;
+        let mut lines = 1usize;
+        let CellSizes {
+            mut layouts,
+            leader,
+            members,
+            group_w,
+            cell_h,
+            stretchers,
+            fixed,
+            gaps,
+        } = self.cell_sizes(tt, line_h, cells)?;
+        let pad = (SCRIPT_CELL_PAD_X * tt.k).round();
+        let step = 2.0 * pad + SCRIPT_CELL_GAP;
+        let stack_h = |lead: usize| {
+            members[lead] as f32 * line_h + (members[lead] - 1) as f32 * 2.0 * SCRIPT_ROW_PAD_Y
+        };
+        let area = within.area;
+        // The space after a cell: the usual one, or the cell's own (`gap=`).
+        let gap_after = |cell: &ScriptCellDraw<'_>| cell.gap.map_or(step, |g| (g * tt.k).round());
         let slider_w = if stretchers == 0 {
             0.0
         } else {
@@ -144,13 +244,13 @@ impl FenceChrome {
                 .floor()
         };
         let wrap = stretchers == 0;
-        let mut x = NOTE_PAD_X;
+        let mut x = within.left;
         // Where the column being placed starts.
         let mut column_x = x;
         let mut places = Vec::with_capacity(cells.len());
         for (c, cell) in cells.iter().enumerate() {
             let under = leader[c] != c;
-            if !wrap && !under && x >= width - NOTE_PAD_X {
+            if !wrap && !under && x >= within.right {
                 break;
             }
             if cell.slider.is_some() {
@@ -163,8 +263,8 @@ impl FenceChrome {
                 if cell.fill {
                     w = slider_w;
                 }
-                if wrap && x > NOTE_PAD_X && x + w > width - NOTE_PAD_X {
-                    x = NOTE_PAD_X;
+                if wrap && x > within.left && x + w > within.right {
+                    x = within.left;
                     y += cell_h + 2.0 * SCRIPT_ROW_PAD_Y;
                     lines += 1;
                 }
@@ -209,8 +309,8 @@ impl FenceChrome {
             };
             let text_w = layout.metrics().width_including_trailing_whitespace;
             if !under {
-                if wrap && x > NOTE_PAD_X && x + w > width - NOTE_PAD_X {
-                    x = NOTE_PAD_X;
+                if wrap && x > within.left && x + w > within.right {
+                    x = within.left;
                     y += cell_h + 2.0 * SCRIPT_ROW_PAD_Y;
                     lines += 1;
                 }

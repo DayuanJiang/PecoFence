@@ -6261,7 +6261,8 @@ impl FenceChrome {
                 if in_band {
                     tops.push(y + offset - band_y0);
                 }
-                let laid = self.measure_cells(tt, (width, line_h), y, row.cells)?;
+                let room = cells::CellsRoom::of_fence(width);
+                let laid = self.measure_cells(tt, room, line_h, y, row.cells)?;
                 let h = laid.height;
                 // A row with its own menu, tip, click or `hover: "event"`: where its cells take
                 // nothing, the row has the pointer (it stands behind its cells).
@@ -7707,6 +7708,78 @@ mod tests {
             blur: false,
             hover: false,
         }
+    }
+
+    /// A row of cells inside a column container stands where the same row stands at top level:
+    /// every cell's area, and where the row after it begins, in a wide fence and in one so
+    /// narrow that the cells go on to a second line.
+    #[test]
+    fn a_row_of_cells_in_a_container_stands_where_a_top_level_one_stands() {
+        let column = css(serde_json::json!({ "flexDirection": "column" }));
+        let cells = [
+            text_cell("Play", false, false),
+            text_cell("a longer button", false, false),
+            ScriptCellDraw {
+                checkbox: Some(true),
+                ..text_cell("Check", false, false)
+            },
+        ];
+        let with_slider = [
+            text_cell("Vol", false, false),
+            ScriptCellDraw {
+                slider: Some(0.4),
+                ..text_cell("", false, false)
+            },
+            text_cell("40%", false, false),
+        ];
+        let mut tall = Vec::new();
+        for (width, cells) in [(320.0, &cells), (150.0, &cells), (320.0, &with_slider)] {
+            let top = ScriptRowDraw {
+                cells,
+                ..script_row("", false)
+            };
+            let flat = [script_row("first", true), top, script_row("after", true)];
+            let inner = ScriptRowDraw {
+                cells,
+                ..in_container("", false, Some(1), None)
+            };
+            let boxed = [
+                script_row("first", true),
+                container(None, false, Some(&column)),
+                inner,
+                script_row("after", true),
+            ];
+            let (flat, boxed) = (
+                rows_drawn(width, &flat).hits(),
+                rows_drawn(width, &boxed).hits(),
+            );
+            let part = |hits: &[(usize, usize, Rect)], row: usize, cell: usize| {
+                let hit = hits.iter().find(|h| h.0 == row && h.1 == cell);
+                hit.map(|h| h.2)
+                    .unwrap_or_else(|| panic!("no area of {row}, {cell}: {hits:?}"))
+            };
+            for c in 0..cells.len() {
+                let (a, b) = (part(&flat, 1, c), part(&boxed, 2, c));
+                let near = |x: f32, y: f32| (x - y).abs() < 0.01;
+                assert!(
+                    near(a.left, b.left)
+                        && near(a.top, b.top)
+                        && near(a.right, b.right)
+                        && near(a.bottom, b.bottom),
+                    "width {width}, cell {c}: {a:?} at top level, {b:?} in the container"
+                );
+            }
+            let (after, after_boxed) = (part(&flat, 2, 0).top, part(&boxed, 3, 0).top);
+            assert!(
+                (after - after_boxed).abs() < 0.01,
+                "width {width}: {after} {after_boxed}"
+            );
+            tall.push(after);
+        }
+        assert!(
+            tall[1] > tall[0] + 10.0,
+            "the cells wrap in the narrow fence: {tall:?}"
+        );
     }
 
     /// The areas of the clickable cells of one row of `cells` in a fence `width` DIPs wide.

@@ -104,6 +104,12 @@ enum Kind {
         floor: f32,
         under: f32,
     },
+    /// A row of cells: how wide it is on one line and at its narrowest. Its height follows the
+    /// width it is given (cells that do not fit go on to a new line).
+    Cells {
+        natural: f32,
+        narrowest: f32,
+    },
     /// A text box, a picture, a chart, a drawing, pieces of one line: what its content
     /// measures by itself.
     Fixed {
@@ -118,13 +124,15 @@ struct Sizes<'a> {
     leaves: &'a mut HashMap<u64, Leaf>,
     kinds: &'a [Kind],
     scale: f32,
+    /// The height of the row of cells at a place, in a width.
+    cells: &'a dyn Fn(usize, f32) -> f32,
 }
 
 impl Measure for Sizes<'_> {
     fn natural(&mut self, k: usize) -> f32 {
         match &self.kinds[k] {
             Kind::Text { leaf, lead, .. } => lead + self.leaves.get(leaf).map_or(0.0, |l| l.max_w),
-            Kind::Fixed { natural, .. } => *natural,
+            Kind::Fixed { natural, .. } | Kind::Cells { natural, .. } => *natural,
             Kind::Container => 0.0,
         }
     }
@@ -135,7 +143,7 @@ impl Measure for Sizes<'_> {
                 let scale = self.scale;
                 lead + self.leaves.get_mut(leaf).map_or(0.0, |l| l.min_w(scale))
             }
-            Kind::Fixed { narrowest, .. } => *narrowest,
+            Kind::Fixed { narrowest, .. } | Kind::Cells { narrowest, .. } => *narrowest,
             Kind::Container => 0.0,
         }
     }
@@ -152,6 +160,7 @@ impl Measure for Sizes<'_> {
                 text.map_or(*floor, |h| h.max(*floor)) + under
             }
             Kind::Fixed { height, .. } => *height,
+            Kind::Cells { .. } => (self.cells)(k, width),
             Kind::Container => 0.0,
         }
     }
@@ -422,6 +431,11 @@ impl FenceChrome {
             } else if let Some((canvas, _)) = row.canvas {
                 node.fixed = true;
                 fixed(0.0, canvas.height)
+            } else if !row.cells.is_empty() {
+                // As a text, its plate round it: the cells stand where a top-level row's do.
+                node.inset = (SCRIPT_ROW_PAD_X, SCRIPT_ROW_PAD_Y);
+                let (natural, narrowest) = self.cells_widths(tt, line_h, row.cells)?;
+                Kind::Cells { natural, narrowest }
             } else if let Some((.., lines)) = row.line {
                 // A text box: its frame is its content, its plate round it.
                 node.inset = (SCRIPT_ROW_PAD_X, SCRIPT_ROW_PAD_Y);
@@ -438,10 +452,16 @@ impl FenceChrome {
             formats.push(format);
             nodes.push(node);
         }
+        let cells_h = |k: usize, width: f32| {
+            let room = cells::CellsRoom::from(0.0, width);
+            let laid = self.measure_cells(tt, room, line_h, 0.0, rows[first + k].cells);
+            laid.map_or(line_h, |l| l.height)
+        };
         let mut sizes = Sizes {
             leaves: &mut cache.leaves,
             kinds: &kinds,
             scale,
+            cells: &cells_h,
         };
         let placed = place(&nodes, width, rem, &mut sizes).ok_or_else(|| {
             windows_core::Error::from(windows_core::HRESULT(0x8000_4005_u32 as i32))
@@ -579,6 +599,12 @@ impl FenceChrome {
                 let step = (inner[3] - inner[1]) / t.lines as f32;
                 tops.extend((1..t.lines).map(|l| oy + r[1] + step * l as f32));
             }
+            let on = |r: [f32; 4]| Rect {
+                left: ox + r[0],
+                top: oy + r[1],
+                right: ox + r[2],
+                bottom: oy + r[3],
+            };
             if row.clickable || row.hover {
                 // A text box's area is its frame: its editor opens over it.
                 let own = if row.line.is_some() { inner } else { r };
@@ -586,12 +612,6 @@ impl FenceChrome {
                 let shows =
                     own[2].min(c[2]) > own[0].max(c[0]) && own[3].min(c[3]) > own[1].max(c[1]);
                 if shows {
-                    let on = |r: [f32; 4]| Rect {
-                        left: ox + r[0],
-                        top: oy + r[1],
-                        right: ox + r[2],
-                        bottom: oy + r[3],
-                    };
                     let within = painted.clip(PaintClip {
                         rect: on(c),
                         radius: 0.0,
@@ -631,6 +651,32 @@ impl FenceChrome {
                 };
                 let r = (radius - half).max(0.0);
                 session.draw_rounded_rect(&RoundedRect::uniform(ring, r), &brush, s.border);
+            }
+            if !row.cells.is_empty() {
+                // A row of cells as the row loop draws one, from its content's left edge; each
+                // cell stands in the row's record and in its clip.
+                let within = painted.clip(PaintClip {
+                    rect: on(b.placed.clip),
+                    radius: 0.0,
+                    region: None,
+                    parent: Some(clip),
+                });
+                let room = cells::CellsRoom::from(content.left, content.width());
+                let laid = self.measure_cells(tt, room, line_h, content.top, row.cells)?;
+                self.paint_cells(
+                    session,
+                    theme,
+                    tt,
+                    px,
+                    line_h,
+                    i,
+                    row.cells,
+                    &laid,
+                    (hover, pressed),
+                    (bitmaps, halo.filter(|_| !b.plated)),
+                    (painted, within, records[k]),
+                )?;
+                continue;
             }
             let hot = if row.clickable {
                 fade_of(hover, (i, 0))

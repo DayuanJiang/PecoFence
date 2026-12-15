@@ -714,16 +714,10 @@ fn refused_field(r: &Row) -> Option<&'static str> {
     // The pointer over a container may tell the plugin (`hover: "event"`); a look under the
     // pointer, and `hover` on a row in a container, are not there yet.
     let hover = (r.hover.as_ref()).is_some_and(|h| !h.event || r.children.is_none());
-    [
-        (!r.cells.is_empty(), "cells"),
-        (note, "a note"),
-        (hover, "hover"),
-        (r.wheel, "wheel"),
-        (r.drag.is_some(), "drag"),
-    ]
-    .iter()
-    .find(|(on, _)| *on)
-    .map(|(_, name)| *name)
+    [(note, "a note"), (hover, "hover")]
+        .iter()
+        .find(|(on, _)| *on)
+        .map(|(_, name)| *name)
 }
 
 impl Row {
@@ -737,6 +731,25 @@ impl Row {
         let canvas = self.canvas.as_ref().map(|c| c.height.to_bits());
         let input = self.input.as_ref().map(|i| (&i.kind, i.lines));
         (chart, canvas, input).hash(h);
+        // A row of cells: what decides where each cell stands.
+        for c in &self.cells {
+            (
+                &c.text,
+                &c.icon,
+                c.bold,
+                c.check.is_some(),
+                c.slider.is_some(),
+            )
+                .hash(h);
+            (
+                &c.image,
+                c.height.map(f32::to_bits),
+                c.width.map(f32::to_bits),
+            )
+                .hash(h);
+            (c.fill, c.under).hash(h);
+        }
+        h.write_usize(self.cells.len());
         if let Some(style) = &self.style {
             h.write_u8(1);
             style.hash(h);
@@ -1405,12 +1418,9 @@ mod tests {
     #[test]
     fn a_row_a_container_cannot_hold_refuses_it_and_the_rest_shows() {
         for (field, name) in [
-            (r#""cells":[{"text":"b"}]"#, "cells"),
             (r#""input":{"type":"note"}"#, "a note"),
             (r#""hover":{"color":"red"}"#, "hover"),
             (r#""id":"x","hover":"event""#, "hover"),
-            (r#""wheel":true"#, "wheel"),
-            (r#""drag":{"text":"t"}"#, "drag"),
         ] {
             let json = format!(
                 r#"{{"rows":[{{"text":"before"}},{{"children":[{{"children":[{{"text":"deep",{field}}}]}}]}},{{"text":"after"}}]}}"#
@@ -1435,6 +1445,21 @@ mod tests {
         assert!(r[0].refused.is_none() && dropped.is_empty());
         assert!(kids[0].blur && kids[0].todo == Some(false) && kids[0].progress == Some(0.5));
         assert_eq!(kids[1].spans.len(), 1);
+        // A row of cells, the wheel and a drag out are read in a container, and on one.
+        let (r, dropped) = rows(
+            r#"{"rows":[{"wheel":true,"id":"card","children":[
+                {"cells":[{"text":"Mute","id":"mute"},{"slider":0.4,"id":"vol","wheel":true}]},
+                {"text":"5","id":"n","wheel":true},{"text":"a file","drag":{"text":"t"}}]}]}"#,
+        );
+        let kids = r[0].children.as_ref().expect("its rows");
+        assert!(
+            r[0].refused.is_none() && r[0].wheel && dropped.is_empty(),
+            "{dropped:?}"
+        );
+        assert!(
+            kids[0].cells.len() == 2 && kids[0].cells[1].wheel && kids[0].cells[1].slider.is_some()
+        );
+        assert!(kids[1].wheel && kids[2].drag.is_some());
         // A picture and a drawing have the width their style says.
         let (r, _) = rows(
             r#"{"rows":[{"children":[{"image":"a.png"}]},{"children":[{"canvas":{"height":20},"style":{"width":46}}]}]}"#,
@@ -1563,6 +1588,20 @@ mod tests {
             r#"{"text":"a","bold":true,"style":{"flex":1}}"#,
             r#"{"text":"a","style":{"flex":1,"whiteSpace":"nowrap"}}"#,
             r#"{"text":"a","style":{"flex":1}},{"text":"a"}"#,
+        ] {
+            assert_ne!(base, key(other), "{other}");
+        }
+        // A row of cells: a cell's text, its width and a cell more move the others; its colour,
+        // its id and where its slider stands do not.
+        let cells = r#"{"cells":[{"text":"Vol"},{"slider":0.4,"id":"v"}]}"#;
+        let base = key(cells);
+        let same = r#"{"cells":[{"text":"Vol","color":"red","id":"t"},{"slider":0.9,"id":"w"}]}"#;
+        assert_eq!(base, key(same));
+        for other in [
+            r#"{"cells":[{"text":"Volume"},{"slider":0.4,"id":"v"}]}"#,
+            r#"{"cells":[{"text":"Vol","width":80},{"slider":0.4,"id":"v"}]}"#,
+            r#"{"cells":[{"text":"Vol"},{"slider":0.4,"id":"v"},{"text":"40%"}]}"#,
+            r#"{"cells":[{"text":"Vol"},{"text":"0.4","id":"v"}]}"#,
         ] {
             assert_ne!(base, key(other), "{other}");
         }
