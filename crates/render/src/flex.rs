@@ -279,6 +279,83 @@ impl FenceChrome {
         Ok(key)
     }
 
+    /// A text box of a container: never narrower than itself, as tall as its lines and its frame.
+    fn measure_input(tt: &ToolText, line_h: f32, lines: usize) -> Kind {
+        let box_y = (4.0 * tt.k).round();
+        Kind::Fixed {
+            natural: INPUT_W,
+            narrowest: INPUT_W,
+            height: line_h * lines.max(1) as f32 + 2.0 * box_y,
+        }
+    }
+
+    /// A text row of a container (a text or pieces of one line, with a to-do's box, an icon and
+    /// a bar): its kind, its format and font size, and the room before the text with the icon's
+    /// key.
+    fn measure_text(
+        &self,
+        leaves: &mut HashMap<u64, Leaf>,
+        tt: &ToolText,
+        row: &ScriptRowDraw<'_>,
+        line_h: f32,
+        scale: f32,
+    ) -> Result<(Kind, TextFormat, f32, (f32, Option<u64>))> {
+        let mut icon_key = None;
+        let (f, dip) = self.flex_format(tt, row)?;
+        // A to-do's box, then an icon: a Segoe Fluent Icons character in that font, an
+        // emoji in the text's.
+        let mut lead = if row.todo.is_some() {
+            tt.todo_room()
+        } else {
+            0.0
+        };
+        if let Some(icon) = row.icon {
+            let font = if is_icon_text(icon) {
+                &tt.icon
+            } else {
+                &tt.body
+            };
+            let key = self.flex_leaf(leaves, icon, font, 0, scale)?;
+            lead += leaves.get(&key).map_or(0.0, |l| l.advance) + 6.0 * tt.k;
+            icon_key = Some(key);
+        }
+        // A bar under the text.
+        let bar = (3.0 * tt.k).round() + (3.0 * tt.k).round().max(2.0);
+        let under = if row.progress.is_some() { bar } else { 0.0 };
+        // A row sized by `size` is at least a line of the fence's text tall, as at
+        // top level; one with a font size of its own is as tall as its font.
+        let own = row.style.is_some_and(|s| !matches!(s.font_size, Len::Auto));
+        let floor = if own { 0.0 } else { line_h };
+        let kind = if row.spans.is_empty() {
+            let align = row.style.map_or(0, |s| s.text_align);
+            let text = if row.text.is_empty() { " " } else { row.text };
+            let leaf = self.flex_leaf(leaves, text, &f, align, scale)?;
+            Kind::Text {
+                leaf,
+                lead,
+                floor,
+                under,
+            }
+        } else {
+            // Pieces of one line: as wide as they are together.
+            let bold = self.plugin_format(dip, true, false)?;
+            let (mut w, mut h) = (lead, floor);
+            for span in row.spans {
+                let font = if span.bold { &bold } else { &f };
+                let key = self.flex_leaf(leaves, &span.text, font, 0, scale)?;
+                let piece = leaves.get(&key);
+                w += piece.map_or(0.0, |l| l.advance);
+                h = h.max(piece.map_or(0.0, |l| l.line_h));
+            }
+            Kind::Fixed {
+                natural: w,
+                narrowest: w,
+                height: h + under,
+            }
+        };
+        Ok((kind, f, dip, (lead, icon_key)))
+    }
+
     /// The boxes of the container at `first` of `rows` (the rows after it with a parent are its
     /// own) in `width` DIPs: the ones kept for the same content, width, text size and scale,
     /// else computed now.
@@ -315,7 +392,6 @@ impl FenceChrome {
             cache.boxes.clear();
         }
         let rem = TOOL_TEXT_SIZES[1] * tt.k;
-        let box_y = (4.0 * tt.k).round();
         // What each row is and what its content measures.
         let (mut kinds, mut formats) = (Vec::with_capacity(n), Vec::with_capacity(n));
         // Before each text: the room of a to-do's box and of an icon, and the icon's key.
@@ -349,67 +425,12 @@ impl FenceChrome {
             } else if let Some((.., lines)) = row.line {
                 // A text box: its frame is its content, its plate round it.
                 node.inset = (SCRIPT_ROW_PAD_X, SCRIPT_ROW_PAD_Y);
-                // It is never narrower than itself.
-                Kind::Fixed {
-                    natural: INPUT_W,
-                    narrowest: INPUT_W,
-                    height: line_h * lines.max(1) as f32 + 2.0 * box_y,
-                }
+                Self::measure_input(tt, line_h, lines)
             } else {
-                let (f, dip) = self.flex_format(tt, row)?;
-                // A to-do's box, then an icon: a Segoe Fluent Icons character in that font, an
-                // emoji in the text's.
-                let mut lead = if row.todo.is_some() {
-                    tt.todo_room()
-                } else {
-                    0.0
-                };
-                if let Some(icon) = row.icon {
-                    let font = if is_icon_text(icon) {
-                        &tt.icon
-                    } else {
-                        &tt.body
-                    };
-                    let key = self.flex_leaf(&mut cache.leaves, icon, font, 0, scale)?;
-                    lead += cache.leaves.get(&key).map_or(0.0, |l| l.advance) + 6.0 * tt.k;
-                    heads[k].1 = Some(key);
-                }
-                heads[k].0 = lead;
-                // A bar under the text.
-                let bar = (3.0 * tt.k).round() + (3.0 * tt.k).round().max(2.0);
-                let under = if row.progress.is_some() { bar } else { 0.0 };
-                // A row sized by `size` is at least a line of the fence's text tall, as at
-                // top level; one with a font size of its own is as tall as its font.
-                let own = css.is_some_and(|s| !matches!(s.font_size, Len::Auto));
-                let floor = if own { 0.0 } else { line_h };
+                let (kind, f, dip, head) =
+                    self.measure_text(&mut cache.leaves, tt, row, line_h, scale)?;
+                heads[k] = head;
                 (node.em, node.inset) = (dip, (SCRIPT_ROW_PAD_X, SCRIPT_ROW_PAD_Y));
-                let kind = if row.spans.is_empty() {
-                    let align = css.map_or(0, |s| s.text_align);
-                    let text = if row.text.is_empty() { " " } else { row.text };
-                    let leaf = self.flex_leaf(&mut cache.leaves, text, &f, align, scale)?;
-                    Kind::Text {
-                        leaf,
-                        lead,
-                        floor,
-                        under,
-                    }
-                } else {
-                    // Pieces of one line: as wide as they are together.
-                    let bold = self.plugin_format(dip, true, false)?;
-                    let (mut w, mut h) = (lead, floor);
-                    for span in row.spans {
-                        let font = if span.bold { &bold } else { &f };
-                        let key = self.flex_leaf(&mut cache.leaves, &span.text, font, 0, scale)?;
-                        let piece = cache.leaves.get(&key);
-                        w += piece.map_or(0.0, |l| l.advance);
-                        h = h.max(piece.map_or(0.0, |l| l.line_h));
-                    }
-                    Kind::Fixed {
-                        natural: w,
-                        narrowest: w,
-                        height: h + under,
-                    }
-                };
                 format = Some(f);
                 kind
             };
@@ -531,7 +552,6 @@ impl FenceChrome {
         let (hover, pressed) = pointer;
         let (halo, bitmaps) = fx;
         let brush = session.create_solid_brush(theme.text_primary)?;
-        let (box_x, box_y) = ((6.0 * tt.k).round(), (4.0 * tt.k).round());
         let at = hits.len();
         let mut todo = None;
         let mut cache = self.flex.borrow_mut();
@@ -607,52 +627,19 @@ impl FenceChrome {
             } else {
                 0.0
             };
-            if let Some((value, hint, lines)) = row.line {
-                // A text box as the row loop draws one: a faint field in a hairline frame.
-                brush.set_color(with_alpha(theme.text_primary, 0.05 + 0.04 * hot));
-                session.fill_rounded_rect(&RoundedRect::uniform(content, 4.0), &brush);
-                brush.set_color(with_alpha(theme.text_primary, 0.32));
-                session.draw_rounded_rect(&px.ring(content, 4.0), &brush, px.hair());
-                let (format, _) = self.flex_format(tt, row)?;
-                let text_w = (content.width() - 2.0 * box_x).max(1.0);
-                let placeholder = value.is_empty();
-                let text = if placeholder { hint } else { value };
-                let one_line;
-                let text = if lines == 1 {
-                    one_line = self.fit_width(text, &format, text_w);
-                    one_line.as_str()
-                } else {
-                    text
-                };
-                let text = if text.is_empty() { " " } else { text };
-                let layout = self.layout_in(text, &format, text_w, f32::MAX)?;
-                let spot = Vector2::new(content.left + box_x, content.top + box_y);
-                let _clip = if lines > 1 {
-                    Some(pecofence_platform::d2d::push_axis_aligned_clip(
-                        session.raw(),
-                        content.left,
-                        content.top,
-                        content.right,
-                        content.bottom - box_y / 2.0,
-                    )?)
-                } else {
-                    None
-                };
-                let color = match (row.color, placeholder) {
-                    (Some(c), _) => c,
-                    (None, true) => theme.text_secondary,
-                    (None, false) => theme.text_primary,
-                };
-                if row.blur {
-                    let reveal = fade_of(hover, (i, 0));
-                    self.draw_text_blurred(session, &layout, text, &format, spot, color, reveal)?;
-                    continue;
-                }
-                if let (Some((halo, down)), None) = (halo, row.color) {
-                    session.draw_text_layout(Vector2::new(spot.x, spot.y + down), &layout, halo);
-                }
-                brush.set_color(color);
-                session.draw_text_layout_color(spot, &layout, &brush);
+            let p = RowPaint {
+                session,
+                theme,
+                tt,
+                px,
+                line_h,
+                hover,
+                halo,
+                bitmaps,
+                brush: &brush,
+            };
+            if let Some(line) = row.line {
+                self.paint_input(&p, (i, row), line, content, hot)?;
                 continue;
             }
             // The plate of a row a click does something on, under what is in it.
@@ -663,149 +650,261 @@ impl FenceChrome {
                 session.fill_rounded_rect(&RoundedRect::uniform(rect, r), &brush);
             }
             if let Some(picture) = &row.image {
-                // In its own ratio, as large as its box takes, in the middle of it.
-                let ratio = picture.image.width as f32 / picture.image.height.max(1) as f32;
-                let (cw, ch) = (content.width(), content.height());
-                let (w, h) = if cw / ratio <= ch {
-                    (cw, cw / ratio)
-                } else {
-                    (ch * ratio, ch)
-                };
-                let to = Rect::from_xywh(
-                    content.left + (cw - w) / 2.0,
-                    content.top + (ch - h) / 2.0,
-                    w,
-                    h,
-                );
-                if let Ok(bitmap) =
-                    (bitmaps.borrow_mut()).get_or_upload(session, picture.key, picture.image)
-                {
-                    session.draw_bitmap(&bitmap, &to, 1.0);
-                }
-                continue;
-            }
-            match (row.chart, row.canvas) {
-                (Some(chart), _) => self.draw_chart(session, theme, chart, content)?,
-                (None, Some((canvas, pictures))) => {
-                    self.draw_canvas(session, theme, canvas, pictures, content, bitmaps)?
-                }
-                _ => {}
-            }
-            let Some(t) = &b.text else {
-                continue;
-            };
-            let own = css
-                .and_then(|s| css_color(theme, s.color.as_deref()?))
-                .or(row.color);
-            let _clip = if css.is_some_and(|s| s.hidden) {
-                Some(pecofence_platform::d2d::push_axis_aligned_clip(
-                    session.raw(),
-                    content.left,
-                    rect.top,
-                    content.right,
-                    rect.bottom,
-                )?)
-            } else {
-                None
-            };
-            // A to-do's box, then the icon, then the text or its pieces, as the row loop.
-            let boxed = if row.todo.is_some() {
-                tt.todo_room()
-            } else {
-                0.0
-            };
-            if let Some(done) = row.todo {
-                let boxes = match &todo {
-                    Some(boxes) => boxes,
-                    None => todo.insert(TodoBrushes::new(session, theme)?),
-                };
-                let spot = (content.left, content.top);
-                boxes.draw(tt, session, px, spot, line_h, done, TodoBoxState::Rest);
-            }
-            if let Some(icon) = t.icon.and_then(|key| cache.leaves.get(&key)) {
-                brush.set_color(theme.text_primary);
-                let spot = Vector2::new(content.left + boxed, content.top);
-                session.draw_text_layout_color(spot, &icon.layout, &brush);
-            }
-            let x = content.left + t.lead;
-            // A text in a colour of its own, or on a plate, keeps it bare: the halo is the
-            // fence text's over the glass. A done to-do is grey.
-            let bare = halo.filter(|_| own.is_none() && !b.plated);
-            let grey = row.todo == Some(true);
-            let color = own.unwrap_or(if grey {
-                theme.text_secondary
-            } else {
-                theme.text_primary
-            });
-            let reveal = fade_of(hover, (i, 0));
-            if let Some(leaf) = t.leaf.and_then(|key| cache.leaves.get_mut(&key)) {
-                leaf.wrap(t.wrap_w);
-                let spot = Vector2::new(x + t.shift, content.top);
-                if row.blur {
-                    let (format, _) = self.flex_format(tt, row)?;
-                    self.draw_text_blurred(
-                        session,
-                        &leaf.layout,
-                        &t.blurred,
-                        &format,
-                        spot,
-                        color,
-                        reveal,
-                    )?;
-                } else {
-                    if let Some((halo, down)) = bare {
-                        let under = Vector2::new(spot.x, spot.y + down);
-                        session.draw_text_layout(under, &leaf.layout, halo);
-                    }
-                    brush.set_color(color);
-                    session.draw_text_layout_color(spot, &leaf.layout, &brush);
-                }
-            } else {
-                // Pieces of one line side by side; the one that reaches the edge ends with
-                // an ellipsis.
-                let (format, dip) = self.flex_format(tt, row)?;
-                let bold = self.plugin_format(dip, true, false)?;
-                let mut sx = x;
-                for span in row.spans {
-                    if sx >= content.right - 1.0 {
-                        break;
-                    }
-                    let f = if span.bold { &bold } else { &format };
-                    let shown = self.fit_width(&span.text, f, content.right - sx);
-                    let l = self.layout_in(&shown, f, f32::MAX, f32::MAX)?;
-                    let own = plugin_color(theme, span.color.as_deref());
-                    let spot = Vector2::new(sx, content.top);
-                    if row.blur {
-                        let c = own.unwrap_or(color);
-                        self.draw_text_blurred(session, &l, &shown, f, spot, c, reveal)?;
-                    } else {
-                        if let (Some((halo, down)), None) = (bare, own) {
-                            session.draw_text_layout(Vector2::new(sx, spot.y + down), &l, halo);
-                        }
-                        brush.set_color(own.unwrap_or(color));
-                        session.draw_text_layout_color(spot, &l, &brush);
-                    }
-                    sx += l.metrics().width_including_trailing_whitespace;
-                }
-            }
-            if let Some(done) = row.progress {
-                // A thin bar under the text, filled to `done` in the row's colour or the accent.
-                let bar_h = (3.0 * tt.k).round().max(2.0);
-                let bar = |w: f32| {
-                    let r = Rect::from_xywh(x, content.bottom - bar_h, w, bar_h);
-                    RoundedRect::uniform(r, bar_h / 2.0)
-                };
-                let bar_w = (content.right - x).max(1.0);
-                brush.set_color(with_alpha(theme.text_primary, 0.16));
-                session.fill_rounded_rect(&bar(bar_w), &brush);
-                if done > 0.0 {
-                    brush.set_color(row.color.unwrap_or(theme.accent));
-                    session.fill_rounded_rect(&bar((bar_w * done).max(bar_h)), &brush);
-                }
+                Self::paint_picture(&p, picture, content);
+            } else if let Some(chart) = row.chart {
+                self.draw_chart(session, theme, chart, content)?;
+            } else if let Some((canvas, pictures)) = row.canvas {
+                self.draw_canvas(session, theme, canvas, pictures, content, bitmaps)?;
+            } else if let Some(t) = &b.text {
+                let leaves = &mut cache.leaves;
+                self.paint_text(
+                    &p,
+                    (i, row),
+                    (b.plated, t),
+                    (rect, content),
+                    &mut todo,
+                    leaves,
+                )?;
             }
         }
         hits[at..].reverse();
         Ok(boxes.height)
+    }
+}
+
+/// What the painting of a row of a container has at hand.
+struct RowPaint<'a> {
+    session: &'a DrawingSession<'a>,
+    theme: &'a Theme,
+    tt: &'a ToolText,
+    px: Px,
+    line_h: f32,
+    hover: &'a [((usize, usize), f32)],
+    halo: Option<&'a (Brush, f32)>,
+    bitmaps: &'a RefCell<crate::bitmaps::BitmapCache>,
+    brush: &'a Brush,
+}
+
+impl FenceChrome {
+    /// A text box in `content`, as the row loop draws one: a faint field in a hairline frame
+    /// with its text or its hint (the value, the hint and the lines).
+    fn paint_input(
+        &self,
+        p: &RowPaint<'_>,
+        (i, row): (usize, &ScriptRowDraw<'_>),
+        (value, hint, lines): (&str, &str, usize),
+        content: Rect,
+        hot: f32,
+    ) -> Result<()> {
+        let (box_x, box_y) = ((6.0 * p.tt.k).round(), (4.0 * p.tt.k).round());
+        // A text box as the row loop draws one: a faint field in a hairline frame.
+        p.brush
+            .set_color(with_alpha(p.theme.text_primary, 0.05 + 0.04 * hot));
+        p.session
+            .fill_rounded_rect(&RoundedRect::uniform(content, 4.0), p.brush);
+        p.brush.set_color(with_alpha(p.theme.text_primary, 0.32));
+        p.session
+            .draw_rounded_rect(&p.px.ring(content, 4.0), p.brush, p.px.hair());
+        let (format, _) = self.flex_format(p.tt, row)?;
+        let text_w = (content.width() - 2.0 * box_x).max(1.0);
+        let placeholder = value.is_empty();
+        let text = if placeholder { hint } else { value };
+        let one_line;
+        let text = if lines == 1 {
+            one_line = self.fit_width(text, &format, text_w);
+            one_line.as_str()
+        } else {
+            text
+        };
+        let text = if text.is_empty() { " " } else { text };
+        let layout = self.layout_in(text, &format, text_w, f32::MAX)?;
+        let spot = Vector2::new(content.left + box_x, content.top + box_y);
+        let _clip = if lines > 1 {
+            Some(pecofence_platform::d2d::push_axis_aligned_clip(
+                p.session.raw(),
+                content.left,
+                content.top,
+                content.right,
+                content.bottom - box_y / 2.0,
+            )?)
+        } else {
+            None
+        };
+        let color = match (row.color, placeholder) {
+            (Some(c), _) => c,
+            (None, true) => p.theme.text_secondary,
+            (None, false) => p.theme.text_primary,
+        };
+        if row.blur {
+            let reveal = fade_of(p.hover, (i, 0));
+            self.draw_text_blurred(p.session, &layout, text, &format, spot, color, reveal)?;
+            return Ok(());
+        }
+        if let (Some((halo, down)), None) = (p.halo, row.color) {
+            p.session
+                .draw_text_layout(Vector2::new(spot.x, spot.y + down), &layout, halo);
+        }
+        p.brush.set_color(color);
+        p.session.draw_text_layout_color(spot, &layout, p.brush);
+        Ok(())
+    }
+
+    /// A picture in its own ratio, as large as `content` takes, in the middle of it.
+    fn paint_picture(p: &RowPaint<'_>, picture: &ScriptImageDraw<'_>, content: Rect) {
+        // In its own ratio, as large as its box takes, in the middle of it.
+        let ratio = picture.image.width as f32 / picture.image.height.max(1) as f32;
+        let (cw, ch) = (content.width(), content.height());
+        let (w, h) = if cw / ratio <= ch {
+            (cw, cw / ratio)
+        } else {
+            (ch * ratio, ch)
+        };
+        let to = Rect::from_xywh(
+            content.left + (cw - w) / 2.0,
+            content.top + (ch - h) / 2.0,
+            w,
+            h,
+        );
+        if let Ok(bitmap) =
+            (p.bitmaps.borrow_mut()).get_or_upload(p.session, picture.key, picture.image)
+        {
+            p.session.draw_bitmap(&bitmap, &to, 1.0);
+        }
+    }
+
+    /// The text of row `i` in `content` (its box is `rect`): a to-do's box, the icon, the text
+    /// or its pieces, and a bar under them, as the row loop draws them.
+    fn paint_text(
+        &self,
+        p: &RowPaint<'_>,
+        (i, row): (usize, &ScriptRowDraw<'_>),
+        (plated, t): (bool, &TextBox),
+        (rect, content): (Rect, Rect),
+        todo: &mut Option<TodoBrushes>,
+        leaves: &mut HashMap<u64, Leaf>,
+    ) -> Result<()> {
+        let own = (row.style)
+            .and_then(|s| css_color(p.theme, s.color.as_deref()?))
+            .or(row.color);
+        let _clip = if row.style.is_some_and(|s| s.hidden) {
+            Some(pecofence_platform::d2d::push_axis_aligned_clip(
+                p.session.raw(),
+                content.left,
+                rect.top,
+                content.right,
+                rect.bottom,
+            )?)
+        } else {
+            None
+        };
+        // A to-do's box, then the icon, then the text or its pieces, as the row loop.
+        let boxed = if row.todo.is_some() {
+            p.tt.todo_room()
+        } else {
+            0.0
+        };
+        if let Some(done) = row.todo {
+            let boxes = match &todo {
+                Some(boxes) => boxes,
+                None => todo.insert(TodoBrushes::new(p.session, p.theme)?),
+            };
+            let spot = (content.left, content.top);
+            boxes.draw(
+                p.tt,
+                p.session,
+                p.px,
+                spot,
+                p.line_h,
+                done,
+                TodoBoxState::Rest,
+            );
+        }
+        if let Some(icon) = t.icon.and_then(|key| leaves.get(&key)) {
+            p.brush.set_color(p.theme.text_primary);
+            let spot = Vector2::new(content.left + boxed, content.top);
+            p.session
+                .draw_text_layout_color(spot, &icon.layout, p.brush);
+        }
+        let x = content.left + t.lead;
+        // A text in a colour of its own, or on a plate, keeps it bare: the halo is the
+        // fence text's over the glass. A done to-do is grey.
+        let bare = p.halo.filter(|_| own.is_none() && !plated);
+        let grey = row.todo == Some(true);
+        let color = own.unwrap_or(if grey {
+            p.theme.text_secondary
+        } else {
+            p.theme.text_primary
+        });
+        let reveal = fade_of(p.hover, (i, 0));
+        if let Some(leaf) = t.leaf.and_then(|key| leaves.get_mut(&key)) {
+            leaf.wrap(t.wrap_w);
+            let spot = Vector2::new(x + t.shift, content.top);
+            if row.blur {
+                let (format, _) = self.flex_format(p.tt, row)?;
+                self.draw_text_blurred(
+                    p.session,
+                    &leaf.layout,
+                    &t.blurred,
+                    &format,
+                    spot,
+                    color,
+                    reveal,
+                )?;
+            } else {
+                if let Some((halo, down)) = bare {
+                    let under = Vector2::new(spot.x, spot.y + down);
+                    p.session.draw_text_layout(under, &leaf.layout, halo);
+                }
+                p.brush.set_color(color);
+                p.session
+                    .draw_text_layout_color(spot, &leaf.layout, p.brush);
+            }
+        } else {
+            // Pieces of one line side by side; the one that reaches the edge ends with
+            // an ellipsis.
+            let (format, dip) = self.flex_format(p.tt, row)?;
+            let bold = self.plugin_format(dip, true, false)?;
+            let mut sx = x;
+            for span in row.spans {
+                if sx >= content.right - 1.0 {
+                    break;
+                }
+                let f = if span.bold { &bold } else { &format };
+                let shown = self.fit_width(&span.text, f, content.right - sx);
+                let l = self.layout_in(&shown, f, f32::MAX, f32::MAX)?;
+                let own = plugin_color(p.theme, span.color.as_deref());
+                let spot = Vector2::new(sx, content.top);
+                if row.blur {
+                    let c = own.unwrap_or(color);
+                    self.draw_text_blurred(p.session, &l, &shown, f, spot, c, reveal)?;
+                } else {
+                    if let (Some((halo, down)), None) = (bare, own) {
+                        p.session
+                            .draw_text_layout(Vector2::new(sx, spot.y + down), &l, halo);
+                    }
+                    p.brush.set_color(own.unwrap_or(color));
+                    p.session.draw_text_layout_color(spot, &l, p.brush);
+                }
+                sx += l.metrics().width_including_trailing_whitespace;
+            }
+        }
+        if let Some(done) = row.progress {
+            // A thin bar under the text, filled to `done` in the row's colour or the accent.
+            let bar_h = (3.0 * p.tt.k).round().max(2.0);
+            let bar = |w: f32| {
+                let r = Rect::from_xywh(x, content.bottom - bar_h, w, bar_h);
+                RoundedRect::uniform(r, bar_h / 2.0)
+            };
+            let bar_w = (content.right - x).max(1.0);
+            p.brush.set_color(with_alpha(p.theme.text_primary, 0.16));
+            p.session.fill_rounded_rect(&bar(bar_w), p.brush);
+            if done > 0.0 {
+                p.brush.set_color(row.color.unwrap_or(p.theme.accent));
+                p.session
+                    .fill_rounded_rect(&bar((bar_w * done).max(bar_h)), p.brush);
+            }
+        }
+        Ok(())
     }
 }
 
