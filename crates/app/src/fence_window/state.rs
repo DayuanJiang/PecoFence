@@ -1438,17 +1438,11 @@ impl FenceViewState {
     /// instead (`press_tool_at`).
     pub(super) fn script_slider_press(&mut self, x: i32, y: i32) -> Option<Command> {
         let (row, cell) = self.script_row_at(x, y)?;
-        let slider = self
-            .script
-            .as_ref()?
-            .rows
-            .get(row)?
-            .cells
-            .get(cell)
-            .is_some_and(|c| c.slider.is_some());
-        if !slider {
-            return None;
-        }
+        let slider = (self.script.as_ref()?.rows.get(row)?.cells.get(cell))
+            .filter(|c| c.slider.is_some())?;
+        // A plugin's `range` input hears `input` from the press on and `change` at the release;
+        // a slider cell hears `change` all along, and none for a press that does not move.
+        let range = matches!(slider.control, Some(super::Control::Range { .. }));
         let rect = self.script_area(row, cell)?;
         let fraction = self.slider_fraction(rect, x);
         let target = self.script_target(row, cell);
@@ -1456,13 +1450,13 @@ impl FenceViewState {
             target,
             rect,
             last: Instant::now(),
-            moved: false,
+            moved: range,
         });
         Some(Command::ScriptRowClicked {
             fence: self.active,
             target,
             fraction: Some(fraction),
-            dragging: false,
+            dragging: range,
             double: false,
         })
     }

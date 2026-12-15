@@ -5308,6 +5308,18 @@ pub struct ScriptCellDraw<'a> {
     pub blur: bool,
     /// The cell reports the pointer (its look under it, the wheel) also when a click does nothing.
     pub hover: bool,
+    /// What the box before the text is (with `checkbox`).
+    pub mark: CellMark,
+}
+
+/// The box before a cell's text: a check box, a radio button (round, a dot when it is chosen)
+/// or the swatch of a colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum CellMark {
+    #[default]
+    Check,
+    Radio,
+    Swatch(ColorF),
 }
 
 /// How far a plugin's blurred text is blurred (the Gaussian's deviation, DIPs).
@@ -6756,6 +6768,43 @@ impl TodoBrushes {
         }
         r
     }
+
+    /// The box of a cell in the place of [`Self::draw`]'s: a check box, a radio button or a
+    /// colour's swatch.
+    fn draw_mark(
+        &self,
+        tt: &ToolText,
+        session: &DrawingSession<'_>,
+        px: Px,
+        at: (f32, f32),
+        line_h: f32,
+        (done, mark): (bool, CellMark),
+    ) {
+        let edge = tt.box_edge();
+        let top = px.snap(at.1 + (line_h - edge) / 2.0);
+        let r = Rect::from_xywh(px.snap(at.0), top, edge, edge);
+        let centre = Vector2::new(r.left + edge / 2.0, r.top + edge / 2.0);
+        self.ring.set_color(with_alpha(self.ink, 0.7));
+        match mark {
+            CellMark::Check => {
+                self.draw(tt, session, px, at, line_h, done, TodoBoxState::Rest);
+            }
+            CellMark::Radio if done => {
+                self.accent.set_color(self.accent_color);
+                session.fill_ellipse(&Ellipse::circle(centre, edge / 2.0), &self.accent);
+                session.fill_ellipse(&Ellipse::circle(centre, edge / 5.0), &self.check);
+            }
+            CellMark::Radio => {
+                let ring = Ellipse::circle(centre, (edge - px.hair()) / 2.0);
+                session.draw_ellipse(&ring, &self.ring, px.hair());
+            }
+            CellMark::Swatch(color) => {
+                self.fill.set_color(color);
+                session.fill_rounded_rect(&RoundedRect::uniform(r, 4.0), &self.fill);
+                session.draw_rounded_rect(&px.ring(r, 4.0), &self.ring, px.hair());
+            }
+        }
+    }
 }
 
 impl FenceChrome {
@@ -7878,6 +7927,7 @@ mod tests {
             under,
             blur: false,
             hover: false,
+            mark: CellMark::Check,
         }
     }
 

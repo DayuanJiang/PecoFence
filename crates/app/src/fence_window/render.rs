@@ -2234,7 +2234,8 @@ impl FenceViewState {
             return Ok(None);
         };
         use pecofence_render::fence_chrome::{
-            ScriptBand, ScriptCellDraw, ScriptImageDraw, ScriptRowDraw, ScriptScroll, ScrollbarDraw,
+            CellMark, ScriptBand, ScriptCellDraw, ScriptImageDraw, ScriptRowDraw, ScriptScroll,
+            ScrollbarDraw,
         };
         // A plugin's `fit` row and the row under it: drawn as the native clock draws its time
         // and date, scaled with the fence, in their short forms when it is narrow.
@@ -2449,6 +2450,14 @@ impl FenceViewState {
                         under: c.under,
                         blur: c.blur,
                         image: picture(&self.script_images, key, c.image_height),
+                        mark: match &c.control {
+                            Some(super::Control::Radio { .. }) => CellMark::Radio,
+                            Some(super::Control::Color(value)) => {
+                                (color_of(true, &Some(value.clone())))
+                                    .map_or(CellMark::Check, CellMark::Swatch)
+                            }
+                            _ => CellMark::Check,
+                        },
                     })
                     .collect()
             })

@@ -1078,6 +1078,25 @@ pub struct ScriptCellView {
     /// A plugin cell's look under the pointer, and whether the wheel over it is the plugin's.
     pub hover: Option<host_view::Hover>,
     pub wheel: bool,
+    /// The cell stands for a plugin row's input of one of HTML's types.
+    pub control: Option<Control>,
+}
+
+/// A plugin row's input that is drawn as a cell, with what its events carry.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Control {
+    /// `checkbox`: a click turns it over.
+    Checkbox,
+    /// `range`: a slider from `min` to `max` in steps of `step`.
+    Range { min: f64, max: f64, step: f64 },
+    /// `radio`: one of the inputs of its `name` is chosen; its `value` and its own id.
+    Radio {
+        name: Option<String>,
+        value: String,
+        id: Option<String>,
+    },
+    /// `color`: its value (`#rrggbb`), shown as a swatch; a click opens Windows' dialog.
+    Color(String),
 }
 
 impl ScriptRowView {

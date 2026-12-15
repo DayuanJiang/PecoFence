@@ -487,6 +487,47 @@ fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
                 }
                 continue;
             }
+            // HTML's inputs: a check box is turned over, a slider set to its middle, a radio
+            // button chosen (the last of each name is the one that stays), a colour answered.
+            let number = |name: &str| match input.get(name) {
+                Some(Value::String(text)) => text.trim().parse().ok(),
+                Some(n) => n.as_f64(),
+                None => None,
+            };
+            match kind {
+                Some("checkbox") => {
+                    let on = input.get("checked").and_then(Value::as_bool) != Some(true);
+                    out.push(("change", json!({ "id": id, "checked": on })));
+                    continue;
+                }
+                Some("range") => {
+                    let (min, max) = (number("min").unwrap_or(0.0), number("max").unwrap_or(100.0));
+                    let middle = min + ((max - min) / 2.0).round();
+                    let data = json!({ "id": id, "value": host::view::number_text(middle), "valueAsNumber": middle });
+                    out.push(("input", data.clone()));
+                    out.push(("change", data));
+                    continue;
+                }
+                Some("radio") => {
+                    let own = input.get("id").cloned().unwrap_or_default();
+                    let data = json!({ "name": input.get("name"), "value": input.get("value"), "id": own });
+                    out.push(("change", data));
+                    continue;
+                }
+                Some("color") => {
+                    out.push(("change", json!({ "id": id, "value": "#336699" })));
+                    continue;
+                }
+                // A number box: 7 is typed, then the box is left.
+                Some("number") => {
+                    let seven = json!({ "id": id, "value": "7", "text": "7", "valueAsNumber": 7.0,
+                        "valid": number("min").is_none_or(|m| m <= 7.0) && number("max").is_none_or(|m| m >= 7.0) });
+                    out.push(("input", seven.clone()));
+                    out.push(("text", seven));
+                    continue;
+                }
+                _ => {}
+            }
             // A box: typed key by key (a note has no box), then left.
             let typed: &[&str] = match kind {
                 Some("line" | "text") => &["t", "ty", "typed by the checker"],
@@ -1038,6 +1079,33 @@ mod tests {
         assert_eq!(json["lastView"]["rows"][0]["text"], "asked 1", "{json}");
         let main = "pf.on('start', () => pf.show({ rows: [{ spans: [{ text: 'plain', style: { fontStyle: 'italic' } }] }] }));";
         assert!(run("piece-style", "0.5.7", main).0);
+    }
+
+    #[test]
+    fn the_inputs_of_html_are_turned_over_set_chosen_typed_and_answered() {
+        let main = "let s = { wifi: false, vol: '40', unit: 'c', min: '25', ink: '#0078d4' };
+            const draw = () => pf.show({ rows: [{ text: JSON.stringify(s) },
+                { input: { type: 'checkbox', id: 'wifi', checked: s.wifi }, text: 'Wi-Fi' },
+                { input: { type: 'range', id: 'vol', min: 0, max: 100, step: 5, value: s.vol } },
+                { input: { type: 'radio', name: 'unit', value: 'c', checked: s.unit === 'c' }, text: 'Celsius' },
+                { input: { type: 'radio', name: 'unit', value: 'f', checked: s.unit === 'f' }, text: 'Fahrenheit' },
+                { input: { type: 'number', id: 'min', value: 25, min: 5, max: 120, step: 5 } },
+                { input: { type: 'color', id: 'ink', value: s.ink } }] });
+            pf.on('start', draw);
+            pf.on('change', (e) => { if (e.id === 'wifi') s.wifi = e.checked; if (e.id === 'vol') s.vol = e.value;
+                if (e.name === 'unit') s.unit = e.value; if (e.id === 'ink') s.ink = e.value; draw(); });
+            pf.on('text', (e) => { if (e.id === 'min') s.min = e.value + (e.valid ? '' : '!'); draw(); });";
+        let (passed, json) = run("inputs", "0.5.7", main);
+        assert!(passed, "{json}");
+        let shown = json["lastView"]["rows"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        let state: Value = serde_json::from_str(shown).unwrap_or_default();
+        assert_eq!(
+            state,
+            json!({ "wifi": true, "vol": "50", "unit": "f", "min": "7", "ink": "#336699" }),
+            "{json}"
+        );
     }
 
     #[test]
