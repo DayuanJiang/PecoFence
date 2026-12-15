@@ -321,18 +321,26 @@ impl Paced {
 
     /// Puts a user's event at the end of the queue; false when the queue is full. The pointer's
     /// place and an input's value take the place of the same event when that is the last one
-    /// waiting (a slider that is dragged: the plugin gets where it is now).
+    /// waiting (a slider that is dragged: the plugin gets where it is now), and the wheel's
+    /// steps over one row are added to it.
     fn queue(&mut self, name: &'static str, data: Value) -> bool {
         let same = |last: &(&str, Value)| {
             last.0 == name
                 && match name {
                     "pointer" => true,
-                    "change" => data.get("id").is_some() && last.1.get("id") == data.get("id"),
+                    "change" | "wheel" => {
+                        data.get("id").is_some() && last.1.get("id") == data.get("id")
+                    }
                     _ => false,
                 }
         };
         if let Some(last) = self.waiting.back_mut().filter(|last| same(last)) {
+            let steps = |v: &Value| v.get("steps").and_then(Value::as_i64).unwrap_or(0);
+            let sum = steps(&last.1) + steps(&data);
             last.1 = data;
+            if name == "wheel" {
+                last.1["steps"] = json!(sum);
+            }
         } else if self.waiting.len() >= MAX_WAITING {
             return false;
         } else {
@@ -1725,7 +1733,7 @@ mod tests {
     }
 
     #[test]
-    fn the_queue_keeps_the_order_and_only_the_last_place_of_a_slider_or_the_pointer() {
+    fn the_queue_keeps_the_order_the_last_place_of_a_slider_and_the_sum_of_the_wheel() {
         let mut p = Paced::default();
         let (click, change) = (
             json!({ "id": "a" }),
@@ -1742,6 +1750,10 @@ mod tests {
         }
         p.queue("click", click.clone());
         p.queue("click", click.clone());
+        for steps in [2, -1, 3] {
+            p.queue("wheel", json!({ "id": "list", "steps": steps }));
+        }
+        p.queue("wheel", json!({ "id": "other", "steps": 1 }));
         let got: Vec<(&str, Value)> = p.waiting.iter().cloned().collect();
         let want = [
             ("click", click.clone()),
@@ -1751,6 +1763,8 @@ mod tests {
             ("pointer", json!({ "x": 3 })),
             ("click", click.clone()),
             ("click", click.clone()),
+            ("wheel", json!({ "id": "list", "steps": 4 })),
+            ("wheel", json!({ "id": "other", "steps": 1 })),
         ];
         assert_eq!(got, want);
         // A full queue takes no more.
