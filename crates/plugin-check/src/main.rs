@@ -466,7 +466,15 @@ fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
         }
         if let Some(input) = row.get("input") {
             let id = input.get("id").or(row.get("id")).cloned();
-            if input.get("type").and_then(Value::as_str) == Some("text") {
+            let kind = input.get("type").and_then(Value::as_str);
+            if kind == Some("select") {
+                // The second choice, else the first.
+                let options = input.get("options").and_then(Value::as_array);
+                let pick = options.and_then(|o| o.get(1).or(o.first()));
+                if let Some(value) = pick.and_then(|o| o.get("value")) {
+                    out.push(("change", json!({ "id": id, "value": value })));
+                }
+            } else if kind == Some("text") {
                 out.push((
                     "change",
                     json!({ "id": id, "text": "typed by\nthe checker" }),
@@ -978,6 +986,18 @@ mod tests {
             })
         });
         assert!(warned, "{json}");
+    }
+
+    #[test]
+    fn a_drop_down_is_given_its_second_choice() {
+        let main = "let to = 'en';
+            const draw = () => pf.show({ rows: [{ text: 'chosen ' + to }, { input: { type: 'select', id: 'to',
+                value: to, options: [{ value: 'en', label: 'English' }, { value: 'ja', label: 'Japanese' }] } }] });
+            pf.on('start', draw);
+            pf.on('change', (e) => { if (e.id === 'to') to = e.value; draw(); });";
+        let (passed, json) = run("select", "0.5.7", main);
+        assert!(passed, "{json}");
+        assert_eq!(json["lastView"]["rows"][0]["text"], "chosen ja", "{json}");
     }
 
     #[test]

@@ -28,6 +28,36 @@ pub(super) struct Held {
     starts: HashMap<FenceId, Option<(String, PathBuf)>>,
     notes: HashMap<FenceId, Option<String>>,
     lines: HashMap<(FenceId, ScriptTarget), (Option<String>, bool, usize)>,
+    /// The popup of a plugin's input that the control window runs next, with the App free.
+    popup: Option<PluginPopup>,
+}
+
+/// A popup of a plugin's input: Windows' own message loop runs while it is open, so it runs
+/// with no borrow of the App, and the plugin's new views are shown meanwhile. When it closes,
+/// its input is looked up again in the view of that moment ([`App::finish_plugin_popup`]).
+pub(super) struct PluginPopup {
+    fence: FenceId,
+    target: ScriptTarget,
+    owner: HWND,
+    /// Where it opens, on the screen: under its field's left end.
+    at: (i32, i32),
+    /// A drop-down's choices (value, label, whether it can be chosen) and the chosen value.
+    options: Vec<(String, String, bool)>,
+    value: String,
+}
+
+impl PluginPopup {
+    /// Shows the choices as a menu, the chosen one ticked, and waits for the user: the value
+    /// chosen, None when the menu was closed without a choice.
+    pub(super) fn run(&self) -> Option<String> {
+        let menu = pecofence_platform::tray::PopupMenu::new();
+        for (i, (value, label, enabled)) in self.options.iter().enumerate() {
+            menu.item(i as u32 + 1, label, *value == self.value, !enabled);
+        }
+        let chosen = menu.show_context(self.owner, self.at.0, self.at.1);
+        let index = (chosen as usize).checked_sub(1)?;
+        self.options.get(index).map(|o| o.0.clone())
+    }
 }
 
 /// What a click means for a plugin: the event, the id of what was clicked and its new value.
@@ -117,7 +147,7 @@ impl App {
                         ..host::view::Row::default()
                     };
                 }
-                let line = (r.input.as_ref()).is_some_and(|i| i.kind == "line" || i.kind == "text");
+                let line = r.input.as_ref().is_some_and(host::view::Input::is_field);
                 let canvas = r.canvas.map(|mut c| {
                     for step in &mut c.draw {
                         step.image = file(step.image.take());
@@ -324,6 +354,43 @@ impl App {
         })
     }
 
+    /// The popup that a click just asked for, for the control window to run with the App free.
+    pub(super) fn take_plugin_popup(&mut self) -> Option<PluginPopup> {
+        self.held.popup.take()
+    }
+
+    /// A drop-down closed with `chosen` (None: without a choice). Its input is looked up again
+    /// by the plugin's start, its kind and its id in the newest view: the choice shows at once
+    /// and goes to the plugin (`change` {id, value}). An input that is gone, or that has no
+    /// such choice any more, takes nothing.
+    pub(super) fn finish_plugin_popup(&mut self, job: PluginPopup, chosen: Option<String>) {
+        let fence = job.fence;
+        let Some(value) = chosen else {
+            return tracing::info!(%fence, "plugin fence: its drop-down closed without a choice");
+        };
+        let input = self.light.running.get_mut(&fence).and_then(|r| {
+            let run = r.3;
+            let rows = r.0.as_mut()?;
+            let (row, _) = resolve_target(run, rows, &job.target)?;
+            rows.get_mut(row)?.input.as_mut()
+        });
+        let can = |i: &host::view::Input| {
+            i.kind == "select" && i.options.iter().any(|o| o.value == value && !o.disabled)
+        };
+        let Some(input) = input.filter(|i| can(i)) else {
+            return tracing::info!(%fence, value, "plugin fence: the drop-down or its choice is not in the newest view, nothing is chosen");
+        };
+        let id = input.id.clone();
+        input.value = value.clone();
+        tracing::info!(%fence, ?id, value, "plugin fence: a choice of its drop-down");
+        self.push_tool_view(self.state.host_of(fence));
+        self.plugin_event(
+            fence,
+            "change",
+            serde_json::json!({ "id": id, "value": value }),
+        );
+    }
+
     /// A press on a row or cell of plugin fence `fence` ended on nothing: the view that came
     /// meanwhile has no such row or cell.
     pub(super) fn plugin_press_cancelled(&mut self, fence: FenceId) {
@@ -381,6 +448,25 @@ impl App {
         let Some(w) = self.window_for(fence) else {
             return;
         };
+        if line.kind == "select" {
+            // A drop-down: its choices as a menu under the field.
+            let Some(rect) = w.script_row_screen_rect(index, target.cell) else {
+                return;
+            };
+            let option = |o: &host::view::SelectOption| {
+                (o.value.clone(), o.label().to_string(), !o.disabled)
+            };
+            tracing::info!(%fence, index, id = ?line.id, options = line.options.len(), "plugin fence: its drop-down opens");
+            self.held.popup = Some(PluginPopup {
+                fence,
+                target,
+                owner: w.hwnd(),
+                at: (rect.left, rect.bottom),
+                options: line.options.iter().map(option).collect(),
+                value: line.value,
+            });
+            return;
+        }
         let Some(rect) = w.script_row_screen_rect(index, 0) else {
             return;
         };

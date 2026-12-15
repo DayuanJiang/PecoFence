@@ -645,6 +645,46 @@ pub struct Input {
     pub placeholder: String,
     pub lines: usize,
     pub max: Option<usize>,
+    /// `type: "select"`: the choices of a drop-down; `value` is the chosen one's.
+    pub options: Vec<SelectOption>,
+}
+
+/// One choice of a drop-down, as HTML's `option`: its value, the text shown for it (the value
+/// when it has none) and whether it can be chosen.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SelectOption {
+    pub value: String,
+    pub label: Option<String>,
+    pub disabled: bool,
+}
+
+/// A drop-down holds at most this many choices, each label at most this many characters.
+pub const MAX_OPTIONS: usize = 200;
+pub const MAX_OPTION_TEXT: usize = 80;
+
+impl SelectOption {
+    pub fn label(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.value)
+    }
+}
+
+impl Input {
+    /// A field PecoFence draws in the row and a click acts on: a box to type in or a drop-down.
+    pub fn is_field(&self) -> bool {
+        matches!(self.kind.as_str(), "line" | "text" | "select")
+    }
+
+    /// What the field shows: a box its text, a drop-down the label of the choice whose value it
+    /// has (nothing when no choice has it).
+    pub fn shown(&self) -> &str {
+        match self.kind.as_str() {
+            "select" => {
+                (self.options.iter().find(|o| o.value == self.value)).map_or("", |o| o.label())
+            }
+            _ => &self.value,
+        }
+    }
 }
 
 /// The most a multi-line box holds, and what a one-line box holds: UTF-16 units, as the edit
@@ -872,6 +912,13 @@ impl Row {
             }
             input.max = Some(max);
             cut_input(&mut input.value, max);
+            input.options.truncate(MAX_OPTIONS);
+            for option in &mut input.options {
+                cut(&mut option.value);
+                if let Some((at, _)) = option.label().char_indices().nth(MAX_OPTION_TEXT) {
+                    option.label = Some(option.label()[..at].to_string());
+                }
+            }
         }
         limit_menu(&mut self.menu);
         if let Some(Drag { text: Some(t), .. }) = &mut self.drag {
@@ -1605,6 +1652,32 @@ mod tests {
         ] {
             assert_ne!(base, key(other), "{other}");
         }
+    }
+
+    #[test]
+    fn a_drop_down_is_read_with_its_choices_cut_to_the_limits() {
+        let many: Vec<String> = (0..250).map(|i| format!(r#"{{"value":"v{i}"}}"#)).collect();
+        let long = "x".repeat(100);
+        let json = format!(
+            r#"{{"rows":[{{"text":"To","input":{{"type":"select","id":"to","value":"ja","options":[
+                {{"value":"en","label":"English"}},{{"value":"ja","label":"日本語"}},{{"value":"zz","label":"{long}","disabled":true}}]}}}},
+                {{"input":{{"type":"select","id":"many","value":"none","options":[{}]}}}},
+                {{"children":[{{"input":{{"type":"select","id":"in","value":"a","options":[{{"value":"a"}}]}}}}]}}]}}"#,
+            many.join(",")
+        );
+        let (r, dropped) = rows(&json);
+        assert!(dropped.is_empty(), "{dropped:?}");
+        let to = r[0].input.as_ref().expect("the drop-down");
+        assert!(to.is_field() && to.kind == "select" && to.options.len() == 3);
+        assert_eq!((to.shown(), to.options[0].label()), ("日本語", "English"));
+        assert!(to.options[2].disabled && to.options[2].label().chars().count() == MAX_OPTION_TEXT);
+        // No choice has the value: the field shows nothing; a choice without a label shows its value.
+        let many = r[1].input.as_ref().expect("the second");
+        assert_eq!((many.options.len(), many.shown()), (MAX_OPTIONS, ""));
+        assert_eq!(many.options[7].label(), "v7");
+        // In a container too.
+        let kids = r[2].children.as_ref().expect("its rows");
+        assert!(r[2].refused.is_none() && kids[0].input.as_ref().is_some_and(|i| i.shown() == "a"));
     }
 
     #[test]

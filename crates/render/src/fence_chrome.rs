@@ -5251,6 +5251,8 @@ pub struct ScriptRowDraw<'a> {
     pub chart: Option<&'a Chart>,
     pub canvas: Option<(&'a Canvas, &'a [Option<ScriptImageDraw<'a>>])>,
     pub line: Option<(&'a str, &'a str, usize)>,
+    /// The box (`line`) is a drop-down: a chevron stands at its right end.
+    pub dropdown: bool,
     pub hover: bool,
     /// A row inside a container (a plugin row with `children`): its container's place in the
     /// rows. A container's rows follow it. `key`: of a top-level container, a number that
@@ -6309,7 +6311,8 @@ impl FenceChrome {
             let arrow = if row.opens { arrow_w } else { 0.0 };
             // A one-line box: the text inside its frame.
             let inset = if row.line.is_some() { box_x } else { 0.0 };
-            let text_w = (width - text_x - NOTE_PAD_X - arrow - 2.0 * inset).max(1.0);
+            let chevron = if row.dropdown { glyph_w + box_x } else { 0.0 };
+            let text_w = (width - text_x - NOTE_PAD_X - arrow - 2.0 * inset - chevron).max(1.0);
             // A `fit` row: its text or its short form, at the size the fence gives it.
             let (text, fit_dip) = match row.fit {
                 Some(short) => {
@@ -6416,6 +6419,9 @@ impl FenceChrome {
                 rule.set_color(with_alpha(theme.text_primary, 0.32));
                 session.draw_rounded_rect(&px.ring(field, 4.0), &rule, px.hair());
                 rule.set_color(with_alpha(theme.text_primary, 0.14));
+                if row.dropdown {
+                    self.draw_dropdown_chevron(session, tt, field, box_x, &secondary)?;
+                }
             } else if hot > 0.0 {
                 // Held: the pressed fill, lighter than the hover's (as a WinUI list row).
                 let strength = if pressed == Some((i, 0)) { 0.04 } else { 0.07 };
@@ -6569,6 +6575,25 @@ impl FenceChrome {
             follow,
             tops,
         })
+    }
+
+    /// The chevron of a drop-down at the right end of its `field`, `pad` DIPs in.
+    fn draw_dropdown_chevron(
+        &self,
+        session: &DrawingSession<'_>,
+        tt: &ToolText,
+        field: Rect,
+        pad: f32,
+        brush: &Brush,
+    ) -> Result<()> {
+        let glyph = self.layout_in("\u{E70D}", &tt.icon, f32::MAX, f32::MAX)?;
+        let m = glyph.metrics();
+        let at = Vector2::new(
+            field.right - pad - m.width_including_trailing_whitespace,
+            field.top + (field.height() - m.height) / 2.0,
+        );
+        session.draw_text_layout_color(at, &glyph, brush);
+        Ok(())
     }
 
     /// `layout` (of `text` in `format`) at `at` in `color`, blurred: its blurred shape (a mask
@@ -7268,6 +7293,7 @@ mod tests {
             chart: None,
             canvas: None,
             line: None,
+            dropdown: false,
             hover: false,
             parent: None,
             container: false,

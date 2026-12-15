@@ -2467,12 +2467,11 @@ impl FenceViewState {
                 progress: r.progress,
                 chart: r.chart.as_ref(),
                 canvas: r.canvas.as_deref().map(|c| (c, &pictures[..])),
-                line: (r.input.as_ref())
-                    .filter(|i| i.kind == "line" || i.kind == "text")
-                    .map(|l| {
-                        let lines = if l.kind == "text" { l.lines } else { 1 };
-                        (l.value.as_str(), l.placeholder.as_str(), lines)
-                    }),
+                line: r.input.as_ref().filter(|i| i.is_field()).map(|l| {
+                    let lines = if l.kind == "text" { l.lines } else { 1 };
+                    (l.shown(), l.placeholder.as_str(), lines)
+                }),
+                dropdown: r.input.as_ref().is_some_and(|i| i.kind == "select"),
                 // Also a row with a look under the pointer, the wheel or a menu of its own (a
                 // right-click finds it).
                 hover: r.plugin

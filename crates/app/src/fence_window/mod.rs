@@ -889,7 +889,7 @@ fn target_at(rows: &[ScriptRowView], row: usize, cell: usize) -> Option<(TargetK
         })
     };
     let r = rows.get(row)?;
-    let line = (r.input.as_ref()).filter(|i| i.kind == "line" || i.kind == "text");
+    let line = r.input.as_ref().filter(|i| i.is_field());
     Some(match (r.cells.get(cell), line) {
         (Some(c), _) => (TargetKind::Cell, hash(&c.id)),
         (None, Some(line)) => (TargetKind::Input, hash(&line.id)),

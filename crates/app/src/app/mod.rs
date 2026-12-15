@@ -1502,11 +1502,27 @@ impl App {
                     match message {
                         WM_APP_COMMAND => {
                             if let Ok(mut guard) = cell.try_borrow_mut() {
-                                let paste = guard.as_mut().and_then(|app| {
+                                let (paste, popup) = guard.as_mut().map_or((None, None), |app| {
                                     app.process_commands();
-                                    app.take_shell_paste()
+                                    (app.take_shell_paste(), app.take_plugin_popup())
                                 });
                                 drop(guard);
+                                // A plugin's drop-down runs with the App free as well: the
+                                // plugin's new views are shown while its menu is open.
+                                if let Some(job) = popup {
+                                    let chosen = job.run();
+                                    match cell.try_borrow_mut() {
+                                        Ok(mut guard) => {
+                                            if let Some(app) = guard.as_mut() {
+                                                app.finish_plugin_popup(job, chosen);
+                                            }
+                                        }
+                                        Err(_) => tracing::warn!(
+                                            ?chosen,
+                                            "a plugin's drop-down closed while the App is busy: its choice is lost"
+                                        ),
+                                    }
+                                }
                                 // The shell's paste runs with the App free: its progress and
                                 // name-conflict dialogs are a modal loop, in which hotkeys,
                                 // timers and the fences' messages need the App.

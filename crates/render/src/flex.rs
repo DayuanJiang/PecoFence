@@ -760,8 +760,17 @@ impl FenceChrome {
         p.brush.set_color(with_alpha(p.theme.text_primary, 0.32));
         p.session
             .draw_rounded_rect(&p.px.ring(content, 4.0), p.brush, p.px.hair());
+        if row.dropdown {
+            p.brush.set_color(p.theme.text_secondary);
+            self.draw_dropdown_chevron(p.session, p.tt, content, box_x, p.brush)?;
+        }
         let (format, _) = self.flex_format(p.tt, row)?;
-        let text_w = (content.width() - 2.0 * box_x).max(1.0);
+        let chevron = if row.dropdown {
+            (14.0 * p.tt.k).round() + box_x
+        } else {
+            0.0
+        };
+        let text_w = (content.width() - 2.0 * box_x - chevron).max(1.0);
         let placeholder = value.is_empty();
         let text = if placeholder { hint } else { value };
         let one_line;
