@@ -201,6 +201,22 @@ impl Paint for RadialGradient {
     }
 }
 
+/// A linear or a radial gradient as one paint. PecoFence addition.
+pub enum Gradient {
+    Linear(LinearGradient),
+    Radial(RadialGradient),
+}
+
+impl sealed::Sealed for Gradient {}
+impl Paint for Gradient {
+    fn as_raw_brush(&self) -> &ID2D1Brush {
+        match self {
+            Self::Linear(brush) => brush.as_raw_brush(),
+            Self::Radial(brush) => brush.as_raw_brush(),
+        }
+    }
+}
+
 /// A color stop along a gradient axis, where `position` is 0.0-1.0.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct GradientStop {

@@ -211,6 +211,8 @@ pub struct Style {
     pub border_color: Option<String>,
     pub radius: f32,
     pub background: Option<String>,
+    /// `backgroundImage`: a CSS gradient (`pecofence_core::script_output::css_gradient`).
+    pub background_image: Option<String>,
     pub grow: Option<f32>,
     pub shrink: Option<f32>,
     pub basis: Len,
@@ -396,6 +398,11 @@ impl Style {
                 self.radius = r;
             }
             "backgroundColor" => self.background = Some(known_color(value)?),
+            "backgroundImage" => {
+                let text = value.as_str()?;
+                pecofence_core::script_output::css_gradient(text, false)?;
+                self.background_image = Some(text.to_string());
+            }
             "flex" => match value {
                 Value::Number(_) => {
                     (self.grow, self.shrink, self.basis) =
@@ -544,6 +551,7 @@ impl Style {
         }
         // A background decides whether the text has a halo: kept with the boxes.
         self.background.hash(h);
+        self.background_image.is_some().hash(h);
     }
 }
 
@@ -695,6 +703,8 @@ pub struct Step {
     pub stroke_dashoffset: Option<f32>,
     pub text_anchor: Option<String>,
     pub dominant_baseline: Option<String>,
+    /// SVG's `transform`: `translate`, `scale`, `rotate` and `matrix`, several in a row.
+    pub transform: Option<String>,
     /// A step with an `id` takes the pointer by itself (PecoFence 0.5.7), as an element of an
     /// SVG: a click on it is `click` with its id, and `tip` is its tooltip.
     pub id: Option<String>,
@@ -1943,6 +1953,17 @@ mod tests {
         // 64 KB of path text in a canvas: the path that passes it is left out, a later short one
         // is drawn.
         assert!(d[6].path.is_some() && d[7].path.is_none() && d[8].path.is_some());
+        // A step's transform is kept as text; a container's gradient is read when it is one.
+        let (r, dropped) = rows(
+            r##"{"rows":[{"canvas":{"height":9,"draw":[{"rect":[0,0,5,5],"transform":"rotate(-45 10 80)"}]}},
+              {"style":{"backgroundImage":"linear-gradient(90deg, #22c55e, #ef4444)"},"children":[]},
+              {"style":{"backgroundImage":"url(a.png)"},"children":[]}]}"##,
+        );
+        assert_eq!(dropped, ["style.backgroundImage"]);
+        let step = &r[0].canvas.as_ref().expect("a canvas").draw[0];
+        assert_eq!(step.transform.as_deref(), Some("rotate(-45 10 80)"));
+        let blend = |i: usize| r[i].style.as_ref().and_then(|s| s.background_image.clone());
+        assert!(blend(1).is_some_and(|g| g.starts_with("linear-gradient(")) && blend(2).is_none());
         // A step with an id takes the pointer by itself: at most 200 of a canvas.
         let dots = vec![r#"{"circle":[5,5,3],"id":"d","tip":"a dot"}"#; 201].join(",");
         let (r, _) = rows(&format!(

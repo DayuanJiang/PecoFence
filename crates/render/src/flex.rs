@@ -213,6 +213,45 @@ fn css_alpha(color: &str) -> f32 {
     }
 }
 
+/// The brush of a CSS gradient over the box `rect`. A linear one runs through the box's middle
+/// in its direction, from and to the lines through the corners, as CSS says; a radial one
+/// reaches the box's farthest corner from its centre.
+pub(super) fn gradient_brush(
+    session: &DrawingSession<'_>,
+    gradient: &pecofence_core::script_output::CssGradient,
+    rect: Rect,
+) -> Result<windows_canvas::Gradient> {
+    use pecofence_core::script_output::GradientShape;
+    let stops: Vec<GradientStop> = (gradient.stops.iter())
+        .map(|(at, [r, g, b, a])| GradientStop::new(*at, ColorF::from_rgba8(*r, *g, *b, *a)))
+        .collect();
+    let (w, h) = (rect.width(), rect.height());
+    match gradient.shape {
+        GradientShape::Linear(degrees) => {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let half = (w * sin.abs() + h * cos.abs()) / 2.0;
+            let (cx, cy) = (rect.left + w / 2.0, rect.top + h / 2.0);
+            let from = Vector2::new(cx - sin * half, cy + cos * half);
+            let to = Vector2::new(cx + sin * half, cy - cos * half);
+            (session.create_linear_gradient(from, to, &stops)).map(windows_canvas::Gradient::Linear)
+        }
+        GradientShape::Radial { circle, at } => {
+            let (cx, cy) = (rect.left + at.0 * w, rect.top + at.1 * h);
+            let (dx, dy) = (
+                (cx - rect.left).max(rect.right - cx),
+                (cy - rect.top).max(rect.bottom - cy),
+            );
+            let (rx, ry) = match circle {
+                true => (dx.hypot(dy), dx.hypot(dy)),
+                false => (dx * std::f32::consts::SQRT_2, dy * std::f32::consts::SQRT_2),
+            };
+            let centre = Vector2::new(cx, cy);
+            (session.create_radial_gradient(centre, rx, ry, &stops))
+                .map(windows_canvas::Gradient::Radial)
+        }
+    }
+}
+
 /// A style's colour for `theme`: a system colour, or one of `css_rgba`.
 fn css_color(theme: &Theme, color: &str) -> Option<ColorF> {
     let dark = theme.text_primary.r > 0.5;
@@ -559,9 +598,11 @@ impl FenceChrome {
             let row = &rows[first + k];
             let css = row.style;
             let above = row.parent.filter(|_| k > 0).map(|p| &boxes[p - first]);
-            let solid = css
-                .and_then(|s| s.background.as_deref())
-                .is_some_and(|c| css_alpha(c) >= 0.5);
+            // A gradient behind a text counts as a plate: the text has no halo on it.
+            let solid = css.is_some_and(|s| {
+                s.background_image.is_some()
+                    || s.background.as_deref().is_some_and(|c| css_alpha(c) >= 0.5)
+            });
             let plated = above.is_some_and(|p| p.plated) || solid;
             let (lead, icon) = heads[k];
             let shown = |text: &str| {
@@ -732,6 +773,17 @@ impl FenceChrome {
             if let Some(fill) = css.and_then(|s| css_color(theme, s.background.as_deref()?)) {
                 brush.set_color(fill);
                 session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &brush);
+            }
+            // A gradient over the background colour, as CSS's `background-image`.
+            let blend = css
+                .and_then(|s| s.background_image.as_deref())
+                .and_then(|g| {
+                    let dark = theme.text_primary.r > 0.5;
+                    pecofence_core::script_output::css_gradient(g, dark)
+                });
+            if let Some(blend) = blend {
+                let paint = gradient_brush(session, &blend, rect)?;
+                session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), &paint);
             }
             if let Some(s) = css.filter(|s| s.border > 0.0) {
                 let line = (s.border_color.as_deref())
