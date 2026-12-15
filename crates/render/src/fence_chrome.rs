@@ -151,6 +151,8 @@ pub struct FenceChrome {
     note_rows_cache: RefCell<Option<(u64, Rc<(Vec<NoteRow>, f32)>)>>,
     /// The containers of light plugins' views: their texts and boxes kept between frames.
     flex: RefCell<flex::FlexCache>,
+    /// The shapes and outlines of light plugins' canvases, kept between frames.
+    canvas: RefCell<canvas::CanvasCache>,
 }
 
 /// A "按时间分组" section header band in surface DIPs (already scrolled; for rows already
@@ -2616,6 +2618,7 @@ impl FenceChrome {
             text_layouts: RefCell::default(),
             note_rows_cache: RefCell::default(),
             flex: RefCell::default(),
+            canvas: RefCell::default(),
         };
         // Labels follow the desktop's icon-title font from the start (12 px / 16 stays the
         // fallback when the system call fails).
@@ -7466,6 +7469,130 @@ mod tests {
             middle[3] == 0 && edge[3] > 100,
             "an outline: {middle:?} {edge:?}"
         );
+    }
+
+    /// SVG's shapes, line ends, dashes and anchored text of a drawing reach the pixels, and a
+    /// drawing drawn again builds nothing.
+    #[test]
+    fn a_drawing_has_the_shapes_dashes_and_anchored_text_of_svg() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        let chrome = FenceChrome::new().unwrap();
+        let theme = Theme::dark();
+        let bitmaps = RefCell::new(crate::bitmaps::BitmapCache::new());
+        // The steps drawn twice on a surface of 100 by 60 pixels: the pixels (blue, green, red,
+        // alpha) and how much the second drawing built.
+        let draw = |steps: serde_json::Value| {
+            let canvas = Canvas {
+                height: 60.0,
+                draw: serde_json::from_value(steps).unwrap(),
+            };
+            let target = gpu.create_render_target(100, 60).unwrap();
+            let area = Rect::from_xywh(0.0, 0.0, 100.0, 60.0);
+            let mut again = 0;
+            target
+                .draw(|s| {
+                    chrome.draw_canvas(s, &theme, &canvas, &[], area, &bitmaps)?;
+                    let built = chrome.canvas_built();
+                    s.clear(ColorF::from_rgba8(0, 0, 0, 0));
+                    chrome.draw_canvas(s, &theme, &canvas, &[], area, &bitmaps)?;
+                    again = chrome.canvas_built() - built;
+                    Ok(())
+                })
+                .unwrap();
+            (target.read_pixels().unwrap(), again)
+        };
+        let at = |p: &[u8], x: usize, y: usize| p[(y * 100 + x) * 4..][..4].to_vec();
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        // A polygon: filled in its colour, no outline; without `fill` in the fence's text
+        // colour; with `fill: "none"` and a stroke an outline alone.
+        let (p, again) = draw(json(
+            r##"[{"polygon":"10,50 30,10 50,50","fill":"#ff0000"},{"polygon":[60,50,80,10,100,50]}]"##,
+        ));
+        assert_eq!(
+            (at(&p, 30, 40), at(&p, 12, 15)[3]),
+            (vec![0, 0, 255, 255], 0)
+        );
+        assert!(
+            at(&p, 80, 40)[3] > 240 && at(&p, 80, 40)[0] > 200,
+            "the text colour"
+        );
+        assert_eq!(again, 0, "the second drawing builds nothing");
+        let (p, _) = draw(json(
+            r##"[{"polygon":"10,50 30,10 50,50","fill":"none","stroke":"#0000ff","strokeWidth":4}]"##,
+        ));
+        assert_eq!(
+            (at(&p, 30, 40)[3], at(&p, 30, 50)),
+            (0, vec![255, 0, 0, 255])
+        );
+        // A path with every command reads; one square inside another is filled through by the
+        // nonzero rule and has a hole by the even-odd rule.
+        let every = "M0 0 L1 1 H5 V5 C1 1 2 2 3 3 S4 4 5 5 Q1 1 2 2 T3 3 A5 5 0 0 1 9 9 Z \
+                     m1 1 l1 1 h1 v1 c1 1 2 2 3 3 s1 1 2 2 q1 1 2 2 t1 1 a5 5 0 1 0 3 3 z";
+        let step = |d: &str| pecofence_plugin_host::view::Step {
+            path: Some(d.to_string()),
+            ..Default::default()
+        };
+        let rig = gpu.create_render_target(8, 8).unwrap();
+        rig.draw(|s| {
+            assert!(chrome.canvas_path(s, &step(every), false).is_some());
+            assert!(chrome.canvas_path(s, &step("M 0 0 L"), false).is_none());
+            Ok(())
+        })
+        .unwrap();
+        let squares = "M 10 10 H 50 V 50 H 10 Z M 20 20 H 40 V 40 H 20 Z";
+        let hole = |rule: &str| {
+            let steps =
+                serde_json::json!([{ "path": squares, "fill": "#00ff00", "fillRule": rule }]);
+            let p = draw(steps).0;
+            (at(&p, 30, 30)[3], at(&p, 15, 30)[3])
+        };
+        assert_eq!((hole("nonzero"), hole("evenodd")), ((255, 255), (0, 255)));
+        // An ellipse, as wide and as tall as its two radii.
+        let p = draw(json(r#"[{"ellipse":[50,30,30,10]}]"#)).0;
+        let alpha = |x, y| at(&p, x, y)[3];
+        assert!(alpha(50, 30) > 240 && alpha(75, 30) > 240 && alpha(50, 45) == 0);
+        // Dashes are in the drawing's units, and the offset moves them toward the start.
+        let dashed = |offset: f32| {
+            let line = serde_json::json!([{ "line": [10, 30, 90, 30], "width": 4,
+                "strokeDasharray": "10 10", "strokeDashoffset": offset }]);
+            let p = draw(line).0;
+            (at(&p, 15, 30)[3] > 200, at(&p, 25, 30)[3] > 200)
+        };
+        assert_eq!((dashed(0.0), dashed(10.0)), ((true, false), (false, true)));
+        // A dashed circle starts at 3 o'clock and runs clockwise: a dash of a quarter of it
+        // covers the lower right.
+        let p = draw(json(
+            r#"[{"circle":[50,30,20],"width":4,"strokeDasharray":"31.4 1000"}]"#,
+        ))
+        .0;
+        assert!(at(&p, 64, 44)[3] > 200 && at(&p, 64, 16)[3] == 0);
+        // A round end reaches half the width past the line's end.
+        let end = |cap: &str| {
+            let line = serde_json::json!([{ "line": [20, 30, 60, 30], "width": 10, "strokeLinecap": cap }]);
+            at(&draw(line).0, 17, 30)[3]
+        };
+        assert!(end("round") > 200 && end("butt") == 0);
+        // A text with its middle at its point: its ink is around the point; without the two
+        // fields it hangs from the point.
+        let ink = |anchored: bool| {
+            let mut text = serde_json::json!({ "text": "MM", "at": [50, 30], "size": 16 });
+            if anchored {
+                text["textAnchor"] = "middle".into();
+                text["dominantBaseline"] = "central".into();
+            }
+            let p = draw(serde_json::json!([text])).0;
+            let inked = (0..6000)
+                .filter(|i| p[i * 4 + 3] > 128)
+                .map(|i| (i % 100, i / 100));
+            let (xs, ys): (Vec<usize>, Vec<usize>) = inked.unzip();
+            let mid = |v: &[usize]| (v.iter().min().unwrap() + v.iter().max().unwrap()) / 2;
+            (mid(&xs), mid(&ys), *xs.iter().min().unwrap())
+        };
+        let (x, y, _) = ink(true);
+        assert!((47..=53).contains(&x) && (26..=34).contains(&y), "{x} {y}");
+        let (_, y, left) = ink(false);
+        assert!(left >= 50 && y > 34, "{left} {y}");
     }
 
     /// A style as a plugin writes it.

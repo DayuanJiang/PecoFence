@@ -70,6 +70,22 @@ impl PathBuilder {
         Ok(Self { sink, geometry })
     }
 
+    /// An empty path builder of `factory`; `winding`: the path is filled by the nonzero rule
+    /// (SVG's default) and not by Direct2D's even-odd one. PecoFence addition.
+    pub(crate) fn of_factory(factory: &ID2D1Factory1, winding: bool) -> Result<Self> {
+        let geometry = unsafe { factory.CreatePathGeometry()? };
+        let sink = unsafe { geometry.Open()? };
+        if winding {
+            unsafe {
+                (windows_core::Interface::vtable(&sink).base__.SetFillMode)(
+                    windows_core::Interface::as_raw(&sink),
+                    1,
+                );
+            }
+        }
+        Ok(Self { sink, geometry })
+    }
+
     /// Starts a filled figure at `start`.
     pub fn begin(self, start: Vector2) -> PathFigure {
         unsafe {

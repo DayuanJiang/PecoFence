@@ -16,6 +16,8 @@ const MAX_TEXT: usize = 4096;
 const MAX_PARTS: usize = 64;
 /// At most this many values in a chart and steps in a canvas.
 const MAX_VALUES: usize = 1000;
+/// The texts of the paths of one canvas, in bytes.
+const MAX_PATH_TEXT: usize = 64 * 1024;
 /// The tallest picture, chart or canvas (DIPs).
 const MAX_HEIGHT: f32 = 2000.0;
 /// A picture may have at most this many pixels on a side, and this many bytes.
@@ -661,9 +663,32 @@ pub struct Canvas {
 /// `rect: [x, y, w, h]` (`radius`), `circle: [x, y, r]`, `text` at `at: [x, y]` (`size`, `bold`),
 /// or `image` (a file in the data folder) at `at: [x, y, w, h]`. `color` draws the outline or
 /// the text, `fill` fills a rect or a circle, `width` is the outline's.
+///
+/// PecoFence 0.5.7, by SVG's names: `path` (its `d`), `polygon` and `polyline` (their points,
+/// as a text or as numbers) and `ellipse: [cx, cy, rx, ry]` are filled and have no outline
+/// unless `fill` and `stroke` say otherwise (`fillRule`: nonzero or evenodd); `stroke` and
+/// `strokeWidth` are `color` and `width` by SVG's names; `strokeLinecap`, `strokeLinejoin`,
+/// `strokeDasharray` and `strokeDashoffset` shape an outline; `textAnchor` and
+/// `dominantBaseline` say what of a text stands at its point.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Step {
+    pub path: Option<String>,
+    #[serde(deserialize_with = "numbers")]
+    pub polygon: Option<Vec<f32>>,
+    #[serde(deserialize_with = "numbers")]
+    pub polyline: Option<Vec<f32>>,
+    pub ellipse: Option<Vec<f32>>,
+    pub stroke: Option<String>,
+    pub stroke_width: Option<f32>,
+    pub fill_rule: Option<String>,
+    pub stroke_linecap: Option<String>,
+    pub stroke_linejoin: Option<String>,
+    #[serde(deserialize_with = "numbers")]
+    pub stroke_dasharray: Option<Vec<f32>>,
+    pub stroke_dashoffset: Option<f32>,
+    pub text_anchor: Option<String>,
+    pub dominant_baseline: Option<String>,
     pub line: Option<Vec<f32>>,
     pub rect: Option<Vec<f32>>,
     pub circle: Option<Vec<f32>>,
@@ -676,6 +701,24 @@ pub struct Step {
     pub radius: Option<f32>,
     pub size: Option<f32>,
     pub bold: bool,
+}
+
+/// Numbers written as an array or as one text, apart by commas or spaces (SVG's `points` and
+/// `stroke-dasharray`).
+fn numbers<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<f32>>, D::Error> {
+    let read: Option<Vec<f32>> = match Value::deserialize(d)? {
+        Value::Null => return Ok(None),
+        Value::String(text) => (text.split(|c: char| c == ',' || c.is_whitespace()))
+            .filter(|part| !part.is_empty())
+            .map(|part| part.parse().ok())
+            .collect(),
+        Value::Array(list) => list.iter().map(|n| Some(n.as_f64()? as f32)).collect(),
+        _ => None,
+    };
+    let finite = read.filter(|list| list.iter().all(|n| n.is_finite()));
+    finite
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("not numbers"))
 }
 
 /// `type: "note"`: the fence's note, which PecoFence edits and keeps; `type: "line"`: a one-line
@@ -959,9 +1002,23 @@ impl Row {
         if let Some(canvas) = &mut self.canvas {
             canvas.height = height(Some(canvas.height)).unwrap_or(1.0);
             canvas.draw.truncate(MAX_VALUES);
+            // The texts of a canvas' paths: 64 KB in all, a path past that is left out; a
+            // shape of points has at most 4,096 numbers.
+            let mut room = MAX_PATH_TEXT;
             for step in &mut canvas.draw {
                 cut_some(&mut step.text);
                 step.image = name(step.image.take());
+                step.path = step.path.take().filter(|d| d.len() <= room);
+                room -= step.path.as_ref().map_or(0, String::len);
+                for points in [&mut step.polygon, &mut step.polyline]
+                    .into_iter()
+                    .flatten()
+                {
+                    points.truncate(4096);
+                }
+                if let Some(dashes) = &mut step.stroke_dasharray {
+                    dashes.truncate(16);
+                }
             }
         }
         if let Some(input) = &mut self.input {
@@ -1665,6 +1722,45 @@ mod tests {
         assert_eq!(kids[0].style.as_ref().map(|s| s.text_align), Some(1));
         assert!(r[1].children.is_none() && r[1].style.is_none() && r[1].cells.len() == 1);
         assert!(r[2].children.is_none() && r[2].key == 0);
+    }
+
+    #[test]
+    fn a_canvas_reads_the_shapes_of_svg() {
+        let long = "M 0 0 L 9 9 ".repeat(3000);
+        let (r, dropped) = rows(&format!(
+            r##"{{"rows":[{{"canvas":{{"height":60,"draw":[
+              {{"path":"M 23 3 A 20 20 0 1 1 22.9 3","fill":"none","stroke":"blue","strokeWidth":4,
+                "strokeLinecap":"round","strokeLinejoin":"bevel","strokeDasharray":"82 44","strokeDashoffset":3}},
+              {{"polygon":"0,40 20,0 40,40","fill":"#ff000080","fillRule":"evenodd"}},
+              {{"polyline":[0,0,10,10,20,0],"strokeDasharray":[4,2]}},
+              {{"ellipse":[30,30,20,10]}},
+              {{"text":"82%","at":[23,23],"textAnchor":"middle","dominantBaseline":"central"}},
+              {{"polygon":"0,0 x,1","stroke":"red"}},
+              {{"path":"{long}"}},{{"path":"{long}"}},{{"path":"M 1 1"}}]}}}}]}}"##
+        ));
+        assert_eq!(dropped, ["canvas.draw.polygon"]);
+        let d = &r[0].canvas.as_ref().expect("a canvas").draw;
+        assert_eq!(d[0].path.as_deref(), Some("M 23 3 A 20 20 0 1 1 22.9 3"));
+        assert_eq!(
+            (d[0].stroke.as_deref(), d[0].stroke_width),
+            (Some("blue"), Some(4.0))
+        );
+        assert_eq!(d[0].stroke_linecap.as_deref(), Some("round"));
+        assert_eq!(d[0].stroke_linejoin.as_deref(), Some("bevel"));
+        assert_eq!(d[0].stroke_dasharray, Some(vec![82.0, 44.0]));
+        assert_eq!(d[0].stroke_dashoffset, Some(3.0));
+        assert_eq!(d[1].polygon, Some(vec![0.0, 40.0, 20.0, 0.0, 40.0, 40.0]));
+        assert_eq!(d[1].fill_rule.as_deref(), Some("evenodd"));
+        assert_eq!(d[2].polyline.as_ref().map(Vec::len), Some(6));
+        assert_eq!(d[2].stroke_dasharray, Some(vec![4.0, 2.0]));
+        assert_eq!(d[3].ellipse, Some(vec![30.0, 30.0, 20.0, 10.0]));
+        assert_eq!(d[4].text_anchor.as_deref(), Some("middle"));
+        assert_eq!(d[4].dominant_baseline.as_deref(), Some("central"));
+        // Points that are no numbers are left out, the step's stroke stays.
+        assert!(d[5].polygon.is_none() && d[5].stroke.is_some());
+        // 64 KB of path text in a canvas: the path that passes it is left out, a later short one
+        // is drawn.
+        assert!(d[6].path.is_some() && d[7].path.is_none() && d[8].path.is_some());
     }
 
     #[test]

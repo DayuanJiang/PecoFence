@@ -281,6 +281,8 @@ pub enum DashStyle {
     Dot,
     /// Alternating dashes and dots.
     DashDot,
+    /// The dashes given with the style (`DrawingSession::stroke_style`). PecoFence addition.
+    Custom,
 }
 
 impl DashStyle {
@@ -290,6 +292,7 @@ impl DashStyle {
             Self::Dash => D2D1_DASH_STYLE_DASH,
             Self::Dot => D2D1_DASH_STYLE_DOT,
             Self::DashDot => D2D1_DASH_STYLE_DASH_DOT,
+            Self::Custom => D2D1_DASH_STYLE_CUSTOM,
         }
     }
 }

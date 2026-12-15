@@ -23,6 +23,42 @@ impl std::fmt::Debug for OldInput<'_> {
     }
 }
 
+/// A row's drawing by the fields its steps had before containers (SVG's shapes came later), as
+/// its `Debug` text was then.
+struct OldCanvas<'a>(&'a Option<view::Canvas>);
+
+impl std::fmt::Debug for OldCanvas<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Some(c) = self.0 else {
+            return f.write_str("None");
+        };
+        let old = |s: &view::Step| {
+            format!(
+                "Step {{ line: {:?}, rect: {:?}, circle: {:?}, text: {:?}, image: {:?}, at: {:?}, color: {:?}, fill: {:?}, width: {:?}, radius: {:?}, size: {:?}, bold: {:?} }}",
+                s.line,
+                s.rect,
+                s.circle,
+                s.text,
+                s.image,
+                s.at,
+                s.color,
+                s.fill,
+                s.width,
+                s.radius,
+                s.size,
+                s.bold
+            )
+        };
+        let steps: Vec<String> = c.draw.iter().map(old).collect();
+        write!(
+            f,
+            "Some(Canvas {{ height: {:?}, draw: [{}] }})",
+            c.height,
+            steps.join(", ")
+        )
+    }
+}
+
 /// A row's pieces by the fields they had before containers (a piece's click and style came
 /// later), as their `Debug` text was then.
 struct OldSpans<'a>(&'a [view::Span]);
@@ -62,7 +98,7 @@ fn row(r: &Row) -> String {
         r.height,
         r.progress,
         &r.chart,
-        &r.canvas,
+        OldCanvas(&r.canvas),
         OldInput(&r.input),
         &r.pane,
         &r.follow,
