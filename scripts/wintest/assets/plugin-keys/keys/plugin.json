@@ -1,0 +1,15 @@
+{
+  "id": "keys",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": {
+    "en": "Keys"
+  },
+  "description": {
+    "en": "A test plugin of the keys a light plugin hears (plugin-keys.ps1)."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.7",
+  "permissions": {}
+}
