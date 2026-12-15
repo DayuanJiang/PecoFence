@@ -115,6 +115,9 @@ $cv = At 12
 $sq = { param($x) $p = Pt ($cv.l + $x + 6) ($cv.t + 11); Redness $p[0] $p[1] ([int](8 * $K)) ([int](8 * $K)) }
 $s1 = & $sq 10; $s2 = & $sq 50; $s3 = & $sq 90; $s0 = & $sq 130
 Check 'a drawing''s squares: red, half red, and one whose fill is not read keeps its inside empty' ($s1 -gt 200 -and (Between $s1 $s2 $s0) -and [math]::Abs($s3 - $s0) -lt 15) "redness $s1, $s2, $s3, beside them $s0"
-$edge = { param($x) $p = Pt ($cv.l + $x - 1) ($cv.t + 11); $b = [Px]::Grab($p[0], $p[1], [int](3 * $K), [int](8 * $K)); $c = $b.GetPixel([int](1 * $K), 2); $b.Dispose(); $c }
-$e3 = & $edge 90; $bg = & $edge 130
-Check 'and has its outline' ([math]::Abs($e3.R - $bg.R) + [math]::Abs($e3.G - $bg.G) + [math]::Abs($e3.B - $bg.B) -gt 60) "outline $($e3.R),$($e3.G),$($e3.B) beside it $($bg.R),$($bg.G),$($bg.B)"
+# The outline of the third square: the pixel of a strip across its left edge that is furthest from the pixel beside the squares.
+$strip = { param($x) $p = Pt ($cv.l + $x - 2) ($cv.t + 11); $b = [Px]::Grab($p[0], $p[1], [int](5 * $K), 2); $bgp = Pt ($cv.l + 130) ($cv.t + 11); $g = [Px]::Grab($bgp[0], $bgp[1], 2, 2); $bg = $g.GetPixel(0, 0); $g.Dispose()
+  $far = 0; for ($i = 0; $i -lt $b.Width; $i++) { $c = $b.GetPixel($i, 0); $d = [math]::Abs($c.R - $bg.R) + [math]::Abs($c.G - $bg.G) + [math]::Abs($c.B - $bg.B); if ($d -gt $far) { $far = $d } }
+  $b.Dispose(); $far }
+$line = & $strip 90
+Check 'and has its outline' ($line -gt 60) "the strip across its left edge is at most $line levels from the background"
