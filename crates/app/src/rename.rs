@@ -664,7 +664,8 @@ fn begin_rename_at(
                         }
                     });
                     // A plugin that listens hears its box's text as it is typed: not while
-                    // the input method composes (the text is not the user's yet).
+                    // the input method composes, nor while a word it committed is arriving a
+                    // character at a time (the text is not the user's yet).
                     ACTIVE.with(|a| {
                         if let Ok(a) = a.try_borrow()
                             && let Some(s) = a.as_ref()

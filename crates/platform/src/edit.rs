@@ -502,9 +502,10 @@ impl EditControl {
         self.text_color = color;
     }
 
-    /// Whether the input method is composing in the box now (its text is not final).
+    /// Whether the input method is composing in the box now, or a word it has committed is
+    /// still arriving (its text is not final).
     pub fn composing(&self) -> bool {
-        crate::ime::composing(self.hwnd)
+        composing(self.hwnd)
     }
 
     pub fn text(&self) -> String {
@@ -707,6 +708,30 @@ impl Drop for EditControl {
     }
 }
 
+/// [`EditControl::composing`] for the control `hwnd`.
+fn composing(hwnd: HWND) -> bool {
+    crate::ime::composing(hwnd) || WORD_ARRIVING.get().0 == hwnd.0 as isize
+}
+
+/// Counts the characters of a committed word on their way into the control (`WORD_ARRIVING`),
+/// before the control handles `msg`.
+fn count_word_arriving(hwnd: HWND, msg: u32) {
+    let (control, left) = WORD_ARRIVING.get();
+    let own = control == hwnd.0 as isize;
+    if msg == WM_IME_CHAR {
+        WORD_ARRIVING.set((hwnd.0 as isize, if own { left + 1 } else { 1 }));
+    } else if msg == WM_CHAR as u32 && own {
+        WORD_ARRIVING.set(if left > 1 {
+            (control, left - 1)
+        } else {
+            (0, 0)
+        });
+    } else if msg == WM_KEYDOWN as u32 && own {
+        // A key is read after the characters that were posted before it: none is on its way.
+        WORD_ARRIVING.set((0, 0));
+    }
+}
+
 /// [`EditControl::notify_changes`]: after a message that can change what the control holds
 /// or selects, the parent gets the message in `refdata`, posted.
 unsafe extern "system" fn notify_proc(
@@ -768,6 +793,13 @@ thread_local! {
     /// character, which comes next: it must not break the line as well (a note's control
     /// takes line breaks) or undo a second time (the control undoes on Ctrl+Z's character).
     static KEY_HANDLED: std::cell::Cell<(isize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    /// A word an input method has committed is on its way into a control: the control and
+    /// how many of its characters are still to come. Windows hands the control a committed
+    /// word as one `WM_IME_CHAR` a character, all at once, and turns each into a posted
+    /// `WM_CHAR`; the control puts in one character a `WM_CHAR` and tells its parent
+    /// `EN_CHANGE` after each. Until the last one is in, the text is half a word that the
+    /// user never chose (你 of 你好): [`EditControl::composing`] says so.
+    static WORD_ARRIVING: std::cell::Cell<(isize, u32)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 const WM_IME_STARTCOMPOSITION: u32 = 0x010D;
@@ -897,6 +929,7 @@ unsafe extern "system" fn subclass_proc(
         // SAFETY: plain calls on the control's own window.
         unsafe { hint_before_composition(hwnd) };
     }
+    count_word_arriving(hwnd, msg);
     // SAFETY: as `handle`'s.
     let result = unsafe { handle(hwnd, msg, wparam, lparam, refdata) };
     // SAFETY: plain calls on the control's own window.
@@ -1069,6 +1102,64 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, refdata: 
 #[cfg(test)]
 mod tests {
     use super::word_start_before;
+    use super::*;
+    use crate::window::{ClassOptions, WindowBuilder, WindowClass, style};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// A word of two characters committed by an input method, as Windows hands it to the
+    /// control (one `WM_IME_CHAR` a character, then their posted `WM_CHAR`s): the parent hears
+    /// `EN_CHANGE` twice, and the control says that the text is not final at the first (你 of
+    /// 你好) and that it is at the second. A light plugin's `input` event goes by that.
+    #[test]
+    fn a_committed_word_is_final_only_when_its_last_character_is_in() -> Result<()> {
+        let class = WindowClass::register("PecoFence.Test.EditWord", ClassOptions::default())?;
+        let heard: Rc<RefCell<Vec<(String, bool)>>> = Rc::default();
+        let seen = heard.clone();
+        let parent = WindowBuilder::new(&class)
+            .style(style::POPUP)
+            .ex_style(style::EX_TOOLWINDOW)
+            .bounds(100, 100, 300, 40)
+            .create(Box::new(move |_, message, wparam, lparam| {
+                if message == WM_COMMAND as u32 && crate::msg::hi_u16(wparam) == EN_CHANGE {
+                    let control = HWND(lparam as *mut core::ffi::c_void);
+                    seen.borrow_mut()
+                        .push((window_text(control), composing(control)));
+                }
+                None
+            }))?;
+        fn no_key(_: u32) -> bool {
+            false
+        }
+        let control = EditControl::create(parent.hwnd(), 300, 40, 96, 14.0, "", false, no_key)?;
+        // SAFETY: plain message calls on the control of this thread; `msg` is a local.
+        unsafe {
+            for unit in "你好".encode_utf16() {
+                SendMessageW(control.hwnd, WM_IME_CHAR, WPARAM(unit as usize), LPARAM(1));
+            }
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE as u32).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        assert_eq!(
+            *heard.borrow(),
+            [("你".to_string(), true), ("你好".to_string(), false)]
+        );
+        // A character typed after it is final at once.
+        // SAFETY: as above.
+        unsafe {
+            SendMessageW(
+                control.hwnd,
+                WM_CHAR as u32,
+                WPARAM('a' as usize),
+                LPARAM(1),
+            )
+        };
+        assert_eq!(heard.borrow().last(), Some(&("你好a".to_string(), false)));
+        Ok(())
+    }
 
     fn start(text: &str, caret: usize) -> usize {
         let units: Vec<u16> = text.encode_utf16().collect();
