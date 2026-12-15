@@ -310,9 +310,15 @@ pub fn begin_line_input(
         queue,
         ink,
     );
+    // In a borrow of its own: the calls below send the box messages whose handlers read the
+    // session.
     ACTIVE.with(|a| {
         if let Some(s) = a.borrow_mut().as_mut() {
             s.live = live;
+        }
+    });
+    ACTIVE.with(|a| {
+        if let Some(s) = a.borrow().as_ref() {
             s.edit.set_cue(&placeholder);
             s.edit.set_limit(max);
             if lines > 1 {
