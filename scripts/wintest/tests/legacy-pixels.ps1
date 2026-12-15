@@ -4,7 +4,9 @@
 # the fence's rows is kept with its SHA-256 (shots/<look>-<scale>-<view>.png, pixels.tsv in the run's
 # folder). A script fence with fixed lines (rows, cells, a picture) goes last, without its footer
 # line (it names the time). The same steps on two builds: equal lines in pixels.tsv are equal
-# pixels (scripts/wintest/pixels-diff.sh <run A> <run B>).
+# pixels (scripts/wintest/pixels-diff.sh <run A> <run B>). The views with a row whose text is
+# sized to the fence have several pictures on a box in every build, one level apart in a few
+# pixels: pixels-diff.sh looks into their pictures (its header says why).
 #   run.sh --bin target/wintest-bin-debug --var Look=fluent-light [--var Scale=150] tests/legacy-pixels.ps1
 # Look: fluent-light, fluent-dark, glass-light, glass-dark, or all (one job, about 15 minutes).
 # Scale: the desktop scale of the session (box.sh up with WINTEST_SCALE=150), for the fence's size.
