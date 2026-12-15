@@ -14,7 +14,8 @@
 
 use super::*;
 use crate::fence_window::{
-    RowDrag, ScriptCellView, ScriptRowView, ScriptTarget, ScriptView, TargetKind, resolve_target,
+    Control, RowDrag, ScriptCellView, ScriptRowView, ScriptTarget, ScriptView, TargetKind,
+    resolve_target,
 };
 use pecofence_plugin_host as host;
 
@@ -44,12 +45,19 @@ pub(super) struct PluginPopup {
     /// A drop-down's choices (value, label, whether it can be chosen) and the chosen value.
     options: Vec<(String, String, bool)>,
     value: String,
+    /// A `color` input: Windows' colour dialog opens on this colour, with this accent.
+    color: Option<([u8; 3], [u8; 3])>,
 }
 
 impl PluginPopup {
     /// Shows the choices as a menu, the chosen one ticked, and waits for the user: the value
     /// chosen, None when the menu was closed without a choice.
     pub(super) fn run(&self) -> Option<String> {
+        if let Some((initial, accent)) = self.color {
+            let owner = Some(self.owner);
+            let [r, g, b] = pecofence_platform::colordialog::pick(owner, Some(initial), accent)?;
+            return Some(format!("#{r:02x}{g:02x}{b:02x}"));
+        }
         let menu = pecofence_platform::tray::PopupMenu::new();
         for (i, (value, label, enabled)) in self.options.iter().enumerate() {
             menu.item(i as u32 + 1, label, *value == self.value, !enabled);
@@ -57,6 +65,19 @@ impl PluginPopup {
         let chosen = menu.show_context(self.owner, self.at.0, self.at.1);
         let index = (chosen as usize).checked_sub(1)?;
         self.options.get(index).map(|o| o.0.clone())
+    }
+}
+
+/// The radio button at `at` (row, cell) of `rows` is chosen: the others of its `name` are not.
+/// One without a name is a group of its own.
+fn choose_radio(rows: &mut [ScriptRowView], name: &Option<String>, at: (usize, usize)) {
+    for (r, row) in rows.iter_mut().enumerate() {
+        for (c, cell) in row.cells.iter_mut().enumerate() {
+            let same = matches!(&cell.control, Some(Control::Radio { name: n, .. }) if name.is_some() && n == name);
+            if (r, c) == at || same {
+                cell.checkbox = Some((r, c) == at);
+            }
+        }
     }
 }
 
@@ -137,7 +158,8 @@ impl App {
         }
         let mut flat = Vec::with_capacity(view.rows.len());
         flatten(view.rows, None, &mut flat);
-        flat.into_iter()
+        let mut rows: Vec<ScriptRowView> = flat
+            .into_iter()
             .map(|(mut r, parent, container)| {
                 if let Some(why) = r.refused.take() {
                     tracing::warn!(%fence, why, "plugin view: a container is not shown");
@@ -184,6 +206,37 @@ impl App {
                     blur: c.blur,
                     hover: c.hover,
                     wheel: c.wheel,
+                    control: None,
+                });
+                // A check box, a slider, a radio button and a colour are drawn as a cell with
+                // the row's text beside it.
+                let control = r.input.as_ref().filter(|i| i.is_control()).map(|i| {
+                    let (min, max, step) = i.span();
+                    let at = i.number_of(&i.value).0.unwrap_or(min).clamp(min, max);
+                    let range = i.kind == "range";
+                    let own = i.id.clone().or(r.id.clone());
+                    let (control, id) = match i.kind.as_str() {
+                        "checkbox" => (Control::Checkbox, own),
+                        "range" => (Control::Range { min, max, step }, own),
+                        "color" => (Control::Color(i.value.clone()), own),
+                        // A radio button without an id is known by its name and value.
+                        _ => {
+                            let (name, value) = (i.name.clone(), i.value.clone());
+                            let known = format!("{}={value}", name.as_deref().unwrap_or(""));
+                            let id = i.id.clone();
+                            (Control::Radio { name, value, id }, own.or(Some(known)))
+                        }
+                    };
+                    ScriptCellView {
+                        text: r.text.clone(),
+                        tip: r.tip.clone(),
+                        clickable: true,
+                        slider: range.then(|| ((at - min) / (max - min).max(1e-9)) as f32),
+                        checkbox: (!range).then_some(i.checked),
+                        id,
+                        control: Some(control),
+                        ..ScriptCellView::default()
+                    }
                 });
                 ScriptRowView {
                     // A row that is dragged out is not also dragged among its siblings.
@@ -204,7 +257,7 @@ impl App {
                     image_height: r.height.unwrap_or(96.0),
                     pane: r.pane,
                     follow: r.follow,
-                    cells: cells.collect(),
+                    cells: control.map_or_else(|| cells.collect(), |c| vec![c]),
                     plugin: true,
                     id: r.id,
                     spans: r.spans,
@@ -223,7 +276,20 @@ impl App {
                     ..ScriptRowView::default()
                 }
             })
-            .collect()
+            .collect();
+        // Of the radio buttons of one name that the view checks, the last one counts, as in
+        // HTML.
+        for at in 0..rows.len() {
+            if let Some(ScriptCellView {
+                control: Some(Control::Radio { name, .. }),
+                checkbox: Some(true),
+                ..
+            }) = rows[at].cells.first().cloned()
+            {
+                choose_radio(&mut rows, &name, (at, 0));
+            }
+        }
+        rows
     }
 
     /// A light plugin fence's view: its rows (正在运行… until the first), or why it stopped and
@@ -278,6 +344,16 @@ impl App {
         let Some((index, cell)) = at else {
             return self.plugin_press_cancelled(fence);
         };
+        if target.kind == TargetKind::Cell {
+            let now = ScriptTarget {
+                row: index,
+                cell,
+                ..target
+            };
+            if self.plugin_control_clicked(fence, now, fraction, dragging) {
+                return;
+            }
+        }
         let event = match target.kind {
             TargetKind::Cell => self.plugin_cell_clicked(fence, index, cell, fraction),
             // A piece acts once per double-click, as a plain row.
@@ -314,6 +390,90 @@ impl App {
                 }
             }
         }
+    }
+
+    /// A click on the cell at `target` (or a move of its slider to `fraction`) when the cell
+    /// stands for one of HTML's inputs: its new state shows at once and the plugin gets the
+    /// DOM's events. A check box: `change` {id, checked}. A slider: `input` while it moves
+    /// (for a plugin that listens) and `change` at the release, {id, value, valueAsNumber}. A
+    /// radio button: `change` {name, value, id}, and the others of its name are let go. A
+    /// colour: Windows' dialog opens. False: the cell is no such input.
+    fn plugin_control_clicked(
+        &mut self,
+        fence: FenceId,
+        target: ScriptTarget,
+        fraction: Option<f32>,
+        dragging: bool,
+    ) -> bool {
+        use serde_json::json;
+        let at = (target.row, target.cell);
+        let Some(rows) = self
+            .light
+            .running
+            .get_mut(&fence)
+            .and_then(|r| r.0.as_mut())
+        else {
+            return false;
+        };
+        let Some(c) = rows.get_mut(at.0).and_then(|r| r.cells.get_mut(at.1)) else {
+            return false;
+        };
+        let id = c.id.clone();
+        let (name, data) = match c.control.clone() {
+            None => return false,
+            Some(Control::Checkbox) => {
+                let on = c.checkbox != Some(true);
+                c.checkbox = Some(on);
+                ("change", json!({ "id": id, "checked": on }))
+            }
+            Some(Control::Range { min, max, step }) => {
+                let Some(to) = fraction else {
+                    return true;
+                };
+                let steps = (f64::from(to) * (max - min) / step).round();
+                let value = (min + steps * step).clamp(min, max);
+                c.slider = Some(((value - min) / (max - min).max(1e-9)) as f32);
+                let text = host::view::number_text(value);
+                let data = json!({ "id": id, "value": text, "valueAsNumber": value });
+                (if dragging { "input" } else { "change" }, data)
+            }
+            Some(Control::Radio {
+                name,
+                value,
+                id: own,
+            }) => {
+                if c.checkbox == Some(true) {
+                    return true;
+                }
+                choose_radio(rows, &name, at);
+                ("change", json!({ "name": name, "value": value, "id": own }))
+            }
+            Some(Control::Color(value)) => {
+                // The dialog runs with the App free, as a drop-down's menu.
+                let initial = super::fence_options::parse_hex(&value).unwrap_or([0; 3]);
+                let accent = (self.accent.as_ref())
+                    .map_or_else(|| self.ctx.theme.borrow().accent_rgb8(), |p| p.accent);
+                if let Some(w) = self.window_for(fence) {
+                    tracing::info!(%fence, ?id, "plugin fence: its colour dialog opens");
+                    self.held.popup = Some(PluginPopup {
+                        fence,
+                        target,
+                        owner: w.hwnd(),
+                        at: (0, 0),
+                        options: Vec::new(),
+                        value,
+                        color: Some((initial, accent)),
+                    });
+                }
+                return true;
+            }
+        };
+        tracing::info!(%fence, ?id, name, "plugin fence: an input's cell clicked");
+        self.push_tool_view(self.state.host_of(fence));
+        if name != "input" || self.light_listens(fence, "input") {
+            self.plugin_event(fence, name, data);
+        }
+        true
     }
 
     /// A click on a piece of row `index`'s text (`cell`: its place after the row's cells and the
@@ -472,8 +632,33 @@ impl App {
     pub(super) fn finish_plugin_popup(&mut self, job: PluginPopup, chosen: Option<String>) {
         let fence = job.fence;
         let Some(value) = chosen else {
-            return tracing::info!(%fence, "plugin fence: its drop-down closed without a choice");
+            return match job.color {
+                Some(_) => {
+                    tracing::info!(%fence, "plugin fence: its colour dialog closed without a colour")
+                }
+                None => {
+                    tracing::info!(%fence, "plugin fence: its drop-down closed without a choice")
+                }
+            };
         };
+        if job.color.is_some() {
+            // The colour's input as it stands now: its swatch shows the colour at once.
+            let cell = self.light.running.get_mut(&fence).and_then(|r| {
+                let run = r.3;
+                let rows = r.0.as_mut()?;
+                let (row, cell) = resolve_target(run, rows, &job.target)?;
+                rows.get_mut(row)?.cells.get_mut(cell)
+            });
+            let Some(cell) = cell.filter(|c| matches!(c.control, Some(Control::Color(_)))) else {
+                return tracing::info!(%fence, "plugin fence: the colour's input is not in the newest view, nothing is chosen");
+            };
+            let id = cell.id.clone();
+            cell.control = Some(Control::Color(value.clone()));
+            tracing::info!(%fence, ?id, "plugin fence: a colour chosen in the dialog");
+            self.push_tool_view(self.state.host_of(fence));
+            let data = serde_json::json!({ "id": id, "value": value });
+            return self.plugin_event(fence, "change", data);
+        }
         let input = self.light.running.get_mut(&fence).and_then(|r| {
             let run = r.3;
             let rows = r.0.as_mut()?;
@@ -570,6 +755,7 @@ impl App {
                 at: (rect.left, rect.bottom),
                 options: line.options.iter().map(option).collect(),
                 value: line.value,
+                color: None,
             });
             return;
         }
@@ -585,6 +771,7 @@ impl App {
         let max = line.max.unwrap_or(host::view::MAX_LINE);
         tracing::info!(%fence, index, id = ?line.id, chars = line.value.chars().count(), lines, max, font_dip, "plugin fence: its text box opens");
         let id = line.id.clone();
+        let number = (line.kind == "number").then(|| line.span());
         crate::rename::begin_line_input(
             w.hwnd(),
             rect,
@@ -594,7 +781,7 @@ impl App {
             self.queue.clone(),
             w.label_ink(self.theme_mode),
             font_dip,
-            self.light_listens(fence, "input"),
+            (self.light_listens(fence, "input"), number),
         );
         // A box inside a container: its editor closes when the box may stand elsewhere.
         let rows = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
@@ -666,7 +853,11 @@ impl App {
                 let (row, _) = resolve_target(target.run, rows, &target)?;
                 rows.get_mut(row)?.input.as_mut()
             });
+            // A number box says what its text is as a number, and whether that is one its
+            // `min`, `max` and `step` allow, as HTML reports validity.
+            let mut number = None;
             if let Some(line) = line {
+                number = (line.kind == "number").then(|| line.number_of(&text));
                 line.value = text.clone();
             }
             tracing::info!(%fence, index, ?id, many, submit, chars = text.chars().count(), "plugin fence: text box sends its text");
@@ -674,7 +865,10 @@ impl App {
             // A restart held while the box was open first: the new runtime gets the text.
             self.release_held(fence);
             // `value` as the DOM names it, beside `text`.
-            let data = serde_json::json!({ "id": id, "text": text, "value": text });
+            let mut data = serde_json::json!({ "id": id, "text": text, "value": text });
+            if let Some((n, valid)) = number {
+                (data["valueAsNumber"], data["valid"]) = (n.into(), valid.into());
+            }
             let name = if many { "change" } else { "text" };
             self.plugin_event(fence, name, data);
             if many && submit {
@@ -704,7 +898,18 @@ impl App {
         };
         host::view::cut_input(&mut text, max);
         tracing::debug!(%fence, ?id, chars = text.chars().count(), "plugin fence: typed in its text box");
-        let data = serde_json::json!({ "id": id, "value": text, "text": text });
+        let mut data = serde_json::json!({ "id": id, "value": text, "text": text });
+        let rows = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
+        let line = rows.and_then(|rows| {
+            let (row, _) = resolve_target(target.run, rows, &target)?;
+            rows.get(row)?.input.as_ref()
+        });
+        if let Some((n, valid)) = line
+            .filter(|l| l.kind == "number")
+            .map(|l| l.number_of(&text))
+        {
+            (data["valueAsNumber"], data["valid"]) = (n.into(), valid.into());
+        }
         self.plugin_event(fence, "input", data);
     }
 

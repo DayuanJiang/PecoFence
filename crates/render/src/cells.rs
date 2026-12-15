@@ -507,7 +507,7 @@ impl FenceChrome {
                         painted.push(row, Part::Cell(c), area, clip, parent);
                     }
                     if let Some(done) = cell.checkbox {
-                        todo.draw(tt, session, px, (cx, ty), line_h, done, TodoBoxState::Rest);
+                        todo.draw_mark(tt, session, px, (cx, ty), line_h, (done, cell.mark));
                     }
                     // An icon is centred on the line (it is taller than the text).
                     let icon = is_icon_text(cell.text);

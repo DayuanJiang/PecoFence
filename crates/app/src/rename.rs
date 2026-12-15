@@ -47,6 +47,60 @@ struct RenameSession {
     submit: bool,
     /// A plugin's box whose plugin listens to `input`: it hears the text as it is typed.
     live: bool,
+    /// A plugin's number box: its least value, its greatest value and its step.
+    number: Option<(f64, f64, f64)>,
+}
+
+/// A plugin that listens hears its open box's text: not while the input method composes, nor
+/// while a word it committed is arriving a character at a time (the text is not the user's
+/// yet).
+fn tell_typed() {
+    ACTIVE.with(|a| {
+        if let Ok(a) = a.try_borrow()
+            && let Some(s) = a.as_ref()
+            && let RenameTarget::PluginLine(fence, target) = s.target
+            && s.live
+            && !s.edit.composing()
+        {
+            let text = s.edit.text();
+            s.queue.push(Command::PluginLineTyped {
+                fence,
+                target,
+                text,
+            });
+        }
+    });
+}
+
+/// The open number box, when the up or the down arrow is pressed: its value goes to the next
+/// step that way and stays inside its least and greatest value, as a browser's arrows. False:
+/// no number box is open.
+fn step_number(up: bool) -> bool {
+    let stepped = ACTIVE.with(|a| {
+        let a = a.try_borrow().ok()?;
+        let s = a.as_ref()?;
+        let (min, max, step) = s.number?;
+        // An empty box, or one that holds no number, starts from 0 (inside the two ends).
+        let base = if min == f64::MIN { 0.0 } else { min };
+        let typed: Option<f64> = s.edit.text().trim().parse().ok();
+        let now = typed
+            .filter(|n| n.is_finite())
+            .unwrap_or(0.0)
+            .clamp(min, max);
+        let steps = (now - base) / step;
+        let next = match up {
+            true => (steps + 1e-9).floor() + 1.0,
+            false => (steps - 1e-9).ceil() - 1.0,
+        };
+        let value = (base + next * step).clamp(min, max);
+        s.edit
+            .set_text(&pecofence_plugin_host::view::number_text(value));
+        Some(())
+    });
+    if stepped.is_some() {
+        tell_typed();
+    }
+    stepped.is_some()
 }
 
 /// Most lines the box of an icon's name grows to: the lines a selected icon's name unfolds to
@@ -275,7 +329,7 @@ pub fn begin_line_input(
     queue: CommandQueue,
     ink: ColorF,
     font_dip: f32,
-    live: bool,
+    (live, number): (bool, Option<(f64, f64, f64)>),
 ) {
     let dpi = monitors::dpi_for_window(fence_hwnd).max(96);
     let px = |dip: f32| (dip * dpi as f32 / 96.0).round() as i32;
@@ -314,7 +368,7 @@ pub fn begin_line_input(
     // session.
     ACTIVE.with(|a| {
         if let Some(s) = a.borrow_mut().as_mut() {
-            s.live = live;
+            (s.live, s.number) = (live, number);
         }
     });
     ACTIVE.with(|a| {
@@ -663,24 +717,22 @@ fn begin_rename_at(
                             fit_item_box(&s.window, &s.edit, b);
                         }
                     });
-                    // A plugin that listens hears its box's text as it is typed: not while
-                    // the input method composes, nor while a word it committed is arriving a
-                    // character at a time (the text is not the user's yet).
+                    // A number box takes digits, a sign, a point and an exponent: what else
+                    // was typed or pasted goes at once.
                     ACTIVE.with(|a| {
                         if let Ok(a) = a.try_borrow()
-                            && let Some(s) = a.as_ref()
-                            && let RenameTarget::PluginLine(fence, target) = s.target
-                            && s.live
+                            && let Some(s) = a.as_ref().filter(|s| s.number.is_some())
                             && !s.edit.composing()
                         {
                             let text = s.edit.text();
-                            s.queue.push(Command::PluginLineTyped {
-                                fence,
-                                target,
-                                text,
-                            });
+                            let kept = |c: &char| c.is_ascii_digit() || "+-.eE".contains(*c);
+                            let clean: String = text.chars().filter(kept).collect();
+                            if clean != text {
+                                s.edit.set_text(&clean);
+                            }
                         }
                     });
+                    tell_typed();
                     Some(0)
                 }
                 edit::WM_CTLCOLOREDIT_MSG => {
@@ -816,6 +868,7 @@ fn begin_rename_at(
             item_box,
             submit: false,
             live: false,
+            number: None,
         })
     });
     // Painted now and on screen before the caller takes the name off the icon or the title:
@@ -884,6 +937,10 @@ fn on_key(vk: u32) -> bool {
             end_active(true);
         }
         return ends;
+    }
+    // A number box: the up and the down arrow step its value.
+    if (vk == 0x26 || vk == 0x28) && step_number(vk == 0x26) {
+        return true;
     }
     // Tab takes the name as Enter does (on Windows' desktop too); it did nothing.
     const VK_TAB: u32 = 0x09;

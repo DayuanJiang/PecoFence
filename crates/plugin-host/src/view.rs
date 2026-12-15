@@ -730,15 +730,63 @@ pub struct Input {
     #[serde(rename = "type", alias = "kind")]
     pub kind: String,
     pub id: Option<String>,
+    #[serde(deserialize_with = "value_text")]
     pub value: String,
     pub placeholder: String,
     pub lines: usize,
+    /// The most a box holds, in UTF-16 units: set from `max` when the view is read.
+    #[serde(skip)]
     pub max: Option<usize>,
     /// `type: "select"`: the choices of a drop-down; `value` is the chosen one's.
     pub options: Vec<SelectOption>,
     /// HTML's `autofocus` on a box to type in: it opens when it comes into the view, in a view
     /// that the user's action made.
     pub autofocus: bool,
+    /// PecoFence 0.5.7, HTML's input types `checkbox`, `radio` (`checked`, and `name`: of the
+    /// radios of one name one is chosen), `range` and `number` (`min`, `max`, `step`) and
+    /// `color` (its value `#rrggbb`). A number may be written as a number or as a text.
+    pub checked: bool,
+    pub name: Option<String>,
+    #[serde(deserialize_with = "number")]
+    pub min: Option<f64>,
+    #[serde(rename = "max", deserialize_with = "number")]
+    pub greatest: Option<f64>,
+    #[serde(deserialize_with = "number")]
+    pub step: Option<f64>,
+}
+
+/// A number written as a number or as a text of one (HTML's attributes are texts).
+fn number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    let read = match Value::deserialize(d)? {
+        Value::Null => return Ok(None),
+        Value::Number(n) => n.as_f64(),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    };
+    let finite = read.filter(|n| n.is_finite());
+    finite
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("not a number"))
+}
+
+/// A number as JavaScript writes it, to six decimal places at most: `40`, `0.5`.
+pub fn number_text(n: f64) -> String {
+    let rounded = (n * 1e6).round() / 1e6;
+    if rounded.fract() == 0.0 && rounded.abs() < 1e15 {
+        format!("{}", rounded as i64)
+    } else {
+        format!("{rounded}")
+    }
+}
+
+/// An input's value written as a text or as a number: its text.
+fn value_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    match Value::deserialize(d)? {
+        Value::String(text) => Ok(text),
+        Value::Number(n) => Ok(n.to_string()),
+        Value::Null => Ok(String::new()),
+        _ => Err(serde::de::Error::custom("not a text")),
+    }
 }
 
 /// One choice of a drop-down, as HTML's `option`: its value, the text shown for it (the value
@@ -764,7 +812,39 @@ impl SelectOption {
 impl Input {
     /// A field PecoFence draws in the row and a click acts on: a box to type in or a drop-down.
     pub fn is_field(&self) -> bool {
-        matches!(self.kind.as_str(), "line" | "text" | "select")
+        matches!(self.kind.as_str(), "line" | "text" | "select" | "number")
+    }
+
+    /// One of HTML's inputs that is drawn as a cell: a check box, a slider, a radio button, a
+    /// colour.
+    pub fn is_control(&self) -> bool {
+        matches!(self.kind.as_str(), "checkbox" | "range" | "radio" | "color")
+    }
+
+    /// A `range`'s or a `number`'s least value, greatest value and step, as HTML's defaults
+    /// are: a range runs from 0 to 100, both step by 1.
+    pub fn span(&self) -> (f64, f64, f64) {
+        let range = self.kind == "range";
+        let min = self.min.unwrap_or(if range { 0.0 } else { f64::MIN });
+        let max = (self
+            .greatest
+            .unwrap_or(if range { 100.0 } else { f64::MAX }))
+        .max(min);
+        (min, max, self.step.filter(|s| *s > 0.0).unwrap_or(1.0))
+    }
+
+    /// `value` as a number, and whether it is one inside `min` and `max` and on a `step`.
+    pub fn number_of(&self, value: &str) -> (Option<f64>, bool) {
+        let (min, max, step) = self.span();
+        let Some(n) = value.trim().parse::<f64>().ok().filter(|n| n.is_finite()) else {
+            return (None, false);
+        };
+        let base = if min == f64::MIN { 0.0 } else { min };
+        let steps = (n - base) / step;
+        (
+            Some(n),
+            n >= min && n <= max && (steps - steps.round()).abs() < 1e-6,
+        )
     }
 
     /// What the field shows: a box its text, a drop-down the label of the choice whose value it
@@ -1025,7 +1105,10 @@ impl Row {
             cut(&mut input.placeholder);
             // The value as the box would let the user type it (a one-line box always 4096).
             let max = match input.kind.as_str() {
-                "text" => input.max.unwrap_or(MAX_INPUT).clamp(1, MAX_INPUT),
+                "text" => {
+                    let most = input.greatest.map(|g| g.max(0.0) as usize);
+                    most.unwrap_or(MAX_INPUT).clamp(1, MAX_INPUT)
+                }
                 _ => MAX_LINE,
             };
             if input.kind == "text" {
@@ -1722,6 +1805,47 @@ mod tests {
         assert_eq!(kids[0].style.as_ref().map(|s| s.text_align), Some(1));
         assert!(r[1].children.is_none() && r[1].style.is_none() && r[1].cells.len() == 1);
         assert!(r[2].children.is_none() && r[2].key == 0);
+    }
+
+    #[test]
+    fn the_inputs_of_html_are_read_with_numbers_as_numbers_or_texts() {
+        let (r, dropped) = rows(
+            r##"{"rows":[{"input":{"type":"checkbox","id":"wifi","checked":true},"text":"Wi-Fi"},
+              {"input":{"type":"range","id":"vol","min":0,"max":"100","step":5,"value":40}},
+              {"input":{"type":"radio","name":"unit","value":"c","checked":true},"text":"Celsius"},
+              {"input":{"type":"number","id":"min","value":"25","min":5,"max":120,"step":5}},
+              {"input":{"type":"color","id":"ink","value":"#0078d4"}},
+              {"input":{"type":"text","id":"t","max":10,"value":"0123456789abc"}},
+              {"input":{"type":"range","id":"bad","min":"low"},"text":"kept"},
+              {"input":{"type":"range","id":"plain"}}]}"##,
+        );
+        // An input with a field that does not read is left out whole, its row shows.
+        assert_eq!(dropped, ["input"]);
+        assert!(r[6].input.is_none() && r[6].text == "kept");
+        let input = |i: usize| r[i].input.as_ref().expect("an input");
+        assert!(input(0).checked && input(0).is_control() && !input(0).is_field());
+        assert_eq!(
+            (input(1).value.as_str(), input(1).span()),
+            ("40", (0.0, 100.0, 5.0))
+        );
+        assert_eq!(input(2).name.as_deref(), Some("unit"));
+        assert!(input(3).is_field() && !input(3).is_control());
+        assert_eq!(input(3).number_of("25"), (Some(25.0), true));
+        // Off a step, past the greatest value, no number: reported, not changed.
+        assert_eq!(input(3).number_of("27"), (Some(27.0), false));
+        assert_eq!(input(3).number_of("125"), (Some(125.0), false));
+        assert_eq!(input(3).number_of("abc"), (None, false));
+        assert_eq!(input(4).value, "#0078d4");
+        // A box of several lines still takes `max` as its most characters.
+        assert_eq!(
+            (input(5).max, input(5).value.as_str()),
+            (Some(10), "0123456789")
+        );
+        assert_eq!(input(7).span(), (0.0, 100.0, 1.0));
+        assert_eq!(
+            (number_text(40.0), number_text(0.5), number_text(-3.25)),
+            ("40".into(), "0.5".into(), "-3.25".into())
+        );
     }
 
     #[test]
