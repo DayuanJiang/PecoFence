@@ -7994,17 +7994,18 @@ mod tests {
             (a.width() - 150.0).abs() < 0.6 && b.width() < 60.0,
             "{a:?} {b:?}"
         );
-        // The inner one moved sideways by 100: the first cell shows its last 50, the second
-        // is whole; nothing moved up or down.
-        let d = draw(0.0, 100.0);
+        // The inner one moved sideways to its end: the first cell shows what is left of it,
+        // the second is whole; nothing moved up or down.
+        let end = inn.max[0];
+        let d = draw(0.0, end);
         let (a2, b2) = (shown(&d, 2).unwrap(), shown(&d, 3).unwrap());
         assert!(
-            (a2.width() - 50.0).abs() < 1.0 && (b2.width() - 150.0).abs() < 1.0,
+            (a2.width() - (150.0 - end)).abs() < 1.0 && (b2.width() - 150.0).abs() < 1.0,
             "{a2:?} {b2:?}"
         );
-        assert!((a2.top - a.top).abs() < 0.6 && (d.regions[1].offset[0] - 100.0).abs() < 1.0);
+        assert!((a2.top - a.top).abs() < 0.6 && (d.regions[1].offset[0] - end).abs() < 1.0);
         // The outer one moved up by 10 as well: the cells stand 10 higher, moved by both.
-        let d = draw(10.0, 100.0);
+        let d = draw(10.0, end);
         let b3 = shown(&d, 3).unwrap();
         assert!((b3.left - b2.left).abs() < 0.6, "{b3:?} {b2:?}");
         assert!((d.regions[1].view.top - (inn.view.top - 10.0)).abs() < 1.0);
