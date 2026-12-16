@@ -1041,18 +1041,33 @@ fn push_cut(session: &DrawingSession<'_>, rect: Rect, radius: f32) -> Result<Cut
         f64::from(radius),
     );
     let mask = canvas::geometry(session, &kurbo::Shape::to_path(&round, 0.05), true)?;
+    push_layer(session, rect, Some(&mask), 1.0)
+}
+
+/// A layer of Direct2D that is on until the `Cut` is dropped: what is painted meanwhile is
+/// cut to `mask` (None: to nothing) and faded to `opacity` as a whole. `bounds` holds what is
+/// painted; both are in the session's units as its transform is now.
+pub(super) fn push_layer(
+    session: &DrawingSession<'_>,
+    bounds: Rect,
+    mask: Option<&windows_canvas::Path>,
+    opacity: f32,
+) -> Result<Cut> {
     let context: b::ID2D1DeviceContext = session.raw().cast()?;
-    let geometry: b::ID2D1Geometry = mask.raw().cast()?;
+    let geometry = match mask {
+        Some(mask) => Some(mask.raw().cast::<b::ID2D1Geometry>()?),
+        None => None,
+    };
     let params = b::D2D1_LAYER_PARAMETERS1 {
         contentBounds: b::D2D_RECT_F {
-            left: rect.left,
-            top: rect.top,
-            right: rect.right,
-            bottom: rect.bottom,
+            left: bounds.left,
+            top: bounds.top,
+            right: bounds.right,
+            bottom: bounds.bottom,
         },
-        geometricMask: ManuallyDrop::new(Some(geometry)),
+        geometricMask: ManuallyDrop::new(geometry),
         maskTransform: windows_numerics::Matrix3x2::identity(),
-        opacity: 1.0,
+        opacity,
         ..Default::default()
     };
     // SAFETY: inside the session's draw; the layer is popped when the `Cut` is dropped.

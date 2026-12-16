@@ -7683,23 +7683,27 @@ mod tests {
         );
     }
 
-    /// SVG's groups in a drawing (PecoFence 0.5.7): a group turns the steps it holds, and a
-    /// step in a group answers the pointer where it is drawn.
+    /// SVG's groups in a drawing (PecoFence 0.5.7): a group turns its steps, cuts them to its
+    /// `clipPath`, measured from the box round what it holds, and fades them as a whole; a step
+    /// in a group answers the pointer where it is drawn and inside the group's clip.
     #[test]
-    fn a_drawings_groups_turn_their_steps() {
+    fn a_drawings_groups_turn_cut_and_fade_their_steps() {
         let _ole = pecofence_platform::com::OleGuard::init().unwrap();
         let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
         let chrome = FenceChrome::new().unwrap();
         let theme = Theme::dark();
         let bitmaps = RefCell::new(crate::bitmaps::BitmapCache::new());
-        let area = Rect::from_xywh(0.0, 0.0, 100.0, 60.0);
-        // The steps, as the reader makes them (a group stands before the steps it holds), on a
-        // surface of 100 by 60 pixels: blue, green, red, alpha of each pixel, and the records
-        // of the steps that take the pointer.
-        let draw = |steps: &str| {
+        // A canvas as the reader makes it: a group stands before the steps it holds.
+        let canvas = |steps: &str| {
             let view = format!(r#"{{"rows":[{{"canvas":{{"height":60,"draw":{steps}}}}}]}}"#);
             let mut view = pecofence_plugin_host::view::parse(&view).unwrap();
-            let canvas = view.rows.remove(0).canvas.unwrap();
+            view.rows.remove(0).canvas.unwrap()
+        };
+        let area = Rect::from_xywh(0.0, 0.0, 100.0, 60.0);
+        // The steps on a surface of 100 by 60 pixels: blue, green, red, alpha of each pixel,
+        // and the records of the steps that take the pointer.
+        let draw = |steps: &str| {
+            let canvas = canvas(steps);
             let target = gpu.create_render_target(100, 60).unwrap();
             let mut records = Records::default();
             let own = records.clip(PaintClip {
@@ -7716,10 +7720,63 @@ mod tests {
                 .unwrap();
             (target.read_pixels().unwrap(), records)
         };
-        let red = |p: &[u8], x: usize, y: usize| {
-            let at = &p[(y * 100 + x) * 4..][..4];
-            at[2] > 200 && at[3] > 200
-        };
+        let at = |p: &[u8], x: usize, y: usize| p[(y * 100 + x) * 4..][..4].to_vec();
+        // The box round what a group holds is the one a browser measures (getBBox of the same
+        // groups in Chromium 159): curves by their extremes, a turned rect, a group in a
+        // group, lines without their widths.
+        let boxes = [
+            (
+                r#"[{"circle":[40,30,15]},{"path":"M 10 50 C 20 10, 60 10, 70 50"}]"#,
+                [10.0, 15.0, 70.0, 50.0],
+            ),
+            (
+                r#"[{"rect":[0,0,20,10],"transform":"rotate(45 10 5)"}]"#,
+                [-0.6066, -5.6066, 20.6066, 15.6066],
+            ),
+            (
+                r#"[{"g":[{"ellipse":[50,30,30,10],"transform":"translate(5 5) scale(0.5)"}],"transform":"translate(10 0)"},
+                    {"polygon":"0,40 20,0 40,40"}]"#,
+                [0.0, 0.0, 55.0, 40.0],
+            ),
+            (
+                r#"[{"line":[5,40,25,10],"width":6},{"polyline":"30,5 50,25 70,5","fill":"none","stroke":"red"}]"#,
+                [5.0, 5.0, 70.0, 40.0],
+            ),
+        ];
+        let rig = gpu.create_render_target(8, 8).unwrap();
+        for (steps, want) in boxes {
+            let canvas = canvas(steps);
+            let mut got = None;
+            rig.draw(|s| {
+                got = chrome.group_box(s, &canvas.draw);
+                Ok(())
+            })
+            .unwrap();
+            let b = got.expect("a box");
+            let near = [b.x0, b.y0, b.x1, b.y1]
+                .iter()
+                .zip(want)
+                .all(|(a, w)| (a - w).abs() < 0.06);
+            assert!(near, "{steps}: {b:?}, a browser has {want:?}");
+        }
+        // A clip is measured from that box: the rect from 20,10 to 80,50 cut to a circle of
+        // radius 20 about its middle, and to its left half.
+        let (p, _) = draw(
+            r##"[{"g":[{"rect":[20,10,60,40],"fill":"#ff0000"}],"clipPath":"circle(20px at 50% 50%)"}]"##,
+        );
+        let red = |p: &[u8], x, y| at(p, x, y)[2] > 200 && at(p, x, y)[3] > 200;
+        assert!(
+            red(&p, 50, 30) && red(&p, 50, 12) && red(&p, 32, 30),
+            "inside the circle"
+        );
+        assert!(
+            !red(&p, 24, 14) && !red(&p, 76, 46) && !red(&p, 28, 30),
+            "outside it"
+        );
+        let (p, _) = draw(
+            r##"[{"g":[{"rect":[20,10,60,40],"fill":"#ff0000"}],"clipPath":"inset(0 50% 0 0)"}]"##,
+        );
+        assert!(red(&p, 30, 30) && red(&p, 48, 30) && !red(&p, 52, 30) && !red(&p, 70, 30));
         // A group's transform moves all it holds, a step's own transform on top of it, and a
         // group in a group adds its own.
         let (p, _) = draw(
@@ -7739,25 +7796,30 @@ mod tests {
         );
         // After the group the canvas' own units are back.
         assert!(red(&p, 5, 55) && !red(&p, 55, 55));
-        // A group without a transform draws its steps where they are; an empty one nothing.
-        let (p, _) = draw(r##"[{"g":[]},{"g":[{"rect":[40,20,10,10],"fill":"#ff0000"}]}]"##);
-        assert!(red(&p, 45, 25) && !red(&p, 5, 5));
-        // A step with an id in a group that is moved and scaled: it answers where it is
-        // drawn, by its outline.
+        // A faded group fades as a whole: where its two squares overlap it is as strong as
+        // where they do not.
+        let (p, _) = draw(
+            r##"[{"g":[{"rect":[10,10,40,40],"fill":"#ff0000"},{"rect":[30,10,40,40],"fill":"#ff0000"}],
+                 "opacity":0.5}]"##,
+        );
+        let (one, both) = (at(&p, 20, 30), at(&p, 40, 30));
+        assert!(
+            (118..=138).contains(&one[3]) && one[3].abs_diff(both[3]) <= 2,
+            "{one:?} {both:?}"
+        );
+        // A step with an id in a group that is moved and cut to its left half: it answers in
+        // the half that shows, where it is drawn.
         let (_, records) = draw(
-            r##"[{"g":[{"circle":[0,0,5],"fill":"#808000","id":"in"}],
-                 "transform":"translate(60 30) scale(3)"}]"##,
-        );
-        let on = |x: f32, y: f32| records.at(x, y).map(|i| records.items[i].part);
-        assert_eq!(on(48.0, 30.0), Some(Part::Shape(1)));
-        assert_eq!(on(72.0, 30.0), Some(Part::Shape(1)));
-        assert_eq!(
-            on(72.0, 42.0),
-            None,
-            "the corner of its box, outside the circle"
+            r##"[{"g":[{"circle":[0,0,15],"fill":"#808000","id":"in"}],
+                 "transform":"translate(60 30)","clipPath":"inset(0 50% 0 0)"}]"##,
         );
         assert_eq!(
-            on(3.0, 3.0),
+            records.at(52.0, 30.0).map(|i| records.items[i].part),
+            Some(Part::Shape(1))
+        );
+        assert_eq!(records.at(68.0, 30.0), None, "the half that is cut");
+        assert_eq!(
+            records.at(5.0, 5.0),
             None,
             "where it stood before the group moved it"
         );

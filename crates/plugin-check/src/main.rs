@@ -48,6 +48,8 @@ struct Log {
     repeated: BTreeMap<String, usize>,
     /// The `d` of canvas paths that do not read (their start), and in how many views.
     unread_paths: BTreeMap<String, usize>,
+    /// A canvas of a view had more groups that clip or fade than get a layer.
+    layers_over: bool,
     rest_show_calls: usize,
     js_ms: f64,
     rest_js_ms: f64,
@@ -323,6 +325,7 @@ impl Host for Fake {
                     for d in unread_paths(&log.last_view) {
                         *log.unread_paths.entry(d).or_default() += 1;
                     }
+                    log.layers_over |= layers_over(&log.last_view);
                 }
                 if let Some(why) = refused {
                     log.refused.push(format!("{name} {}: {why}", short(&args)));
@@ -440,6 +443,17 @@ fn unread_paths(view: &Value) -> Vec<String> {
     let mut out = Vec::new();
     walk(&view.rows, &mut out);
     out
+}
+
+/// A canvas of the view has more groups with a `clipPath` or an `opacity` than PecoFence
+/// gives a layer (`MAX_LAYERS`), as its reader says.
+fn layers_over(view: &Value) -> bool {
+    let read = host::view::read(&view.to_string());
+    read.is_ok_and(|(_, dropped)| {
+        dropped
+            .iter()
+            .any(|d| d.contains("groups that clip or fade"))
+    })
 }
 
 /// The first 20 rows of a view, each followed by what its container holds: 100 in all.
@@ -964,6 +978,13 @@ fn check(a: Args) -> Result<bool, String> {
             paths.join(", ")
         ));
     }
+    if log.layers_over {
+        warns.push(format!(
+            "a canvas has more than {} groups with a clipPath or an opacity: each is a layer, \
+             and the groups past them are drawn without their clip and their fade",
+            host::view::MAX_LAYERS
+        ));
+    }
     let mut refused: BTreeMap<&String, usize> = BTreeMap::new();
     for r in &log.refused {
         *refused.entry(r).or_default() += 1;
@@ -1175,6 +1196,21 @@ mod tests {
         let (passed, json) = run("paths-fine", "0.5.7", fine);
         assert!(passed, "{json}");
         assert_eq!(json["unreadPaths"], json!({}), "{json}");
+    }
+
+    #[test]
+    fn more_groups_that_clip_or_fade_than_get_a_layer_is_a_warning() {
+        let view = |groups: usize| {
+            let g = "{ g: [{ rect: [0, 0, 5, 5] }], opacity: 0.5 }, ".repeat(groups);
+            format!(
+                "pf.on('start', () => pf.show({{ rows: [{{ canvas: {{ height: 40, draw: [{g}] }} }}] }}));"
+            )
+        };
+        let warned = |json: &Value| json["warnings"].to_string().contains("more than 8 groups");
+        let (passed, json) = run("layers-9", "0.5.7", &view(9));
+        assert!(passed && warned(&json), "{json}");
+        let (passed, json) = run("layers-8", "0.5.7", &view(8));
+        assert!(passed && !warned(&json), "{json}");
     }
 
     #[test]
