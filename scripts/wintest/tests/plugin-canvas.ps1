@@ -95,6 +95,10 @@ $gl = At $g $o 20 96; $gm = At $g $o 150 96; $gr = At $g $o 280 96
 Check 'a gradient runs from red on the left to blue on the right' ($gl.R -gt $gl.B + 100 -and $gr.B -gt $gr.R + 100 -and [math]::Abs($gm.R - $gm.B) -lt 70) "left=$gl middle=$gm right=$gr"
 $tin = At $g $o 270 53; $tout = At $g $o 264 47
 Check 'a step with a transform is drawn turned about its point' (($tin.G -gt 200 -and $tin.B -gt 200 -and $tin.R -lt 80) -and -not ($tout.G -gt 200 -and $tout.B -gt 200 -and $tout.R -lt 80)) "turned=$tin where it was=$tout"
+# Two green squares: the pixels of the left edge of the one with color "transparent" are the
+# fill's; the one with a colour that is not read has its outline in the fence's text colour there.
+$clear = At $g $o 173 31; $inked = At $g $o 253 69
+Check 'an outline in "transparent" does not show; a colour that is not read is the text colour and is named in the log' ((Green $clear) -and -not (Green $inked) -and [bool](PfWaitLog 'canvas\.color' 5)) "transparent=$clear not read=$inked"
 $g.Dispose()
 
 Case 'shapes that answer the pointer'

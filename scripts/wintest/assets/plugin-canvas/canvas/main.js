@@ -7,7 +7,9 @@
 //   a bar from (10, 93) to (290, 99) filled with a gradient from red to blue;
 //   a cyan bar turned a quarter about (270, 47): it stands from (267, 39) to (273, 55);
 //   two circles with an id that overlap: "under" round (300, 30) and "over" round (320, 30),
-//   each of radius 20; a click on one is a click with its id.
+//   each of radius 20; a click on one is a click with its id;
+//   two green squares at (173, 24) and (253, 62), 14 wide: the first with a transparent
+//   outline, the second with an outline in a colour that is not read.
 // The second canvas has 200 paths, which move a little every second.
 // The third canvas has SVG's groups (the steps find its top left by the yellow square there):
 //   a magenta square that its group moves to (40, 20), 20 wide;
@@ -34,6 +36,8 @@ function draw() {
       { rect: [262, 44, 16, 6], fill: "#00ffff", transform: "rotate(90 270 47)" },
       { circle: [300, 30, 20], fill: "#808080", id: "under", tip: "the lower one" },
       { circle: [320, 30, 20], fill: "#404040", id: "over" },
+      { rect: [173, 24, 14, 14], fill: "#00ff00", color: "transparent" },
+      { rect: [253, 62, 14, 14], fill: "#00ff00", color: "no colour" },
     ] } },
     { canvas: { height: 60, draw: wedges } },
     { canvas: { height: 70, draw: [

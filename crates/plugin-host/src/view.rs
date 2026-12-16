@@ -942,6 +942,37 @@ fn flatten(steps: Vec<Step>, level: usize, out: &mut Vec<Step>, unread: &mut Vec
     }
 }
 
+impl Canvas {
+    /// The colours of the steps that the drawing does not read, by their property
+    /// (`canvas.color`): such an outline or text is drawn in the fence's text colour, such a
+    /// fill not at all. A colour reads as one of `plugin_rgba` or as a CSS gradient; an
+    /// outline also as `transparent` or `none` (none shows), a fill as `none`.
+    fn unread_colors(&self) -> Vec<String> {
+        use pecofence_core::script_output::{css_gradient, plugin_rgba};
+        let reads = |c: &str, also: &[&str]| {
+            plugin_rgba(c, false).is_some()
+                || css_gradient(c, false).is_some()
+                || also.iter().any(|a| c.trim().eq_ignore_ascii_case(a))
+        };
+        let mut names = Vec::new();
+        for step in &self.draw {
+            let outline = ["transparent", "none"];
+            let colors = [
+                ("color", &step.color, &outline[..]),
+                ("stroke", &step.stroke, &outline[..]),
+                ("fill", &step.fill, &["none"][..]),
+            ];
+            for (name, value, also) in colors {
+                let name = format!("canvas.{name}");
+                if value.as_deref().is_some_and(|c| !reads(c, also)) && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names
+    }
+}
+
 /// One drawing step, in DIPs from the canvas' top left: `line: [x1, y1, x2, y2]`,
 /// `rect: [x, y, w, h]` (`radius`), `circle: [x, y, r]`, `text` at `at: [x, y]` (`size`, `bold`),
 /// or `image` (a file in the data folder) at `at: [x, y, w, h]`. `color` draws the outline or
@@ -1381,12 +1412,18 @@ impl Row {
     }
 
     /// Names the keys of the row's chart that were not read, what was not read of its canvas'
-    /// groups, and what is not read of a date's or a time's value: a text that is no day is no date, a time's seconds are left out.
+    /// groups, the colours of its drawing's steps that are not read, and what is not read of a
+    /// date's or a time's value: a text that is no day is no date, a time's seconds are left out.
     fn chart_unknown(&mut self, dropped: &mut Vec<String>) {
         let unknown = self.chart.iter_mut().flat_map(|c| c.unknown.drain(..));
         dropped.extend(unknown.map(|name| format!("chart.{name}")));
         let unread = self.canvas.iter_mut().flat_map(|c| c.unread.drain(..));
         dropped.extend(unread.map(|name| format!("canvas.draw.{name}")));
+        for name in self.canvas.iter().flat_map(Canvas::unread_colors) {
+            if !dropped.contains(&name) {
+                dropped.push(name);
+            }
+        }
         let Some(input) = self.input.as_mut().filter(|i| i.picked()) else {
             return;
         };
@@ -1744,6 +1781,26 @@ fn readable<T: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A drawing step's colour that is not read is named for the log by its property, once a
+    /// view; `transparent` and `none` are an outline that does not show, a gradient and a
+    /// colour with alpha read, and a short opaque form of a fill is not read (as before).
+    #[test]
+    fn a_canvas_steps_colour_that_is_not_read_is_named() {
+        let draw = |steps: &str| {
+            let json = format!(r#"{{"rows":[{{"canvas":{{"height":40,"draw":[{steps}]}}}}]}}"#);
+            read(&json).unwrap().1
+        };
+        let fine = r##"{"rect":[0,0,9,9],"fill":"linear-gradient(90deg, #ff0000, #0000ff)","color":"transparent"},
+            {"circle":[5,5,3],"stroke":"none","fill":"#ff000080"},{"path":"M0 0 L5 5","stroke":"red","fill":"none"}"##;
+        assert_eq!(draw(fine), Vec::<String>::new());
+        let bad = r##"{"rect":[0,0,9,9],"color":"bogus"},{"rect":[0,0,9,9],"color":"also bogus"},
+            {"circle":[5,5,3],"stroke":"hotpink","fill":"#f00"}"##;
+        assert_eq!(draw(bad), ["canvas.color", "canvas.fill", "canvas.stroke"]);
+        // Inside a container too.
+        let inside = r##"{"rows":[{"children":[{"canvas":{"height":20,"draw":[{"rect":[0,0,5,5],"fill":"transparent"}]},"style":{"width":40}}]}]}"##;
+        assert_eq!(read(inside).unwrap().1, ["canvas.fill"]);
+    }
 
     #[test]
     fn every_part_of_a_row_is_read() {

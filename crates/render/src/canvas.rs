@@ -410,7 +410,16 @@ impl FenceChrome {
             // `stroke` and `strokeWidth` are SVG's names of `color` and `width`. A fill or a
             // line may be a CSS gradient, which runs over the shape's box.
             let named = step.stroke.as_deref().or(step.color.as_deref());
-            let stroke = plugin_color(theme, named).unwrap_or(theme.text_primary);
+            // CSS's `transparent` and SVG's `none` are an outline that does not show; another
+            // colour that is not read is the fence's text colour (the view's reader names it).
+            let clear = named.is_some_and(|n| {
+                let n = n.trim();
+                n.eq_ignore_ascii_case("transparent") || n.eq_ignore_ascii_case("none")
+            });
+            let stroke = match clear {
+                true => ColorF::TRANSPARENT,
+                false => plugin_color(theme, named).unwrap_or(theme.text_primary),
+            };
             let fill = plugin_color(theme, step.fill.as_deref());
             let blend = |text: Option<&str>| text.and_then(|t| css_gradient(t, dark));
             let (fill_blend, stroke_blend) = (blend(step.fill.as_deref()), blend(named));
