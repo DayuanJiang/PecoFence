@@ -387,7 +387,7 @@ pub fn begin_line_input(
             let (popup, font_of) = (s.window.hwnd(), s.edit.window());
             s.picker = pick.as_ref().and_then(|p| {
                 let picker = datepick::DatePicker::create(popup, size, p.time, font_of, on_key);
-                tracing::info!(time = p.time, at = ?p.at, min = ?p.min, max = ?p.max, made = picker.is_some(), "plugin fence: Windows' date and time picker stands over the box");
+                tracing::info!(time = p.time, value = ?p.at, min = ?p.min, max = ?p.max, made = picker.is_some(), "plugin fence: Windows' date and time picker stands over the box");
                 Some((picker?, p.time))
             });
             // The box under the picker takes no click: a press in the picker's right half
