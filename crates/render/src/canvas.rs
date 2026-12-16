@@ -151,6 +151,80 @@ fn hit_shape(
     (rect, Some(shape))
 }
 
+/// CSS's `clipPath` of a group, one of the basic shapes `inset()`, `circle()` and `path()`, as
+/// an outline in the canvas' units. Its lengths (px, or % of the box) are measured from `r`,
+/// the box round what the group holds, as CSS Masking says for an element of an SVG.
+fn clip_shape(text: &str, r: kurbo::Rect) -> Option<BezPath> {
+    let (name, rest) = text.trim().split_once('(')?;
+    let inside = rest.trim().strip_suffix(')')?.trim();
+    let len = |word: &str, of: f64| {
+        let word = word.trim();
+        let n: Option<f64> = match word.strip_suffix('%') {
+            Some(part) => part.parse().ok().map(|p: f64| p / 100.0 * of),
+            None => word.strip_suffix("px").unwrap_or(word).parse().ok(),
+        };
+        n.filter(|n| n.is_finite())
+    };
+    let (w, h) = (r.width(), r.height());
+    match name.trim() {
+        // From the top, the right, the bottom and the left; fewer stand for the others.
+        "inset" => {
+            let (sides, round) = match inside.split_once("round") {
+                Some((sides, round)) => (sides, len(round, w)?.max(0.0)),
+                None => (inside, 0.0),
+            };
+            let s: Vec<&str> = sides.split_whitespace().collect();
+            let top = len(s.first()?, h)?;
+            let right = len(s.get(1).unwrap_or(&s[0]), w)?;
+            let bottom = len(s.get(2).unwrap_or(&s[0]), h)?;
+            let left = len(s.get(3).or(s.get(1)).unwrap_or(&s[0]), w)?;
+            let cut = kurbo::Rect::new(r.x0 + left, r.y0 + top, r.x1 - right, r.y1 - bottom);
+            let any = cut.x1 > cut.x0 && cut.y1 > cut.y0;
+            any.then(|| kurbo::RoundedRect::from_rect(cut, round).to_path(0.05))
+        }
+        // A radius in % is of the box's diagonal over the root of two; none is the nearer side.
+        "circle" => {
+            let (radius, at) = match inside.split_once("at") {
+                Some((radius, at)) => (radius.trim(), Some(at)),
+                None => (inside, None),
+            };
+            let radius = match radius {
+                "" | "closest-side" => w.min(h) / 2.0,
+                word => len(word, ((w * w + h * h) / 2.0).sqrt())?,
+            };
+            let at: Vec<&str> = at.unwrap_or("50% 50%").split_whitespace().collect();
+            let [x, y] = at[..] else { return None };
+            let centre = (r.x0 + len(x, w)?, r.y0 + len(y, h)?);
+            Some(kurbo::Circle::new(centre, radius.max(0.0)).to_path(0.05))
+        }
+        "path" => {
+            let d = inside.trim_matches(|c| c == '"' || c == '\'');
+            Some(kurbo::Affine::translate((r.x0, r.y0)) * BezPath::from_svg(d).ok()?)
+        }
+        _ => None,
+    }
+}
+
+/// A group that is open while its steps are drawn: the step it ends before, the whole turn of
+/// its steps, the clip its steps answer the pointer in, and what is taken back when it ends
+/// (its layer, then the session's transform).
+struct Group<'a, 'b> {
+    end: usize,
+    turn: kurbo::Affine,
+    clip: Option<u16>,
+    _layer: Option<super::flex::Cut>,
+    _back: Option<Restored<'a, 'b>>,
+}
+
+/// The open groups: they end innermost first, also when the drawing ends early.
+struct Groups<'a, 'b>(Vec<Group<'a, 'b>>);
+
+impl Drop for Groups<'_, '_> {
+    fn drop(&mut self) {
+        while self.0.pop().is_some() {}
+    }
+}
+
 /// Puts a session's transform back when a step is done.
 struct Restored<'a, 'b>(&'a DrawingSession<'b>, Matrix3x2);
 
@@ -218,6 +292,60 @@ impl FenceChrome {
     /// How many geometries and stroke styles the canvases built so far.
     pub fn canvas_built(&self) -> u64 {
         self.canvas.borrow().built
+    }
+
+    /// The box round what the steps of a group draw, in the group's own units: the outlines of
+    /// shapes (without their lines' widths), a text's box hanging from its point, a picture's
+    /// place. None for a group that draws nothing.
+    pub(super) fn group_box(
+        &self,
+        session: &DrawingSession<'_>,
+        steps: &[Step],
+    ) -> Option<kurbo::Rect> {
+        let n = |v: &[f32], i: usize| f64::from(v.get(i).copied().unwrap_or(0.0));
+        let (mut all, mut k) = (None::<kurbo::Rect>, 0);
+        while let Some(step) = steps.get(k) {
+            k += 1;
+            let own = if let Some(span) = step.span {
+                let inner = &steps[k.min(steps.len())..(k + span).min(steps.len())];
+                k += span;
+                self.group_box(session, inner)
+            } else if let Some(shaped) = self.canvas_path(session, step, true) {
+                Some(shaped.outline.bounding_box())
+            } else if let Some(v) = &step.line {
+                Some(kurbo::Rect::new(n(v, 0), n(v, 1), n(v, 2), n(v, 3)).abs())
+            } else if let Some(text) = &step.text {
+                let size = step.size.unwrap_or(14.0).clamp(4.0, 400.0);
+                let format = self.plugin_format(size, step.bold, false).ok()?;
+                let m = (self.layout_in(text, &format, f32::MAX, f32::MAX).ok()?).metrics();
+                let (x, y) = (n(&step.at, 0), n(&step.at, 1));
+                Some(kurbo::Rect::new(
+                    x,
+                    y,
+                    x + f64::from(m.width),
+                    y + f64::from(m.height),
+                ))
+            } else {
+                // A rect, or a picture with its place.
+                let v = step
+                    .rect
+                    .as_ref()
+                    .or(Some(&step.at).filter(|at| at.len() >= 4))?;
+                Some(kurbo::Rect::new(
+                    n(v, 0),
+                    n(v, 1),
+                    n(v, 0) + n(v, 2),
+                    n(v, 1) + n(v, 3),
+                ))
+            };
+            let turn = step.transform.as_deref().and_then(svg_transform);
+            let own = own.map(|b| turn.map_or(b, |t| t.transform_rect_bbox(b)));
+            all = match (all, own) {
+                (Some(a), Some(b)) => Some(a.union(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        all
     }
 
     /// The kept geometry of a step that is one of SVG's shapes (`ring`: or a circle), made now
@@ -344,15 +472,19 @@ impl FenceChrome {
         let at = |v: &[f32], i: usize| v.get(i).copied().unwrap_or(0.0);
         let p = |v: &[f32], i: usize| Vector2::new(area.left + at(v, i), area.top + at(v, i + 1));
         let dark = theme.text_primary.r > 0.5;
+        let mut open = Groups(Vec::new());
         for (k, step) in canvas.draw.iter().enumerate() {
+            while open.0.last().is_some_and(|g| g.end <= k) {
+                open.0.pop();
+            }
             // A step with an id takes the pointer by itself: where it stands, and its outline.
             let mut hit: Option<(Rect, Option<HitShape>)> = None;
             let takes = step.id.is_some() && records.is_some();
             let n = |v: &[f32], i: usize| f64::from(at(v, i));
             // SVG's `transform`: the step is drawn moved, scaled or turned, in the canvas' own
             // units; the session has its transform back when the step is done.
-            let turned = step.transform.as_deref().and_then(svg_transform);
-            let _back = turned.map(|t| {
+            let own = step.transform.as_deref().and_then(svg_transform);
+            let back = own.map(|t| {
                 let before = session.transform();
                 let c = t.as_coeffs().map(|v| v as f32);
                 let own = Matrix3x2 {
@@ -368,6 +500,60 @@ impl FenceChrome {
                 session.set_transform(&(to * own * from * before));
                 Restored(session, before)
             });
+            // The whole turn of the step, for where it answers the pointer: its groups' turns
+            // and its own.
+            let around = open.0.last().map(|g| g.turn);
+            let turned = match (around, own) {
+                (Some(around), own) => Some(around * own.unwrap_or_default()),
+                (None, own) => own,
+            };
+            // A group: its transform stays on until its steps are drawn, and a layer cuts them
+            // to its `clipPath` and fades them as a whole.
+            if let Some(span) = step.span {
+                let last = canvas.draw.len();
+                let inner = &canvas.draw[(k + 1).min(last)..(k + 1 + span).min(last)];
+                let mask = (step.clip_path.as_deref())
+                    .and_then(|text| clip_shape(text, self.group_box(session, inner)?));
+                let turn = turned.unwrap_or_default();
+                let mut clip = open.0.last().and_then(|g| g.clip);
+                if let (Some(mask), Some((painted, _, canvas_clip, _))) = (&mask, &mut records) {
+                    let b = (turn * mask.clone()).bounding_box();
+                    let parent = clip.unwrap_or(*canvas_clip);
+                    clip = Some(
+                        painted.clip(PaintClip {
+                            rect: Rect {
+                                left: area.left + b.x0 as f32,
+                                top: area.top + b.y0 as f32,
+                                right: area.left + b.x1 as f32,
+                                bottom: area.top + b.y1 as f32,
+                            },
+                            radius: 0.0,
+                            region: painted
+                                .clips
+                                .get(usize::from(parent))
+                                .and_then(|c| c.region),
+                            parent: Some(parent),
+                        }),
+                    );
+                }
+                let mut layer = None;
+                if mask.is_some() || step.opacity.is_some() {
+                    let now = session.transform();
+                    session.set_transform(&(Matrix3x2::translation(area.left, area.top) * now));
+                    let all = Rect::from_xywh(-1e6, -1e6, 2e6, 2e6);
+                    let fade = step.opacity.unwrap_or(1.0);
+                    layer = super::flex::push_layer(session, all, mask.as_ref(), fade).ok();
+                    session.set_transform(&now);
+                }
+                open.0.push(Group {
+                    end: k + 1 + span,
+                    turn,
+                    clip,
+                    _layer: layer,
+                    _back: back,
+                });
+                continue;
+            }
             // `stroke` and `strokeWidth` are SVG's names of `color` and `width`. A fill or a
             // line may be a CSS gradient, which runs over the shape's box.
             let named = step.stroke.as_deref().or(step.color.as_deref());
@@ -586,7 +772,8 @@ impl FenceChrome {
                 }
             }
             if let (Some((rect, shape)), Some((painted, row, clip, parent))) = (hit, &mut records) {
-                painted.push(*row, Part::Shape(k), rect, *clip, *parent);
+                let clip = open.0.last().and_then(|g| g.clip).unwrap_or(*clip);
+                painted.push(*row, Part::Shape(k), rect, clip, *parent);
                 if let Some(shape) = shape {
                     painted.shape_last(shape);
                 }

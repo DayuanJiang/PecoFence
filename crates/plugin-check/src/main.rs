@@ -494,13 +494,22 @@ fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
                 out.push(("change", json!({ "id": id, "value": 0.5 })));
             }
         }
-        // A piece of text and a step of a drawing with an id are clicked.
+        // A piece of text and a step of a drawing with an id are clicked, the steps in a
+        // drawing's groups too.
         let spans = row.get("spans").and_then(Value::as_array);
-        let steps = row.get("canvas").and_then(|c| c.get("draw")?.as_array());
-        let parts = spans
-            .into_iter()
-            .flatten()
-            .chain(steps.into_iter().flatten());
+        let mut steps = Vec::new();
+        let draw = row.get("canvas").and_then(|c| c.get("draw")?.as_array());
+        let mut groups: Vec<&Value> = draw.into_iter().flatten().collect();
+        while let Some(step) = groups.pop() {
+            steps.push(step);
+            groups.extend(
+                step.get("g")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+        let parts = spans.into_iter().flatten().chain(steps);
         for id in parts.filter_map(|s| s.get("id")) {
             press(&mut out, id);
         }
