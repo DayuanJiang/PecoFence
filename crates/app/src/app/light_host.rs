@@ -550,8 +550,15 @@ impl AppHost {
             return Err(format!("{program}: no such program"));
         }
         let zone = std::fs::read_to_string(format!("{}:Zone.Identifier", path.display()));
-        if zone.is_ok_and(|z| folder_write::marked_from_web(&z)) {
-            tracing::info!(%fence, program, "pf.run refused: the program carries the Mark of the Web");
+        if let Some(unread) = marked_or_unread(zone) {
+            match unread.is_empty() {
+                true => {
+                    tracing::info!(%fence, program, "pf.run refused: the program carries the Mark of the Web");
+                }
+                false => {
+                    tracing::info!(%fence, program, error = %unread, "pf.run refused: the program carries the Mark of the Web (its Zone.Identifier is there and could not be read)");
+                }
+            }
             return Err(format!(
                 "{program} came from the internet (it carries the Mark of the Web): pf.run does not run it"
             ));
@@ -1163,6 +1170,23 @@ fn program_command(path: &Path) -> std::process::Command {
 /// The number in the name of the next temporary file of [`replace_file`].
 static TEMP_NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
+/// What `pf.run` makes of a program's `Zone.Identifier` stream as it was `read` (its text, or
+/// the error of reading it): Some when the program counts as marked as coming from the
+/// internet, with the error's text when that is why ("" for a stream that was read). No
+/// stream, no file and a drive that keeps no streams are no mark. A stream of zone 3 or 4 is
+/// one, and so is a stream that is there and cannot be read (another program holds it open,
+/// its bytes are no text): a mark that cannot be seen is not taken for none.
+fn marked_or_unread(read: std::io::Result<String>) -> Option<String> {
+    /// `ERROR_INVALID_NAME`: what a drive without streams (FAT, exFAT) answers to `file:stream`.
+    const INVALID_NAME: i32 = 123;
+    match read {
+        Ok(text) => folder_write::marked_from_web(&text).then(String::new),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) if e.raw_os_error() == Some(INVALID_NAME) => None,
+        Err(e) => Some(e.to_string()),
+    }
+}
+
 /// Writes `bytes` to `file` whole: into a temporary file in `dir` first, then renamed over it,
 /// so a failed write (a full disk) leaves the file as it was. The temporary file is always a
 /// new one (another name while one is there): a file or a hard link someone put at that name
@@ -1550,6 +1574,53 @@ mod tests {
         assert!(zone(&data).is_err());
         // No temporary file is left.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    }
+
+    /// L11: `pf.run` takes a program without a `Zone.Identifier` stream, refuses one whose
+    /// stream names the internet, and refuses one whose stream is there and cannot be read
+    /// (here: another handle holds it open without sharing): a mark that cannot be seen is
+    /// not taken for none.
+    #[test]
+    fn a_mark_of_the_web_that_cannot_be_read_counts_as_a_mark() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp("unread");
+        let zone = |p: &Path| std::fs::read_to_string(format!("{}:Zone.Identifier", p.display()));
+        let (plain, web) = (dir.join("plain.cmd"), dir.join("web.cmd"));
+        std::fs::write(&plain, "@echo off").unwrap();
+        std::fs::write(&web, "@echo off").unwrap();
+        let stream = format!("{}:Zone.Identifier", web.display());
+        std::fs::write(&stream, folder_write::MARK_OF_THE_WEB).unwrap();
+        // No stream, and no such file: no mark.
+        assert_eq!(marked_or_unread(zone(&plain)), None);
+        assert_eq!(marked_or_unread(zone(&dir.join("none.cmd"))), None);
+        // A stream that names the internet, and one that names this computer.
+        assert_eq!(marked_or_unread(zone(&web)), Some(String::new()));
+        assert_eq!(
+            marked_or_unread(Ok("[ZoneTransfer]\r\nZoneId=0\r\n".into())),
+            None
+        );
+        // The stream held by another handle that shares nothing: the read fails, and that
+        // counts as a mark, with the error for the log.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&stream)
+            .unwrap();
+        let read = zone(&web);
+        assert!(read.is_err(), "{read:?}");
+        let why = marked_or_unread(read).expect("an unread stream counts as a mark");
+        assert!(!why.is_empty());
+        drop(held);
+        assert_eq!(marked_or_unread(zone(&web)), Some(String::new()));
+        // Bytes that are no text cannot be read either.
+        std::fs::write(&stream, [0xFF, 0xFE, b'[', 0]).unwrap();
+        assert!(marked_or_unread(zone(&web)).is_some_and(|why| !why.is_empty()));
+        // A drive that keeps no streams (FAT, exFAT) answers ERROR_INVALID_NAME: no mark.
+        let no_streams = std::io::Error::from_raw_os_error(123);
+        assert_eq!(marked_or_unread(Err(no_streams)), None);
+        let denied = std::io::Error::from_raw_os_error(5);
+        assert!(marked_or_unread(Err(denied)).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
