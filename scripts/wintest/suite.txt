@@ -176,7 +176,7 @@ plugin-flex-rows   3   ec2    debug   plugin-flex-rows.ps1
 plugin-flex        3   ec2    debug   plugin-flex.ps1                --var Part=demo
 # The combinations no single part of the light view owns (it grows with the parts): a press follows its row, cell and text box to their new place when the view changes under the pointer; a click while the view changes ten times a second; a press on a row that a new view takes away is cancelled (pointercancel); wheel turns that a 30 ms handler cannot keep up with do not stop the plugin; colours with alpha in a row, a cell and a drawing.
 plugin-combos      3   ec2    debug   plugin-combos.ps1
-# The inputs of a light plugin's view (it grows with them): a drop-down's menu under its field, new views while it is open, a choice, a choice that cannot be chosen, Esc, a drop-down in a card, the menu in dark mode.
+# The inputs of a light plugin's view (it grows with them): a drop-down's menu under its field, new views while it is open, a choice, a choice that cannot be chosen, Esc, a drop-down in a card, the menu in dark mode. A date and a time: Windows' picker over the field, its calendar by the keyboard and the mouse, typed digits, Esc, no date.
 plugin-inputs      3   ec2    debug   plugin-inputs.ps1
 # The events of a light plugin's view (it grows with them): rows put in order by dragging (a row dragged down, up and to the end, the line that shows the gap, new views during the drag, a release outside, Esc, a plain click, a row that is dragged out); a piece of a text that takes a click (the hand pointer, a click on it and beside it, a piece on two lines, an address that opens and one that is not declared) and the text styles by their pixels.
 plugin-events      3   ec2    debug   plugin-events.ps1
