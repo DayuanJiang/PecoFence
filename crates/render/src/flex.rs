@@ -1012,12 +1012,8 @@ fn push_cut(session: &DrawingSession<'_>, rect: Rect, radius: f32) -> Result<Cut
         f64::from(rect.bottom),
         f64::from(radius),
     );
-    push_layer(
-        session,
-        rect,
-        Some(&kurbo::Shape::to_path(&round, 0.05)),
-        1.0,
-    )
+    let mask = canvas::geometry(session, &kurbo::Shape::to_path(&round, 0.05), true)?;
+    push_layer(session, rect, Some(&mask), 1.0)
 }
 
 /// A layer of Direct2D that is on until the `Cut` is dropped: what is painted meanwhile is
@@ -1026,15 +1022,12 @@ fn push_cut(session: &DrawingSession<'_>, rect: Rect, radius: f32) -> Result<Cut
 pub(super) fn push_layer(
     session: &DrawingSession<'_>,
     bounds: Rect,
-    mask: Option<&kurbo::BezPath>,
+    mask: Option<&windows_canvas::Path>,
     opacity: f32,
 ) -> Result<Cut> {
     let context: b::ID2D1DeviceContext = session.raw().cast()?;
     let geometry = match mask {
-        Some(mask) => {
-            let shape = canvas::geometry(session, mask, true)?;
-            Some(shape.raw().cast::<b::ID2D1Geometry>()?)
-        }
+        Some(mask) => Some(mask.raw().cast::<b::ID2D1Geometry>()?),
         None => None,
     };
     let params = b::D2D1_LAYER_PARAMETERS1 {

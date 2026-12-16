@@ -21,6 +21,9 @@ const MAX_KEPT: usize = 4000;
 #[derive(Default)]
 pub(super) struct CanvasCache {
     paths: HashMap<u64, Option<Shaped>>,
+    /// The clips of groups: Direct2D's path of a `clipPath` measured from a box, and the box
+    /// round it.
+    masks: HashMap<u64, Option<(Path, kurbo::Rect)>>,
     styles: HashMap<u64, StrokeStyle>,
     /// How many geometries and stroke styles were built so far.
     pub(super) built: u64,
@@ -95,13 +98,14 @@ pub(super) fn geometry(
     }
 }
 
-/// A shape as it is drawn and as the pointer finds it: Direct2D's path, its outline, and the
-/// outline with every figure closed, as a fill takes it.
+/// A shape as it is drawn and as the pointer finds it: Direct2D's path, its outline, the
+/// outline with every figure closed, as a fill takes it, and the box round the outline.
 #[derive(Clone)]
 pub(super) struct Shaped {
     path: Path,
     outline: Rc<BezPath>,
     closed: Rc<BezPath>,
+    bounds: kurbo::Rect,
 }
 
 /// `shape` with every figure closed.
@@ -297,6 +301,33 @@ impl FenceChrome {
     /// The box round what the steps of a group draw, in the group's own units: the outlines of
     /// shapes (without their lines' widths), a text's box hanging from its point, a picture's
     /// place. None for a group that draws nothing.
+    /// The kept clip of a group: its `clipPath` measured from `around`, made now when it is
+    /// new. None: a shape that does not read.
+    fn canvas_clip(
+        &self,
+        session: &DrawingSession<'_>,
+        text: &str,
+        around: kurbo::Rect,
+    ) -> Option<(Path, kurbo::Rect)> {
+        let mut h = DefaultHasher::new();
+        text.hash(&mut h);
+        for edge in [around.x0, around.y0, around.x1, around.y1] {
+            h.write_u64(edge.to_bits());
+        }
+        let key = h.finish();
+        let mut cache = self.canvas.borrow_mut();
+        if !cache.masks.contains_key(&key) {
+            if cache.masks.len() >= MAX_KEPT {
+                cache.masks.clear();
+            }
+            let made = clip_shape(text, around)
+                .and_then(|s| Some((geometry(session, &s, true).ok()?, s.bounding_box())));
+            cache.built += 1;
+            cache.masks.insert(key, made);
+        }
+        cache.masks[&key].clone()
+    }
+
     pub(super) fn group_box(
         &self,
         session: &DrawingSession<'_>,
@@ -310,8 +341,17 @@ impl FenceChrome {
                 let inner = &steps[k.min(steps.len())..(k + span).min(steps.len())];
                 k += span;
                 self.group_box(session, inner)
-            } else if let Some(shaped) = self.canvas_path(session, step, true) {
-                Some(shaped.outline.bounding_box())
+            } else if let Some(shaped) = self.canvas_path(session, step, false) {
+                // (The geometry the step is drawn with: nothing is built for the box alone.)
+                Some(shaped.bounds)
+            } else if let Some(v) = step.circle.as_ref().filter(|v| v.len() >= 3) {
+                let r = n(v, 2).max(0.0);
+                Some(kurbo::Rect::new(
+                    n(v, 0) - r,
+                    n(v, 1) - r,
+                    n(v, 0) + r,
+                    n(v, 1) + r,
+                ))
             } else if let Some(v) = &step.line {
                 Some(kurbo::Rect::new(n(v, 0), n(v, 1), n(v, 2), n(v, 3)).abs())
             } else if let Some(text) = &step.text {
@@ -374,6 +414,7 @@ impl FenceChrome {
                 Some(Shaped {
                     path: geometry(session, &s, winding).ok()?,
                     closed: Rc::new(closed(&s)),
+                    bounds: s.bounding_box(),
                     outline: Rc::new(s),
                 })
             });
@@ -512,37 +553,71 @@ impl FenceChrome {
             if let Some(span) = step.span {
                 let last = canvas.draw.len();
                 let inner = &canvas.draw[(k + 1).min(last)..(k + 1 + span).min(last)];
-                let mask = (step.clip_path.as_deref())
-                    .and_then(|text| clip_shape(text, self.group_box(session, inner)?));
+                let mask = (step.clip_path.as_deref()).and_then(|text| {
+                    self.canvas_clip(session, text, self.group_box(session, inner)?)
+                });
                 let turn = turned.unwrap_or_default();
                 let mut clip = open.0.last().and_then(|g| g.clip);
-                if let (Some(mask), Some((painted, _, canvas_clip, _))) = (&mask, &mut records) {
-                    let b = (turn * mask.clone()).bounding_box();
+                if let (Some((_, cut)), Some((painted, _, canvas_clip, _))) = (&mask, &mut records)
+                {
+                    let b = turn.transform_rect_bbox(*cut);
                     let parent = clip.unwrap_or(*canvas_clip);
-                    clip = Some(
-                        painted.clip(PaintClip {
-                            rect: Rect {
-                                left: area.left + b.x0 as f32,
-                                top: area.top + b.y0 as f32,
-                                right: area.left + b.x1 as f32,
-                                bottom: area.top + b.y1 as f32,
-                            },
-                            radius: 0.0,
-                            region: painted
-                                .clips
-                                .get(usize::from(parent))
-                                .and_then(|c| c.region),
-                            parent: Some(parent),
-                        }),
-                    );
+                    let region = painted
+                        .clips
+                        .get(usize::from(parent))
+                        .and_then(|c| c.region);
+                    clip = Some(painted.clip(PaintClip {
+                        rect: Rect {
+                            left: area.left + b.x0 as f32,
+                            top: area.top + b.y0 as f32,
+                            right: area.left + b.x1 as f32,
+                            bottom: area.top + b.y1 as f32,
+                        },
+                        radius: 0.0,
+                        region,
+                        parent: Some(parent),
+                    }));
                 }
+                // The layer is as large as the clip, or as what a faded group holds with room
+                // for the widest line: a layer over the whole canvas costs its size.
+                let held = match &mask {
+                    Some((_, cut)) => Some(*cut),
+                    None if step.opacity.is_none() => None,
+                    None => (self.group_box(session, inner)).map(|b| b.inflate(64.0, 64.0)),
+                };
                 let mut layer = None;
-                if mask.is_some() || step.opacity.is_some() {
+                if let Some(b) = held {
                     let now = session.transform();
                     session.set_transform(&(Matrix3x2::translation(area.left, area.top) * now));
-                    let all = Rect::from_xywh(-1e6, -1e6, 2e6, 2e6);
-                    let fade = step.opacity.unwrap_or(1.0);
-                    layer = super::flex::push_layer(session, all, mask.as_ref(), fade).ok();
+                    let bounds = Rect {
+                        left: b.x0 as f32,
+                        top: b.y0 as f32,
+                        right: b.x1 as f32,
+                        bottom: b.y1 as f32,
+                    };
+                    // A group cut by a plain `inset()` that is not faded or turned needs no
+                    // layer: a clip does it.
+                    let square = (step.clip_path.as_deref())
+                        .is_some_and(|c| c.trim().starts_with("inset") && !c.contains("round"))
+                        && step.opacity.is_none()
+                        && now.m12 == 0.0
+                        && now.m21 == 0.0;
+                    layer = match square {
+                        true => (pecofence_platform::d2d::push_axis_aligned_clip(
+                            session.raw(),
+                            bounds.left,
+                            bounds.top,
+                            bounds.right,
+                            bounds.bottom,
+                        ))
+                        .ok()
+                        .map(super::flex::Cut::Square),
+                        false => {
+                            let (shape, fade) = (mask.as_ref().map(|m| &m.0), step.opacity);
+                            super::flex::push_layer(session, bounds, shape, fade.unwrap_or(1.0))
+                                .ok()
+                        }
+                    };
                     session.set_transform(&now);
                 }
                 open.0.push(Group {
@@ -585,7 +660,7 @@ impl FenceChrome {
                     true => (!none, if named.is_some() { width } else { 0.0 }),
                     false => (filled, line),
                 };
-                let b = shaped.outline.bounding_box();
+                let b = shaped.bounds;
                 let bounds = Rect {
                     left: b.x0 as f32,
                     top: b.y0 as f32,
