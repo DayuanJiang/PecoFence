@@ -404,6 +404,7 @@ impl App {
         else {
             return ScriptView {
                 keys: false,
+                dblclick: false,
                 rows: ScriptRowView::plain(i18n::text(
                     "还没有选择脚本。右键这个栅栏，选“选择脚本…”。",
                 )),
@@ -426,6 +427,7 @@ impl App {
         if let Some(text) = plugin.and_then(|id| self.plugin_blocked_text(id)) {
             return ScriptView {
                 keys: false,
+                dblclick: false,
                 rows: ScriptRowView::plain(&text),
                 footer: name,
                 footer_short: String::new(),
@@ -448,6 +450,7 @@ impl App {
             // The first run: the body says that it runs, where the rows will be.
             return ScriptView {
                 keys: false,
+                dblclick: false,
                 rows: Vec::new(),
                 footer: name,
                 footer_short: String::new(),
@@ -505,6 +508,7 @@ impl App {
         };
         ScriptView {
             keys: false,
+            dblclick: false,
             rows,
             footer: status,
             footer_short: short,

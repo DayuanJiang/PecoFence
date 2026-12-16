@@ -380,6 +380,7 @@ impl App {
             caption,
             run: self.light.running.get(&fence).map_or(0, |r| r.3),
             keys: self.light_listens(fence, "keydown"),
+            dblclick: self.light_listens(fence, "dblclick"),
             ..ScriptView::default()
         })
     }

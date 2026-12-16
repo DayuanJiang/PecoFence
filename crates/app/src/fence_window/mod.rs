@@ -762,6 +762,10 @@ pub struct ScriptView {
     /// A light plugin with a handler for `keydown`: the keys PecoFence does not keep go to it,
     /// and the fence's window has no input method.
     pub keys: bool,
+    /// A light plugin with a handler for `dblclick`: the second press of a double-click on a
+    /// row is the double-click. Without one it is a press as any other, and its release a
+    /// click: quick presses on a counter all count.
+    pub dblclick: bool,
 }
 
 /// A note while its editor is open (`crate::note_edit`): the text as it stands in the

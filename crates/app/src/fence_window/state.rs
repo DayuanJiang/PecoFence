@@ -1623,10 +1623,25 @@ impl FenceViewState {
         })
     }
 
+    /// Row `row` is a light plugin's and the plugin has no handler for `dblclick`: a second
+    /// press within the double-click time is a press as the first (pressed look, the click at
+    /// the release), on a plain row, a to-do, a piece, a drawn shape and a cell alike. A
+    /// counter's "+1" pressed twice quickly counts two.
+    pub(super) fn second_press_is_a_press(&self, row: usize) -> bool {
+        let Some(script) = self.script.as_ref() else {
+            return false;
+        };
+        !script.dblclick && script.rows.get(row).is_some_and(|r| r.plugin)
+    }
+
     /// 脚本栅栏: the second click of a double-click at client point (`x`, `y`) on a row or cell
-    /// with a `dblaction=`: the command that sends it.
+    /// with a `dblaction=`: the command that sends it. None on a row of a plugin without a
+    /// handler for `dblclick` (`second_press_is_a_press`).
     pub(super) fn script_double_click(&self, x: i32, y: i32) -> Option<Command> {
         let (row, cell) = self.script_row_at(x, y)?;
+        if self.second_press_is_a_press(row) {
+            return None;
+        }
         let view = self.script.as_ref()?.rows.get(row)?;
         let dbl = match view.cells.get(cell) {
             Some(c) => c.dbl,

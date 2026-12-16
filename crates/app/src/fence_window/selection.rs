@@ -613,10 +613,11 @@ impl FenceViewState {
             PressTarget::NoteLink(line, start)
         } else {
             // The second press on a button of a row of cells is another click (rapid clicks on
-            // Next all count); a plain row acts once per double-click.
-            let (row, cell) = self
-                .script_row_at(x_px, y_px)
-                .filter(|&(row, _)| !second || self.script_row_has_cells(row))?;
+            // Next all count), and so is any second press on a row of a plugin that has no
+            // handler for `dblclick`; another plain row acts once per double-click.
+            let (row, cell) = self.script_row_at(x_px, y_px).filter(|&(row, _)| {
+                !second || self.script_row_has_cells(row) || self.second_press_is_a_press(row)
+            })?;
             let rows = self.script.as_ref().map(|s| &s.rows[..]);
             self.pressed_script_id = super::target_id(rows.unwrap_or_default(), row, cell);
             PressTarget::ScriptRow(self.script_target(row, cell))

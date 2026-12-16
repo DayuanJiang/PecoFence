@@ -1105,7 +1105,8 @@ pub(super) fn on_lbuttondblclk(
             return Some(0);
         }
         // In a note the second click is another press: a check box ticks back. So it is on a
-        // button of a script's row of cells: rapid clicks on Next all count.
+        // button of a script's row of cells (rapid clicks on Next all count) and on every row
+        // of a plugin that has no handler for `dblclick`.
         if let Some(pressed) = v.press_tool_at(x, y, true) {
             if let PressTarget::ScriptRow(t) = pressed
                 && let Some(cmd) = v.plugin_pointer(t, false, (x, y))

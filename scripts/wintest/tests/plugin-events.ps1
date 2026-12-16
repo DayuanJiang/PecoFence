@@ -14,6 +14,9 @@
 #   off its row (pointerup, no click), a view between the press and the release, and the
 #   event contextmenu when the fence's menu opens by the mouse and by the menu key; an entry of
 #   a submenu chosen two views after the menu opened.
+# With the kit's test plugin assets/plugin-events/counter, which has no handler for dblclick:
+#   two quick presses on a plain row, on a to-do and on a button are two presses, two releases
+#   and two clicks (a plugin with a handler gets pointerdown, pointerup, dblclick for the second).
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-events.ps1
 $Assets = 'C:\pf\kit\assets\plugin-events'
 if (-not "$Scale") { $Scale = '100' }
@@ -48,6 +51,7 @@ CloseWindows
 PfPlacePlugin "$Assets\events" 'events'
 PfPlacePlugin "$Assets\pieces" 'pieces'
 PfPlacePlugin "$Assets\pointer" 'pointer'
+PfPlacePlugin "$Assets\counter" 'counter'
 PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
 Pf settings set tools.enabled true | Out-Null
 Pf settings set theme light | Out-Null
@@ -280,3 +284,24 @@ $chosen = -1; if ((Ev $script:Ptr) -match 'command pick-(\d+) menu row') { $chos
 $now = Count $script:Ptr 'n'
 Check 'the entry chosen in the submenu is the one that was shown when the menu opened, two views ago' ($more -eq 'More' -and $picked -eq 'Pick' -and $chosen -ge $views -and $chosen -le $views + 1 -and $now -ge $views + 2) "$(Ev $script:Ptr); n at the opening: $views"
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
+
+# The middle of the Counter fence's area i (row * 100 + cell), on the screen.
+function CntPt($i) {
+  $w = DumpOf 'Counter' 5; $r = @(CellRects $w | Where-Object { $_.i -eq $i }) | Select-Object -First 1
+  return @([int]($w.l + [double](DumpVal $w 'content_x') + ($r.l + $r.r) / 2 * $K), [int]($w.t + [double](DumpVal $w 'content_y') + ($r.t + $r.b) / 2 * $K))
+}
+# Two presses 90 ms apart at the middle of area i.
+function Twice($i) { $p = CntPt $i; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 400; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 90; [G]::Click($p[0], $p[1]) }
+
+Case 'quick presses on a plugin without a handler for dblclick'
+$script:Cnt = PfPluginFence 'Counter' "$([int](60 + 420 * $K + 24)),20,$([int](300 * $K)),$([int](200 * $K))" 'counter'
+Check 'the test plugin runs and its view shows' (WaitEv $script:Cnt 'event: plus=0 todo=0 cell=0 down=0 up=0' 15) (Ev $script:Cnt)
+ParkMouse; Start-Sleep -Seconds 1
+Twice 0
+Check 'two quick presses on a plain row are two clicks, each with its press and its release' (WaitEv $script:Cnt 'event: plus=2 todo=0 cell=0 down=2 up=2') (Ev $script:Cnt)
+Start-Sleep -Milliseconds 800
+Twice 100
+Check 'two quick presses on a to-do turn it over twice' (WaitEv $script:Cnt 'event: plus=2 todo=2 cell=0 down=4 up=4') (Ev $script:Cnt)
+Start-Sleep -Milliseconds 800
+Twice 200
+Check 'two quick presses on a button of a row of cells are two clicks' (WaitEv $script:Cnt 'event: plus=2 todo=2 cell=2 down=6 up=6') (Ev $script:Cnt)
