@@ -78,6 +78,12 @@ strips-over-programs 5 ec2    release fb318-strips-over-programs.ps1
 # GitHub #329: a fence that stands above the window in front outside a Peek, show desktop or a
 # docked fence's hover is named in the log by the second check that finds it, and when it is over.
 fence-over-front   2   ec2    release gh329-fence-over-front.ps1
+# Feedback #356: Windows 10 puts the icons' window above every window for a few ms when the desktop
+# is activated; a check of the anchor that falls into it begins no show desktop (0.5.6: the fences
+# were always on top until another window came to the front). 100 clicks on the desktop with the
+# anchor's check running throughout, the Peek opened and closed, Win+D still taken at once
+# (manual: a box of the Windows 10 kind, Server 2022 or 2019; on Server 2025 nothing is raised).
+desktop-pass       5   manual release fb356-desktop-pass.ps1         --var Fresh=1
 # Feedback #310: a rectangle that is a row or a column of icons offers a fence of the smallest size.
 offer-rectangle    2   ec2    release fb310-offer-rectangle.ps1
 showdesk-dblclick  1   vm     release owner-showdesktop-dblclick.ps1

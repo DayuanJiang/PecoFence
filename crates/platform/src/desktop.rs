@@ -818,13 +818,18 @@ pub fn describe_desktop_windows() -> String {
 /// process that does not hold the icon view. Windows 10 and Windows 11 up to 23H2 draw the
 /// wallpaper there once the icon view has left `Progman` for a `WorkerW` of its own.
 pub fn wallpaper_layer_shows() -> bool {
+    wallpaper_layer().is_some()
+}
+
+/// Explorer's wallpaper layer while it shows (see [`wallpaper_layer_shows`]).
+pub fn wallpaper_layer() -> Option<HWND> {
     let explorer = window_pid(shell_window());
-    explorer != 0
-        && windows_of_class("WorkerW").into_iter().any(|hwnd| {
-            is_visible(hwnd)
-                && window_pid(hwnd) == explorer
-                && find_child(hwnd, "SHELLDLL_DefView").0.is_null()
-        })
+    windows_of_class("WorkerW").into_iter().find(|&hwnd| {
+        explorer != 0
+            && is_visible(hwnd)
+            && window_pid(hwnd) == explorer
+            && find_child(hwnd, "SHELLDLL_DefView").0.is_null()
+    })
 }
 
 /// Asks Explorer to show its wallpaper layer: message 0x052C to `Progman` with 0xD and 1, as
