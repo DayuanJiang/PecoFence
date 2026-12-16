@@ -130,7 +130,8 @@ $lines = New-Object Collections.Generic.List[string]
 $t0 = (Get-Date).ToUniversalTime().AddHours(-5)
 foreach ($n in 1..3000) {
   $ts = $t0.AddSeconds($n * 5).ToString('yyyy-MM-ddTHH:mm:ss.ffffffZ')
-  if ($n -eq 1200) { $lines.Add("$ts  WARN pecofence::anchor: fences covered by another window hwnd=0x1a2b3c count=4") }
+  if ($n -eq 300) { $lines.Add("$ts  INFO pecofence::shell_host: shell extension loaded module=rarext.dll by=Prewarm in=helper") }
+  elseif ($n -eq 1200) { $lines.Add("$ts  WARN pecofence::anchor: fences covered by another window hwnd=0x1a2b3c count=4") }
   elseif ($n -eq 1500) { $lines.Add("$ts  INFO pecofence::app: display changed monitors=2 layout=extended") }
   else { $lines.Add("$ts  INFO pecofence::app::visuals: item icons loaded n=$n count=12 ms=4 cached=true") }
 }
@@ -150,6 +151,7 @@ $bytes = [Text.Encoding]::UTF8.GetByteCount($log)
 Log ("log excerpt: $bytes bytes; markers: " + (($log -split "`n" | Where-Object { $_ -match '^---' }) -join ' / '))
 Check 'the log goes up to 50 KB (24 KB before)' ($bytes -gt 26 * 1024 -and $bytes -le 50 * 1024 + 256) "$bytes bytes"
 Check 'the run before goes along, since this one just started' ($log -match '--- previous run ---' -and $log -match '--- this run ---') (($log -split "`n" | Where-Object { $_ -match '^---' }) -join ' / ')
+Check 'the menu extension the helper loaded in that run is among the lines kept (feedback #352)' ($log -match 'shell extension loaded module=rarext.dll') "kept: $(($log -split "`n" | Where-Object { $_ -match 'shell extension' }) -join ' / ')"
 Check 'its first lines, and the warning and the display change from the stretch left out' ($log -match ' n=1 count' -and $log -match 'fences covered by another window' -and $log -match 'display changed monitors=2' -and $log -match 'lines left out') "first=$($log -match ' n=1 count') warn=$($log -match 'fences covered') display=$($log -match 'display changed monitors=2')"
 # The run before crashed (its last line a CRASH line): both versions send its log; how much?
 PfQuit

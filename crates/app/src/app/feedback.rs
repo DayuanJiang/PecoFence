@@ -59,6 +59,18 @@ const KEY_MESSAGES: &[&str] = &[
     "session ending",
     "UI thread",
 ];
+/// Key messages a run writes once, near its start, that say what the PC has: the menu
+/// extensions of other programs that the shell helper loaded, and whether Windows' part of the
+/// item menus is off. The newest key lines alone always pushed them out of a long run's excerpt
+/// (feedback #352: "the menu has no entry of IP-guard", and nothing in the log named a module),
+/// so they are kept first, within [`ONCE_BYTES`].
+const ONCE_MESSAGES: &[&str] = &[
+    "shell extension loaded",
+    "shell helper ready",
+    "item menu: without the Windows part",
+];
+/// Room for the lines of [`ONCE_MESSAGES`] in a left-out stretch: about fourteen lines.
+const ONCE_BYTES: usize = 2 * 1024;
 /// The feedback service refuses a system fact longer than this (UTF-16 units).
 const FACT_MAX: usize = 200;
 
@@ -269,12 +281,19 @@ fn is_key_line(line: &str) -> bool {
         return true;
     }
     let message = line.split_once(": ").map_or("", |(_, m)| m);
-    KEY_MESSAGES.iter().any(|k| message.starts_with(k))
+    KEY_MESSAGES.iter().any(|k| message.starts_with(k)) || is_once_line(line)
+}
+
+/// Whether a shareable log line is one of [`ONCE_MESSAGES`].
+fn is_once_line(line: &str) -> bool {
+    let message = line.split_once(": ").map_or("", |(_, m)| m);
+    ONCE_MESSAGES.iter().any(|k| message.starts_with(k))
 }
 
 /// The lines of `stretch` an excerpt keeps ([`is_key_line`]), each with the lines that go on
-/// from it (a crash's stack, a repeat count), within `max` bytes: the newest when they do not
-/// all fit. Returns them and how many lines they are.
+/// from it (a crash's stack, a repeat count), within `max` bytes: when they do not all fit, the
+/// lines a run writes once ([`ONCE_MESSAGES`], the oldest first) and then the newest of the
+/// others. Returns them and how many lines they are.
 fn key_lines(stretch: &str, max: usize) -> (String, usize) {
     let mut records: Vec<String> = Vec::new();
     let mut keeping = false;
@@ -292,17 +311,28 @@ fn key_lines(stretch: &str, max: usize) -> (String, usize) {
             records.push(line.to_string());
         }
     }
-    let mut kept = Vec::new();
+    let mut keep = vec![false; records.len()];
     let mut bytes = 0;
-    for record in records.into_iter().rev() {
+    for (i, record) in records.iter().enumerate() {
+        if is_once_line(record) && bytes + record.len() <= ONCE_BYTES.min(max) {
+            bytes += record.len();
+            keep[i] = true;
+        }
+    }
+    for (i, record) in records.iter().enumerate().rev() {
+        if keep[i] {
+            continue;
+        }
         if bytes + record.len() > max {
             break;
         }
         bytes += record.len();
-        kept.push(record);
+        keep[i] = true;
     }
-    kept.reverse();
-    let text = kept.concat();
+    let text: String = (records.iter().zip(&keep))
+        .filter(|(_, keep)| **keep)
+        .map(|(record, _)| record.as_str())
+        .collect();
     let lines = text.lines().count();
     (text, lines)
 }
@@ -1170,6 +1200,55 @@ mod tests {
         assert_eq!(at(last_kept) + 1, at(tail_first));
     }
 
+    /// Feedback #352: a run of eight hours, and the report said that the menu has no entry of
+    /// one program. The lines that name the menu extensions the helper loaded are written two
+    /// seconds after the start; the excerpt's head was full of a first run's own lines and the
+    /// newest key lines filled the room of the stretch left out.
+    #[test]
+    fn the_lines_a_run_writes_once_stay_in_a_long_runs_excerpt() {
+        let mut log: String = (0..120)
+            .map(|i| line(i, "INFO", "desktop item routed reason=new item"))
+            .collect();
+        let once = [
+            "shell helper ready pid=9696 version=2 packaged=false elevated=false ms=93.5",
+            "shell extension loaded module=rarext.dll by=Prewarm in=helper",
+            "shell extension loaded module=other.dll by=Prewarm in=helper",
+        ];
+        for (i, message) in once.iter().enumerate() {
+            log.push_str(&line(120 + i, "INFO", message));
+        }
+        log.extend((0..6000).map(|i| line(200 + i, "INFO", "fence rect saved by=fit")));
+        // The head ends before the three lines: they are in the stretch left out.
+        assert!(!head(&log, LOG_HEAD_BYTES).contains("shell helper ready"));
+        let cut = excerpt(&log, LOG_MAX_BYTES);
+        assert!(cut.len() <= LOG_MAX_BYTES);
+        let kept = cut
+            .split_once("among them follow ---\n")
+            .and_then(|(_, rest)| rest.split_once("--- end of the lines kept"))
+            .map(|(kept, _)| kept)
+            .unwrap();
+        assert!(kept.len() <= LOG_KEPT_BYTES);
+        let lines: Vec<&str> = kept.lines().collect();
+        for (i, message) in once.iter().enumerate() {
+            assert!(lines[i].ends_with(message), "{}", lines[i]);
+        }
+        // After them the newest of the others, up to the tail.
+        assert!(lines.len() > 20 && lines[3..].iter().all(|l| l.contains("fence rect saved")));
+        // More of them than their room: the first ones stay, and the newest key lines too.
+        let many: String = (0..200)
+            .map(|i| {
+                line(
+                    i,
+                    "INFO",
+                    &format!("shell extension loaded module=m{i}.dll"),
+                )
+            })
+            .collect();
+        let (kept, _) = key_lines(&(many + &log), LOG_KEPT_BYTES);
+        assert!(kept.contains("module=m0.dll") && !kept.contains("module=m199.dll"));
+        assert!(kept.len() <= LOG_KEPT_BYTES && kept.ends_with("fence rect saved by=fit\n"));
+    }
+
     #[test]
     fn key_messages_are_logged() {
         let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -1188,7 +1267,7 @@ mod tests {
                 }
             }
         }
-        for key in KEY_MESSAGES {
+        for key in KEY_MESSAGES.iter().chain(ONCE_MESSAGES) {
             assert!(
                 sources.contains(&format!("\"{key}")),
                 "no log message starts with {key:?}"
