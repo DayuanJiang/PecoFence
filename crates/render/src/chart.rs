@@ -93,12 +93,7 @@ impl FenceChrome {
         }
         // The plot: half a line over it for the top tick's text, the labels' line under it.
         let top = top + if plot.y.display { line_h / 2.0 } else { 2.0 };
-        let bottom = area.bottom
-            - match (plot.x.display, plot.y.display) {
-                (true, _) => line_h + 2.0,
-                (false, true) => line_h / 2.0,
-                (false, false) => 2.0,
-            };
+        let (bottom, names_top) = plot_bottom(area.bottom, line_h, plot.x.display, plot.y.display);
         let tall = (bottom - top).max(1.0);
         let (min, max) = (plot.y.min, plot.y.max);
         let scale = Scale::of(&plot.data, plot.bar, min, max, f64::from(tall / line_h));
@@ -149,7 +144,7 @@ impl FenceChrome {
                 let name = text(label)?;
                 let w = name.metrics().width;
                 let x = (x_of(i) - w / 2.0).min(area.right - w).max(area.left);
-                session.draw_text_layout(Vector2::new(x, bottom + 2.0), &name, &quiet);
+                session.draw_text_layout(Vector2::new(x, names_top), &name, &quiet);
             }
         }
         let zero = y_of(0.0);
@@ -201,5 +196,51 @@ impl FenceChrome {
             }
         }
         Ok(())
+    }
+}
+
+/// Where a plot ends and where the row of the labels under it starts, for a chart whose area
+/// ends at `area_bottom` (`x`, `y`: the two axes show). The lowest number of the value axis
+/// stands half a line under the plot's end, and a line chart's first label stands under that
+/// axis, so the labels' row starts under that number: 11 DIPs down, Chart.js's tick mark of 8
+/// and its padding of 3, or more for a taller line.
+fn plot_bottom(area_bottom: f32, line_h: f32, x: bool, y: bool) -> (f32, f32) {
+    let gap = match (x, y) {
+        (true, true) => (line_h / 2.0 + 2.0).max(11.0),
+        (true, false) | (false, false) => 2.0,
+        (false, true) => line_h / 2.0,
+    };
+    let bottom = area_bottom - gap - if x { line_h } else { 0.0 };
+    (bottom, bottom + gap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plot_bottom;
+
+    /// A line chart's first label stands under the value axis: it starts under the lowest
+    /// number of that axis, whose lower half hangs under the plot's end, and ends at the
+    /// area's end. Without the value axis, and without labels, nothing moves.
+    #[test]
+    fn the_labels_under_a_chart_start_under_the_value_axis_lowest_number() {
+        let line_h = 14.6;
+        let (bottom, names) = plot_bottom(170.0, line_h, true, true);
+        assert!(names >= bottom + line_h / 2.0 + 2.0, "{bottom} {names}");
+        assert_eq!(names - bottom, 11.0);
+        assert!((names + line_h - 170.0).abs() < 0.001);
+        // A taller line: its half and 2 DIPs.
+        let (bottom, names) = plot_bottom(170.0, 24.0, true, true);
+        assert_eq!(names - bottom, 14.0);
+        // No value axis: the labels 2 DIPs under the plot, as before; no labels: half a line
+        // for the lowest number, or 2 DIPs.
+        assert_eq!(
+            plot_bottom(170.0, line_h, true, false),
+            (170.0 - line_h - 2.0, 170.0 - line_h)
+        );
+        assert_eq!(
+            plot_bottom(170.0, line_h, false, true).0,
+            170.0 - line_h / 2.0
+        );
+        assert_eq!(plot_bottom(170.0, line_h, false, false).0, 168.0);
     }
 }
