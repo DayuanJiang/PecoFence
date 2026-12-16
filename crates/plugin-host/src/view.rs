@@ -186,6 +186,170 @@ impl Len {
     }
 }
 
+/// One track of a grid: a length, a share of the room that is left (`fr`), a size taken from
+/// what is in it, or `minmax(least, most)`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Track {
+    Len(Len),
+    Fr(f32),
+    Auto,
+    MinContent,
+    MaxContent,
+    MinMax(Box<Track>, Box<Track>),
+}
+
+/// An entry of a grid's track list: one track, or `repeat(auto-fill, …)`: as many of these
+/// tracks as fit. (A `repeat` with a count is written out when it is read.)
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tracks {
+    One(Track),
+    AutoFill(Vec<Track>),
+}
+
+/// One end of `gridColumn` or `gridRow`: a line (from 1; negative: from the end), `span n`, or
+/// left to the grid.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum GridLine {
+    #[default]
+    Auto,
+    Line(i16),
+    Span(u16),
+}
+
+/// A grid has at most this many tracks a side that its style writes out.
+pub const MAX_TRACKS: usize = 64;
+
+/// The parts of a CSS value between the spaces that stand in no parentheses.
+fn css_words(text: &str) -> Vec<&str> {
+    let (mut out, mut depth, mut from) = (Vec::new(), 0i32, None);
+    for (i, c) in text.char_indices() {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        match (c.is_whitespace() && depth == 0, from) {
+            (true, Some(start)) => {
+                out.push(&text[start..i]);
+                from = None;
+            }
+            (false, None) => from = Some(i),
+            _ => {}
+        }
+    }
+    out.extend(from.map(|start| &text[start..]));
+    out
+}
+
+/// One track as CSS writes it: a length of ours (px, rem, em, %), `fr`, `auto`, `min-content`,
+/// `max-content`, `minmax(a, b)`.
+fn track(word: &str) -> Option<Track> {
+    let fr = |w: &str| {
+        w.strip_suffix("fr")?
+            .parse::<f32>()
+            .ok()
+            .filter(|f| f.is_finite() && *f >= 0.0)
+    };
+    if let Some(inner) = word
+        .strip_prefix("minmax(")
+        .and_then(|w| w.strip_suffix(')'))
+    {
+        let (least, most) = inner.split_once(',')?;
+        let (least, most) = (track(least.trim())?, track(most.trim())?);
+        let simple = |t: &Track| !matches!(t, Track::MinMax(..));
+        return (simple(&least) && simple(&most) && !matches!(least, Track::Fr(_)))
+            .then(|| Track::MinMax(Box::new(least), Box::new(most)));
+    }
+    Some(match word {
+        "auto" => Track::Auto,
+        "min-content" => Track::MinContent,
+        "max-content" => Track::MaxContent,
+        w => match fr(w) {
+            Some(f) => Track::Fr(f),
+            None => Track::Len(Len::read(&Value::String(w.into())).filter(|l| *l != Len::Auto)?),
+        },
+    })
+}
+
+/// `gridAutoRows` and `gridAutoColumns`: tracks without `repeat`.
+fn plain_tracks(value: &Value) -> Option<Vec<Track>> {
+    let text = match value {
+        Value::Number(n) => format!("{n}px"),
+        other => other.as_str()?.trim().to_ascii_lowercase(),
+    };
+    let tracks = css_words(&text)
+        .into_iter()
+        .map(track)
+        .collect::<Option<Vec<_>>>()?;
+    (!tracks.is_empty() && tracks.len() <= MAX_TRACKS).then_some(tracks)
+}
+
+/// `gridTemplateColumns` and `gridTemplateRows`: tracks, `repeat(n, …)` (written out) and one
+/// `repeat(auto-fill, …)` of tracks with a least size that is a length. At most
+/// [`MAX_TRACKS`] tracks. None for named lines, `fit-content()`, `auto-fit` and what else it
+/// does not know.
+fn track_list(value: &Value) -> Option<Vec<Tracks>> {
+    let text = match value {
+        Value::Number(n) => format!("{n}px"),
+        other => other.as_str()?.trim().to_ascii_lowercase(),
+    };
+    let mut out = Vec::new();
+    for word in css_words(&text) {
+        let Some(inner) = word
+            .strip_prefix("repeat(")
+            .and_then(|w| w.strip_suffix(')'))
+        else {
+            out.push(Tracks::One(track(word)?));
+            continue;
+        };
+        let (count, tracks) = inner.split_once(',')?;
+        let tracks = css_words(tracks.trim())
+            .into_iter()
+            .map(track)
+            .collect::<Option<Vec<_>>>()?;
+        match count.trim() {
+            "auto-fill" => {
+                // As many as fit: each track's least size must say how much room it takes.
+                let sized = |t: &Track| match t {
+                    Track::Len(_) => true,
+                    Track::MinMax(least, _) => matches!(**least, Track::Len(_)),
+                    _ => false,
+                };
+                let first = !out.iter().any(|t| matches!(t, Tracks::AutoFill(_)));
+                (first && !tracks.is_empty() && tracks.iter().all(sized)).then_some(())?;
+                out.push(Tracks::AutoFill(tracks));
+            }
+            n => {
+                let n = n
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=MAX_TRACKS).contains(n))?;
+                (n * tracks.len() <= MAX_TRACKS).then_some(())?;
+                (0..n).for_each(|_| out.extend(tracks.iter().cloned().map(Tracks::One)));
+            }
+        }
+    }
+    (!out.is_empty() && out.len() <= MAX_TRACKS).then_some(out)
+}
+
+/// `gridColumn` and `gridRow`: `2`, `span 2`, `1 / 3`, `2 / span 2`, `auto`.
+fn grid_place(value: &Value) -> Option<[GridLine; 2]> {
+    let text = match value {
+        Value::Number(n) => n.to_string(),
+        other => other.as_str()?.trim().to_ascii_lowercase(),
+    };
+    let end = |part: &str| match part.split_whitespace().collect::<Vec<_>>()[..] {
+        ["auto"] => Some(GridLine::Auto),
+        ["span", n] => Some(GridLine::Span(
+            n.parse().ok().filter(|n| (1..=64).contains(n))?,
+        )),
+        [n] => Some(GridLine::Line(
+            n.parse().ok().filter(|n: &i16| *n != 0 && n.abs() <= 65)?,
+        )),
+        _ => None,
+    };
+    match text.split_once('/') {
+        Some((start, stop)) => Some([end(start)?, end(stop)?]),
+        None => Some([end(&text)?, GridLine::Auto]),
+    }
+}
+
 /// A row's `style`: the CSS flexbox properties PecoFence knows, by CSS's names in camelCase and
 /// with CSS's values. A property or value it does not know is left out.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -231,6 +395,26 @@ pub struct Style {
     /// 0 none.
     pub italic: Option<bool>,
     pub decoration: Option<u8>,
+    /// `display: "grid"` (PecoFence 0.5.7): the tracks of `gridTemplateColumns` and
+    /// `gridTemplateRows`, of `gridAutoColumns` and `gridAutoRows`, `gridAutoFlow` (0 row,
+    /// 1 column, 2 row dense, 3 column dense), a child's `gridColumn` and `gridRow` (start and
+    /// end), `justifyItems` and `justifySelf` (as `alignItems`).
+    pub grid: bool,
+    pub columns: Vec<Tracks>,
+    pub rows: Vec<Tracks>,
+    pub auto_columns: Vec<Track>,
+    pub auto_rows: Vec<Track>,
+    pub auto_flow: u8,
+    pub grid_column: [GridLine; 2],
+    pub grid_row: [GridLine; 2],
+    pub justify_items: u8,
+    pub justify_self: u8,
+    /// `position: "absolute"` with `top`, `right`, `bottom`, `left` (or `inset`): the row is
+    /// placed against its container's box and takes no room among the rows.
+    pub absolute: bool,
+    pub inset: [Option<Len>; 4],
+    /// `aspectRatio`: width over height.
+    pub aspect: Option<f32>,
     /// `overflow: "hidden"`, `whiteSpace: "nowrap"`, `textOverflow: "ellipsis"`.
     pub hidden: bool,
     pub nowrap: bool,
@@ -315,9 +499,10 @@ impl Style {
         };
         match name {
             "display" => {
-                self.none = match word? {
-                    "none" => true,
-                    "flex" => false,
+                (self.none, self.grid) = match word? {
+                    "none" => (true, self.grid),
+                    "flex" => (false, false),
+                    "grid" => (false, true),
                     _ => return None,
                 }
             }
@@ -501,9 +686,44 @@ impl Style {
             }
             // Read, and neither moves anything.
             "position" => match word? {
-                "static" | "relative" => {}
+                "static" | "relative" => self.absolute = false,
+                "absolute" => self.absolute = true,
                 _ => return None,
             },
+            "top" => self.inset[0] = Some(Len::read(value)?),
+            "right" => self.inset[1] = Some(Len::read(value)?),
+            "bottom" => self.inset[2] = Some(Len::read(value)?),
+            "left" => self.inset[3] = Some(Len::read(value)?),
+            "inset" => self.inset = sides(parts())?.map(Some),
+            "aspectRatio" => {
+                // A number, or a width and a height: "16 / 9".
+                let ratio = match (number(), word.and_then(|w| w.split_once('/'))) {
+                    (Some(n), _) => n,
+                    (None, Some((w, h))) => {
+                        w.trim().parse::<f32>().ok()? / h.trim().parse::<f32>().ok()?
+                    }
+                    (None, None) => word?.parse().ok()?,
+                };
+                self.aspect = Some(ratio).filter(|r| r.is_finite() && *r > 0.0);
+                self.aspect?;
+            }
+            "gridTemplateColumns" => self.columns = track_list(value)?,
+            "gridTemplateRows" => self.rows = track_list(value)?,
+            "gridAutoColumns" => self.auto_columns = plain_tracks(value)?,
+            "gridAutoRows" => self.auto_rows = plain_tracks(value)?,
+            "gridAutoFlow" => {
+                self.auto_flow = match word? {
+                    "row" => 0,
+                    "column" => 1,
+                    "dense" | "row dense" => 2,
+                    "column dense" => 3,
+                    _ => return None,
+                }
+            }
+            "gridColumn" => self.grid_column = grid_place(value)?,
+            "gridRow" => self.grid_row = grid_place(value)?,
+            "justifyItems" => self.justify_items = align(word)?,
+            "justifySelf" => self.justify_self = align(word)?,
             _ => return None,
         }
         Some(())
@@ -548,6 +768,24 @@ impl Style {
         }
         for n in [Some(self.border), self.grow, self.shrink] {
             h.write_u32(n.unwrap_or(-1.0).to_bits());
+        }
+        // A grid's tracks and a child's place in them, a row placed by hand, a ratio.
+        let grid = (
+            &self.columns,
+            &self.rows,
+            &self.auto_columns,
+            &self.auto_rows,
+        );
+        let place = (self.grid_column, self.grid_row, self.inset, self.aspect);
+        let plain = !self.grid && !self.absolute && place == Default::default();
+        if !plain {
+            let marks = (
+                self.grid,
+                self.auto_flow,
+                self.justify_items,
+                self.justify_self,
+            );
+            format!("{grid:?} {place:?} {marks:?} {}", self.absolute).hash(h);
         }
         // A background decides whether the text has a halo: kept with the boxes.
         self.background.hash(h);
@@ -1685,7 +1923,7 @@ mod tests {
     #[test]
     fn what_a_style_does_not_know_is_left_out_and_named() {
         let (r, dropped) = rows(
-            r##"{"rows":[{"style":{"gap":-4,"color":"teal","position":"absolute","zIndex":2,"width":"3vw","flexWrap":"wrap"},
+            r##"{"rows":[{"style":{"gap":-4,"color":"teal","position":"fixed","zIndex":2,"width":"3vw","flexWrap":"wrap"},
               "children":[{"text":"a","pane":"p","follow":"f","separator":true,"size":"fit","style":{"overflow":"scroll"}}]}]}"##,
         );
         let names = [
@@ -1845,6 +2083,102 @@ mod tests {
         assert_eq!(kids[0].style.as_ref().map(|s| s.text_align), Some(1));
         assert!(r[1].children.is_none() && r[1].style.is_none() && r[1].cells.len() == 1);
         assert!(r[2].children.is_none() && r[2].key == 0);
+    }
+
+    #[test]
+    fn a_grid_a_row_placed_by_hand_and_a_ratio_are_read() {
+        let style = |json: &str| -> (Style, Vec<String>) {
+            let (r, dropped) = rows(&format!(r#"{{"rows":[{{"style":{json},"children":[]}}]}}"#));
+            (r[0].style.clone().expect("a style"), dropped)
+        };
+        let one = |t: Track| Tracks::One(t);
+        let (s, dropped) = style(
+            r#"{"display":"grid","gridTemplateColumns":"repeat(2, 1fr) 40px minmax(2rem, 1fr) auto",
+               "gridTemplateRows":"min-content max-content 50%","gridAutoRows":"minmax(20px, auto)",
+               "gridAutoFlow":"column dense","justifyItems":"center","gap":2}"#,
+        );
+        assert!(s.grid && dropped.is_empty(), "{dropped:?}");
+        let fr = || Track::Fr(1.0);
+        let least = Track::MinMax(Box::new(Track::Len(Len::Rem(2.0))), Box::new(fr()));
+        assert_eq!(
+            s.columns,
+            [
+                one(fr()),
+                one(fr()),
+                one(Track::Len(Len::Px(40.0))),
+                one(least),
+                one(Track::Auto)
+            ]
+        );
+        assert_eq!(
+            s.rows,
+            [
+                one(Track::MinContent),
+                one(Track::MaxContent),
+                one(Track::Len(Len::Percent(0.5)))
+            ]
+        );
+        let auto = Track::MinMax(Box::new(Track::Len(Len::Px(20.0))), Box::new(Track::Auto));
+        assert_eq!(
+            (s.auto_rows, s.auto_flow, s.justify_items),
+            (vec![auto], 3, 3)
+        );
+        // As many as fit: of tracks whose least size is a length.
+        let (s, _) = style(
+            r#"{"display":"grid","gridTemplateColumns":"repeat(auto-fill, minmax(120px, 1fr))"}"#,
+        );
+        assert!(matches!(&s.columns[..], [Tracks::AutoFill(t)] if t.len() == 1));
+        // A child's place, a row placed by hand, a ratio.
+        let (s, dropped) = style(
+            r#"{"gridColumn":"2 / span 2","gridRow":3,"justifySelf":"end","position":"absolute","top":0,
+               "right":"1rem","aspectRatio":"16 / 9"}"#,
+        );
+        assert!(dropped.is_empty(), "{dropped:?}");
+        assert_eq!(s.grid_column, [GridLine::Line(2), GridLine::Span(2)]);
+        assert_eq!(s.grid_row, [GridLine::Line(3), GridLine::Auto]);
+        assert_eq!((s.justify_self, s.absolute), (2, true));
+        assert_eq!(
+            s.inset,
+            [Some(Len::Px(0.0)), Some(Len::Rem(1.0)), None, None]
+        );
+        assert!((s.aspect.unwrap() - 16.0 / 9.0).abs() < 1e-5);
+        let (s, _) = style(r#"{"inset":"1px 2px","aspectRatio":1.5}"#);
+        assert_eq!(
+            s.inset.map(|l| l.unwrap()),
+            [Len::Px(1.0), Len::Px(2.0), Len::Px(1.0), Len::Px(2.0)]
+        );
+        assert_eq!(s.aspect, Some(1.5));
+        // Not read, and named: 65 tracks, named lines, fit-content(), auto-fit, auto-fill of
+        // tracks without a size, a line 0, a ratio of 0.
+        for (name, value) in [
+            ("gridTemplateColumns", "repeat(65, 1fr)"),
+            ("gridTemplateColumns", "[start] 1fr [end]"),
+            ("gridTemplateColumns", "fit-content(100px)"),
+            ("gridTemplateColumns", "repeat(auto-fit, 100px)"),
+            ("gridTemplateColumns", "repeat(auto-fill, 1fr)"),
+            ("gridTemplateRows", "minmax(1fr, 10px)"),
+            ("gridColumn", "0"),
+            ("gridRow", "a / b"),
+            ("aspectRatio", "0"),
+            ("gridAutoFlow", "diagonal"),
+        ] {
+            let (_, dropped) = style(&format!(r#"{{"{name}":"{value}"}}"#));
+            assert_eq!(dropped, [format!("style.{name}")], "{value}");
+        }
+        // The key of the boxes follows the tracks and a child's place.
+        let key = |inner: &str| {
+            rows(&format!(
+                r#"{{"rows":[{{"style":{inner},"children":[{{"text":"a"}}]}}]}}"#
+            ))
+            .0[0]
+                .key
+        };
+        let base = key(r#"{"display":"grid","gridTemplateColumns":"1fr 1fr"}"#);
+        assert_ne!(
+            base,
+            key(r#"{"display":"grid","gridTemplateColumns":"1fr 2fr"}"#)
+        );
+        assert_ne!(base, key(r#"{"gridTemplateColumns":"1fr 1fr"}"#));
     }
 
     #[test]

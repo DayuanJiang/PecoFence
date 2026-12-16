@@ -189,6 +189,8 @@ plugin-events      3   ec2    debug   plugin-events.ps1
 plugin-canvas      3   ec2    debug   plugin-canvas.ps1
 # The keys a light plugin hears (the DOM's keydown): named keys, letters, Shift+1, Ctrl+A, a held key; the keys PecoFence keeps (Tab, Ctrl+F, F5); an open box; Microsoft Pinyin (plain letters in the fence, Chinese in the box).
 plugin-keys        4   ec2    debug   plugin-keys.ps1
+# A CSS grid in a light plugin's view: two lines of seven equal columns, a badge placed by hand over the first day (it takes the click there), a box with aspectRatio.
+plugin-grid        3   ec2    debug   plugin-grid.ps1
 # Manual: the three examples (the Translator, the calendar, the cards of plugin pull request #53) need copies of their plugins beside the kit (--extra <folder>, the steps file's header); the recorded views of the store's 20 light plugins are compared with pixels-diff.sh against runs of the build before a change (a view with a text sized to the fence counts as within one level there: the script's header; its test is pixels-diff-test.sh).
 plugin-flex-examples 3 manual debug   plugin-flex.ps1                --var Part=examples
 legacy-pixels      4   manual debug   legacy-pixels.ps1
