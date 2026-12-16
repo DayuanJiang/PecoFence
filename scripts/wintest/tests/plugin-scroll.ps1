@@ -4,7 +4,10 @@
 # the row that stands there; the place is kept over the plugin's new views; a shorter view is
 # held to its content; the thumb moves the content; an open box closes with its text when its
 # region is scrolled; a region whose row is followed stays at its end as lines are added; a
-# container that hides what overflows it cuts the click, one that does not lets it through.
+# container that hides what overflows it cuts the click, one that does not lets it through; a
+# region in a region: Shift and the wheel, and Windows' sideways wheel, move the inner one
+# sideways, a click goes to the day that stands there, and the wheel over the inner one, which
+# has nothing to scroll up and down, moves the outer one.
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-scroll.ps1
 $Assets = 'C:\pf\kit\assets\plugin-scroll'
 if (-not "$Scale") { $Scale = '100' }
@@ -43,7 +46,7 @@ PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
 Pf settings set tools.enabled true | Out-Null
 Pf settings set theme light | Out-Null
 ClearFences | Out-Null
-$script:Fence = PfPluginFence 'Scroll' "60,20,$([int](420 * $K)),$([int](460 * $K))" 'scroll'
+$script:Fence = PfPluginFence 'Scroll' "60,20,$([int](420 * $K)),$([int](520 * $K))" 'scroll'
 Check 'the test plugin runs and its view shows' (WaitEv $script:Fence 'event: - \| n=\d+ logs=3' 15) (Ev $script:Fence)
 ParkMouse; Start-Sleep -Seconds 1
 
@@ -99,4 +102,33 @@ $h1 = Area ($base + 2); $h3 = Area ($base + 4); $v3 = Area ($base + 8)
 Check 'a container that hides what overflows it cuts the row under its edge; one that does not shows it whole' ($h1 -and -not $h3 -and $v3 -and ($v3.b - $v3.t) -gt 14) (DumpVal (DumpOf 'Scroll' 5) 'script_cells')
 ClickArea $v3
 Check 'the row that overflows a container without the cut takes its click' (WaitEv $script:Fence 'event: click v3 ') (Ev $script:Fence)
+
+Case 'a region in a region, and sideways'
+# The wheel with Shift held, and Windows' sideways wheel (to the right when positive), over
+# the middle of an area.
+function ShiftWheelOver($r, $notches) {
+  $p = Pt (($r.l + $r.r) / 2) (($r.t + $r.b) / 2); [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
+  [G]::KeyDown(0x10); Start-Sleep -Milliseconds 150; [CW]::Wheel($notches); Start-Sleep -Milliseconds 250; [G]::KeyUp(0x10); Start-Sleep -Milliseconds 900
+}
+function TiltOver($r, $notches) {
+  $p = Pt (($r.l + $r.r) / 2) (($r.t + $r.b) / 2); [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
+  [G]::mouse_event(0x1000, 0, 0, [uint32](([int64]$notches * 120) -band 0xFFFFFFFFL), [UIntPtr]::Zero); Start-Sleep -Milliseconds 1000
+}
+# After the row without the cut and the empty row: the outer region, the week in it, its eight
+# days, the four rows under it.
+$outer = $base + 10; $week = $outer + 1; $day = $week; $under = $week + 8
+$w0 = Area $week; $d1 = Area ($day + 1); $u1 = Area ($under + 1)
+Check 'the two regions are drawn: the week''s first days show and its last is out of sight; the first row under it shows, the fourth is under the outer region''s edge' ((Area $outer) -and $w0 -and $d1 -and $u1 -and -not (Area ($day + 8)) -and -not (Area ($under + 4))) (DumpVal (DumpOf 'Scroll' 5) 'script_cells')
+ShiftWheelOver $w0 -2
+$d5 = Area ($day + 5)
+Check 'Shift and the wheel move the week sideways: its first day is gone, a later one shows, the outer region stayed' (-not (Area ($day + 1)) -and $d5 -and [math]::Abs((Area ($under + 1)).t - $u1.t) -lt 0.6) (DumpVal (DumpOf 'Scroll' 5) 'script_cells')
+ClickArea $d5
+Check 'a click goes to the day that stands there now' (WaitEv $script:Fence 'event: click d5 ') (Ev $script:Fence)
+TiltOver (Area $week) 1
+$far = -not (Area ($day + 2)) -and (Area ($day + 7))
+TiltOver (Area $week) -6
+$back = Area ($day + 1)
+Check 'the sideways wheel of Windows moves the week on to the right, and back to its start' ($far -and $back -and [math]::Abs($back.l - $d1.l) -lt 0.6) "far=$far first day=$($back.l) was $($d1.l)"
+WheelOver (Area $week) -1
+Check 'the wheel over the week, which has nothing to scroll up and down, moves the outer region: its fourth row shows, the week is gone' ((Area ($under + 4)) -and -not (Area $week)) (DumpVal (DumpOf 'Scroll' 5) 'script_cells')
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')

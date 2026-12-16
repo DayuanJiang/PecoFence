@@ -420,12 +420,20 @@ pub struct Style {
     /// `overflow: "hidden"`, `whiteSpace: "nowrap"`, `textOverflow: "ellipsis"`.
     pub hidden: bool,
     /// `overflowY: "auto"` or `"scroll"` on a container (PecoFence 0.5.7): a region that
-    /// scrolls by itself. It is `hidden` too.
+    /// scrolls by itself. It is `hidden` too. `scroll_x`: `overflowX`, sideways.
     pub scroll: bool,
+    pub scroll_x: bool,
     pub nowrap: bool,
     pub ellipsis: bool,
     /// The properties that were not read (a name or a value PecoFence does not know).
     pub unknown: Vec<String>,
+}
+
+impl Style {
+    /// A region that scrolls by itself, up and down or sideways.
+    pub fn region(&self) -> bool {
+        self.scroll || self.scroll_x
+    }
 }
 
 impl<'de> Deserialize<'de> for Style {
@@ -668,21 +676,21 @@ impl Style {
                 }
                 self.decoration = Some(lines);
             }
-            // `auto` and `scroll` make a container a region that scrolls up and down; sideways
-            // it is cut, as `hidden`.
-            "overflow" | "overflowY" => {
-                (self.hidden, self.scroll) = match word? {
+            // `auto` and `scroll` make a container a region that scrolls: `overflowY` up and
+            // down, `overflowX` sideways, `overflow` both ways.
+            axis @ ("overflow" | "overflowY" | "overflowX") => {
+                let (hidden, scroll) = match word? {
                     "visible" => (false, false),
                     "hidden" => (true, false),
                     "auto" | "scroll" => (true, true),
                     _ => return None,
+                };
+                match axis {
+                    "overflowX" => (self.scroll_x, self.hidden) = (scroll, self.hidden || hidden),
+                    "overflowY" => (self.scroll, self.hidden) = (scroll, hidden || self.scroll_x),
+                    _ => (self.scroll, self.scroll_x, self.hidden) = (scroll, scroll, hidden),
                 }
             }
-            "overflowX" => match word? {
-                "visible" => {}
-                "hidden" | "auto" | "scroll" => self.hidden = true,
-                _ => return None,
-            },
             "whiteSpace" => {
                 self.nowrap = match word? {
                     "nowrap" => true,
@@ -753,7 +761,7 @@ impl Style {
             self.justify,
             self.align_content,
             self.text_align,
-            u8::from(self.hidden) + 2 * u8::from(self.scroll),
+            u8::from(self.hidden) + 2 * u8::from(self.scroll) + 4 * u8::from(self.scroll_x),
             u8::from(self.nowrap),
             match self.bold {
                 None => 0,
@@ -1387,20 +1395,20 @@ impl Row {
     /// A container, or a row inside one at `level` (a top-level container is level 1), cut to
     /// the limits: `left` rows of containers more in the view. What only places a top-level
     /// row is left out and named in `dropped`. Err: why the top-level container is not shown.
-    /// The regions that scroll among a container's rows: only a container is one, none stands
-    /// inside another, and a view has at most [`MAX_REGIONS`]; what is past that is cut where
-    /// it overflows and named. A `follow` row keeps the region it stands in at its end; in a
+    /// The regions that scroll among a container's rows: only a container is one (also inside
+    /// another), and a view has at most [`MAX_REGIONS`]; what is past that is cut where it
+    /// overflows and named. A `follow` row keeps the region it stands in at its end; in a
     /// container outside a region it is left out, as before.
     fn regions(&mut self, top: bool, inside: bool, left: &mut usize, dropped: &mut Vec<String>) {
         let mut region = false;
-        if let Some(s) = self.style.as_mut().filter(|s| s.scroll) {
-            region = !inside && *left > 0 && self.children.is_some();
-            s.scroll = region;
+        if let Some(s) = self.style.as_mut().filter(|s| s.region()) {
+            region = *left > 0 && self.children.is_some();
             match region {
                 true => *left -= 1,
-                false => dropped.push(
-                    "style.overflowY (a container alone scrolls, not inside another region, 8 in a view)".into(),
-                ),
+                false => {
+                    (s.scroll, s.scroll_x) = (false, false);
+                    dropped.push("style.overflow (a container alone scrolls, 8 in a view)".into());
+                }
             }
         }
         if !top && !inside && self.follow.take().is_some() {
@@ -2316,7 +2324,7 @@ mod tests {
     }
 
     #[test]
-    fn regions_that_scroll_are_containers_not_inside_one_another_and_eight_in_a_view() {
+    fn regions_that_scroll_are_containers_also_inside_one_another_and_eight_in_a_view() {
         let region = |inner: &str| {
             format!(r#"{{"style":{{"height":40,"overflowY":"auto"}},"children":[{inner}]}}"#)
         };
@@ -2332,25 +2340,47 @@ mod tests {
             nine.join(",")
         ));
         let scrolls = |row: &Row| row.style.as_ref().is_some_and(|s| s.scroll);
+        let sideways = |row: &Row| row.style.as_ref().is_some_and(|s| s.scroll_x);
         let kids = |row: &Row| row.children.clone().unwrap_or_default();
-        // A region; a followed row in it is kept; a region in it and a text that says so are
-        // cut where they overflow, and named; a followed row outside a region is left out.
+        // A region; a followed row in it is kept; a region in it is one too; a text that
+        // says so is cut where it overflows, and named; a followed row outside a region is
+        // left out.
         let first = &kids(&r[0])[0];
         assert!(scrolls(first) && kids(first)[0].follow.is_some());
         let inner = &kids(first)[1];
-        assert!(!scrolls(inner) && inner.style.as_ref().is_some_and(|s| s.hidden));
-        assert!(!scrolls(&kids(&r[0])[1]) && kids(&r[0])[2].follow.is_none());
-        // Eight regions in a view: the first one above and seven of these nine.
-        assert_eq!(kids(&r[1]).iter().filter(|k| scrolls(k)).count(), 7);
-        let plain = &kids(&r[2])[0];
-        assert!(!scrolls(plain) && plain.style.as_ref().is_some_and(|s| s.hidden));
+        assert!(scrolls(inner) && !sideways(inner));
+        let text = &kids(&r[0])[1];
+        assert!(!scrolls(text) && !sideways(text) && text.style.as_ref().is_some_and(|s| s.hidden));
+        assert!(kids(&r[0])[2].follow.is_none());
+        // Eight regions in a view: the two above and six of these nine.
+        assert_eq!(kids(&r[1]).iter().filter(|k| scrolls(k)).count(), 6);
+        // The ninth region of the view, one that would scroll sideways: cut, as the others
+        // past the eighth.
+        let last = &kids(&r[2])[0];
+        assert!(!sideways(last) && !scrolls(last) && last.style.as_ref().is_some_and(|s| s.hidden));
         assert_eq!(
             dropped,
             [
                 "follow (inside a container)",
-                "style.overflowY (a container alone scrolls, not inside another region, 8 in a view)"
+                "style.overflow (a container alone scrolls, 8 in a view)"
             ]
         );
+        // `overflowX` scrolls sideways, `overflow` both ways, and a later `overflowY` keeps
+        // what `overflowX` said.
+        let (r, _) = rows(
+            r#"{"rows":[{"style":{"overflowX":"auto"},"children":[]},
+                {"style":{"overflow":"auto"},"children":[]},
+                {"style":{"overflowX":"scroll","overflowY":"visible"},"children":[]},
+                {"style":{"overflow":"auto","overflowX":"hidden"},"children":[]}]}"#,
+        );
+        let ways = |i: usize| {
+            let s = r[i].style.as_ref().unwrap();
+            (s.scroll_x, s.scroll, s.hidden)
+        };
+        assert_eq!(ways(0), (true, false, true));
+        assert_eq!(ways(1), (true, true, true));
+        assert_eq!(ways(2), (true, false, true));
+        assert_eq!(ways(3), (false, true, true));
     }
 
     #[test]

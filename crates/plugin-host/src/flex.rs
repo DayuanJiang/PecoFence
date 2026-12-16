@@ -44,8 +44,9 @@ pub struct Placed {
     pub rect: [f32; 4],
     pub inner: [f32; 4],
     pub clip: [f32; 4],
-    /// A region that scrolls: how far its content can be moved up (0: all of it shows).
-    pub scroll: f32,
+    /// A region that scrolls: how far its content can be moved to the left and up (0: all of
+    /// it shows that way).
+    pub scroll: [f32; 2],
     /// The region the row stands in (its place in the list). Its `clip` is then what the
     /// containers between the region and the row leave, and moves with the region's content.
     pub region: Option<usize>,
@@ -398,7 +399,7 @@ pub fn place(
         // under.
         let all = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
         let above = node.parent.filter(|_| k > 0).and_then(|p| nodes[p].style);
-        let (cuts, scrolls) = above.map_or((false, false), |s| (s.hidden, s.scroll));
+        let (cuts, scrolls) = above.map_or((false, false), |s| (s.hidden, s.region()));
         let clip = match parent {
             Some(p) if cuts && !scrolls => meet(p.clip, p.rect),
             Some(p) if !cuts => p.clip,
@@ -409,10 +410,13 @@ pub fn place(
             (Some(p), false) => p.region,
             (None, _) => None,
         };
-        let scroll = match node.style.is_some_and(|s| s.scroll) {
-            true => l.scroll_height(),
-            false => 0.0,
-        };
+        let ways = node
+            .style
+            .map_or((false, false), |s| (s.scroll_x, s.scroll));
+        let scroll = [
+            if ways.0 { l.scroll_width() } else { 0.0 },
+            if ways.1 { l.scroll_height() } else { 0.0 },
+        ];
         let shown = parent.is_none_or(|p| p.shown) && !node.style.is_some_and(|s| s.none);
         placed.push(Placed {
             rect,
@@ -659,13 +663,39 @@ mod tests {
         };
         let b = cut(r#""overflow":"hidden""#);
         assert_eq!(meet(b[2].clip, b[2].rect)[3], 40.0);
-        assert_eq!((b[1].scroll, b[2].region), (0.0, None));
+        assert_eq!((b[1].scroll, b[2].region), ([0.0, 0.0], None));
         let b = cut(r#""overflowY":"auto""#);
         assert_eq!(
             (b[1].scroll, b[2].region, b[3].region),
-            (30.0, Some(1), None)
+            ([0.0, 30.0], Some(1), None)
         );
         assert_eq!(meet(b[2].clip, b[2].rect), b[2].rect);
+    }
+
+    /// A region inside a region, and one that scrolls sideways (PecoFence 0.5.7): each says
+    /// how far its own content can move, and a row names the nearest region it stands in.
+    #[test]
+    fn a_region_in_a_region_and_a_sideways_one_say_how_far_they_scroll() {
+        let b = boxes(
+            r#"{"rows":[{"style":{"height":60,"overflowY":"auto","flexDirection":"column"},"children":[
+                {"style":{"overflowX":"auto","flexDirection":"row","flexShrink":0},"children":[
+                  {"text":"a","id":"a","style":{"width":150,"flexShrink":0}},
+                  {"text":"b","id":"b","style":{"width":150,"flexShrink":0}}]},
+                {"text":"under","style":{"height":80,"flexShrink":0}}]}]}"#,
+            200.0,
+        );
+        // 0 the outer region, 1 the one in it, 2 and 3 its two cells, 4 the row under it.
+        let regions: Vec<Option<usize>> = b.iter().map(|p| p.region).collect();
+        assert_eq!(regions, [None, Some(0), Some(1), Some(1), Some(0)]);
+        // The inner one: 300 of cells in its 200, so 100 sideways and nothing up and down.
+        assert_eq!(b[1].scroll, [100.0, 0.0]);
+        // The outer one: the inner region and the 80 under it, past its own 60.
+        let inner = b[1].rect[3] - b[1].rect[1];
+        let outer = b[0].scroll;
+        assert!(
+            outer[0] == 0.0 && (outer[1] - (inner + 80.0 - 60.0)).abs() < 0.01,
+            "{outer:?}"
+        );
     }
 
     #[test]

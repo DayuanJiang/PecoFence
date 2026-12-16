@@ -496,6 +496,7 @@ impl FenceWindow {
                     }
                     msg::WM_RBUTTONUP => mouse::on_rbuttonup(h, hwnd, wparam, lparam),
                     msg::WM_MOUSEWHEEL => mouse::on_mousewheel(h, hwnd, wparam, lparam),
+                    mouse::WM_MOUSEHWHEEL => mouse::on_mousehwheel(h, hwnd, wparam, lparam),
                     msg::WM_MBUTTONDOWN | mouse::WM_NCMBUTTONDOWN => mouse::on_mbuttondown(h, hwnd),
                     mouse::WM_XBUTTONDOWN => Some(1),
                     mouse::WM_XBUTTONUP => mouse::on_xbuttonup(h, hwnd, wparam, lparam),

@@ -7,7 +7,9 @@
 //   16 the region "log", 60 tall, whose first row is followed: it stays at its end
 //   17.. "log 1" to "log N"
 // then a container 30 tall that hides what overflows it ("h1", "h2", "h3") and one that does not
-// ("v1", "v2", "v3"). A timer shows the view again every second.
+// ("v1", "v2", "v3"), an empty row 50 tall, and a region in a region: "outer", 70 tall, scrolls
+// up and down and holds "week", which scrolls sideways (eight days of 80 each: "d1" to "d8"),
+// and four rows under it ("u1" to "u4"). A timer shows the view again every second.
 let last = "-", n = 0, logs = 3, short = false, box = "";
 
 function draw() {
@@ -26,6 +28,12 @@ function draw() {
     { id: "log", style: { height: 60, overflowY: "auto", flexDirection: "column" }, children: log },
     { style: { height: 30, overflow: "hidden", borderRadius: 10, flexDirection: "column", backgroundColor: "ButtonFace" }, children: three("h") },
     { style: { height: 30, flexDirection: "column" }, children: three("v") },
+    { style: { height: 50 }, children: [] },
+    { id: "outer", style: { height: 70, overflowY: "auto", flexDirection: "column" }, children: [
+      { id: "week", style: { overflowX: "auto", flexDirection: "row", flexShrink: 0 },
+        children: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ text: "day " + i, id: "d" + i, style: { width: 80, flexShrink: 0 } })) },
+      ...[1, 2, 3, 4].map((i) => ({ text: "under " + i, id: "u" + i })),
+    ] },
   ] });
 }
 

@@ -35,8 +35,8 @@ pub(super) fn on_mousemove(
     }
     v.note_pointer_move();
     // The held thumb of a plugin's region moves the region's content with the pointer.
-    if let Some((row, grab)) = v.region_drag {
-        v.region_drag_to(row, grab, y as i32);
+    if let Some((row, grab, sideways)) = v.region_drag {
+        v.region_drag_to(row, grab, sideways, x as i32, y as i32);
         return Some(0);
     }
     // A held slider of a script fence follows the pointer, wherever it goes.

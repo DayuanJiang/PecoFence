@@ -5259,9 +5259,9 @@ pub struct ScriptRowDraw<'a> {
     /// A row that is dragged among its siblings would go here: a line at this row's top
     /// (false) or bottom (true).
     pub insert: Option<bool>,
-    /// A container that scrolls by itself: how far its content is to be moved up, and whether
-    /// it stays at its end (a row in it is followed and it stood at its end).
-    pub scroll: Option<(f32, bool)>,
+    /// A container that scrolls by itself: how far its content is to be moved to the left and
+    /// up, and whether it stays at its end (a row in it is followed and it stood at its end).
+    pub scroll: Option<([f32; 2], bool)>,
     pub hover: bool,
     /// A row inside a container (a plugin row with `children`): its container's place in the
     /// rows. A container's rows follow it. `key`: of a top-level container, a number that
@@ -5388,16 +5388,20 @@ pub struct ScriptDrawn {
     pub regions: Vec<RegionDrawn>,
 }
 
-/// A region of a plugin's view that scrolls by itself (a container with `overflowY: "auto"`),
-/// as drawn: its row, what shows of it on the surface (inside its border), how far its
-/// content is moved up and how far it can be, and its thumb (None: all of its content shows).
+/// A region of a plugin's view that scrolls by itself (a container with `overflowY` or
+/// `overflowX: "auto"`), as drawn: its row, what shows of it on the surface (inside its
+/// border), how far its content is moved to the left and up and how far it can be, its thumbs
+/// (at its right edge, and at its bottom edge for sideways; None: all of its content shows
+/// that way), and the region it stands in (its place among the regions drawn).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RegionDrawn {
     pub row: usize,
     pub view: Rect,
-    pub offset: f32,
-    pub max: f32,
+    pub offset: [f32; 2],
+    pub max: [f32; 2],
     pub thumb: Option<Rect>,
+    pub thumb_x: Option<Rect>,
+    pub parent: Option<usize>,
 }
 
 #[cfg(test)]
@@ -8019,7 +8023,7 @@ mod tests {
             let inner = style(overflow);
             let mut rows = vec![container(None, false, Some(&column))];
             rows.push(ScriptRowDraw {
-                scroll,
+                scroll: scroll.map(|(up, follows)| ([0.0, up], follows)),
                 ..container(Some(0), false, Some(&inner))
             });
             rows.extend(lines.iter().map(|t| in_container(t, true, Some(1), None)));
@@ -8036,10 +8040,11 @@ mod tests {
         let r = d.regions[0];
         let line = shown(&d, 2).expect("the first row").height();
         assert!(
-            (r.row, r.offset) == (1, 0.0) && (r.max - (6.0 * line - 50.0)).abs() < 0.6,
+            (r.row, r.offset) == (1, [0.0, 0.0]) && (r.max[1] - (6.0 * line - 50.0)).abs() < 0.6,
             "{r:?}"
         );
         assert!(shown(&d, 7).is_none() && r.thumb.is_some());
+        assert!(r.max[0] == 0.0 && r.thumb_x.is_none() && r.parent.is_none());
         let first_top = shown(&d, 2).unwrap().top;
         assert!((first_top - r.view.top).abs() < 0.6);
         // Moved by two lines: the third row stands at the region's top, the first is gone.
@@ -8053,7 +8058,8 @@ mod tests {
         // Asked for more than there is: held at the end; a region that follows stands there.
         let end = draw("auto", Some((10_000.0, false))).regions[0];
         let follows = draw("auto", Some((0.0, true))).regions[0];
-        assert!((end.offset - end.max).abs() < 1.0 && (follows.offset - follows.max).abs() < 1.0);
+        let at_end = |r: RegionDrawn| (r.offset[1] - r.max[1]).abs() < 1.0;
+        assert!(at_end(end) && at_end(follows));
         let d = draw("auto", Some((0.0, true)));
         assert!((shown(&d, 7).unwrap().bottom - r.view.bottom).abs() < 1.0);
         // `hidden` cuts the sixth row for the pointer and has nothing to scroll; `visible`
@@ -8062,6 +8068,82 @@ mod tests {
         assert!(d.regions.is_empty() && shown(&d, 7).is_none());
         let d = draw("visible", None);
         assert!((shown(&d, 7).expect("the sixth row").height() - line).abs() < 0.6);
+    }
+
+    /// A region inside a region, and one that scrolls sideways: the inner one's rows are
+    /// moved by both, what the outer one hides of the inner one takes no click, and each has
+    /// its thumbs.
+    #[test]
+    fn a_region_in_a_region_moves_its_rows_by_both_and_one_scrolls_sideways() {
+        let outer = css(
+            serde_json::json!({ "flexDirection": "column", "height": 60, "overflowY": "auto" }),
+        );
+        let inner = css(
+            serde_json::json!({ "flexDirection": "row", "overflowX": "auto", "flexShrink": 0 }),
+        );
+        let cell = css(serde_json::json!({ "width": 150, "flexShrink": 0 }));
+        let tall = css(serde_json::json!({ "height": 80, "flexShrink": 0 }));
+        // 0 the outer region, 1 the inner one, 2 and 3 its two cells, 4 a tall row under it.
+        let draw = |up: f32, left: f32| {
+            let rows = [
+                ScriptRowDraw {
+                    scroll: Some(([0.0, up], false)),
+                    ..container(None, false, Some(&outer))
+                },
+                ScriptRowDraw {
+                    scroll: Some(([left, 0.0], false)),
+                    ..container(Some(0), false, Some(&inner))
+                },
+                in_container("a", true, Some(1), Some(&cell)),
+                in_container("b", true, Some(1), Some(&cell)),
+                in_container("under", true, Some(0), Some(&tall)),
+            ];
+            drawn_pixels(200.0, 220.0, &rows, 0, 0.0, None).0
+        };
+        let shown = |d: &ScriptDrawn, row: usize| {
+            let at = d.painted.items.iter().position(|p| p.row == row)?;
+            d.painted.shown(at)
+        };
+        // Not moved: the first cell shows whole, the second in part (300 of cells in less
+        // than 200), and the inner region can move by what does not fit.
+        let d = draw(0.0, 0.0);
+        let (out, inn) = (d.regions[0], d.regions[1]);
+        assert_eq!(
+            (out.row, inn.row, out.parent, inn.parent),
+            (0, 1, None, Some(0))
+        );
+        assert!(
+            inn.max[0] > 99.0 && inn.max[1] == 0.0 && inn.thumb_x.is_some(),
+            "{inn:?}"
+        );
+        assert!(
+            out.max[1] > 30.0 && out.max[0] == 0.0 && out.thumb.is_some(),
+            "{out:?}"
+        );
+        let (a, b) = (shown(&d, 2).unwrap(), shown(&d, 3).unwrap());
+        assert!(
+            (a.width() - 150.0).abs() < 0.6 && b.width() < 60.0,
+            "{a:?} {b:?}"
+        );
+        // The inner one moved sideways to its end: the first cell shows what is left of it,
+        // the second is whole; nothing moved up or down.
+        let end = inn.max[0];
+        let d = draw(0.0, end);
+        let (a2, b2) = (shown(&d, 2).unwrap(), shown(&d, 3).unwrap());
+        assert!(
+            (a2.width() - (150.0 - end)).abs() < 1.0 && (b2.width() - 150.0).abs() < 1.0,
+            "{a2:?} {b2:?}"
+        );
+        assert!((a2.top - a.top).abs() < 0.6 && (d.regions[1].offset[0] - end).abs() < 1.0);
+        // The outer one moved up by 10 as well: the cells stand 10 higher, moved by both.
+        let d = draw(10.0, end);
+        let b3 = shown(&d, 3).unwrap();
+        assert!((b3.left - b2.left).abs() < 0.6, "{b3:?} {b2:?}");
+        assert!((d.regions[1].view.top - (inn.view.top - 10.0)).abs() < 1.0);
+        // The outer one moved past the inner one: its cells take no click, the row under
+        // them shows.
+        let d = draw(out.max[1], 0.0);
+        assert!(shown(&d, 2).is_none() && shown(&d, 3).is_none() && shown(&d, 4).is_some());
     }
 
     /// A style as a plugin writes it.
