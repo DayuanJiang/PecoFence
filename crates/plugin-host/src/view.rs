@@ -930,9 +930,9 @@ pub struct Canvas {
 
 /// Groups stand in groups this deep.
 const MAX_GROUP_DEPTH: usize = 4;
-/// A canvas has at most this many groups that clip or fade: each is a layer of Direct2D, 25 to
-/// 45 microseconds a frame on a PC without a graphics card. A group past them is drawn without
-/// its clip and its fade and is named in the log; the checker warns.
+/// A canvas has at most this many groups that clip or fade: each is a layer of Direct2D, about
+/// 40 microseconds a frame on a PC without a graphics card (26 to 44 measured). A group past
+/// them is drawn without its clip and its fade and is named in the log; the checker warns.
 pub const MAX_LAYERS: usize = 8;
 
 /// The steps of a canvas in one row: a group (`g`) stands before the steps it holds, and its
