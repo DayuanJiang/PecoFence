@@ -556,7 +556,7 @@ impl FenceChrome {
             } else if let Some(picture) = &row.image {
                 fixed(0.0, picture.height.max(8.0))
             } else if let Some(chart) = row.chart {
-                fixed(CHART_W, chart.height.unwrap_or(40.0))
+                fixed(CHART_W, chart.tall())
             } else if let Some((canvas, _)) = row.canvas {
                 node.fixed = true;
                 fixed(0.0, canvas.height)

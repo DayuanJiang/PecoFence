@@ -907,14 +907,7 @@ fn blur<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     Ok(Value::deserialize(d)?.as_bool() != Some(false))
 }
 
-/// A line chart of `values`, `height` DIPs tall.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct Chart {
-    pub values: Vec<f32>,
-    pub color: Option<String>,
-    pub height: Option<f32>,
-}
+pub use crate::chart::Chart;
 
 /// A drawing as wide as the fence and `height` DIPs tall: its steps in order.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -1289,6 +1282,12 @@ impl Row {
         }
     }
 
+    /// Names the keys of the row's chart that were not read.
+    fn chart_unknown(&mut self, dropped: &mut Vec<String>) {
+        let unknown = self.chart.iter_mut().flat_map(|c| c.unknown.drain(..));
+        dropped.extend(unknown.map(|name| format!("chart.{name}")));
+    }
+
     fn nest(
         &mut self,
         level: usize,
@@ -1322,6 +1321,7 @@ impl Row {
                 dropped.push(format!("style.{name}"));
             }
         }
+        self.chart_unknown(dropped);
         for style in self.spans.iter_mut().filter_map(|s| s.style.as_mut()) {
             for name in style.unknown.drain(..) {
                 dropped.push(format!("spans.style.{name}"));
@@ -1385,6 +1385,12 @@ impl Row {
             chart.values.truncate(MAX_VALUES);
             chart.values.retain(|v| v.is_finite());
             chart.height = height(chart.height);
+            if let Some(plot) = &mut chart.plot {
+                plot.data.truncate(MAX_VALUES);
+                plot.labels.truncate(MAX_VALUES);
+                plot.labels.iter_mut().for_each(cut);
+                cut_some(&mut plot.label);
+            }
         }
         if let Some(canvas) = &mut self.canvas {
             canvas.height = height(Some(canvas.height)).unwrap_or(1.0);
@@ -1469,6 +1475,7 @@ pub fn read(json: &str) -> serde_json::Result<(View, Vec<String>)> {
         });
         if let Some(mut row) = row {
             row.limit();
+            row.chart_unknown(&mut dropped);
             // A top-level row with a style is a container of that one row, so `style` means
             // the same everywhere; so is one with a piece that takes a click or has a style
             // (one text with ranges is a container's). A row that only the top level has takes

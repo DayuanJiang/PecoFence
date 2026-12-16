@@ -3,7 +3,10 @@
 # and runs clockwise) with a text in its middle, a filled polygon, a path with a hole by the
 # even-odd rule, a bar filled with a gradient, a bar turned by a transform, two circles with an id that overlap (a click goes to the one painted last, a
 # point in a circle's box and outside the circle is no click), and a canvas of 200 paths that
-# is drawn again every second.
+# is drawn again every second. With the test plugin assets/plugin-canvas/chart: charts by
+# Chart.js's configuration (four bars whose heights are their values on an axis to 100, a
+# filled line with axes and a legend, in the light theme and after a switch to the dark one, a key that is not read
+# named in the log).
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-canvas.ps1
 $Assets = 'C:\pf\kit\assets\plugin-canvas'
 if (-not "$Scale") { $Scale = '100' }
@@ -27,10 +30,39 @@ function At($g, $o, $x, $y) { return $g.GetPixel([int]($o[0] + $x * $K), [int]($
 function Green($c) { return $c.G -gt 200 -and $c.R -lt 80 -and $c.B -lt 80 }
 function Red($c) { return $c.R -gt 200 -and $c.G -lt 80 -and $c.B -lt 80 }
 function Magenta($c) { return $c.R -gt 200 -and $c.B -gt 200 -and $c.G -lt 80 }
+Add-Type -ReferencedAssemblies System.Drawing @'
+using System; using System.Drawing;
+public static class PxBox {
+  // The pixels of rows y0 to y1 of a picture that are within tol of a colour: how many, and
+  // their box (left, top, right, bottom).
+  public static int[] Of(Bitmap g, int r, int gr, int b, int tol, int y0, int y1) {
+    int n = 0, l = int.MaxValue, t = int.MaxValue, rt = -1, bt = -1;
+    for (int y = Math.Max(0, y0); y < Math.Min(g.Height, y1); y++) for (int x = 0; x < g.Width; x++) {
+      Color c = g.GetPixel(x, y);
+      if (Math.Abs(c.R - r) > tol || Math.Abs(c.G - gr) > tol || Math.Abs(c.B - b) > tol) continue;
+      n++; if (x < l) l = x; if (x > rt) rt = x; if (y < t) t = y; if (y > bt) bt = y;
+    }
+    return new int[] { n, l, t, rt, bt };
+  }
+  // The grey pixels of those rows (the three channels within 24 of each other) with a
+  // lightness from lo to hi: the ink of the axes' texts (the faint lines at the ticks are
+  // nearer the background).
+  public static int Grey(Bitmap g, int lo, int hi, int y0, int y1) {
+    int n = 0;
+    for (int y = Math.Max(0, y0); y < Math.Min(g.Height, y1); y++) for (int x = 0; x < g.Width; x++) {
+      Color c = g.GetPixel(x, y);
+      int max = Math.Max(c.R, Math.Max(c.G, c.B)), min = Math.Min(c.R, Math.Min(c.G, c.B));
+      if (max - min <= 24 && min >= lo && max <= hi) n++;
+    }
+    return n;
+  }
+}
+'@
 
 Case 'setup'
 CloseWindows
 PfPlacePlugin "$Assets\canvas" 'canvas'
+PfPlacePlugin "$Assets\chart" 'chart'
 PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
 Pf settings set tools.enabled true | Out-Null
 Pf settings set theme light | Out-Null
@@ -90,4 +122,45 @@ $blue = 0; $orange = 0
 for ($y = 104; $y -le 124; $y += 2) { for ($x = 0; $x -lt 290; $x++) { $c = At $g $o $x $y; if ($c.B -gt 150 -and $c.R -lt 90) { $blue++ }; if ($c.R -gt 150 -and $c.B -lt 90) { $orange++ } } }
 $g.Dispose()
 Check 'the plugin showed new views and the 200 paths are drawn' ($more -ge 3 -and $blue -gt 20 -and $orange -gt 20) "views=$more blue=$blue orange=$orange"
+
+Case 'charts by Chart.js'
+$script:Chart = PfPluginFence 'Chart' "$([int](80 + 400 * $K)),20,$([int](400 * $K)),$([int](340 * $K))" 'chart'
+$shown = $false; for ($n = 0; $n -lt 75 -and -not $shown; $n++) { $shown = (Views $script:Chart) -ge 0; Start-Sleep -Milliseconds 200 }
+Check 'the chart plugin runs and its view shows' $shown (FenceOut $script:Chart)
+ParkMouse; Start-Sleep -Seconds 1
+# The content's width in pixels.
+function ChartWidth() { $w = DumpOf 'Chart' 5; if ($w.raw -match ' content=\((\d+), (\d+)\)') { return [int]$Matches[1] }; return 0 }
+function GrabChart() {
+  $w = DumpOf 'Chart' 5
+  $x = [int]($w.l + [double](DumpVal $w 'content_x')); $y = [int]($w.t + [double](DumpVal $w 'content_y'))
+  return [Px]::Grab($x, $y, [int](380 * $K), [int](224 * $K))
+}
+# The bars stand in the first 100 of the content, the line's chart in the 120 after them.
+$split = [int](102 * $K); $end = [int](224 * $K)
+function Bars($g) { return @(@(255, 0, 0), @(0, 255, 0), @(0, 0, 255), @(255, 0, 255) | ForEach-Object { , [PxBox]::Of($g, $_[0], $_[1], $_[2], 40, 0, $split) }) }
+$g = GrabChart
+$bars = Bars $g
+$tall = @($bars | ForEach-Object { $_[4] - $_[2] + 1 }); $wide = @($bars | ForEach-Object { $_[3] - $_[1] + 1 }); $mid = @($bars | ForEach-Object { ($_[1] + $_[3]) / 2 })
+$said = "tall=$($tall -join ',') wide=$($wide -join ',') middle=$($mid -join ',') bottom=$(@($bars | ForEach-Object { $_[4] }) -join ',')"
+$heights = [math]::Abs($tall[2] - 96 * $K) -le 3 -and [math]::Abs($tall[0] - 24 * $K) -le 2 -and [math]::Abs($tall[1] - 48 * $K) -le 2 -and [math]::Abs($tall[3] - 72 * $K) -le 2
+Check 'four bars in their colours, as tall as their values on an axis that ends at 100' ($heights -and @($bars | Where-Object { [math]::Abs($_[4] - $bars[0][4]) -gt 1 }).Count -eq 0) $said
+$step = $mid[1] - $mid[0]
+$even = [math]::Abs(($mid[2] - $mid[1]) - $step) -le 2 -and [math]::Abs(($mid[3] - $mid[2]) - $step) -le 2 -and @($wide | Where-Object { [math]::Abs($_ - 0.72 * $step) -gt 3 }).Count -eq 0
+$before = $mid[0] - $step / 2; $after = (ChartWidth) - ($mid[3] + $step / 2)
+Check 'the bars stand evenly, each 0.72 of its share wide, the four shares in the middle of the fence' ($even -and $before -ge 0 -and [math]::Abs($before - $after) -le 3) "$said before=$before after=$after"
+$red = [PxBox]::Of($g, 255, 0, 0, 40, $split, $end); $green = [PxBox]::Of($g, 0, 255, 0, 40, $split, $end); $ink = [PxBox]::Grey($g, 0, 150, $split, $end)
+$g.Dispose()
+Check 'the line is drawn across the chart, with the area under it filled down to the axis' ($red[0] -gt 100 -and ($red[3] - $red[1]) -gt 250 * $K -and $green[0] -gt 1000 -and $green[4] -gt $red[2] + 20 * $K) "red=$($red -join ',') green=$($green -join ',')"
+Check 'the legend and the axes have their texts in the dark ink of the light theme' ($ink -gt 60) "ink=$ink"
+Check 'a key that PecoFence does not read is named in the log' ([bool](PfWaitLog 'chart.options.animation' 5)) ''
+# The dark theme: PecoFence picks the ink of a fence's texts by its plate, which stays light
+# over the boxes' light wallpaper, so the texts may be dark or light here.
+Pf settings set theme dark | Out-Null
+Start-Sleep -Seconds 2
+$g = GrabChart
+$bars = Bars $g
+$light = [PxBox]::Grey($g, 170, 255, $split, $end); $dark = [PxBox]::Grey($g, 0, 150, $split, $end)
+$g.Dispose()
+Check 'in the dark theme the chart is drawn again: the bars keep their colours and the texts have their ink' (@($bars | Where-Object { $_[0] -lt 100 }).Count -eq 0 -and [math]::Max($light, $dark) -gt 60) "bars=$(@($bars | ForEach-Object { $_[0] }) -join ',') light ink=$light dark ink=$dark"
+Pf settings set theme light | Out-Null
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')

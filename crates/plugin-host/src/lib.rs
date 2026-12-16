@@ -19,6 +19,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod api;
+pub mod chart;
 pub mod flex;
 pub mod view;
 pub use api::{Host, MAX_ANSWER, Note, link_address, perform, refusal, url_host};

@@ -6273,7 +6273,7 @@ impl FenceChrome {
             // from its very edges, as `pf.fence.width` says).
             let drawn_h = row
                 .chart
-                .map(|c| c.height.unwrap_or(40.0))
+                .map(Chart::tall)
                 .or(row.canvas.map(|(c, _)| c.height));
             if let Some(h) = drawn_h {
                 if in_band {
@@ -8376,8 +8376,8 @@ mod tests {
     fn plugin_rows_take_their_heights_and_report_the_pointer() {
         let chart = Chart {
             values: vec![1.0, 3.0, 2.0],
-            color: None,
             height: Some(50.0),
+            ..Chart::default()
         };
         let canvas = Canvas {
             height: 70.0,
