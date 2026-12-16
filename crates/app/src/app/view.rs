@@ -60,7 +60,14 @@ impl PluginPopup {
     pub(super) fn run(&self) -> Option<String> {
         if let Some((initial, accent)) = self.color {
             let owner = Some(self.owner);
-            let [r, g, b] = pecofence_platform::colordialog::pick(owner, Some(initial), accent)?;
+            // Beside the fence: the field that was clicked stays in sight.
+            let fence = pecofence_platform::window::window_rect(self.owner);
+            let [r, g, b] = pecofence_platform::colordialog::pick_beside(
+                owner,
+                Some(initial),
+                accent,
+                Some(fence),
+            )?;
             return Some(format!("#{r:02x}{g:02x}{b:02x}"));
         }
         let menu = pecofence_platform::tray::PopupMenu::new();

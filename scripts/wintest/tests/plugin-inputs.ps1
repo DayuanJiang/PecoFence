@@ -222,7 +222,13 @@ CClick (CHit 5)
 $dlg = WaitWin '#32770' 6
 Start-Sleep -Milliseconds 2300
 $more = (Count $script:Ctl 'n') - $views
+# Where the dialog stands: beside the fence, its top at the fence's.
+$dr = if ($dlg -ne [IntPtr]::Zero) { Rect $dlg } else { $null }
+$fr = (FenceGet $script:Ctl).windowRect
 [G]::Press(0x0D); Start-Sleep -Milliseconds 800
+$right = $dr -and $dr.L -ge $fr.x + $fr.w -and $dr.L -le $fr.x + $fr.w + [int](12 * $K)
+$left = $dr -and $dr.R -le $fr.x -and $dr.R -ge $fr.x - [int](12 * $K) -and $dr.L -ge 0
+Check 'the colour dialog opens beside the fence (right of it, left where the right has no room), its top at the fence''s' (($right -or $left) -and [math]::Abs($dr.T - $fr.y) -le 2) "the dialog $($dr.L),$($dr.T),$($dr.R),$($dr.B); the fence $($fr.x),$($fr.y) $($fr.w)x$($fr.h)"
 Check 'a click on the colour opens the dialog of Windows, the plugin shows new views meanwhile, and OK sends change with the colour' ($dlg -ne [IntPtr]::Zero -and $more -ge 2 -and (WaitEv $script:Ctl 'event: change ink #0078d4 ')) "$(Ev $script:Ctl); views while open: $more"
 $heard = Count $script:Ctl 'ev'
 CClick (CHit 5)
