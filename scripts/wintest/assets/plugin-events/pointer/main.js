@@ -6,7 +6,7 @@
 //     or -), how many it heard of each kind, and the views shown (n)
 // A timer shows the view again every second.
 let log = [], n = 0;
-const heard = { pointerdown: 0, pointerup: 0, click: 0, contextmenu: 0 };
+const heard = { pointerdown: 0, pointerup: 0, click: 0, contextmenu: 0, dblclick: 0 };
 
 function draw() {
   const counts = Object.keys(heard).map((k) => k + "=" + heard[k]).join(" ");

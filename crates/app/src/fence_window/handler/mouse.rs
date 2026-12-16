@@ -1079,12 +1079,24 @@ pub(super) fn on_lbuttondblclk(
             .script_double_click(x, y)
             .or_else(|| v.script_slider_press(x, y))
         {
+            // A plugin hears the second press and its release before the double-click, as
+            // the DOM tells them (down, up, click, down, up, dblclick). The release is told
+            // with the press: the double-click acts at the press, as it did.
+            let pointer = match &cmd {
+                Command::ScriptRowClicked {
+                    target,
+                    double: true,
+                    ..
+                } => [false, true].map(|up| v.plugin_pointer(*target, up, (x, y))),
+                _ => [None, None],
+            };
             let capture = v.slider_drag.is_some();
             let _ = v.redraw_content();
             drop(guard);
             if capture {
                 window::set_capture(hwnd);
             }
+            pointer.into_iter().flatten().for_each(|p| queue.push(p));
             queue.push(cmd);
             return Some(0);
         }

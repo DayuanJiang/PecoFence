@@ -244,6 +244,13 @@ Start-Sleep -Milliseconds 2300
 $more = (Count $script:Ptr 'n') - $views
 MUp; Start-Sleep -Milliseconds 500
 Check 'two new views between the press and the release: the click arrives' ($more -ge 2 -and (WaitEv $script:Ptr 'click row \d+,\d+ --- \| pointerdown=4 pointerup=4 click=3')) "$(Ev $script:Ptr); views meanwhile: $more"
+# A double-click: the second press and its release are told before the double-click, as the
+# DOM tells them (down, up, click, down, up, dblclick; a plain row's second click is the
+# double-click itself).
+Start-Sleep -Milliseconds 800
+[G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 90; [G]::Click($p[0], $p[1])
+Check 'a double-click: the second press and its release are told before dblclick' (WaitEv $script:Ptr 'event: pointerdown row \d+,\d+ --- ; pointerup row \d+,\d+ --- ; dblclick row \d+,\d+ --- \| pointerdown=6 pointerup=6 click=4 contextmenu=0 dblclick=1') (Ev $script:Ptr)
+Start-Sleep -Milliseconds 800
 
 Case 'the right-click event beside the menu'
 [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
