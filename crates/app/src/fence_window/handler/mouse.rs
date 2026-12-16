@@ -421,9 +421,13 @@ pub(super) fn on_lbuttondown(
         }
         // The thumb of a plugin's region that scrolls by itself: held, it moves the region's
         // content with the pointer.
-        if let Some((at, _, cy)) = v.region_at(x, y, true) {
+        if let Some((at, cx, cy, sideways)) = v.region_at(x, y, true) {
             let r = v.script_regions[at];
-            v.region_drag = Some((r.row, cy - r.thumb.map_or(cy, |t| t.top)));
+            let grab = match sideways {
+                true => cx - r.thumb_x.map_or(cx, |t| t.left),
+                false => cy - r.thumb.map_or(cy, |t| t.top),
+            };
+            v.region_drag = Some((r.row, grab, sideways));
             drop(guard);
             window::set_capture(hwnd);
             queue.push(Command::RaiseFence(hwnd));
@@ -1473,6 +1477,30 @@ pub(super) fn note_edit_mouse(
     }
 }
 
+/// Windows' sideways wheel (a tilt wheel, two fingers moved sideways on a touchpad).
+pub(super) const WM_MOUSEHWHEEL: u32 = 0x020E;
+
+/// The sideways wheel moves a plugin's region that scrolls sideways under the pointer, three
+/// lines a notch, to the right for a turn to the right; at its end the region it stands in.
+pub(super) fn on_mousehwheel(
+    h: &HandlerCtx,
+    hwnd: HWND,
+    wparam: usize,
+    lparam: isize,
+) -> Option<isize> {
+    let delta = msg::hi_u16(wparam) as u16 as i16 as i32;
+    let at = pecofence_platform::POINT {
+        x: msg::lo_i16(lparam),
+        y: msg::hi_i16(lparam),
+    };
+    let pt = window::screen_to_client(hwnd, at);
+    let mut guard = h.view.borrow_mut();
+    let v = guard.as_mut()?;
+    let moved = v.region_wheel(pt.x, pt.y, true, delta as f32 / msg::WHEEL_DELTA as f32);
+    tracing::debug!(fence = %v.active, delta, moved, "sideways wheel over the fence");
+    moved.then_some(0)
+}
+
 pub(super) fn on_mousewheel(
     h: &HandlerCtx,
     hwnd: HWND,
@@ -1584,13 +1612,16 @@ pub(super) fn on_mousewheel(
         }
         v.wheel_plugin_accum = (None, 0);
         // Over a region that scrolls by itself the wheel is the region's, three lines a notch,
-        // until the region is at its end that way; then it is the fence's.
-        if let Some((at, ..)) = v.region_at(pt.x, pt.y, false) {
-            let step = 3.0 * v.script_scroll.row_step.max(16.0);
-            let to = v.script_regions[at].offset - delta as f32 / msg::WHEEL_DELTA as f32 * step;
-            if v.region_scroll_to(at, to) {
-                return Some(0);
-            }
+        // until the region is at its end that way; then it is the region's that it stands in,
+        // and at last the fence's. With Shift the wheel moves a region sideways.
+        let sideways = wparam & msg::MK_SHIFT as usize != 0;
+        if v.region_wheel(
+            pt.x,
+            pt.y,
+            sideways,
+            -(delta as f32) / msg::WHEEL_DELTA as f32,
+        ) {
+            return Some(0);
         }
         // Windows "lines per notch" (SPI_GETWHEELSCROLLLINES) rows in
         // List / Details, one grid row in Icons, a viewport when set to

@@ -2486,10 +2486,10 @@ impl FenceViewState {
                     .map(|gap| gap.below),
                 // A region that scrolls: where it stood; one that follows a row is at its
                 // end when it is new and while it stands there.
-                scroll: (r.container && r.style.as_ref().is_some_and(|s| s.scroll)).then(|| {
+                scroll: (r.container && r.style.as_ref().is_some_and(|s| s.region())).then(|| {
                     let key = super::region_key(r, i);
                     let kept = self.region_scroll.iter().find(|k| k.0 == key);
-                    let (offset, at_end) = kept.map_or((0.0, true), |k| (k.1, k.2));
+                    let (offset, at_end) = kept.map_or(([0.0, 0.0], true), |k| (k.1, k.2));
                     (offset, r.sticks && at_end)
                 }),
                 // Also a row with a look under the pointer, the wheel or a menu of its own (a
@@ -2617,7 +2617,7 @@ impl FenceViewState {
         self.region_scroll = (drawn.regions.iter())
             .filter_map(|r| {
                 let key = super::region_key(rows.get(r.row)?, r.row);
-                Some((key, r.offset, r.offset >= r.max - 0.5))
+                Some((key, r.offset, r.offset[1] >= r.max[1] - 0.5))
             })
             .collect();
         self.script_regions = drawn.regions;

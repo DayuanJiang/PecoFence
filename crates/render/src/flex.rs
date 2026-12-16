@@ -719,9 +719,10 @@ impl FenceChrome {
         let mut cache = self.flex.borrow_mut();
         // The containers that cut what overflows them and whose rows are being painted, the
         // innermost last, each with its clip; and the regions that scroll: their place, the
-        // clip of their rows' records and how far their content is moved up.
+        // clip of their rows' records, how far their content is moved to the left and up (with
+        // the regions they stand in), and their place among the regions drawn.
         let mut cuts = Cuts(Vec::new());
-        let mut scrolls: Vec<(usize, u16, f32)> = Vec::new();
+        let mut scrolls: Vec<(usize, u16, [f32; 2], usize)> = Vec::new();
         let drawn = regions.len();
         let within_of = |k: usize, c: usize| {
             let up = |k: usize| rows[first + k].parent.filter(|_| k > 0).map(|p| p - first);
@@ -738,7 +739,8 @@ impl FenceChrome {
             // A row inside a region stands where the region's content is moved to, and its
             // records stand in the region's clip.
             let moved = (b.placed.region).and_then(|r| scrolls.iter().find(|s| s.0 == r));
-            let (clip, oy) = moved.map_or((clip, oy), |s| (s.1, oy - s.2));
+            let moved = moved.copied();
+            let (clip, ox, oy) = moved.map_or((clip, ox, oy), |s| (s.1, ox - s.2[0], oy - s.2[1]));
             let (i, row) = (first + k, &rows[first + k]);
             let (r, inner) = (b.placed.rect, b.placed.inner);
             let rect = Rect {
@@ -771,23 +773,32 @@ impl FenceChrome {
                 let edge = row.style.map_or(0.0, |s| s.border);
                 let view = on([r[0] + edge, r[1] + edge, r[2] - edge, r[3] - edge]);
                 let max = b.placed.scroll;
-                let offset = px.snap(if follows { max } else { wanted.clamp(0.0, max) });
+                let up = if follows {
+                    max[1]
+                } else {
+                    wanted[1].clamp(0.0, max[1])
+                };
+                let offset = [px.snap(wanted[0].clamp(0.0, max[0])), px.snap(up)];
                 let within = painted.clip(PaintClip {
                     rect: view,
                     radius: (row.style.map_or(0.0, |s| s.radius) - edge).max(0.0),
                     region: Some(i),
                     parent: Some(clip),
                 });
-                scrolls.push((k, within, offset));
-                let thumb = (max > 0.5).then(|| {
-                    let h = view.height();
-                    let len = (h * h / (h + max)).max(20.0).min(h);
-                    Rect::from_xywh(
-                        view.right - 5.0,
-                        view.top + (h - len) * offset / max,
-                        3.0,
-                        len,
-                    )
+                // Its rows are moved by it and by the regions it stands in.
+                let outer = moved.map_or([0.0, 0.0], |s| s.2);
+                let whole = [outer[0] + offset[0], outer[1] + offset[1]];
+                scrolls.push((k, within, whole, regions.len()));
+                // A thumb at its right edge, and one at its bottom edge for sideways.
+                let (w, h) = (view.width(), view.height());
+                let part = |room: f32, max: f32| (room * room / (room + max)).max(20.0).min(room);
+                let thumb = (max[1] > 0.5).then(|| {
+                    let top = view.top + (h - part(h, max[1])) * offset[1] / max[1];
+                    Rect::from_xywh(view.right - 5.0, top, 3.0, part(h, max[1]))
+                });
+                let thumb_x = (max[0] > 0.5).then(|| {
+                    let left = view.left + (w - part(w, max[0])) * offset[0] / max[0];
+                    Rect::from_xywh(left, view.bottom - 5.0, part(w, max[0]), 3.0)
                 });
                 regions.push(RegionDrawn {
                     row: i,
@@ -795,6 +806,8 @@ impl FenceChrome {
                     offset,
                     max,
                     thumb,
+                    thumb_x,
+                    parent: moved.map(|s| s.3),
                 });
             }
             // What it stands in: the first row upward that has a record.
@@ -963,9 +976,24 @@ impl FenceChrome {
         }
         // The regions' thumbs, over their rows.
         drop(cuts);
-        for thumb in regions[drawn..].iter().filter_map(|r| r.thumb) {
-            brush.set_color(with_alpha(theme.text_primary, 0.4));
-            session.fill_rounded_rect(&RoundedRect::uniform(thumb, 1.5), &brush);
+        // (A thumb of a region in a region shows where the outer one's view has it.)
+        let shows = |t: &Rect, mut up: Option<usize>| {
+            while let Some(r) = up.and_then(|at| regions.get(at)) {
+                let v = r.view;
+                if t.left < v.left || t.top < v.top || t.right > v.right || t.bottom > v.bottom {
+                    return false;
+                }
+                up = r.parent;
+            }
+            true
+        };
+        for r in &regions[drawn..] {
+            for thumb in [r.thumb, r.thumb_x].into_iter().flatten() {
+                if shows(&thumb, r.parent) {
+                    brush.set_color(with_alpha(theme.text_primary, 0.4));
+                    session.fill_rounded_rect(&RoundedRect::uniform(thumb, 1.5), &brush);
+                }
+            }
         }
         Ok(boxes.height)
     }

@@ -469,9 +469,9 @@ pub struct FenceViewState {
     /// A plugin's regions that scroll by themselves: by key ([`super::region_key`]), how far
     /// the content is moved up and whether that is its end; the regions as drawn last; and a
     /// thumb that is held: its region's row and where on the thumb it was taken (DIPs).
-    pub(super) region_scroll: Vec<(u64, f32, bool)>,
+    pub(super) region_scroll: Vec<(u64, [f32; 2], bool)>,
     pub(super) script_regions: Vec<pecofence_render::fence_chrome::RegionDrawn>,
-    pub(super) region_drag: Option<(usize, f32)>,
+    pub(super) region_drag: Option<(usize, f32, bool)>,
     /// A `draggable` row of a plugin's view is being dragged among its siblings (the pressed
     /// row): where it would go now, and when the rows last scrolled for it.
     pub(super) reorder: Option<(Option<super::ReorderGap>, Instant)>,
@@ -1347,37 +1347,49 @@ impl FenceViewState {
         }
     }
 
-    /// The region that scrolls by itself under client point (`x`, `y`), with the point in
-    /// content DIPs; `thumb`: only when the point is on its thumb (a little wider than drawn).
-    pub(super) fn region_at(&self, x: i32, y: i32, thumb: bool) -> Option<(usize, f32, f32)> {
+    /// The innermost region that scrolls by itself under client point (`x`, `y`), with the
+    /// point in content DIPs and whether it is on the region's sideways thumb; `thumb`: only
+    /// when the point is on one of its thumbs (a little wider than drawn). A region in a region
+    /// is under the point where the outer one shows it.
+    pub(super) fn region_at(&self, x: i32, y: i32, thumb: bool) -> Option<(usize, f32, f32, bool)> {
         if self.script.is_none() || self.rolled_up {
             return None;
         }
         let scale = self.scale();
         let cx = (x - self.content_x) as f32 / scale;
         let cy = (y - self.content_y) as f32 / scale;
+        let regions = &self.script_regions;
         let inside = |r: &pecofence_render::Rect| {
             cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom
         };
-        let on_thumb = |r: &pecofence_render::fence_chrome::RegionDrawn| {
-            r.thumb.is_some_and(|t| {
-                cx >= t.left - 6.0 && cx < t.right + 3.0 && cy >= t.top && cy < t.bottom
+        let shows = |at: usize| {
+            let up = |at: &usize| regions.get(*at).and_then(|r| r.parent);
+            std::iter::successors(Some(at), up).all(|at| inside(&regions[at].view))
+        };
+        let near = |t: Option<pecofence_render::Rect>, across: bool| {
+            t.is_some_and(|t| match across {
+                true => cx >= t.left && cx < t.right && cy >= t.top - 6.0 && cy < t.bottom + 3.0,
+                false => cx >= t.left - 6.0 && cx < t.right + 3.0 && cy >= t.top && cy < t.bottom,
             })
         };
-        let at = (self.script_regions.iter())
-            .position(|r| inside(&r.view) && (!thumb || on_thumb(r)))?;
-        Some((at, cx, cy))
+        let at = (0..regions.len()).rev().find(|at| {
+            let r = &regions[*at];
+            shows(*at) && (!thumb || near(r.thumb, false) || near(r.thumb_x, true))
+        })?;
+        Some((at, cx, cy, near(regions[at].thumb_x, true)))
     }
 
-    /// Moves the content of the region drawn at `at` to `offset` (held to what there is) and
-    /// draws the fence again; false when it stands there already. The editor of a text box
-    /// that stands in the region closes with its text: the box moves away under it.
-    pub(super) fn region_scroll_to(&mut self, at: usize, offset: f32) -> bool {
+    /// Moves the content of the region drawn at `at` to `offset` (held to what there is)
+    /// sideways (`axis` 0) or up and down (1) and draws the fence again; false when it stands
+    /// there already. The editor of a text box that stands in the region closes with its text:
+    /// the box moves away under it.
+    pub(super) fn region_scroll_to(&mut self, at: usize, axis: usize, offset: f32) -> bool {
         let Some(r) = self.script_regions.get(at).copied() else {
             return false;
         };
-        let to = offset.clamp(0.0, r.max);
-        if (to - r.offset).abs() < 0.5 {
+        let mut to = r.offset;
+        to[axis] = offset.clamp(0.0, r.max[axis]);
+        if (to[axis] - r.offset[axis]).abs() < 0.5 {
             return false;
         }
         let rows = self.script.as_ref().map_or(&[][..], |s| &s.rows[..]);
@@ -1396,26 +1408,59 @@ impl FenceViewState {
             });
         }
         self.region_scroll.retain(|k| k.0 != key);
-        self.region_scroll.push((key, to, to >= r.max - 0.5));
-        tracing::debug!(fence = %self.active, row = r.row, to, max = r.max, "plugin region scrolled");
+        self.region_scroll.push((key, to, to[1] >= r.max[1] - 0.5));
+        tracing::debug!(fence = %self.active, row = r.row, axis, to = to[axis], max = r.max[axis], "plugin region scrolled");
         let _ = self.redraw_content();
         true
     }
 
-    /// The held thumb of the region of row `row`, taken `grab` DIPs under its top, follows the
-    /// pointer at client `y`: the region's content goes where the thumb stands for.
-    pub(super) fn region_drag_to(&mut self, row: usize, grab: f32, y: i32) {
+    /// The wheel over the regions under client point (`x`, `y`): the innermost one that can
+    /// still move that way takes it, `notches` of three lines down or (`sideways`) to the
+    /// right; at its end the wheel is the next one's outward. False when none moved.
+    pub(super) fn region_wheel(&mut self, x: i32, y: i32, sideways: bool, notches: f32) -> bool {
+        let step = 3.0 * self.script_scroll.row_step.max(16.0);
+        let axis = usize::from(!sideways);
+        let mut at = self.region_at(x, y, false).map(|r| r.0);
+        while let Some(i) = at {
+            let r = self.script_regions[i];
+            if self.region_scroll_to(i, axis, r.offset[axis] + notches * step) {
+                return true;
+            }
+            at = r.parent;
+        }
+        false
+    }
+
+    /// The held thumb of the region of row `row`, taken `grab` DIPs under its top (or right
+    /// of its left edge: `sideways`), follows the pointer at client (`x`, `y`): the region's
+    /// content goes where the thumb stands for.
+    pub(super) fn region_drag_to(&mut self, row: usize, grab: f32, sideways: bool, x: i32, y: i32) {
         let Some(at) = self.script_regions.iter().position(|r| r.row == row) else {
             self.region_drag = None;
             return;
         };
         let r = self.script_regions[at];
-        let Some(thumb) = r.thumb else {
+        let scale = self.scale();
+        let (thumb, pointer, from, room, axis) = match sideways {
+            true => {
+                let cx = (x - self.content_x) as f32 / scale;
+                (r.thumb_x, cx, r.view.left, r.view.width(), 0)
+            }
+            false => {
+                let cy = (y - self.content_y) as f32 / scale;
+                (r.thumb, cy, r.view.top, r.view.height(), 1)
+            }
+        };
+        let Some(thumb) = thumb else {
             return;
         };
-        let cy = (y - self.content_y) as f32 / self.scale();
-        let way = (r.view.bottom - r.view.top - (thumb.bottom - thumb.top)).max(1.0);
-        self.region_scroll_to(at, (cy - grab - r.view.top) / way * r.max);
+        let length = if sideways {
+            thumb.width()
+        } else {
+            thumb.height()
+        };
+        let way = (room - length).max(1.0);
+        self.region_scroll_to(at, axis, (pointer - grab - from) / way * r.max[axis]);
     }
 
     /// A plugin fence: what its plugin hears of a press (`up`: of the release after one) on
