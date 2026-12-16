@@ -442,7 +442,10 @@ Pf fence move $cid --rect '100,100,240,140' | Out-Null
 Start-Sleep -Milliseconds 1200
 $w = DumpOf '时钟'
 $wide = [UX]::Ink($w.l + 16, $w.t + 38, 200, 50, 50) -split ' '
-Check 'at 240 px the seconds are back' ([int]$wide[1] -ge 100) "the time's last text pixel is $($wide[1]) px from its left edge; time form: $(DumpVal $w 'clock_time')"
+# Whether the seconds show is the fence's own word (clock_time: full, or short for a form
+# without them); the width of the text says only that it grew. A width of 100 px was asked
+# here, and a time of narrow digits has less with its seconds (95 px at 1:19:07).
+Check 'at 240 px the seconds are back' ((DumpVal $w 'clock_time') -eq 'full' -and [int]$wide[1] -gt [int]$ink[1]) "time form: $(DumpVal $w 'clock_time'); the time's last text pixel is $($wide[1]) px from its left edge, $($ink[1]) px in the 86 px wide clock"
 # A 12 hour format without seconds: at 86 px the hours and minutes stay whole, the AM / PM goes.
 Pf settings set tools.clockSeconds false | Out-Null
 Set-Culture en-US
