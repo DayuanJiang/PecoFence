@@ -436,7 +436,12 @@ first sight" is switched off with them: with it a file Defender's cloud has not 
 corner of the screen, where the checks look (it covered the window under test in four jobs on
 2026-12-07, on standing boxes). Left to itself a box
 just launched replaces Edge and the WebView2 runtime four to seven minutes after its start and installs
-Windows components for a quarter of an hour, in the middle of the lines. Two things follow:
+Windows components for a quarter of an hour, in the middle of the lines. Windows' Automatic Maintenance
+is switched off with them (`MaintenanceDisabled` = 1): on a box fresh from the image it starts some
+twenty tasks 14 minutes after the sign-in and again after 26 to 33 minutes, one of them holds a registry
+hive for about 0.7 s and the disk is busy with the rest, and a job that ran just then failed its last
+check, the UI thread's answer within 300 ms (two lines of 502 in the whole suite of 2026-12-16).
+`up`'s line "updates: off (...)" ends with "Automatic Maintenance off". Two things follow:
 
 - The WebView2 runtime under test is the image's. `box.sh webview <name>` prints it and its age
   ("WebView2 runtime 158.0.4370.45, built 2026-11-25, 12 days ago"). Before a release, and whenever it

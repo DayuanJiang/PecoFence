@@ -25,6 +25,16 @@
 #    the file (2026-12-08, 13 boxes: every other process is made in 1 ms). A check that gives a
 #    process start under 2 s failed from it once in 31 runs (watchdog-dump, job m24: 2,035 ms). The
 #    update is taken now and waited for, so that no job meets it.
+#
+# 3. Windows' Automatic Maintenance is switched off with the updates (MaintenanceDisabled = 1 under
+#    Schedule\Maintenance). On a box fresh from the image it starts some twenty tasks in one second
+#    14 minutes after the sign-in and again after 26 to 33 minutes; one of them (RegIdleBackup)
+#    holds a registry hive about 0.7 s, and every key open of another program waits behind it,
+#    while the disk is busy with the others (found 2026-12-11 with a probe and a wait trace). A
+#    job's last check, the UI thread's answer within 300 ms, failed from it at exactly those ages:
+#    two lines of 502 in the whole suite of 2026-12-16 (371 ms inside NtOpenKeyEx at 26.0 minutes,
+#    891 ms at a start of the program at 14.0 minutes). A PC runs its maintenance while its
+#    person is away; a box has no such hour. WINTEST_UPDATES=on takes the value out again.
 $ErrorActionPreference = 'SilentlyContinue'
 if (-not $PfUpdates) { $PfUpdates = 'off' }
 $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('o')
@@ -35,6 +45,7 @@ $off = $PfUpdates -ne 'on'
 $mark = 'C:\pf\updates.txt'
 $todo = $onEc2 -and (Get-Content $mark -TotalCount 1) -ne "$boot $PfUpdates"
 $wu = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'; $store = 'HKLM:\SOFTWARE\Policies\Microsoft\WindowsStore'
+$maint = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance'
 $waited = 0
 if ($todo) {
   # Edge's updater first: it starts two minutes after boot.
@@ -46,8 +57,11 @@ if ($todo) {
     foreach ($s in 'edgeupdate', 'edgeupdatem') { Stop-Service $s -Force; Set-Service $s -StartupType Disabled }
     Get-Process MicrosoftEdgeUpdate | Stop-Process -Force
     Set-MpPreference -DisableBlockAtFirstSeen $true
+    if (-not (Test-Path $maint)) { New-Item $maint | Out-Null }
+    Set-ItemProperty $maint MaintenanceDisabled 1 -Type DWord
   } else {
     Set-MpPreference -DisableBlockAtFirstSeen $false
+    Remove-ItemProperty $maint MaintenanceDisabled
     Get-ScheduledTask -TaskName 'MicrosoftEdgeUpdateTask*' | Enable-ScheduledTask | Out-Null
     & sc.exe config edgeupdate start= delayed-auto | Out-Null; Set-Service edgeupdatem -StartupType Manual
     Remove-ItemProperty "$wu\AU" UseWUServer, NoAutoUpdate; Remove-ItemProperty $wu WUServer, WUStatusServer, DoNotConnectToWindowsUpdateInternetLocations; Remove-ItemProperty $store AutoDownload
@@ -105,7 +119,7 @@ if ($todo) {
     Start-Service UsoSvc
   }
   $webview = (Get-Item 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe' | Sort-Object LastWriteTime | Select-Object -Last 1).VersionInfo.FileVersion
-  $state = "Edge's updater: tasks $((@(Get-ScheduledTask -TaskName 'MicrosoftEdgeUpdateTask*') | ForEach-Object { $_.State }) -join ', '), services $((Get-Service edgeupdate, edgeupdatem | ForEach-Object { $_.StartType }) -join ', '); Windows Update: server '$((Get-ItemProperty $wu).WUServer)', no automatic update '$((Get-ItemProperty "$wu\AU").NoAutoUpdate)'; Defender's block at first sight $(if ((Get-MpPreference).DisableBlockAtFirstSeen) { 'off' } else { 'on' })"
+  $state = "Edge's updater: tasks $((@(Get-ScheduledTask -TaskName 'MicrosoftEdgeUpdateTask*') | ForEach-Object { $_.State }) -join ', '), services $((Get-Service edgeupdate, edgeupdatem | ForEach-Object { $_.StartType }) -join ', '); Windows Update: server '$((Get-ItemProperty $wu).WUServer)', no automatic update '$((Get-ItemProperty "$wu\AU").NoAutoUpdate)'; Defender's block at first sight $(if ((Get-MpPreference).DisableBlockAtFirstSeen) { 'off' } else { 'on' }); Automatic Maintenance $(if ((Get-ItemProperty $maint).MaintenanceDisabled -eq 1) { 'off' } else { 'on' })"
   Set-Content $mark "$boot $PfUpdates"
   "updates: $(if ($off) { 'off' } else { 'as Windows has them' }) ($state); WebView2 runtime $webview$(if ($waited -ge 2) { "; waited $waited s for an installer of the updater" })"
 }
