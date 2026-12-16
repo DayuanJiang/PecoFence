@@ -466,7 +466,10 @@ Windows components for a quarter of an hour, in the middle of the lines. Two thi
   beside `warm.ps1`: about 330 s on a new box from such an image (a fleet was ready after 491 to 495 s
   for 385 s), no time when nothing waits; `fleet` prints what each box compiled. `fleet` refuses an image older than 35 days
   (`WINTEST_OLD_IMAGE=1` for the box that makes the new one), and `up` refuses to start a stopped box
-  whose `Patched` tag is older than that.
+  whose `Patched` tag is older than that. Both also refuse what was made or patched before Microsoft's
+  last update day (the second Tuesday of a month, 18:00 UTC) once that day is more than 3 days ago, so
+  that no box runs for weeks without a month's security updates (`update-day.sh`, tested by
+  `update-day-test.sh`).
 
 Private settings live outside the repo in `~/.config/pecofence-wintest/`: `config.sh` (pf's
 password on the boxes `WINTEST_PF_PASSWORD` and in the Hyper-V guests `WINTEST_HV_PASSWORD`, AMI,

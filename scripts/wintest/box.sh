@@ -27,6 +27,9 @@ source "$CONF/config.sh"
 export AWS_REGION=${WINTEST_REGION:-ap-northeast-1}
 STATE=${WINTEST_STATE:-/tmp/pecofence-wintest}
 mkdir -p "$STATE"
+# Microsoft's update day: last_update_day, updates_missed.
+# shellcheck source=update-day.sh
+source "$(dirname "$0")/update-day.sh"
 
 box_line() { grep -E "^$1 " "$CONF/boxes" 2>/dev/null | head -1; }
 box_id() { box_line "$1" | awk '{print $2}'; }
@@ -137,10 +140,13 @@ case "${1:-}" in
     name=${2:?name}; iid=$(box_id "$name")
     [ -z "$iid" ] && { echo "no box $name in $CONF/boxes"; exit 1; }
     st=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[0].Instances[0].State.Name' --output text)
-    # A box that stood stopped has no security update since box.sh patch wrote its Patched tag.
+    # A box that stood stopped has no security update since box.sh patch wrote its Patched tag:
+    # refused when that is over 35 days ago, or before Microsoft's last update day once that
+    # day is more than 3 days ago.
     if [ "$st" = stopped ] && [ "${WINTEST_UPDATES:-off}" != on ]; then
       patched=$(aws ec2 describe-tags --filters "Name=resource-id,Values=$iid" Name=key,Values=Patched --query 'Tags[0].Value' --output text)
-      [ "$patched" != None ] && [ $(( ($(date +%s) - $(date -d "$patched" +%s)) / 86400 )) -le 35 ] || { echo "box $name: Windows' updates last installed: $patched. First: box.sh patch $name"; exit 1; }
+      [ "$patched" != None ] && [ $(( ($(date +%s) - $(date -d "$patched" +%s)) / 86400 )) -le 35 ] && ! updates_missed "$(date -d "$patched" +%s)" \
+        || { echo "box $name: Windows' updates last installed: $patched. First: box.sh patch $name"; exit 1; }
     fi
     if [ "$st" = stopped ]; then aws ec2 start-instances --instance-ids "$iid" >/dev/null; fi
     [ "$st" != running ] && aws ec2 wait instance-running --instance-ids "$iid"
@@ -244,15 +250,20 @@ case "${1:-}" in
     scp -q -i "$CONF/pfwin" -o IdentitiesOnly=yes -o UserKnownHostsFile="$CONF/known_hosts" -o ControlPath="$STATE/ssh-$name" \
       "$(dirname "$0")/ngen.ps1" "Administrator@$(box_ip "$name"):C:/pf/ngen.ps1" || exit 1
     ssh_box "$name" 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\pf\ngen.ps1; exit 0' | tr -d '\r'
-    aws ec2 create-tags --resources "$iid" --tags "Key=Patched,Value=$(date +%F)"
+    aws ec2 create-tags --resources "$iid" --tags "Key=Patched,Value=$(date -u +%FT%H:%MZ)"
     echo "box $name has every update Windows Update offers (${line#done: })"
     ;;
   fleet)
     n=${2:?how many boxes}
     [ -n "${WINTEST_IMAGE:-}" ] || { echo "no WINTEST_IMAGE in $CONF/config.sh: box.sh image <a ready box>" >&2; exit 1; }
-    # An image has the security updates of the day it was made, and its boxes take none.
-    age=$(( ($(date +%s) - $(date -d "$(aws ec2 describe-images --image-ids "$WINTEST_IMAGE" --query 'Images[0].CreationDate' --output text)" +%s)) / 86400 ))
-    [ "$age" -gt 35 ] && [ -z "${WINTEST_OLD_IMAGE:-}" ] && { echo "the image is $age days old: WINTEST_OLD_IMAGE=1 box.sh fleet 1, box.sh patch <name>, box.sh image <name>" >&2; exit 1; }
+    # An image has the security updates of the day it was made, and its boxes take none: refused
+    # when it is over 35 days old, or made before Microsoft's last update day once that day is
+    # more than 3 days ago.
+    made=$(date -d "$(aws ec2 describe-images --image-ids "$WINTEST_IMAGE" --query 'Images[0].CreationDate' --output text)" +%s)
+    age=$(( ($(date +%s) - made) / 86400 ))
+    new="WINTEST_OLD_IMAGE=1 box.sh fleet 1, box.sh patch <name>, box.sh image <name>"
+    [ "$age" -gt 35 ] && [ -z "${WINTEST_OLD_IMAGE:-}" ] && { echo "the image is $age days old: $new" >&2; exit 1; }
+    updates_missed "$made" && [ -z "${WINTEST_OLD_IMAGE:-}" ] && { echo "the image was made before Microsoft's update day of $(date -u -d "@$(last_update_day)" +%F): $new" >&2; exit 1; }
     # A box that turns itself off is terminated: see the PFExpire task below.
     ids=$(aws ec2 run-instances --count "$n" --image-id "$WINTEST_IMAGE" --instance-type "${WINTEST_TYPE:-m6i.xlarge}" \
       --subnet-id "$WINTEST_SUBNET" --security-group-ids "$WINTEST_SG" --metadata-options HttpTokens=required \
