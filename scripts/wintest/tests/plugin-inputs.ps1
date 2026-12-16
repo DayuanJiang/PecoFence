@@ -14,6 +14,11 @@
 #   a slider (input while it moves, change at the release), radio buttons of one name, a number
 #   box (letters refused, the arrows step, a value past max is told as it was typed with
 #   valid false, an empty box) and a colour (Windows' dialog: OK, Cancel, new views meanwhile).
+# With the kit's test plugin assets/plugin-inputs/dates, HTML's date and time: a click opens the
+#   date and time picker of Windows over the field; its calendar drops by F4 and by a click on
+#   its arrow while the picker stays; a day by the keyboard and by the mouse, typed digits, Esc,
+#   no date (the picker's box unticked) and a date again; a time by the arrow keys; the picker
+#   in dark mode (a picture in the shots).
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-inputs.ps1
 $Assets = 'C:\pf\kit\assets\plugin-inputs'
 if (-not "$Scale") { $Scale = '100' }
@@ -61,6 +66,7 @@ Case 'setup'
 CloseWindows
 PfPlacePlugin "$Assets\inputs" 'inputs'
 PfPlacePlugin "$Assets\controls" 'controls'
+PfPlacePlugin "$Assets\dates" 'dates'
 PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
 Pf settings set tools.enabled true | Out-Null
 Pf settings set theme light | Out-Null
@@ -221,4 +227,82 @@ CClick (CHit 5)
 $dlg = WaitWin '#32770' 6
 [G]::Press(0x1B); Start-Sleep -Milliseconds 1000
 Check 'Cancel sends nothing' ($dlg -ne [IntPtr]::Zero -and (WaitGoneWin '#32770' 3) -and (Count $script:Ctl 'ev') -eq $heard) (Ev $script:Ctl)
+
+# The area of cell cell of row row of the Dates fence, the point fx across it on the screen, a
+# click there, and the popup of the open picker (or zero).
+function DHit($row, $cell = 0) { return @(CellRects (DumpOf 'Dates' 5) | Where-Object { $_.i -eq $row * 100 + $cell }) | Select-Object -First 1 }
+function DMid($r, $fx = 0.5) {
+  $w = DumpOf 'Dates' 5
+  return @([int]($w.l + [double](DumpVal $w 'content_x') + ($r.l + ($r.r - $r.l) * [double]$fx) * $K), [int]($w.t + [double](DumpVal $w 'content_y') + ($r.t + $r.b) / 2 * $K))
+}
+function DClick($r, $fx = 0.5) { $p = DMid $r $fx; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 400; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 600 }
+function Popup() { return [G]::FindWindowW('PecoFence.Rename', [NullString]::Value) }
+function Calendar() { return [G]::FindWindowW('DropDown', [NullString]::Value) }
+function OpenPicker($row) { DClick (DHit $row); $h = WaitWin 'PecoFence.Rename' 5; Start-Sleep -Milliseconds 500; return $h }
+
+Case 'a date: the picker of Windows over the field, its calendar by the keyboard'
+$script:Dt = PfPluginFence 'Dates' "$([int](60 + 420 * $K + 30)),$([int](20 + 330 * $K + 20)),$([int](340 * $K)),$([int](170 * $K))" 'dates'
+Check 'the test plugin runs and its view shows' (WaitEv $script:Dt 'event: - \| due=\[2026-12-24\] at=09:30' 15) (Ev $script:Dt)
+ParkMouse; Start-Sleep -Seconds 1
+$ed = OpenPicker 0
+$views = Count $script:Dt 'n'
+[G]::Press(0x73); Start-Sleep -Milliseconds 1200
+$cal = Calendar
+Check 'a click on the date opens the picker over the field, and F4 drops its calendar while the picker stays' ($ed -ne [IntPtr]::Zero -and $cal -ne [IntPtr]::Zero -and (Popup) -ne [IntPtr]::Zero) "picker=$(Popup) calendar=$cal"
+[G]::Press(0x27); Start-Sleep -Milliseconds 400
+[G]::Press(0x0D); Start-Sleep -Milliseconds 900
+Check 'Right and Enter in the calendar choose the next day and close the calendar; the picker stays' ((Popup) -ne [IntPtr]::Zero -and (Calendar) -eq [IntPtr]::Zero) "picker=$(Popup) calendar=$(Calendar)"
+Start-Sleep -Milliseconds 1300
+$more = (Count $script:Dt 'n') - $views
+[G]::Press(0x0D); Start-Sleep -Milliseconds 800
+Check 'Enter closes the picker and sends change with the day; the plugin showed new views while it was open' ((WaitEv $script:Dt 'event: change due \[2026-12-25\] ') -and (WaitGoneWin 'PecoFence.Rename' 3) -and $more -ge 2) "$(Ev $script:Dt); views while open: $more"
+
+Case 'a date: a day by the mouse, typed digits, Esc, no date'
+$ed = OpenPicker 0
+$p = DMid (DHit 0) 0.95
+[G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 1200
+$cal = Calendar
+$rc = New-Object 'G+RECT'; if ($cal -ne [IntPtr]::Zero) { [void][G]::GetWindowRect($cal, [ref]$rc) }
+$cx = [int](($rc.L + $rc.R) / 2); $cy = [int]($rc.T + ($rc.B - $rc.T) * 0.55)
+[G]::MoveTo($cx, $cy); Start-Sleep -Milliseconds 400; [G]::Click($cx, $cy); Start-Sleep -Milliseconds 900
+Check 'a click on the picker''s arrow drops the calendar; a click on a day closes the calendar and the picker stays' ($cal -ne [IntPtr]::Zero -and (Calendar) -eq [IntPtr]::Zero -and (Popup) -ne [IntPtr]::Zero) "calendar=$cal at $($rc.L),$($rc.T),$($rc.R),$($rc.B) picker=$(Popup)"
+$p = DMid (DHit 2)
+[G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 900
+Check 'a click elsewhere closes the picker and sends the day that was clicked' ((WaitGoneWin 'PecoFence.Rename' 3) -and (WaitEv $script:Dt 'event: change due \[2026-12-(?!25)\d\d\] ')) (Ev $script:Dt)
+$ed = OpenPicker 0
+[G]::Press(0x27); Start-Sleep -Milliseconds 200
+[G]::Type('7'); Start-Sleep -Milliseconds 400
+[G]::Press(0x0D); Start-Sleep -Milliseconds 800
+Check 'the picker opens on the first part of the date: Right goes to the day, and a typed digit sets it' (WaitEv $script:Dt 'event: change due \[2026-12-07\] ') (Ev $script:Dt)
+$heard = Count $script:Dt 'ev'
+$ed = OpenPicker 0
+[G]::Press(0x27); Start-Sleep -Milliseconds 200; [G]::Press(0x26); Start-Sleep -Milliseconds 300
+[G]::Press(0x1B); Start-Sleep -Milliseconds 900
+Check 'Esc closes the picker and sends nothing' ($ed -ne [IntPtr]::Zero -and (WaitGoneWin 'PecoFence.Rename' 3) -and (Count $script:Dt 'ev') -eq $heard) (Ev $script:Dt)
+$ed = OpenPicker 0
+[G]::Press(0x25); Start-Sleep -Milliseconds 200; [G]::Press(0x20); Start-Sleep -Milliseconds 400
+[G]::Press(0x0D); Start-Sleep -Milliseconds 800
+Check 'Left goes to the picker''s box and Space unticks it: no date, change with an empty value' (WaitEv $script:Dt 'event: change due \[\] ') (Ev $script:Dt)
+$ed = OpenPicker 0
+[G]::Press(0x20); Start-Sleep -Milliseconds 400
+[G]::Press(0x0D); Start-Sleep -Milliseconds 800
+Check 'a field without a date opens on the box: Space ticks it and a date is back' (WaitEv $script:Dt 'event: change due \[2026-12-\d\d\] ') (Ev $script:Dt)
+
+Case 'a time, and the picker in dark mode'
+$ed = OpenPicker 1
+[G]::Press(0x26); Start-Sleep -Milliseconds 400
+[G]::Press(0x0D); Start-Sleep -Milliseconds 800
+Check 'a click on the time opens its picker; Up and Enter send change with the next hour' ($ed -ne [IntPtr]::Zero -and (WaitEv $script:Dt 'event: change at \[10:30\] ')) (Ev $script:Dt)
+Pf settings set theme dark | Out-Null; Start-Sleep -Seconds 2
+$heard = Count $script:Dt 'ev'
+$ed = OpenPicker 0
+[G]::Press(0x73); Start-Sleep -Milliseconds 1000
+$cal = Calendar
+$r = (FenceGet $script:Dt).windowRect
+(Crop 'date-picker-dark' ($r.x - 8) ($r.y - 8) ($r.w + 16) ($r.h + [int](120 * $K))).Dispose()
+[G]::Press(0x1B); Start-Sleep -Milliseconds 600
+$stays = (Popup) -ne [IntPtr]::Zero
+[G]::Press(0x1B); Start-Sleep -Milliseconds 800
+Check 'in dark mode the picker and its calendar open (Windows draws them light); Esc closes the calendar, Esc again the picker, and nothing is sent' ($ed -ne [IntPtr]::Zero -and $cal -ne [IntPtr]::Zero -and $stays -and (WaitGoneWin 'PecoFence.Rename' 3) -and (Count $script:Dt 'ev') -eq $heard) "calendar=$cal the picker stayed after the first Esc: $stays; $(Ev $script:Dt)"
+Pf settings set theme light | Out-Null
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')

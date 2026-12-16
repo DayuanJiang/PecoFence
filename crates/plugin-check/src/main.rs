@@ -547,6 +547,17 @@ fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
                     out.push(("change", json!({ "id": id, "value": "#336699" })));
                     continue;
                 }
+                // A date and a time: tomorrow and noon are picked.
+                Some("date" | "time") => {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+                    let tomorrow = now.map_or(0, |d| d.as_millis() as i64) + 86_400_000;
+                    let value = match kind {
+                        Some("date") => format(tomorrow, "date"),
+                        _ => "12:00".to_string(),
+                    };
+                    out.push(("change", json!({ "id": id, "value": value, "text": value })));
+                    continue;
+                }
                 // A number box: 7 is typed, then the box is left.
                 Some("number") => {
                     let seven = json!({ "id": id, "value": "7", "text": "7", "valueAsNumber": 7.0,

@@ -14,6 +14,9 @@ use pecofence_render::ColorF;
 use std::cell::RefCell;
 
 const RENAME_CLASS: &str = "PecoFence.Rename";
+/// The popup's note to itself that its date and time picker lost the keyboard or closed its
+/// calendar.
+const PICKER_LEFT: u32 = msg::WM_APP + 1;
 
 thread_local! {
     static ACTIVE: RefCell<Option<RenameSession>> = const { RefCell::new(None) };
@@ -387,6 +390,11 @@ pub fn begin_line_input(
                 tracing::info!(time = p.time, at = ?p.at, min = ?p.min, max = ?p.max, made = picker.is_some(), "plugin fence: Windows' date and time picker stands over the box");
                 Some((picker?, p.time))
             });
+            // The box under the picker takes no click: a press in the picker's right half
+            // went to it.
+            if s.picker.is_some() {
+                s.edit.set_bounds(0, 0, 0, 0);
+            }
         }
     });
     // In a borrow of its own: the picker tells the popup what it is given, and the box under
@@ -397,7 +405,7 @@ pub fn begin_line_input(
         {
             picker.set_range(p.min, p.max);
             picker.set(p.at);
-            picker.focus();
+            picker.focus(!p.time);
         }
     });
     ACTIVE.with(|a| {
@@ -731,27 +739,27 @@ fn begin_rename_at(
                     }
                     Some(0)
                 }
-                // The picker closes with its value when the keyboard went to another window;
-                // its calendar drops and closes without that.
+                // The picker lost the keyboard or closed its calendar: looked at when Windows
+                // has settled who has the keyboard (a calendar opened with the mouse takes it
+                // before the picker says that its calendar is dropped).
                 datepick::WM_NOTIFY_MSG => {
-                    let note = datepick::note(lparam);
-                    let state = picker();
-                    if note.is_some_and(|n| n != datepick::Note::Changed) {
-                        tracing::debug!(
-                            ?note,
-                            ?state,
-                            "date and time picker: what it tells its popup"
-                        );
-                    }
-                    let gone = match note {
-                        Some(datepick::Note::KillFocus) => state == Some((false, false)),
-                        Some(datepick::Note::CloseUp) => state.is_some_and(|(has, _)| !has),
-                        _ => false,
-                    };
-                    if gone {
-                        end_active(true);
+                    use datepick::Note::{CloseUp, KillFocus};
+                    if matches!(datepick::note(lparam), Some(KillFocus | CloseUp)) {
+                        window::post_message(hwnd, PICKER_LEFT, 0, 0);
                     }
                     None
+                }
+                // It closes with its value when the keyboard went to another window.
+                PICKER_LEFT => {
+                    let state = picker();
+                    tracing::debug!(
+                        ?state,
+                        "date and time picker lost the keyboard or closed its calendar: whether it has the keyboard, whether the calendar is dropped"
+                    );
+                    if state == Some((false, false)) {
+                        end_active(true);
+                    }
+                    Some(0)
                 }
                 // The text changed: an icon's name box follows its lines, and the hint about
                 // the last Enter goes.

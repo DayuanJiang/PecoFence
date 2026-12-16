@@ -128,10 +128,16 @@ impl DatePicker {
         };
     }
 
-    pub fn focus(&self) {
-        // SAFETY: plain FFI call on our control.
+    /// Gives the picker the keyboard. A date picker starts on the box that says whether there
+    /// is a date; `first_part` goes on to the first part of the date, as HTML's does.
+    pub fn focus(&self, first_part: bool) {
+        // SAFETY: plain FFI calls on our control.
         unsafe {
             let _ = SetFocus(Some(self.0));
+            if first_part {
+                // (The Right arrow.)
+                SendMessageW(self.0, WM_KEYDOWN as u32, WPARAM(0x27), LPARAM(0));
+            }
         }
     }
 

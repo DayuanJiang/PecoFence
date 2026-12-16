@@ -2372,6 +2372,73 @@ mod tests {
         assert_eq!(view.menu[60].id, "e58");
     }
 
+    /// HTML's `date` and `time` (PecoFence 0.5.7): a date's value is a day of the calendar
+    /// or empty, its `min` and `max` are days, a time's seconds are left out and named.
+    #[test]
+    fn a_date_and_a_time_are_read_as_html_writes_them() {
+        let (r, dropped) = rows(
+            r#"{"rows":[
+              {"input":{"type":"date","id":"due","value":"2026-12-24","min":"2026-01-01","max":"2026-12-31"}},
+              {"input":{"type":"time","id":"at","value":"09:30:15"}},
+              {"input":{"type":"date","id":"bad","value":"2026-02-30"}},
+              {"input":{"type":"date","id":"none","value":""}},
+              {"children":[{"input":{"type":"time","id":"in","value":"7:05"}}]},
+              {"input":{"type":"time","id":"late","value":"23:59"}}]}"#,
+        );
+        assert_eq!(
+            dropped,
+            [
+                "input.value of a date",
+                "input.value of a time",
+                "input.value of a time (its seconds)"
+            ]
+        );
+        let input = |i: usize| r[i].input.as_ref().expect("an input");
+        assert!(input(0).is_field() && input(0).picked() && !input(0).is_control());
+        assert_eq!(input(0).value, "2026-12-24");
+        assert_eq!(
+            (input(0).min, input(0).greatest),
+            (Some(20260101.0), Some(20261231.0))
+        );
+        assert_eq!(input(0).min.and_then(day_of), Some([2026, 1, 1]));
+        assert_eq!(
+            (input(1).value.as_str(), input(2).value.as_str()),
+            ("09:30", "")
+        );
+        assert_eq!(
+            (input(3).value.as_str(), input(5).value.as_str()),
+            ("", "23:59")
+        );
+        let inside = r[4].children.as_ref().unwrap()[0].input.as_ref().unwrap();
+        assert_eq!(inside.value, "");
+        // What a date and a time are.
+        assert_eq!(date_of("2024-02-29"), Some([2024, 2, 29]));
+        for no in [
+            "2026-02-29",
+            "2026-13-01",
+            "2026-00-10",
+            "26-01-01",
+            "2026-1-1",
+            "1600-01-01",
+            "2026-12-24T10:00",
+            "",
+        ] {
+            assert_eq!(date_of(no), None, "{no}");
+        }
+        assert_eq!(
+            (time_of("00:00"), time_of("23:59:59")),
+            (Some([0, 0]), Some([23, 59]))
+        );
+        for no in ["24:00", "12:60", "9:30", "12", "ab:cd", ""] {
+            assert_eq!(time_of(no), None, "{no}");
+        }
+        // The field shows what the app wrote in the region's form, else the value.
+        let mut shown = input(0).clone();
+        assert_eq!(shown.shown(), "2026-12-24");
+        shown.region = Some("12/24/2026".into());
+        assert_eq!(shown.shown(), "12/24/2026");
+    }
+
     #[test]
     fn the_inputs_of_html_are_read_with_numbers_as_numbers_or_texts() {
         let (r, dropped) = rows(
