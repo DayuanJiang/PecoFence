@@ -367,9 +367,13 @@ function ClockChecks($label, $id) {
   Shot "c-$label-new"
   # Bigger with the mouse: one log line for the whole drag, with the size it ended at.
   # The app's own log (the shareable copy repeats each line).
+  # 580 wide for 280 high: the text's size is the smaller of the size by the height and the
+  # size at which the wider line, the long date, still fits the width. At 480 wide the two were
+  # a hair apart, and a wide date ("Wednesday, December 16, 2026") made the width the smaller
+  # one, with any build. At 580 the height sets the size on every date.
   $logBefore = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'clock text size' }).Count
   $c = CornerPt $w
-  DragTo $c[0] $c[1] ($c[0] + 240) ($c[1] + 140) 20
+  DragTo $c[0] $c[1] ($c[0] + 340) ($c[1] + 140) 20
   Start-Sleep -Milliseconds 800
   $w = DumpOf 'Clock'
   $ct = ClockText $w
@@ -383,7 +387,7 @@ function ClockChecks($label, $id) {
   # As small as a fence goes (150 x 150): smaller text than a new clock, the date at least 11
   # DIPs, and the time still inside the width.
   $c = CornerPt $w
-  DragTo $c[0] $c[1] ($c[0] - 330) ($c[1] - 200) 20
+  DragTo $c[0] $c[1] ($c[0] - 430) ($c[1] - 200) 20
   Start-Sleep -Milliseconds 800
   $w = DumpOf 'Clock'
   $ct = ClockText $w
