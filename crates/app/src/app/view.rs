@@ -73,6 +73,19 @@ impl PluginPopup {
 
 /// The radio button at `at` (row, cell) of `rows` is chosen: the others of its `name` are not.
 /// One without a name is a group of its own.
+/// A date or a time field shows its value as Windows' region writes it.
+fn set_region(input: &mut host::view::Input) {
+    use pecofence_platform::datepick::region_text;
+    input.region =
+        match input.kind.as_str() {
+            "date" => (host::view::date_of(&input.value))
+                .map(|[y, m, d]| region_text([y, m, d, 0, 0], false)),
+            "time" => (host::view::time_of(&input.value))
+                .map(|[h, m]| region_text([2000, 1, 1, h, m], true)),
+            _ => None,
+        };
+}
+
 fn choose_radio(rows: &mut [ScriptRowView], name: &Option<String>, at: (usize, usize)) {
     for (r, row) in rows.iter_mut().enumerate() {
         for (c, cell) in row.cells.iter_mut().enumerate() {
@@ -268,7 +281,10 @@ impl App {
                     progress: r.progress,
                     chart: r.chart,
                     canvas,
-                    input: r.input,
+                    input: r.input.map(|mut input| {
+                        set_region(&mut input);
+                        input
+                    }),
                     menu: r.menu,
                     hover: r.hover,
                     wheel: r.wheel,
@@ -852,6 +868,26 @@ impl App {
         tracing::info!(%fence, index, id = ?line.id, chars = line.value.chars().count(), lines, max, font_dip, "plugin fence: its text box opens");
         let id = line.id.clone();
         let number = (line.kind == "number").then(|| line.span());
+        // A date or a time: Windows' picker over the field, with the value and, for a date,
+        // the days `min` and `max` allow (the last one to its end).
+        let day = |n: Option<f64>, (h, m): (u16, u16)| {
+            let [y, mo, d] = host::view::day_of(n?)?;
+            Some([y, mo, d, h, m])
+        };
+        let pick = line.picked().then(|| match line.kind.as_str() {
+            "time" => crate::rename::Pick {
+                time: true,
+                at: host::view::time_of(&line.value).map(|[h, m]| [2000, 1, 1, h, m]),
+                min: None,
+                max: None,
+            },
+            _ => crate::rename::Pick {
+                time: false,
+                at: host::view::date_of(&line.value).map(|[y, m, d]| [y, m, d, 0, 0]),
+                min: day(line.min, (0, 0)),
+                max: day(line.greatest, (23, 59)),
+            },
+        });
         crate::rename::begin_line_input(
             w.hwnd(),
             rect,
@@ -861,7 +897,7 @@ impl App {
             self.queue.clone(),
             w.label_ink(self.theme_mode),
             font_dip,
-            (self.light_listens(fence, "input"), number),
+            (self.light_listens(fence, "input"), number, pick),
         );
         // A box inside a container: its editor closes when the box may stand elsewhere.
         let rows = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
@@ -935,10 +971,13 @@ impl App {
             });
             // A number box says what its text is as a number, and whether that is one its
             // `min`, `max` and `step` allow, as HTML reports validity.
-            let mut number = None;
+            // A date or a time tells `change`, as HTML does, when the picker changed it.
+            let (mut number, mut picked, mut same) = (None, false, false);
             if let Some(line) = line {
                 number = (line.kind == "number").then(|| line.number_of(&text));
+                (picked, same) = (line.picked(), line.picked() && line.value == text);
                 line.value = text.clone();
+                set_region(line);
             }
             tracing::info!(%fence, index, ?id, many, submit, chars = text.chars().count(), "plugin fence: text box sends its text");
             self.push_tool_view(self.state.host_of(fence));
@@ -949,8 +988,10 @@ impl App {
             if let Some((n, valid)) = number {
                 (data["valueAsNumber"], data["valid"]) = (n.into(), valid.into());
             }
-            let name = if many { "change" } else { "text" };
-            self.plugin_event(fence, name, data);
+            let name = if many || picked { "change" } else { "text" };
+            if !same {
+                self.plugin_event(fence, name, data);
+            }
             if many && submit {
                 self.plugin_event(fence, "submit", serde_json::json!({ "id": id }));
             }

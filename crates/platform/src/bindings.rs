@@ -1150,6 +1150,26 @@ pub unsafe fn GetLayeredWindowAttributes(
     }
 }
 #[inline]
+pub unsafe fn GetLocaleInfoEx<P0>(
+    lplocalename: P0,
+    lctype: LCTYPE,
+    lplcdata: Option<windows_core::PWSTR>,
+    cchdata: i32,
+) -> i32
+where
+    P0: windows_core::Param<windows_core::PCWSTR>,
+{
+    windows_core::link!("kernel32.dll" "system" fn GetLocaleInfoEx(lplocalename : windows_core::PCWSTR, lctype : LCTYPE, lplcdata : windows_core::PWSTR, cchdata : i32) -> i32);
+    unsafe {
+        GetLocaleInfoEx(
+            lplocalename.param().abi(),
+            lctype,
+            lplcdata.unwrap_or(core::mem::zeroed()) as _,
+            cchdata,
+        )
+    }
+}
+#[inline]
 pub unsafe fn GetLogicalDrives() -> u32 {
     windows_core::link!("kernel32.dll" "system" fn GetLogicalDrives() -> u32);
     unsafe { GetLogicalDrives() }
@@ -4001,6 +4021,7 @@ pub struct D3DKMT_QUERYADAPTERINFO {
     pub pPrivateDriverData: *mut core::ffi::c_void,
     pub PrivateDriverDataSize: u32,
 }
+pub const DATETIMEPICK_CLASSW: windows_core::PCWSTR = windows_core::w!("SysDateTimePick32");
 pub const DATE_SHORTDATE: i32 = 1;
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -4428,6 +4449,18 @@ pub struct DROPFILES {
     pub fNC: windows_core::BOOL,
     pub fWide: windows_core::BOOL,
 }
+pub const DTM_GETMONTHCAL: i32 = 4104;
+pub const DTM_GETSYSTEMTIME: i32 = 4097;
+pub const DTM_SETFORMATW: i32 = 4146;
+pub const DTM_SETRANGE: i32 = 4100;
+pub const DTM_SETSYSTEMTIME: i32 = 4098;
+pub const DTN_CLOSEUP: u32 = 4294966543;
+pub const DTN_DATETIMECHANGE: u32 = 4294966537;
+pub const DTN_DROPDOWN: u32 = 4294966542;
+pub const DTS_SHORTDATECENTURYFORMAT: i32 = 12;
+pub const DTS_SHOWNONE: i32 = 2;
+pub const DTS_TIMEFORMAT: i32 = 9;
+pub const DTS_UPDOWN: i32 = 1;
 pub const DT_CENTER: i32 = 1;
 pub const DT_END_ELLIPSIS: i32 = 32768;
 pub const DT_LEFT: i32 = 0;
@@ -4821,6 +4854,10 @@ pub const GAA_FLAG_SKIP_FRIENDLY_NAME: i32 = 32;
 pub const GAA_FLAG_SKIP_MULTICAST: i32 = 4;
 pub const GA_ROOT: i32 = 2;
 pub const GA_ROOTOWNER: i32 = 3;
+pub const GDTR_MAX: i32 = 2;
+pub const GDTR_MIN: i32 = 1;
+pub const GDT_NONE: i32 = 1;
+pub const GDT_VALID: i32 = 0;
 pub const GENERIC_READ: u32 = 2147483648;
 pub const GENERIC_WRITE: i32 = 1073741824;
 pub type GETPROPERTYSTOREFLAGS = u32;
@@ -5379,6 +5416,7 @@ pub struct IBindCtx_Vtbl {
 }
 impl windows_core::RuntimeName for IBindCtx {}
 pub const ICC_BAR_CLASSES: i32 = 4;
+pub const ICC_DATE_CLASSES: i32 = 256;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ICONINFO {
@@ -20319,7 +20357,11 @@ pub const KMTQAITYPE_ADAPTERTYPE: KMTQUERYADAPTERINFOTYPE = 15;
 pub type KMTQUERYADAPTERINFOTYPE = i32;
 pub type KNOWNFOLDERID = windows_core::GUID;
 pub type KNOWN_FOLDER_FLAG = u32;
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct LCTYPE(pub u32);
 pub const LOAD_LIBRARY_SEARCH_SYSTEM32: i32 = 2048;
+pub const LOCALE_SSHORTTIME: i32 = 121;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LOGFONTW {
@@ -21153,6 +21195,14 @@ pub const NIN_SELECT: i32 = 1024;
 pub type NL_DAD_STATE = i32;
 pub type NL_PREFIX_ORIGIN = i32;
 pub type NL_SUFFIX_ORIGIN = i32;
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct NMHDR {
+    pub hwndFrom: HWND,
+    pub idFrom: usize,
+    pub code: u32,
+}
+pub const NM_KILLFOCUS: u32 = 4294967288;
 #[repr(C, packed(1))]
 #[cfg(target_arch = "x86")]
 #[derive(Clone, Copy)]
@@ -22544,6 +22594,7 @@ pub const WM_ERASEBKGND: i32 = 20;
 pub const WM_EXITMENULOOP: i32 = 530;
 pub const WM_EXITSIZEMOVE: i32 = 562;
 pub const WM_GETDLGCODE: i32 = 135;
+pub const WM_GETFONT: i32 = 49;
 pub const WM_GETMINMAXINFO: i32 = 36;
 pub const WM_GETTEXT: i32 = 13;
 pub const WM_HOTKEY: i32 = 786;
@@ -22575,6 +22626,7 @@ pub const WM_NCMOUSELEAVE: i32 = 674;
 pub const WM_NCMOUSEMOVE: i32 = 160;
 pub const WM_NCPAINT: i32 = 133;
 pub const WM_NCRBUTTONUP: i32 = 165;
+pub const WM_NOTIFY: i32 = 78;
 pub const WM_NULL: i32 = 0;
 pub const WM_PAINT: i32 = 15;
 pub const WM_QUERYENDSESSION: i32 = 17;

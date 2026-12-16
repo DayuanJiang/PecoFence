@@ -1006,6 +1006,10 @@ pub struct Input {
     /// HTML's `autofocus` on a box to type in: it opens when it comes into the view, in a view
     /// that the user's action made.
     pub autofocus: bool,
+    /// What a field shows when that is not its value: a date or a time as Windows' region
+    /// writes it. The app sets it.
+    #[serde(skip)]
+    pub region: Option<String>,
     /// PecoFence 0.5.7, HTML's input types `checkbox`, `radio` (`checked`, and `name`: of the
     /// radios of one name one is chosen), `range` and `number` (`min`, `max`, `step`) and
     /// `color` (its value `#rrggbb`). A number may be written as a number or as a text.
@@ -1024,13 +1028,64 @@ fn number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Erro
     let read = match Value::deserialize(d)? {
         Value::Null => return Ok(None),
         Value::Number(n) => n.as_f64(),
-        Value::String(text) => text.trim().parse().ok(),
+        // A day (`min` and `max` of a date) is the number its digits make: 20261224.
+        Value::String(text) => (text.trim().parse().ok())
+            .or_else(|| date_of(&text).map(|[y, m, d]| day_number(y, m, d))),
         _ => None,
     };
     let finite = read.filter(|n| n.is_finite());
     finite
         .map(Some)
         .ok_or_else(|| serde::de::Error::custom("not a number"))
+}
+
+/// HTML's date `YYYY-MM-DD`: its year, month and day when it is a day of the calendar.
+pub fn date_of(text: &str) -> Option<[u16; 3]> {
+    let digits = |part: &str, len: usize| {
+        (part.len() == len && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse().ok())?
+    };
+    let mut parts = text.split('-');
+    let (y, m, d): (u16, u16, u16) = (
+        digits(parts.next()?, 4)?,
+        digits(parts.next()?, 2)?,
+        digits(parts.next()?, 2)?,
+    );
+    let leap = y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
+    let days = match m {
+        4 | 6 | 9 | 11 => 30,
+        2 => 28 + u16::from(leap),
+        _ => 31,
+    };
+    // (Windows' calendar starts in 1601.)
+    let real =
+        parts.next().is_none() && y >= 1601 && (1..=12).contains(&m) && (1..=days).contains(&d);
+    real.then_some([y, m, d])
+}
+
+/// A day as one number, and the day of such a number (`min` and `max` of a date).
+fn day_number(y: u16, m: u16, d: u16) -> f64 {
+    f64::from(u32::from(y) * 10_000 + u32::from(m) * 100 + u32::from(d))
+}
+
+pub fn day_of(number: f64) -> Option<[u16; 3]> {
+    let n = number as u32;
+    date_of(&format!(
+        "{:04}-{:02}-{:02}",
+        n / 10_000,
+        n / 100 % 100,
+        n % 100
+    ))
+}
+
+/// HTML's time `HH:MM` (seconds after it are passed over): its hour and minute.
+pub fn time_of(text: &str) -> Option<[u16; 2]> {
+    let mut parts = text.split(':');
+    let two = |part: Option<&str>, most: u16| {
+        let part = part.filter(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_digit()))?;
+        part.parse().ok().filter(|n| *n <= most)
+    };
+    Some([two(parts.next(), 23)?, two(parts.next(), 59)?])
 }
 
 /// A number as JavaScript writes it, to six decimal places at most: `40`, `0.5`.
@@ -1076,7 +1131,14 @@ impl SelectOption {
 impl Input {
     /// A field PecoFence draws in the row and a click acts on: a box to type in or a drop-down.
     pub fn is_field(&self) -> bool {
-        matches!(self.kind.as_str(), "line" | "text" | "select" | "number")
+        let kind = self.kind.as_str();
+        matches!(kind, "line" | "text" | "select" | "number") || self.picked()
+    }
+
+    /// HTML's `date` or `time` (PecoFence 0.5.7): a field with Windows' picker, whose value
+    /// is `YYYY-MM-DD` (or empty: no date) or `HH:MM`.
+    pub fn picked(&self) -> bool {
+        matches!(self.kind.as_str(), "date" | "time")
     }
 
     /// One of HTML's inputs that is drawn as a cell: a check box, a slider, a radio button, a
@@ -1114,10 +1176,11 @@ impl Input {
     /// What the field shows: a box its text, a drop-down the label of the choice whose value it
     /// has (nothing when no choice has it).
     pub fn shown(&self) -> &str {
-        match self.kind.as_str() {
-            "select" => {
+        match (self.kind.as_str(), &self.region) {
+            ("select", _) => {
                 (self.options.iter().find(|o| o.value == self.value)).map_or("", |o| o.label())
             }
+            (_, Some(region)) => region,
             _ => &self.value,
         }
     }
@@ -1282,10 +1345,28 @@ impl Row {
         }
     }
 
-    /// Names the keys of the row's chart that were not read.
+    /// Names the keys of the row's chart that were not read, and what is not read of a date's
+    /// or a time's value: a text that is no day is no date, a time's seconds are left out.
     fn chart_unknown(&mut self, dropped: &mut Vec<String>) {
         let unknown = self.chart.iter_mut().flat_map(|c| c.unknown.drain(..));
         dropped.extend(unknown.map(|name| format!("chart.{name}")));
+        let Some(input) = self.input.as_mut().filter(|i| i.picked()) else {
+            return;
+        };
+        let read = match input.kind.as_str() {
+            "date" => date_of(&input.value).map(|_| input.value.clone()),
+            _ => time_of(&input.value).map(|[h, m]| format!("{h:02}:{m:02}")),
+        };
+        let read = read.unwrap_or_default();
+        if read != input.value && !input.value.is_empty() {
+            let what = if read.is_empty() {
+                ""
+            } else {
+                " (its seconds)"
+            };
+            dropped.push(format!("input.value of a {}{what}", input.kind));
+            input.value = read;
+        }
     }
 
     fn nest(

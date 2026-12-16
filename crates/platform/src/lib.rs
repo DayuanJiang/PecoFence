@@ -65,6 +65,7 @@ pub mod colordialog;
 pub mod com;
 pub mod crashlog;
 pub mod d2d;
+pub mod datepick;
 pub mod desktop;
 pub mod dialogs;
 pub mod dispatcher;

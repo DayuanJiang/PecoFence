@@ -9,7 +9,7 @@ use pecofence_platform::tooltip::Tooltip;
 use pecofence_platform::window::{
     self, ClassOptions, MessageHandler, Window, WindowBuilder, WindowClass, style,
 };
-use pecofence_platform::{HWND, RECT, desktop, dwm, edit, monitors, msg, paint};
+use pecofence_platform::{HWND, RECT, datepick, desktop, dwm, edit, monitors, msg, paint};
 use pecofence_render::ColorF;
 use std::cell::RefCell;
 
@@ -49,6 +49,18 @@ struct RenameSession {
     live: bool,
     /// A plugin's number box: its least value, its greatest value and its step.
     number: Option<(f64, f64, f64)>,
+    /// A plugin's date or time: Windows' picker stands over the box and holds the value
+    /// (`true`: a time of day).
+    picker: Option<(datepick::DatePicker, bool)>,
+}
+
+/// What the picker of a plugin's date or time opens with: a time of day or a day, the value
+/// (None: no date) and the first and last day that can be chosen.
+pub struct Pick {
+    pub time: bool,
+    pub at: Option<datepick::Moment>,
+    pub min: Option<datepick::Moment>,
+    pub max: Option<datepick::Moment>,
 }
 
 /// A plugin that listens hears its open box's text: not while the input method composes (the
@@ -328,7 +340,7 @@ pub fn begin_line_input(
     queue: CommandQueue,
     ink: ColorF,
     font_dip: f32,
-    (live, number): (bool, Option<(f64, f64, f64)>),
+    (live, number, pick): (bool, Option<(f64, f64, f64)>, Option<Pick>),
 ) {
     let dpi = monitors::dpi_for_window(fence_hwnd).max(96);
     let px = |dip: f32| (dip * dpi as f32 / 96.0).round() as i32;
@@ -368,6 +380,24 @@ pub fn begin_line_input(
     ACTIVE.with(|a| {
         if let Some(s) = a.borrow_mut().as_mut() {
             (s.live, s.number) = (live, number);
+            let size = (rect.right - rect.left, rect.bottom - rect.top);
+            let (popup, font_of) = (s.window.hwnd(), s.edit.window());
+            s.picker = pick.as_ref().and_then(|p| {
+                let picker = datepick::DatePicker::create(popup, size, p.time, font_of, on_key);
+                tracing::info!(time = p.time, at = ?p.at, min = ?p.min, max = ?p.max, made = picker.is_some(), "plugin fence: Windows' date and time picker stands over the box");
+                Some((picker?, p.time))
+            });
+        }
+    });
+    // In a borrow of its own: the picker tells the popup what it is given, and the box under
+    // it that it lost the keyboard.
+    ACTIVE.with(|a| {
+        if let Some((picker, _)) = a.borrow().as_ref().and_then(|s| s.picker.as_ref())
+            && let Some(p) = &pick
+        {
+            picker.set_range(p.min, p.max);
+            picker.set(p.at);
+            picker.focus();
         }
     });
     ACTIVE.with(|a| {
@@ -683,11 +713,45 @@ fn begin_rename_at(
     let framed = item_box.is_some();
 
     let handler: MessageHandler = Box::new(
-        move |hwnd: HWND, message: u32, wparam: usize, _lparam: isize| -> Option<isize> {
+        move |hwnd: HWND, message: u32, wparam: usize, lparam: isize| -> Option<isize> {
+            // Whether a date or time picker stands over the box, has the keyboard, and has its
+            // calendar dropped.
+            let picker = || {
+                ACTIVE.with(|a| {
+                    let a = a.try_borrow().ok()?;
+                    let (p, _) = a.as_ref()?.picker.as_ref()?;
+                    Some((p.has_focus(), p.dropped()))
+                })
+            };
             match message {
+                // (The box under a picker gave the keyboard to the picker.)
                 msg::WM_COMMAND if msg::hi_u16(wparam) == edit::EN_KILLFOCUS => {
-                    end_active(true);
+                    if picker().is_none() {
+                        end_active(true);
+                    }
                     Some(0)
+                }
+                // The picker closes with its value when the keyboard went to another window;
+                // its calendar drops and closes without that.
+                datepick::WM_NOTIFY_MSG => {
+                    let note = datepick::note(lparam);
+                    let state = picker();
+                    if note.is_some_and(|n| n != datepick::Note::Changed) {
+                        tracing::debug!(
+                            ?note,
+                            ?state,
+                            "date and time picker: what it tells its popup"
+                        );
+                    }
+                    let gone = match note {
+                        Some(datepick::Note::KillFocus) => state == Some((false, false)),
+                        Some(datepick::Note::CloseUp) => state.is_some_and(|(has, _)| !has),
+                        _ => false,
+                    };
+                    if gone {
+                        end_active(true);
+                    }
+                    None
                 }
                 // The text changed: an icon's name box follows its lines, and the hint about
                 // the last Enter goes.
@@ -868,6 +932,7 @@ fn begin_rename_at(
             submit: false,
             live: false,
             number: None,
+            picker: None,
         })
     });
     // Painted now and on screen before the caller takes the name off the icon or the title:
@@ -1086,7 +1151,13 @@ pub fn end_active(commit: bool) {
         let had_keyboard = desktop::foreground_window() == s.window.hwnd();
         if commit && !s.committed {
             s.committed = true;
-            let text = s.edit.text();
+            // A picker's value as HTML writes it: a day, no day, a time of day.
+            let text = match s.picker.as_ref().map(|(p, time)| (p.get(), *time)) {
+                Some((Some([_, _, _, h, m]), true)) => format!("{h:02}:{m:02}"),
+                Some((Some([y, m, d, ..]), false)) => format!("{y:04}-{m:02}-{d:02}"),
+                Some((None, _)) => String::new(),
+                None => s.edit.text(),
+            };
             match s.target {
                 RenameTarget::Fence(fence) => {
                     s.queue.push(Command::RenameFence { fence, title: text })
