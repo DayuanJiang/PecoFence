@@ -413,6 +413,40 @@ fn fact(text: String) -> String {
     cut
 }
 
+/// What starts PecoFence at sign-in, in a report's `startup` fact: the Run entry and Windows'
+/// own switch for it (`pecofence_platform::autostart::ProductEntry`).
+fn autostart_words(entry: pecofence_platform::autostart::ProductEntry) -> String {
+    let run = match entry.this_copy {
+        None => "none",
+        Some(true) => "this copy",
+        Some(false) => "another copy",
+    };
+    let windows = match entry.windows_on {
+        None => "not set",
+        Some(true) => "on",
+        Some(false) => "off",
+    };
+    format!(", Run entry {run}, Windows' switch {windows}")
+}
+
+/// One line on what starts the installer or ZIP edition at sign-in: at the start, and after
+/// 「随 Windows 启动」 was switched (`switched`). Feedback #355 said that PecoFence does not
+/// start with Windows although the setting is on, and neither the log nor the report's facts
+/// had anything but the setting.
+pub(super) fn log_autostart(wanted: bool, switched: bool) {
+    if pecofence_platform::process::is_packaged() {
+        return;
+    }
+    let entry = pecofence_platform::autostart::product_entry();
+    tracing::info!(
+        setting_on = wanted,
+        switched,
+        this_copy = ?entry.this_copy,
+        windows_on = ?entry.windows_on,
+        "autostart: the Run entry (this_copy: None there is none, false it starts another copy) and Windows' own switch for it (windows_on: None no record, false switched off in Windows' Startup apps, where the entry is then passed by at sign-in)"
+    );
+}
+
 fn on_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
@@ -738,6 +772,12 @@ impl App {
             std::env::current_exe().map_or("?".to_string(), |exe| drive_of(&exe)),
             drive_of(&self.state.config_path()),
         );
+        // What starts it at sign-in besides the setting (the Store edition's is Windows' own).
+        if !pecofence_platform::process::is_packaged() {
+            startup.push_str(&autostart_words(
+                pecofence_platform::autostart::product_entry(),
+            ));
+        }
         // Files the start could not use, by their OS error (the log may be unreadable too).
         for (what, _, error) in &self.state.load_failures {
             let reason = match error {
@@ -1037,6 +1077,31 @@ mod tests {
         // Only the words written in `end_words` come out, whatever the log holds.
         let odd = wps.replace("module_owner=other", "module_owner=C:\\Users\\me");
         assert_eq!(words(&odd), (Some("exception"), None, "shell_menu"));
+    }
+
+    /// Feedback #355: the report's facts say what starts PecoFence at sign-in, not only that
+    /// the setting is on.
+    #[test]
+    fn the_startup_fact_names_the_run_entry_and_windows_switch() {
+        use pecofence_platform::autostart::ProductEntry;
+        let words = |this_copy, windows_on| {
+            autostart_words(ProductEntry {
+                this_copy,
+                windows_on,
+            })
+        };
+        assert_eq!(
+            words(Some(true), Some(false)),
+            ", Run entry this copy, Windows' switch off"
+        );
+        assert_eq!(
+            words(Some(false), Some(true)),
+            ", Run entry another copy, Windows' switch on"
+        );
+        let longest = words(None, None);
+        assert_eq!(longest, ", Run entry none, Windows' switch not set");
+        // The fact before it is about 125 characters on an ordinary PC: both fit the limit.
+        assert!(longest.len() <= 50 && words(Some(false), None).len() <= 50);
     }
 
     #[test]

@@ -3738,6 +3738,7 @@ impl App {
             ) {
                 tracing::warn!(%error, "autostart reconciliation failed");
             }
+            feedback::log_autostart(app.state.config.settings.autostart, false);
         } else if !cfg!(debug_assertions) {
             // A portable copy registers nothing by itself: 「随 Windows 启动」 shows whether the
             // startup entry starts this copy (a new portable configuration says on).
@@ -3746,6 +3747,7 @@ impl App {
                 app.state.config.settings.autostart = on;
                 app.state.mark_dirty();
             }
+            feedback::log_autostart(on, false);
         }
         app.query_store_startup();
         // What startup changed is derived again on the next start: write it once the fences

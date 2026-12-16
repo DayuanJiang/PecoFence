@@ -5,7 +5,64 @@ use crate::wide::{from_wide, to_wide};
 use windows_core::{Error, PCWSTR, PWSTR, Result};
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/// Where Windows keeps its own switch for each entry of the Run key ([`switched_on`]).
+const APPROVED_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+const RRF_RT_REG_BINARY: u32 = 0x0000_0008;
+
+/// What starts this product at sign-in, read for the log and a report ([`product_entry`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProductEntry {
+    /// The Run entry: `None` there is none, `Some(true)` it starts this copy, `Some(false)`
+    /// another copy.
+    pub this_copy: Option<bool>,
+    /// Windows' own switch for the entry: `None` it has no record (the entry runs),
+    /// `Some(false)` the entry was switched off in Windows.
+    pub windows_on: Option<bool>,
+}
+
+/// The startup entry of this product and Windows' switch for it. Reads only: nothing here
+/// writes either key.
+pub fn product_entry() -> ProductEntry {
+    use pecofence_core::brand::NAME;
+    ProductEntry {
+        this_copy: registered_path(NAME).map(|path| same_executable(&path, &exe_path())),
+        windows_on: approved_record(NAME).as_deref().and_then(switched_on),
+    }
+}
+
+/// Windows keeps a switch of its own for every startup entry (Task Manager › Startup apps,
+/// Settings › Apps › Startup): a binary value of the entry's name whose first byte is even
+/// while the entry may run (02, 06) and odd once it was switched off there (03, 07). Explorer
+/// then passes the Run entry by at sign-in whatever the entry says, also after the entry was
+/// deleted and written again, which is all 「随 Windows 启动」 does: measured on Server 2025 with
+/// stand-in entries for feedback #355 ("it doesn't auto start … even though I already ticked
+/// it"). `None` for an empty record.
+fn switched_on(record: &[u8]) -> Option<bool> {
+    record.first().map(|first| first & 1 == 0)
+}
+
+/// Windows' record for the Run entry `value_name`, if it has one.
+fn approved_record(value_name: &str) -> Option<Vec<u8>> {
+    let key = to_wide(APPROVED_KEY);
+    let name = to_wide(value_name);
+    let mut buf = [0u8; 64];
+    let mut size = buf.len() as u32;
+    // SAFETY: out-pointers reference locals with the declared sizes.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            RRF_RT_REG_BINARY,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    (status.0 == 0).then(|| buf[..(size as usize).min(buf.len())].to_vec())
+}
 
 #[derive(Debug, Default, PartialEq)]
 struct StartupActions {
@@ -286,6 +343,18 @@ mod tests {
         );
         // Registered to another copy (older version elsewhere, or deleted): take over.
         assert!(startup_actions(true, false, Some(false), false).register_current);
+    }
+
+    /// The records Windows writes: 02 and 06 while the entry may run, 03 and 07 once it was
+    /// switched off in Startup apps (twelve bytes, a time after the first four).
+    #[test]
+    fn windows_own_switch_is_read_from_the_records_first_byte() {
+        let record = |first: u8| [first, 0, 0, 0, 0x54, 0xA1, 0x4E, 0x5C, 0x24, 0x8D, 0xDD, 1];
+        assert_eq!(switched_on(&record(2)), Some(true));
+        assert_eq!(switched_on(&record(6)), Some(true));
+        assert_eq!(switched_on(&record(3)), Some(false));
+        assert_eq!(switched_on(&record(7)), Some(false));
+        assert_eq!(switched_on(&[]), None);
     }
 
     #[test]

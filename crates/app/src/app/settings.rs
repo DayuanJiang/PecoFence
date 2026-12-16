@@ -1707,6 +1707,8 @@ impl App {
                 // app may. The switch shows the change at once and Windows' state once the
                 // worker is back.
                 self.switch_store_startup(new.autostart);
+            } else {
+                super::feedback::log_autostart(new.autostart, true);
             }
         }
         if new.hide_real_icons != old.hide_real_icons

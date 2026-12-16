@@ -137,10 +137,19 @@ foreach ($n in 1..3000) {
 }
 $lines.Add("$($t0.AddHours(5).ToString('yyyy-MM-ddTHH:mm:ss.ffffffZ'))  INFO pecofence: process exiting")
 [IO.File]::WriteAllLines((ShareLog), $lines, (New-Object Text.UTF8Encoding($false)))
+# Windows' own switch for a startup entry named PecoFence, as Task Manager's Startup apps leaves
+# it when the entry is switched off there (feedback #355). The record alone: no Run entry is
+# written, so nothing starts at a sign-in.
+$approved = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+if (-not (Test-Path $approved)) { New-Item $approved -Force | Out-Null }
+Set-ItemProperty $approved -Name 'PecoFence' -Type Binary -Value ([byte[]](3, 0, 0, 0) + [BitConverter]::GetBytes([DateTime]::UtcNow.ToFileTimeUtc()))
 PfStart @('sleep 6000', 'feedback-info', 'sleep 3600000')
 $fi = FeedbackInfo 30
+Remove-ItemProperty $approved -Name 'PecoFence' -ErrorAction SilentlyContinue
 $sys = $fi.system
 Log ("system facts: " + ($sys | ConvertTo-Json -Compress))
+$auto = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match '^\S+\s+INFO pecofence::app::feedback: autostart: the Run entry' })
+Check 'startup: what starts PecoFence at sign-in, with Windows'' own switch for the entry (feedback #355)' ("$($sys.startup)" -match "Run entry none, Windows' switch off" -and $auto.Count -eq 1 -and "$($auto[0])" -match 'this_copy=None windows_on=Some\(false\)') "$($sys.startup) | log lines $($auto.Count)"
 Check 'state: how many fences sit above other windows (feedback #92)' ("$($sys.state)" -match '\d+ above other windows') "$($sys.state)"
 Check 'displays: size, position and scale' ("$($sys.displays)" -match '1600x900 @0,0 100%') "$($sys.displays)"
 Check 'app: installer, ZIP or Store' ("$($sys.app)" -match '\((installer|ZIP|Microsoft Store)') "$($sys.app)"
