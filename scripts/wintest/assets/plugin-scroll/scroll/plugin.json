@@ -1,0 +1,15 @@
+{
+  "id": "scroll",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": {
+    "en": "Scroll"
+  },
+  "description": {
+    "en": "A test plugin of regions that scroll by themselves and of overflow hidden (plugin-scroll.ps1)."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.7",
+  "permissions": {}
+}

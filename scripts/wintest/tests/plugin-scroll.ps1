@@ -1,0 +1,102 @@
+# 插件的轻量层, regions that scroll by themselves in a light plugin's view (overflowY: "auto",
+# PecoFence 0.5.7) and overflow: "hidden", with the kit's test plugin assets/plugin-scroll/scroll:
+# the wheel over a region moves its rows and not the fence; the areas follow, a click goes to
+# the row that stands there; the place is kept over the plugin's new views; a shorter view is
+# held to its content; the thumb moves the content; an open box closes with its text when its
+# region is scrolled; a region whose row is followed stays at its end as lines are added; a
+# container that hides what overflows it cuts the click, one that does not lets it through.
+#   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-scroll.ps1
+$Assets = 'C:\pf\kit\assets\plugin-scroll'
+if (-not "$Scale") { $Scale = '100' }
+$K = [double]$Scale / 100.0
+
+function Ev([string]$fid) { return @((FenceOut $fid) -split [char]10 | Where-Object { $_ -like 'event:*' })[0] }
+function WaitEv([string]$fid, $pattern, $sec = 8) {
+  for ($n = 0; $n -lt $sec * 5; $n++) { if ("$(Ev $fid)".TrimEnd() -match $pattern) { return $true }; Start-Sleep -Milliseconds 200 }
+  return $false
+}
+function Count([string]$fid, [string]$name) { if ((Ev $fid) -match " $name=(\d+)") { return [int]$Matches[1] }; return -1 }
+function CellRects($w) {
+  $v = DumpVal $w 'script_cells'
+  if (-not $v -or $v -eq '-') { return @() }
+  return @($v -split ';' | ForEach-Object { $pair = $_ -split ':'; $n = $pair[1] -split ','
+    [pscustomobject]@{ i = [int]$pair[0]; l = [double]$n[0]; t = [double]$n[1]; r = [double]$n[2]; b = [double]$n[3] } })
+}
+# The part that shows of row row (cell cell) of the Scroll fence, or nothing; a point of it
+# on the screen; a click there.
+function Area($row, $cell = 0) { return @(CellRects (DumpOf 'Scroll' 5) | Where-Object { $_.i -eq $row * 100 + $cell }) | Select-Object -First 1 }
+function Pt($x, $y) {
+  $w = DumpOf 'Scroll' 5
+  return @([int]($w.l + [double](DumpVal $w 'content_x') + [double]$x * $K), [int]($w.t + [double](DumpVal $w 'content_y') + [double]$y * $K))
+}
+function ClickArea($r) { $p = Pt (($r.l + $r.r) / 2) (($r.t + $r.b) / 2); [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 400; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 900 }
+# The wheel, notches at a time, over the middle of an area; then the dump has the new places.
+function WheelOver($r, $notches) {
+  $p = Pt (($r.l + $r.r) / 2) (($r.t + $r.b) / 2); [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
+  [CW]::Wheel($notches); Start-Sleep -Milliseconds 1000
+}
+
+Case 'setup'
+CloseWindows
+PfPlacePlugin "$Assets\scroll" 'scroll'
+PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
+Pf settings set tools.enabled true | Out-Null
+Pf settings set theme light | Out-Null
+ClearFences | Out-Null
+$script:Fence = PfPluginFence 'Scroll' "60,20,$([int](420 * $K)),$([int](460 * $K))" 'scroll'
+Check 'the test plugin runs and its view shows' (WaitEv $script:Fence 'event: - \| n=\d+ logs=3' 15) (Ev $script:Fence)
+ParkMouse; Start-Sleep -Seconds 1
+
+Case 'the wheel over a region'
+$list = Area 1; $first = Area 2; $status = Area 15
+Check 'the region shows its first lines; the twelfth is under its edge and has no area' ($list -and $first -and [math]::Abs($first.t - $list.t) -lt 3 -and -not (Area 14)) (DumpVal (DumpOf 'Scroll' 5) 'script_cells')
+WheelOver $list -2
+$buttons = Area 15
+Check 'two notches down: the first line is gone, the lines moved up, the fence did not scroll' (-not (Area 2) -and (Area 8) -and [math]::Abs($buttons.t - $status.t) -lt 0.6) (DumpVal (DumpOf 'Scroll' 5) 'script_cells')
+$seen = @(5..14 | ForEach-Object { $row = $_; $a = Area $row; if ($a -and ($a.b - $a.t) -gt 12) { [pscustomobject]@{ row = $row; a = $a } } }) | Select-Object -First 1
+ClickArea $seen.a
+Check 'a click goes to the line that stands there now' (WaitEv $script:Fence "event: click l$($seen.row - 2) ") (Ev $script:Fence)
+$top = (Area $seen.row).t
+Start-Sleep -Milliseconds 2300
+Check 'the region keeps its place over the plugin''s new views' ([math]::Abs((Area $seen.row).t - $top) -lt 0.6) "$((Area $seen.row).t) was $top"
+WheelOver $list -20
+$last = Area 14
+Check 'at its end the last line stands at the region''s bottom edge' ($last -and [math]::Abs($last.b - ($list.b - 1)) -lt 2.5) "line=$($last.t),$($last.b) region=$($list.t),$($list.b)"
+
+Case 'a shorter view, the thumb, an open box'
+ClickArea (Area 15 1)
+Check 'a view with two lines: the region is held to its content, the first line is back at its top' ((WaitEv $script:Fence 'event: click short ') -and (Area 2) -and [math]::Abs((Area 2).t - $first.t) -lt 0.6) (DumpVal (DumpOf 'Scroll' 5) 'script_cells')
+ClickArea (Area 5 1)
+$ok = WaitEv $script:Fence 'event: click short '
+Start-Sleep -Milliseconds 800
+$list = Area 1
+$from = Pt ($list.r - 4) ($list.t + 8); $to = Pt ($list.r - 4) ($list.t + 48)
+[G]::MoveTo($from[0], $from[1]); Start-Sleep -Milliseconds 400
+MDown; Start-Sleep -Milliseconds 200
+for ($s = 1; $s -le 8; $s++) { [G]::MoveTo($from[0], [int]($from[1] + ($to[1] - $from[1]) * $s / 8)); Start-Sleep -Milliseconds 50 }
+MUp; Start-Sleep -Milliseconds 800
+Check 'the thumb dragged down moves the lines up: the first line is gone' (-not (Area 2) -and (Area 9)) (DumpVal (DumpOf 'Scroll' 5) 'script_cells')
+WheelOver $list 20
+ClickArea (Area 4)
+$ed = WaitWin 'PecoFence.Rename' 5
+[G]::Type('ab'); Start-Sleep -Milliseconds 300
+WheelOver $list -1
+Check 'a box open in the region closes with its text when the region is scrolled' ($ed -ne [IntPtr]::Zero -and (WaitGoneWin 'PecoFence.Rename' 3) -and (WaitEv $script:Fence 'event: text box \|.* box=ab')) (Ev $script:Fence)
+
+Case 'a region that follows its end, and overflow hidden'
+$log = Area 16
+$shows = $true
+foreach ($k in 4..8) {
+  ClickArea (Area 15 0)
+  $null = WaitEv $script:Fence "logs=$k" 5
+  Start-Sleep -Milliseconds 500
+  $newest = Area (16 + $k)
+  if (-not $newest -or [math]::Abs($newest.b - $log.b) -gt 2.5) { $shows = $false }
+}
+Check 'as lines are added the region stays at its end: the newest line stands at its bottom edge' ($shows -and (Count $script:Fence 'logs') -eq 8) "newest=$((Area 24).t),$((Area 24).b) region=$($log.t),$($log.b)"
+$base = 16 + 8
+$h1 = Area ($base + 2); $h3 = Area ($base + 4); $v3 = Area ($base + 8)
+Check 'a container that hides what overflows it cuts the row under its edge; one that does not shows it whole' ($h1 -and -not $h3 -and $v3 -and ($v3.b - $v3.t) -gt 14) (DumpVal (DumpOf 'Scroll' 5) 'script_cells')
+ClickArea $v3
+Check 'the row that overflows a container without the cut takes its click' (WaitEv $script:Fence 'event: click v3 ') (Ev $script:Fence)
+Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
