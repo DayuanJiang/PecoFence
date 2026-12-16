@@ -86,11 +86,11 @@ Check 'a box open in the region closes with its text when the region is scrolled
 Case 'a region that follows its end, and overflow hidden'
 $log = Area 16
 $shows = $true
-foreach ($k in 4..8) {
+foreach ($line in 4..8) {
   ClickArea (Area 15 0)
-  $null = WaitEv $script:Fence "logs=$k" 5
+  $null = WaitEv $script:Fence "logs=$line" 5
   Start-Sleep -Milliseconds 500
-  $newest = Area (16 + $k)
+  $newest = Area (16 + $line)
   if (-not $newest -or [math]::Abs($newest.b - $log.b) -gt 2.5) { $shows = $false }
 }
 Check 'as lines are added the region stays at its end: the newest line stands at its bottom edge' ($shows -and (Count $script:Fence 'logs') -eq 8) "newest=$((Area 24).t),$((Area 24).b) region=$($log.t),$($log.b)"

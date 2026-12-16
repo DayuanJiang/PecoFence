@@ -875,12 +875,12 @@ impl App {
     }
 
     /// The open editor of the text box of row `row` of `fence`, a box inside a container,
-    /// closes with its text: the content's width or the scale changed.
+    /// closes with its text: the content's width, the scale or the place of its region changed.
     pub(super) fn plugin_line_moved(&mut self, fence: FenceId, row: usize) {
         use crate::rename::RenameTarget;
         if matches!(crate::rename::active_target(), Some(RenameTarget::PluginLine(f, t)) if f == fence && t.row == row)
         {
-            tracing::info!(%fence, row, "plugin fence: the fence's width or scale changed, the text box in a container closes with its text");
+            tracing::info!(%fence, row, "plugin fence: the text box in a container moved and closes with its text (the fence's width, the scale or the place of its region changed)");
             crate::rename::end_active(true);
         }
     }

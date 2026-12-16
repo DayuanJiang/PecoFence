@@ -7963,12 +7963,25 @@ mod tests {
     #[test]
     fn a_containers_areas_are_cut_to_the_boxes_above_and_the_last_painted_is_found_first() {
         let column = css(serde_json::json!({ "flexDirection": "column" }));
-        let short =
+        let short = css(serde_json::json!(
+            { "height": 40, "flexDirection": "column", "padding": 8, "overflow": "hidden" }
+        ));
+        let open =
             css(serde_json::json!({ "height": 40, "flexDirection": "column", "padding": 8 }));
         let tall = css(serde_json::json!({ "width": 60, "flexShrink": 0 }));
         let side = css(serde_json::json!({ "flex": 1 }));
-        // 0: the top-level column; 1: a card 40 tall with 8 of padding; 2: a text of several
-        // lines in it, taller than the card; 3: a row under the card; 4: a line of two.
+        // A card that does not say `overflow: "hidden"` cuts nothing: its text can be clicked
+        // as far as it is painted.
+        let loose = [
+            container(None, false, Some(&column)),
+            container(Some(0), true, Some(&open)),
+            in_container("aaaa bbbb cccc dddd eeee", true, Some(1), Some(&tall)),
+        ];
+        let (d, _) = drawn_scrolled(300.0, 400.0, &loose, 0, 0.0, None);
+        assert!(area(&d, 2).bottom > area(&d, 1).bottom + 20.0);
+        // 0: the top-level column; 1: a card 40 tall with 8 of padding that hides what overflows
+        // it; 2: a text of several lines in it, taller than the card; 3: a row under the card;
+        // 4: a line of two.
         let rows = [
             container(None, false, Some(&column)),
             container(Some(0), true, Some(&short)),
@@ -7980,7 +7993,7 @@ mod tests {
         ];
         let (d, _) = drawn_scrolled(300.0, 400.0, &rows, 0, 0.0, None);
         let (card, text, under) = (area(&d, 1), area(&d, 2), area(&d, 3));
-        // The text is painted past the card's bottom; what can be clicked of it ends there.
+        // The text is taller than the card; what is painted and can be clicked of it ends there.
         assert!((card.bottom - card.top - 40.0).abs() < 0.01, "{card:?}");
         assert!(
             (text.bottom - card.bottom).abs() < 0.01,
@@ -7990,7 +8003,7 @@ mod tests {
         // In the card: over the text the text is found, beside it the card.
         assert_eq!(row_at(&d, text.left + 5.0, text.top + 5.0), Some(2));
         assert_eq!(row_at(&d, text.right + 20.0, card.top + 20.0), Some(1));
-        // Under the card, where the text's lines are painted over the next row: the row.
+        // Under the card, where the text's lines would be: the row.
         assert_eq!(row_at(&d, text.left + 5.0, under.top + 5.0), Some(3));
         // Two side by side share an edge and no pixel.
         let (left, right) = (area(&d, 5), area(&d, 6));
