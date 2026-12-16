@@ -9,6 +9,10 @@
 //   two circles with an id that overlap: "under" round (300, 30) and "over" round (320, 30),
 //   each of radius 20; a click on one is a click with its id.
 // The second canvas has 200 paths, which move a little every second.
+// The third canvas has SVG's groups (the steps find its top left by the yellow square there):
+//   a magenta square that its group moves to (40, 20), 20 wide;
+//   a red square, 10 wide, in a group in that group: it stands at (100, 30), twice as large;
+//   a circle "in" of radius 15 that its group moves to (200, 35).
 let n = 0, clicked = "-";
 
 function draw() {
@@ -32,6 +36,14 @@ function draw() {
       { circle: [320, 30, 20], fill: "#404040", id: "over" },
     ] } },
     { canvas: { height: 60, draw: wedges } },
+    { canvas: { height: 70, draw: [
+      { rect: [0, 0, 6, 6], fill: "#ffff00" },
+      { g: [
+        { rect: [0, 0, 20, 20], fill: "#ff00ff" },
+        { g: [{ rect: [0, 0, 10, 10], fill: "#ff0000" }], transform: "translate(60 10) scale(2)" },
+      ], transform: "translate(40 20)" },
+      { g: [{ circle: [0, 0, 15], fill: "#808000", id: "in" }], transform: "translate(200 35)" },
+    ] } },
     { text: "views: " + n + " clicked=" + clicked, color: "gray" },
   ] });
 }

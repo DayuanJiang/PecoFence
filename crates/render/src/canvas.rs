@@ -95,13 +95,14 @@ pub(super) fn geometry(
     }
 }
 
-/// A shape as it is drawn and as the pointer finds it: Direct2D's path, its outline, and the
-/// outline with every figure closed, as a fill takes it.
+/// A shape as it is drawn and as the pointer finds it: Direct2D's path, its outline, the
+/// outline with every figure closed, as a fill takes it, and the box round the outline.
 #[derive(Clone)]
 pub(super) struct Shaped {
     path: Path,
     outline: Rc<BezPath>,
     closed: Rc<BezPath>,
+    bounds: kurbo::Rect,
 }
 
 /// `shape` with every figure closed.
@@ -149,6 +150,23 @@ fn hit_shape(
         origin: (area.left, area.top),
     };
     (rect, Some(shape))
+}
+
+/// A group that is open while its steps are drawn: the step it ends before, the whole turn of
+/// its steps, and the session's transform, which is put back when it ends.
+struct Group<'a, 'b> {
+    end: usize,
+    turn: kurbo::Affine,
+    _back: Option<Restored<'a, 'b>>,
+}
+
+/// The open groups: they end innermost first, also when the drawing ends early.
+struct Groups<'a, 'b>(Vec<Group<'a, 'b>>);
+
+impl Drop for Groups<'_, '_> {
+    fn drop(&mut self) {
+        while self.0.pop().is_some() {}
+    }
 }
 
 /// Puts a session's transform back when a step is done.
@@ -246,6 +264,7 @@ impl FenceChrome {
                 Some(Shaped {
                     path: geometry(session, &s, winding).ok()?,
                     closed: Rc::new(closed(&s)),
+                    bounds: s.bounding_box(),
                     outline: Rc::new(s),
                 })
             });
@@ -344,15 +363,19 @@ impl FenceChrome {
         let at = |v: &[f32], i: usize| v.get(i).copied().unwrap_or(0.0);
         let p = |v: &[f32], i: usize| Vector2::new(area.left + at(v, i), area.top + at(v, i + 1));
         let dark = theme.text_primary.r > 0.5;
+        let mut open = Groups(Vec::new());
         for (k, step) in canvas.draw.iter().enumerate() {
+            while open.0.last().is_some_and(|g| g.end <= k) {
+                open.0.pop();
+            }
             // A step with an id takes the pointer by itself: where it stands, and its outline.
             let mut hit: Option<(Rect, Option<HitShape>)> = None;
             let takes = step.id.is_some() && records.is_some();
             let n = |v: &[f32], i: usize| f64::from(at(v, i));
             // SVG's `transform`: the step is drawn moved, scaled or turned, in the canvas' own
             // units; the session has its transform back when the step is done.
-            let turned = step.transform.as_deref().and_then(svg_transform);
-            let _back = turned.map(|t| {
+            let own = step.transform.as_deref().and_then(svg_transform);
+            let back = own.map(|t| {
                 let before = session.transform();
                 let c = t.as_coeffs().map(|v| v as f32);
                 let own = Matrix3x2 {
@@ -368,6 +391,22 @@ impl FenceChrome {
                 session.set_transform(&(to * own * from * before));
                 Restored(session, before)
             });
+            // The whole turn of the step, for where it answers the pointer: its groups' turns
+            // and its own.
+            let around = open.0.last().map(|g| g.turn);
+            let turned = match (around, own) {
+                (Some(around), own) => Some(around * own.unwrap_or_default()),
+                (None, own) => own,
+            };
+            // A group: its transform stays on until its steps are drawn.
+            if let Some(span) = step.span {
+                open.0.push(Group {
+                    end: k + 1 + span,
+                    turn: turned.unwrap_or_default(),
+                    _back: back,
+                });
+                continue;
+            }
             // `stroke` and `strokeWidth` are SVG's names of `color` and `width`. A fill or a
             // line may be a CSS gradient, which runs over the shape's box.
             let named = step.stroke.as_deref().or(step.color.as_deref());
@@ -399,7 +438,7 @@ impl FenceChrome {
                     true => (!none, if named.is_some() { width } else { 0.0 }),
                     false => (filled, line),
                 };
-                let b = shaped.outline.bounding_box();
+                let b = shaped.bounds;
                 let bounds = Rect {
                     left: b.x0 as f32,
                     top: b.y0 as f32,

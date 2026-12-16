@@ -915,6 +915,31 @@ pub use crate::chart::Chart;
 pub struct Canvas {
     pub height: f32,
     pub draw: Vec<Step>,
+    /// What was not read of the steps' groups, for the log.
+    #[serde(skip)]
+    pub unread: Vec<String>,
+}
+
+/// Groups stand in groups this deep.
+const MAX_GROUP_DEPTH: usize = 4;
+
+/// The steps of a canvas in one row: a group (`g`) stands before the steps it holds, and its
+/// `span` says how many those are. A group deeper than four is left out with its steps.
+fn flatten(steps: Vec<Step>, level: usize, out: &mut Vec<Step>, unread: &mut Vec<String>) {
+    for mut step in steps {
+        let Some(inner) = step.g.take() else {
+            out.push(step);
+            continue;
+        };
+        if level >= MAX_GROUP_DEPTH {
+            unread.push(format!("g (more than {MAX_GROUP_DEPTH} levels of groups)"));
+            continue;
+        }
+        let at = out.len();
+        out.push(step);
+        flatten(inner, level + 1, out, unread);
+        out[at].span = Some(out.len() - at - 1);
+    }
 }
 
 /// One drawing step, in DIPs from the canvas' top left: `line: [x1, y1, x2, y2]`,
@@ -953,6 +978,16 @@ pub struct Step {
     /// SVG: a click on it is `click` with its id, and `tip` is its tooltip.
     pub id: Option<String>,
     pub tip: Option<String>,
+    /// SVG's `g` (PecoFence 0.5.7): a step that holds steps, and its `transform` turns them
+    /// all. When the view is read the steps of a group stand after it in the canvas' one row
+    /// of steps, and `span` says how many they are. A group's `clipPath` and `opacity` are
+    /// not read (a layer a group cost too much on a PC without a graphics card); they are
+    /// named in the log.
+    pub g: Option<Vec<Step>>,
+    pub clip_path: Option<String>,
+    pub opacity: Option<f32>,
+    #[serde(skip)]
+    pub span: Option<usize>,
     pub line: Option<Vec<f32>>,
     pub rect: Option<Vec<f32>>,
     pub circle: Option<Vec<f32>>,
@@ -1345,11 +1380,13 @@ impl Row {
         }
     }
 
-    /// Names the keys of the row's chart that were not read, and what is not read of a date's
-    /// or a time's value: a text that is no day is no date, a time's seconds are left out.
+    /// Names the keys of the row's chart that were not read, what was not read of its canvas'
+    /// groups, and what is not read of a date's or a time's value: a text that is no day is no date, a time's seconds are left out.
     fn chart_unknown(&mut self, dropped: &mut Vec<String>) {
         let unknown = self.chart.iter_mut().flat_map(|c| c.unknown.drain(..));
         dropped.extend(unknown.map(|name| format!("chart.{name}")));
+        let unread = self.canvas.iter_mut().flat_map(|c| c.unread.drain(..));
+        dropped.extend(unread.map(|name| format!("canvas.draw.{name}")));
         let Some(input) = self.input.as_mut().filter(|i| i.picked()) else {
             return;
         };
@@ -1475,12 +1512,23 @@ impl Row {
         }
         if let Some(canvas) = &mut self.canvas {
             canvas.height = height(Some(canvas.height)).unwrap_or(1.0);
+            let steps = std::mem::take(&mut canvas.draw);
+            flatten(steps, 0, &mut canvas.draw, &mut canvas.unread);
             canvas.draw.truncate(MAX_VALUES);
+            let count = canvas.draw.len();
             // The texts of a canvas' paths: 64 KB in all, a path past that is left out; a
             // shape of points has at most 4,096 numbers.
             let mut room = MAX_PATH_TEXT;
             let mut ids = 0;
-            for step in &mut canvas.draw {
+            for (k, step) in canvas.draw.iter_mut().enumerate() {
+                // A group ends with the canvas' steps; what cuts or fades it is not read.
+                step.span = step.span.map(|span| span.min(count - k - 1));
+                if step.clip_path.take().is_some() {
+                    canvas.unread.push("clipPath".into());
+                }
+                if step.opacity.take().is_some() {
+                    canvas.unread.push("opacity".into());
+                }
                 // At most 200 steps of a canvas take the pointer; the ones after them are drawn.
                 ids += usize::from(step.id.is_some());
                 if ids > MAX_STEP_IDS {
@@ -2370,6 +2418,50 @@ mod tests {
         let all: usize = view.menu.iter().map(|m| 1 + m.submenu.len()).sum();
         assert_eq!((all, view.menu.len()), (MAX_MENU, 61));
         assert_eq!(view.menu[60].id, "e58");
+    }
+
+    /// SVG's groups in a canvas (PecoFence 0.5.7): a group stands before the steps it holds,
+    /// four levels deep; its `clipPath` and `opacity` are not read and are named.
+    #[test]
+    fn a_canvas_group_stands_before_its_steps_and_is_held_to_its_limits() {
+        let (r, dropped) = rows(
+            r##"{"rows":[{"canvas":{"height":50,"draw":[
+              {"rect":[0,0,5,5]},
+              {"g":[{"circle":[1,1,1],"id":"a"},{"g":[{"line":[0,0,1,1]}],"opacity":0.5},{"text":"t"}],
+               "transform":"translate(5 5)","clipPath":"circle(20px at 30px 30px)","opacity":2},
+              {"g":[],"clipPath":"ellipse(1px 2px)"},
+              {"g":[{"g":[{"g":[{"g":[{"g":[{"rect":[0,0,1,1]}]}]}]}]}]},
+              {"rect":[9,9,1,1]}]}}]}"##,
+        );
+        assert_eq!(
+            dropped,
+            [
+                "canvas.draw.clipPath",
+                "canvas.draw.g (more than 4 levels of groups)",
+                "canvas.draw.opacity"
+            ]
+        );
+        let draw = &r[0].canvas.as_ref().unwrap().draw;
+        let spans: Vec<Option<usize>> = draw.iter().map(|s| s.span).collect();
+        let (g, no) = (Some, None);
+        assert_eq!(
+            spans,
+            [no, g(4), no, g(1), no, no, g(0), g(3), g(2), g(1), g(0), no]
+        );
+        assert!(draw.iter().all(|s| s.g.is_none()));
+        assert_eq!(draw[2].id.as_deref(), Some("a"));
+        assert!(
+            draw.iter()
+                .all(|s| s.clip_path.is_none() && s.opacity.is_none())
+        );
+        assert_eq!(draw[1].transform.as_deref(), Some("translate(5 5)"));
+        // A group that the limit of 1,000 steps cuts ends with the steps.
+        let squares = vec![r#"{"rect":[0,0,1,1]}"#; 1200].join(",");
+        let (r, _) = rows(&format!(
+            r#"{{"rows":[{{"canvas":{{"height":50,"draw":[{{"g":[{squares}]}}]}}}}]}}"#
+        ));
+        let draw = &r[0].canvas.as_ref().unwrap().draw;
+        assert_eq!((draw.len(), draw[0].span), (1000, Some(999)));
     }
 
     /// HTML's `date` and `time` (PecoFence 0.5.7): a date's value is a day of the calendar

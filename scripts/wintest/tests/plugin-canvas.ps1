@@ -3,7 +3,9 @@
 # and runs clockwise) with a text in its middle, a filled polygon, a path with a hole by the
 # even-odd rule, a bar filled with a gradient, a bar turned by a transform, two circles with an id that overlap (a click goes to the one painted last, a
 # point in a circle's box and outside the circle is no click), and a canvas of 200 paths that
-# is drawn again every second. With the test plugin assets/plugin-canvas/chart: charts by
+# is drawn again every second; SVG's groups in a third canvas (a group's transform moves what it
+# holds, a group in a group adds its own, a circle with an id in a moved group takes the click
+# where it is drawn). With the test plugin assets/plugin-canvas/chart: charts by
 # Chart.js's configuration (four bars whose heights are their values on an axis to 100, a
 # filled line with axes and a legend, in the light theme and after a switch to the dark one, a key that is not read
 # named in the log).
@@ -67,7 +69,7 @@ PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
 Pf settings set tools.enabled true | Out-Null
 Pf settings set theme light | Out-Null
 ClearFences | Out-Null
-$script:Fence = PfPluginFence 'Canvas' "60,20,$([int](400 * $K)),$([int](300 * $K))" 'canvas'
+$script:Fence = PfPluginFence 'Canvas' "60,20,$([int](400 * $K)),$([int](330 * $K))" 'canvas'
 $shown = $false; for ($n = 0; $n -lt 75 -and -not $shown; $n++) { $shown = (Views $script:Fence) -ge 0; Start-Sleep -Milliseconds 200 }
 Check 'the test plugin runs and its view shows' $shown (FenceOut $script:Fence)
 ParkMouse; Start-Sleep -Seconds 1
@@ -122,6 +124,33 @@ $blue = 0; $orange = 0
 for ($y = 104; $y -le 124; $y += 2) { for ($x = 0; $x -lt 290; $x++) { $c = At $g $o $x $y; if ($c.B -gt 150 -and $c.R -lt 90) { $blue++ }; if ($c.R -gt 150 -and $c.B -lt 90) { $orange++ } } }
 $g.Dispose()
 Check 'the plugin showed new views and the 200 paths are drawn' ($more -ge 3 -and $blue -gt 20 -and $orange -gt 20) "views=$more blue=$blue orange=$orange"
+
+Case 'groups: a transform for all that a group holds'
+# The fence's content as a picture with where its top left is, and the top left of the third
+# canvas in it: the first pixel of the yellow square there.
+function GrabGroups() {
+  $w = DumpOf 'Canvas' 5
+  $x = [int]($w.l + [double](DumpVal $w 'content_x')); $y = [int]($w.t + [double](DumpVal $w 'content_y'))
+  return @([Px]::Grab($x, $y, [int](380 * $K), [int](262 * $K)), $x, $y)
+}
+function Origin3($g) {
+  for ($y = [int](150 * $K); $y -lt $g.Height; $y++) { for ($x = 0; $x -lt [int](40 * $K); $x++) {
+    $c = $g.GetPixel($x, $y); if ($c.R -gt 200 -and $c.G -gt 200 -and $c.B -lt 80) { return @($x, $y) } } }
+  return $null
+}
+$grab = GrabGroups; $g = $grab[0]; $o = Origin3 $g
+Check 'the third canvas is drawn (the yellow square at its top left)' ($null -ne $o) "origin=$o"
+Check 'a group''s transform moves the square it holds' ((Magenta (At $g $o 50 30)) -and -not (Magenta (At $g $o 10 10))) "moved=$(At $g $o 50 30) where it was=$(At $g $o 10 10)"
+Check 'a group in a group adds its own transform: its square stands moved by both and twice as large' ((Red (At $g $o 104 34)) -and (Red (At $g $o 116 46)) -and -not (Red (At $g $o 70 20)) -and -not (Red (At $g $o 126 40))) "inside=$(At $g $o 104 34),$(At $g $o 116 46) by its own transform alone=$(At $g $o 70 20) past it=$(At $g $o 126 40)"
+$g.Dispose()
+function Click3($x, $y) {
+  $px = $grab[1] + $o[0] + [int]($x * $K); $py = $grab[2] + $o[1] + [int]($y * $K)
+  [G]::MoveTo($px, $py); Start-Sleep -Milliseconds 400; [G]::Click($px, $py); Start-Sleep -Milliseconds 900
+}
+Click3 8 12
+$none = -not ((FenceOut $script:Fence) -match 'clicked=in\b')
+Click3 200 35
+Check 'a circle in a moved group takes the click where it is drawn, and none where it stood before the move' ($none -and (Clicked 'in')) (FenceOut $script:Fence)
 
 Case 'charts by Chart.js'
 $script:Chart = PfPluginFence 'Chart' "$([int](80 + 400 * $K)),20,$([int](400 * $K)),$([int](340 * $K))" 'chart'

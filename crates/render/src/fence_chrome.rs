@@ -7657,6 +7657,7 @@ mod tests {
             let canvas = Canvas {
                 height: 40.0,
                 draw: vec![step],
+                ..Canvas::default()
             };
             let mut r = script_row("", false);
             r.canvas = Some((&canvas, &[]));
@@ -7678,6 +7679,86 @@ mod tests {
         );
     }
 
+    /// SVG's groups in a drawing (PecoFence 0.5.7): a group turns the steps it holds, and a
+    /// step in a group answers the pointer where it is drawn.
+    #[test]
+    fn a_drawings_groups_turn_their_steps() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        let chrome = FenceChrome::new().unwrap();
+        let theme = Theme::dark();
+        let bitmaps = RefCell::new(crate::bitmaps::BitmapCache::new());
+        let area = Rect::from_xywh(0.0, 0.0, 100.0, 60.0);
+        // The steps, as the reader makes them (a group stands before the steps it holds), on a
+        // surface of 100 by 60 pixels: blue, green, red, alpha of each pixel, and the records
+        // of the steps that take the pointer.
+        let draw = |steps: &str| {
+            let view = format!(r#"{{"rows":[{{"canvas":{{"height":60,"draw":{steps}}}}}]}}"#);
+            let mut view = pecofence_plugin_host::view::parse(&view).unwrap();
+            let canvas = view.rows.remove(0).canvas.unwrap();
+            let target = gpu.create_render_target(100, 60).unwrap();
+            let mut records = Records::default();
+            let own = records.clip(PaintClip {
+                rect: area,
+                radius: 0.0,
+                region: None,
+                parent: None,
+            });
+            target
+                .draw(|s| {
+                    let to = Some((&mut records, 0, own, None));
+                    chrome.draw_canvas(s, &theme, &canvas, &[], area, &bitmaps, to)
+                })
+                .unwrap();
+            (target.read_pixels().unwrap(), records)
+        };
+        let red = |p: &[u8], x: usize, y: usize| {
+            let at = &p[(y * 100 + x) * 4..][..4];
+            at[2] > 200 && at[3] > 200
+        };
+        // A group's transform moves all it holds, a step's own transform on top of it, and a
+        // group in a group adds its own.
+        let (p, _) = draw(
+            r##"[{"g":[{"rect":[0,0,10,10],"fill":"#ff0000"},
+                      {"rect":[0,0,10,10],"fill":"#ff0000","transform":"translate(0 20)"},
+                      {"g":[{"rect":[0,0,10,10],"fill":"#ff0000"}],"transform":"translate(20 40)"}],
+                 "transform":"translate(50 0)"},
+                {"rect":[0,50,10,10],"fill":"#ff0000"}]"##,
+        );
+        assert!(
+            red(&p, 55, 5) && red(&p, 55, 25) && red(&p, 75, 45),
+            "moved"
+        );
+        assert!(
+            !red(&p, 5, 5) && !red(&p, 25, 45) && !red(&p, 55, 45),
+            "not where it was"
+        );
+        // After the group the canvas' own units are back.
+        assert!(red(&p, 5, 55) && !red(&p, 55, 55));
+        // A group without a transform draws its steps where they are; an empty one nothing.
+        let (p, _) = draw(r##"[{"g":[]},{"g":[{"rect":[40,20,10,10],"fill":"#ff0000"}]}]"##);
+        assert!(red(&p, 45, 25) && !red(&p, 5, 5));
+        // A step with an id in a group that is moved and scaled: it answers where it is
+        // drawn, by its outline.
+        let (_, records) = draw(
+            r##"[{"g":[{"circle":[0,0,5],"fill":"#808000","id":"in"}],
+                 "transform":"translate(60 30) scale(3)"}]"##,
+        );
+        let on = |x: f32, y: f32| records.at(x, y).map(|i| records.items[i].part);
+        assert_eq!(on(48.0, 30.0), Some(Part::Shape(1)));
+        assert_eq!(on(72.0, 30.0), Some(Part::Shape(1)));
+        assert_eq!(
+            on(72.0, 42.0),
+            None,
+            "the corner of its box, outside the circle"
+        );
+        assert_eq!(
+            on(3.0, 3.0),
+            None,
+            "where it stood before the group moved it"
+        );
+    }
+
     /// SVG's shapes, line ends, dashes and anchored text of a drawing reach the pixels, and a
     /// drawing drawn again builds nothing.
     #[test]
@@ -7693,6 +7774,7 @@ mod tests {
             let canvas = Canvas {
                 height: 60.0,
                 draw: serde_json::from_value(steps).unwrap(),
+                ..Canvas::default()
             };
             let target = gpu.create_render_target(100, 60).unwrap();
             let area = Rect::from_xywh(0.0, 0.0, 100.0, 60.0);
@@ -7816,6 +7898,7 @@ mod tests {
             let canvas = Canvas {
                 height: 60.0,
                 draw: serde_json::from_value(steps).unwrap(),
+                ..Canvas::default()
             };
             let target = gpu.create_render_target(100, 60).unwrap();
             let area = Rect::from_xywh(0.0, 0.0, 100.0, 60.0);
@@ -8381,7 +8464,7 @@ mod tests {
         };
         let canvas = Canvas {
             height: 70.0,
-            draw: Vec::new(),
+            ..Canvas::default()
         };
         let mut rows = vec![
             script_row("secret", false),
