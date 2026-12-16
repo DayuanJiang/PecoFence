@@ -5,6 +5,8 @@
 //   tall (two pixels stay free over and under the plot).
 //   The second, 120 tall: a line of 10, 30 and 20 in red, filled in green down to the axis,
 //   with its axes and its legend "Load".
+//   The third, 100 tall: two datasets stacked on an axis that ends at 100, cyan (25 and 50)
+//   under yellow (50 and 25), without axes and legend: the yellow bars stand on the cyan ones.
 // options.animation is a key PecoFence does not read: the log names it.
 let n = 0;
 
@@ -20,6 +22,12 @@ function draw() {
         data: { labels: ["a", "b", "c"],
           datasets: [{ label: "Load", data: [10, 30, 20], borderColor: "#ff0000", backgroundColor: "#00ff00", fill: true }] } },
       style: { height: 120 } },
+    { chart: { type: "bar",
+        data: { labels: ["A", "B"],
+          datasets: [{ data: [25, 50], backgroundColor: "#00ffff" }, { data: [50, 25], backgroundColor: "#ffff00" }] },
+        options: { scales: { x: { display: false, stacked: true }, y: { display: false, stacked: true, max: 100 } },
+          plugins: { legend: { display: false } } } },
+      style: { height: 100 } },
     { text: "views: " + n, color: "gray" },
   ] });
 }

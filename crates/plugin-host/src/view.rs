@@ -1512,10 +1512,12 @@ impl Row {
             chart.values.retain(|v| v.is_finite());
             chart.height = height(chart.height);
             if let Some(plot) = &mut chart.plot {
-                plot.data.truncate(MAX_VALUES);
                 plot.labels.truncate(MAX_VALUES);
                 plot.labels.iter_mut().for_each(cut);
-                cut_some(&mut plot.label);
+                for set in &mut plot.sets {
+                    set.data.truncate(MAX_VALUES);
+                    cut_some(&mut set.label);
+                }
             }
         }
         if let Some(canvas) = &mut self.canvas {

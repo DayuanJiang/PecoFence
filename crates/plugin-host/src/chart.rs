@@ -16,14 +16,23 @@ pub struct Chart {
     pub unknown: Vec<String>,
 }
 
-/// What is read of Chart.js's configuration: `type` (`line`, `bar`), `data.labels`, the first
-/// dataset (`label`, `data`, `borderColor`, `backgroundColor` also one a bar, `borderWidth`,
-/// `fill`), `options.scales.x` and `.y` (`display`, `min`, `max`) and
+/// What is read of Chart.js's configuration: `type` (`line`, `bar`), `data.labels`, up to
+/// eight datasets, `options.scales.x` and `.y` (`display`, `min`, `max`, `stacked`) and
 /// `options.plugins.legend.display`, each with Chart.js's default.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plot {
     pub bar: bool,
     pub labels: Vec<String>,
+    pub sets: Vec<Series>,
+    pub x: Axis,
+    pub y: Axis,
+    pub legend: bool,
+}
+
+/// A dataset: `label`, `data`, `borderColor`, `backgroundColor` (also one a bar),
+/// `borderWidth`, `fill`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Series {
     pub label: Option<String>,
     /// None: no value at that place (a gap in a line, no bar).
     pub data: Vec<Option<f64>>,
@@ -31,9 +40,6 @@ pub struct Plot {
     pub background: Vec<String>,
     pub border_width: Option<f32>,
     pub fill: bool,
-    pub x: Axis,
-    pub y: Axis,
-    pub legend: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -41,6 +47,68 @@ pub struct Axis {
     pub display: bool,
     pub min: Option<f64>,
     pub max: Option<f64>,
+    /// On the labels' axis: the datasets' bars stand in one place. On the value axis: each
+    /// value starts where the datasets before it ended, above zero and under it apart.
+    pub stacked: bool,
+}
+
+/// The most datasets a chart draws.
+pub const MAX_SETS: usize = 8;
+
+/// A value of a dataset as it is drawn: its left and right edge as parts of the plot's width
+/// (a line's point: the same twice), and the values it starts and ends at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    pub set: usize,
+    pub at: usize,
+    pub x: [f64; 2],
+    pub y: [f64; 2],
+}
+
+impl Plot {
+    /// How many places the labels' axis has.
+    pub fn places(&self) -> usize {
+        let longest = self.sets.iter().map(|s| s.data.len()).max();
+        self.labels.len().max(longest.unwrap_or(0))
+    }
+
+    /// Where each value stands, by Chart.js's rules. A bar takes 0.9 of its share of the 0.8
+    /// of its place that the datasets divide (one share when the labels' axis is stacked); a
+    /// line's points go from edge to edge. On a stacked value axis a value starts where the
+    /// values of its sign before it ended.
+    pub fn marks(&self) -> Vec<Mark> {
+        let n = self.places();
+        let mut piles = vec![[0.0f64; 2]; n];
+        let mut out = Vec::new();
+        for (set, series) in self.sets.iter().enumerate() {
+            for (at, v) in series.data.iter().enumerate().take(n) {
+                let Some(v) = *v else { continue };
+                let pile = &mut piles[at][usize::from(v < 0.0)];
+                let from = if self.y.stacked { *pile } else { 0.0 };
+                *pile += v;
+                let x = if self.bar {
+                    let place = 1.0 / n as f64;
+                    let (shares, share) = match self.x.stacked {
+                        true => (1.0, 0.0),
+                        false => (self.sets.len() as f64, set as f64),
+                    };
+                    let chunk = place * 0.8 / shares;
+                    let middle = place * (at as f64 + 0.1) + chunk * (share + 0.5);
+                    [middle - chunk * 0.45, middle + chunk * 0.45]
+                } else {
+                    let point = at as f64 / (n.max(2) - 1) as f64;
+                    [point, point]
+                };
+                out.push(Mark {
+                    set,
+                    at,
+                    x,
+                    y: [from, from + v],
+                });
+            }
+        }
+        out
+    }
 }
 
 impl Chart {
@@ -88,8 +156,8 @@ fn known(at: &str, v: &Value, names: &[&str], unknown: &mut Vec<String>) {
 fn plot(v: &Value, unknown: &mut Vec<String>) -> Plot {
     let number = |v: &Value| v.as_f64().filter(|n| n.is_finite());
     let text = |v: &Value| v.as_str().map(str::to_string);
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let (data, options) = (&v["data"], &v["options"]);
-    let set = &data["datasets"][0];
     let set_keys = [
         "label",
         "data",
@@ -99,7 +167,6 @@ fn plot(v: &Value, unknown: &mut Vec<String>) -> Plot {
         "fill",
     ];
     known("data.", data, &["labels", "datasets"], unknown);
-    known("data.datasets.", set, &set_keys, unknown);
     known("options.", options, &["scales", "plugins"], unknown);
     known("options.scales.", &options["scales"], &["x", "y"], unknown);
     known(
@@ -110,24 +177,42 @@ fn plot(v: &Value, unknown: &mut Vec<String>) -> Plot {
     );
     let legend = &options["plugins"]["legend"];
     known("options.plugins.legend.", legend, &["display"], unknown);
-    if data["datasets"].as_array().is_some_and(|d| d.len() > 1) {
-        unknown.push("data.datasets (after the first)".into());
+    let datasets = list(&data["datasets"]);
+    if datasets.len() > MAX_SETS {
+        unknown.push(format!("data.datasets (after the first {MAX_SETS})"));
     }
     if !matches!(v["type"].as_str(), None | Some("line" | "bar")) {
         unknown.push(format!("type {}", v["type"]));
     }
+    let mut sets = Vec::new();
+    for set in datasets.iter().take(MAX_SETS) {
+        known("data.datasets.", set, &set_keys, unknown);
+        sets.push(Series {
+            label: text(&set["label"]),
+            data: list(&set["data"]).iter().map(number).collect(),
+            border_color: text(&set["borderColor"]),
+            background: match &set["backgroundColor"] {
+                Value::Array(colors) => colors.iter().filter_map(text).collect(),
+                one => text(one).into_iter().collect(),
+            },
+            border_width: number(&set["borderWidth"]).map(|w| w.clamp(0.0, 100.0) as f32),
+            fill: set["fill"].as_bool() == Some(true),
+        });
+    }
     let mut axis = |name: &str| {
         let a = &options["scales"][name];
         let at = format!("options.scales.{name}.");
-        known(&at, a, &["display", "min", "max"], unknown);
+        known(&at, a, &["display", "min", "max", "stacked"], unknown);
         Axis {
             display: a["display"].as_bool() != Some(false),
             min: number(&a["min"]),
             max: number(&a["max"]),
+            stacked: a["stacked"].as_bool() == Some(true),
         }
     };
     let (x, y) = (axis("x"), axis("y"));
-    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    // (A key of several datasets is named once.)
+    unknown.dedup();
     Plot {
         bar: v["type"] == "bar",
         labels: (list(&data["labels"]).iter())
@@ -137,15 +222,7 @@ fn plot(v: &Value, unknown: &mut Vec<String>) -> Plot {
                 _ => String::new(),
             })
             .collect(),
-        label: text(&set["label"]),
-        data: list(&set["data"]).iter().map(number).collect(),
-        border_color: text(&set["borderColor"]),
-        background: match &set["backgroundColor"] {
-            Value::Array(colors) => colors.iter().filter_map(text).collect(),
-            one => text(one).into_iter().collect(),
-        },
-        border_width: number(&set["borderWidth"]).map(|w| w.clamp(0.0, 100.0) as f32),
-        fill: set["fill"].as_bool() == Some(true),
+        sets,
         x,
         y,
         legend: legend["display"].as_bool() != Some(false),
@@ -194,7 +271,8 @@ fn places(x: f64) -> i32 {
 }
 
 impl Scale {
-    /// The value axis for `data` by the rules of Chart.js's linear scale: a bar chart's axis
+    /// The value axis for the values `data` (where the marks of a chart end) by the rules of
+    /// Chart.js's linear scale: a bar chart's axis
     /// reaches zero, one value gets a twentieth of room, `min` and `max` are the chart's own
     /// (`options.scales.y`), and the ticks are round numbers, at most eleven and at most one a
     /// line of text (`room`: the axis' length in lines of its labels).
@@ -359,24 +437,39 @@ mod tests {
             "options": { "scales": { "y": { "max": 100, "beginAtZero": true } }, "animation": false }
         }));
         let p = c.plot.as_ref().unwrap();
-        assert!(p.bar && p.legend && p.x.display && p.y.display && !p.fill);
+        let first = &p.sets[0];
+        assert!(p.bar && p.legend && p.x.display && p.y.display && !first.fill);
+        assert!(!p.x.stacked && !p.y.stacked);
         assert_eq!(p.labels, ["Mon", "2"]);
-        assert_eq!(p.data, [Some(31.0), None, None, Some(58.5)]);
-        assert_eq!(p.background, ["red", "#00f"]);
+        assert_eq!(first.data, [Some(31.0), None, None, Some(58.5)]);
+        assert_eq!(first.background, ["red", "#00f"]);
         assert_eq!(
-            (p.y.min, p.y.max, p.border_width),
+            (p.y.min, p.y.max, first.border_width),
             (None, Some(100.0), None)
         );
-        assert_eq!(c.tall(), 120.0);
+        assert_eq!(
+            (p.sets.len(), p.sets[1].data.as_slice()),
+            (2, &[Some(1.0)][..])
+        );
+        assert_eq!((p.places(), c.tall()), (4, 120.0));
         assert_eq!(
             c.unknown,
             [
-                "data.datasets.tension",
                 "options.animation",
-                "data.datasets (after the first)",
+                "data.datasets.tension",
                 "options.scales.y.beginAtZero"
             ]
         );
+        // Eight datasets are read, the ninth is named; `stacked` on each axis.
+        let nine: Vec<serde_json::Value> =
+            (0..9).map(|i| serde_json::json!({ "data": [i] })).collect();
+        let c = chart(serde_json::json!({
+            "type": "bar", "data": { "datasets": nine },
+            "options": { "scales": { "x": { "stacked": true }, "y": { "stacked": true } } }
+        }));
+        let p = c.plot.as_ref().unwrap();
+        assert!(p.sets.len() == 8 && p.x.stacked && p.y.stacked);
+        assert_eq!(c.unknown, ["data.datasets (after the first 8)"]);
         // One colour for every bar, a line that is filled, axes and legend switched off.
         let c = chart(serde_json::json!({
             "type": "line", "height": 80,
@@ -386,13 +479,14 @@ mod tests {
                 "plugins": { "legend": { "display": false } } }
         }));
         let p = c.plot.as_ref().unwrap();
-        assert!(!p.bar && !p.legend && !p.x.display && !p.y.display && p.fill);
+        let only = &p.sets[0];
+        assert!(!p.bar && !p.legend && !p.x.display && !p.y.display && only.fill);
         assert_eq!(
-            (p.background.as_slice(), p.y.min),
+            (only.background.as_slice(), p.y.min),
             (&["teal".to_string()][..], Some(-1.0))
         );
         assert_eq!(
-            (p.border_color.as_deref(), p.border_width),
+            (only.border_color.as_deref(), only.border_width),
             (Some("navy"), Some(2.0))
         );
         assert!(c.unknown.is_empty() && c.tall() == 80.0);
@@ -556,6 +650,219 @@ mod tests {
             &[0.0, 100.0],
             "0 100",
         );
+    }
+
+    /// Several datasets and stacks: where each bar and each point stands and the ticks of the
+    /// value axis are Chart.js 4.5's own for ten configurations (a run of Chart.js itself on a
+    /// plot 59.6 pixels tall; its bars start half a pixel off the axis' zero, so a start may
+    /// differ by a pixel's worth of the axis).
+    #[test]
+    fn several_datasets_and_stacks_stand_where_chart_js_puts_them() {
+        type Marks = [(usize, usize, f64, f64, f64, f64)];
+        type Case<'a> = (
+            &'a str,
+            bool,
+            &'a [&'a [f64]],
+            (bool, bool, Option<f64>),
+            &'a [f64],
+            &'a Marks,
+        );
+        let cases: &[Case] = &[
+            (
+                "grouped two",
+                true,
+                &[&[31.0, 58.0, 12.0][..], &[12.0, 40.0, 25.0][..]],
+                (false, false, None),
+                &[0.0, 20.0, 40.0, 60.0],
+                &[
+                    (0, 0, 0.04, 0.16, 0.5034, 31.0),
+                    (0, 1, 0.3733, 0.4933, 0.5034, 58.0),
+                    (0, 2, 0.7067, 0.8267, 0.5034, 12.0),
+                    (1, 0, 0.1733, 0.2933, 0.5034, 12.0),
+                    (1, 1, 0.5067, 0.6267, 0.5034, 40.0),
+                    (1, 2, 0.84, 0.96, 0.5034, 25.0),
+                ],
+            ),
+            (
+                "grouped three mixed",
+                true,
+                &[
+                    &[5.0, -3.0, 8.0][..],
+                    &[-2.0, 6.0, -4.0][..],
+                    &[3.0, 3.0, 3.0][..],
+                ],
+                (false, false, None),
+                &[-5.0, 0.0, 5.0, 10.0],
+                &[
+                    (0, 0, 0.0378, 0.1178, 0.1258, 5.0),
+                    (0, 1, 0.3711, 0.4511, -0.1258, -3.0),
+                    (0, 2, 0.7044, 0.7844, 0.1258, 8.0),
+                    (1, 0, 0.1267, 0.2067, -0.1258, -2.0),
+                    (1, 1, 0.46, 0.54, 0.1258, 6.0),
+                    (1, 2, 0.7933, 0.8733, -0.1258, -4.0),
+                    (2, 0, 0.2156, 0.2956, 0.1258, 3.0),
+                    (2, 1, 0.5489, 0.6289, 0.1258, 3.0),
+                    (2, 2, 0.8822, 0.9622, 0.1258, 3.0),
+                ],
+            ),
+            (
+                "stacked two",
+                true,
+                &[&[10.0, 20.0, 30.0][..], &[5.0, 15.0, 25.0][..]],
+                (true, true, None),
+                &[0.0, 20.0, 40.0, 60.0],
+                &[
+                    (0, 0, 0.0467, 0.2867, 0.5034, 10.0),
+                    (0, 1, 0.38, 0.62, 0.5034, 20.0),
+                    (0, 2, 0.7133, 0.9533, 0.5034, 30.0),
+                    (1, 0, 0.0467, 0.2867, 10.0, 15.0),
+                    (1, 1, 0.38, 0.62, 20.0, 35.0),
+                    (1, 2, 0.7133, 0.9533, 30.0, 55.0),
+                ],
+            ),
+            (
+                "stacked three mixed",
+                true,
+                &[
+                    &[10.0, -20.0, 30.0][..],
+                    &[-5.0, 15.0, -25.0][..],
+                    &[8.0, 8.0, -8.0][..],
+                ],
+                (true, true, None),
+                &[-40.0, -20.0, 0.0, 20.0, 40.0],
+                &[
+                    (0, 0, 0.0467, 0.2867, 0.6711, 10.0),
+                    (0, 1, 0.38, 0.62, -0.6711, -20.0),
+                    (0, 2, 0.7133, 0.9533, 0.6711, 30.0),
+                    (1, 0, 0.0467, 0.2867, -0.6711, -5.0),
+                    (1, 1, 0.38, 0.62, 0.6711, 15.0),
+                    (1, 2, 0.7133, 0.9533, -0.6711, -25.0),
+                    (2, 0, 0.0467, 0.2867, 10.0, 18.0),
+                    (2, 1, 0.38, 0.62, 15.0, 23.0),
+                    (2, 2, 0.7133, 0.9533, -25.0, -33.0),
+                ],
+            ),
+            (
+                "x stacked alone",
+                true,
+                &[&[10.0, 20.0][..], &[5.0, 15.0][..]],
+                (true, false, None),
+                &[0.0, 5.0, 10.0, 15.0, 20.0],
+                &[
+                    (0, 0, 0.07, 0.43, 0.1678, 10.0),
+                    (0, 1, 0.57, 0.93, 0.1678, 20.0),
+                    (1, 0, 0.07, 0.43, 0.1678, 5.0),
+                    (1, 1, 0.57, 0.93, 0.1678, 15.0),
+                ],
+            ),
+            (
+                "y stacked alone",
+                true,
+                &[&[10.0, 20.0][..], &[5.0, 15.0][..]],
+                (false, true, None),
+                &[0.0, 10.0, 20.0, 30.0, 40.0],
+                &[
+                    (0, 0, 0.06, 0.24, 0.3356, 10.0),
+                    (0, 1, 0.56, 0.74, 0.3356, 20.0),
+                    (1, 0, 0.26, 0.44, 10.0, 15.0),
+                    (1, 1, 0.76, 0.94, 20.0, 35.0),
+                ],
+            ),
+            (
+                "lines two",
+                false,
+                &[&[10.0, 30.0, 20.0][..], &[25.0, 5.0, 15.0][..]],
+                (false, false, None),
+                &[0.0, 10.0, 20.0, 30.0],
+                &[
+                    (0, 0, 0.0, 0.0, 10.0, 10.0),
+                    (0, 1, 0.5, 0.5, 30.0, 30.0),
+                    (0, 2, 1.0, 1.0, 20.0, 20.0),
+                    (1, 0, 0.0, 0.0, 25.0, 25.0),
+                    (1, 1, 0.5, 0.5, 5.0, 5.0),
+                    (1, 2, 1.0, 1.0, 15.0, 15.0),
+                ],
+            ),
+            (
+                "lines stacked",
+                false,
+                &[&[10.0, 30.0, 20.0][..], &[25.0, 5.0, 15.0][..]],
+                (false, true, None),
+                &[10.0, 20.0, 30.0, 40.0],
+                &[
+                    (0, 0, 0.0, 0.0, 10.0, 10.0),
+                    (0, 1, 0.5, 0.5, 30.0, 30.0),
+                    (0, 2, 1.0, 1.0, 20.0, 20.0),
+                    (1, 0, 0.0, 0.0, 35.0, 35.0),
+                    (1, 1, 0.5, 0.5, 35.0, 35.0),
+                    (1, 2, 1.0, 1.0, 35.0, 35.0),
+                ],
+            ),
+            (
+                "lines stacked mixed",
+                false,
+                &[&[10.0, -30.0, 20.0][..], &[-25.0, 5.0, 15.0][..]],
+                (false, true, None),
+                &[-40.0, -20.0, 0.0, 20.0, 40.0],
+                &[
+                    (0, 0, 0.0, 0.0, 10.0, 10.0),
+                    (0, 1, 0.5, 0.5, -30.0, -30.0),
+                    (0, 2, 1.0, 1.0, 20.0, 20.0),
+                    (1, 0, 0.0, 0.0, -25.0, -25.0),
+                    (1, 1, 0.5, 0.5, 5.0, 5.0),
+                    (1, 2, 1.0, 1.0, 35.0, 35.0),
+                ],
+            ),
+            (
+                "stacked max",
+                true,
+                &[&[10.0, 20.0, 30.0][..], &[5.0, 15.0, 25.0][..]],
+                (true, true, Some(40.0)),
+                &[0.0, 10.0, 20.0, 30.0, 40.0],
+                &[
+                    (0, 0, 0.0467, 0.2867, 0.3356, 10.0),
+                    (0, 1, 0.38, 0.62, 0.3356, 20.0),
+                    (0, 2, 0.7133, 0.9533, 0.3356, 30.0),
+                    (1, 0, 0.0467, 0.2867, 10.0, 15.0),
+                    (1, 1, 0.38, 0.62, 20.0, 35.0),
+                    (1, 2, 0.7133, 0.9533, 30.0, 55.0),
+                ],
+            ),
+        ];
+        for (name, bar, sets, (x_stacked, y_stacked, max), ticks, marks) in cases {
+            let series = |data: &&[f64]| Series {
+                data: data.iter().copied().map(Some).collect(),
+                ..Series::default()
+            };
+            let axis = |stacked: bool, max: Option<f64>| Axis {
+                display: true,
+                min: None,
+                max,
+                stacked,
+            };
+            let plot = Plot {
+                bar: *bar,
+                labels: Vec::new(),
+                sets: sets.iter().map(series).collect(),
+                x: axis(*x_stacked, None),
+                y: axis(*y_stacked, *max),
+                legend: true,
+            };
+            let got = plot.marks();
+            let ends: Vec<Option<f64>> = got.iter().map(|m| Some(m.y[1])).collect();
+            let scale = Scale::of(&ends, *bar, None, *max, 59.6 / 14.4);
+            assert_eq!(scale.ticks, *ticks, "{name}");
+            let pixel = (scale.max - scale.min) / 59.6 + 0.001;
+            assert_eq!(got.len(), marks.len(), "{name}");
+            for (m, want) in got.iter().zip(marks.iter()) {
+                let near = (m.set, m.at) == (want.0, want.1)
+                    && (m.x[0] - want.2).abs() < 0.0002
+                    && (m.x[1] - want.3).abs() < 0.0002
+                    && (m.y[1] - want.5).abs() < 0.001
+                    && (!*bar || (m.y[0] - want.4).abs() <= pixel);
+                assert!(near, "{name}: {m:?}, Chart.js has {want:?}");
+            }
+        }
     }
 
     #[test]

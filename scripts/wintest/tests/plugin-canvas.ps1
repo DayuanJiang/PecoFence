@@ -7,7 +7,7 @@
 # holds, a group in a group adds its own, a circle with an id in a moved group takes the click
 # where it is drawn). With the test plugin assets/plugin-canvas/chart: charts by
 # Chart.js's configuration (four bars whose heights are their values on an axis to 100, a
-# filled line with axes and a legend, in the light theme and after a switch to the dark one, a key that is not read
+# filled line with axes and a legend, two stacked datasets, in the light theme and after a switch to the dark one, a key that is not read
 # named in the log).
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-canvas.ps1
 $Assets = 'C:\pf\kit\assets\plugin-canvas'
@@ -153,7 +153,7 @@ Click3 200 35
 Check 'a circle in a moved group takes the click where it is drawn, and none where it stood before the move' ($none -and (Clicked 'in')) (FenceOut $script:Fence)
 
 Case 'charts by Chart.js'
-$script:Chart = PfPluginFence 'Chart' "$([int](80 + 400 * $K)),20,$([int](400 * $K)),$([int](340 * $K))" 'chart'
+$script:Chart = PfPluginFence 'Chart' "$([int](80 + 400 * $K)),20,$([int](400 * $K)),$([int](450 * $K))" 'chart'
 $shown = $false; for ($n = 0; $n -lt 75 -and -not $shown; $n++) { $shown = (Views $script:Chart) -ge 0; Start-Sleep -Milliseconds 200 }
 Check 'the chart plugin runs and its view shows' $shown (FenceOut $script:Chart)
 ParkMouse; Start-Sleep -Seconds 1
@@ -162,7 +162,7 @@ function ChartWidth() { $w = DumpOf 'Chart' 5; if ($w.raw -match ' content=\((\d
 function GrabChart() {
   $w = DumpOf 'Chart' 5
   $x = [int]($w.l + [double](DumpVal $w 'content_x')); $y = [int]($w.t + [double](DumpVal $w 'content_y'))
-  return [Px]::Grab($x, $y, [int](380 * $K), [int](224 * $K))
+  return [Px]::Grab($x, $y, [int](380 * $K), [int](336 * $K))
 }
 # The bars stand in the first 100 of the content, the line's chart in the 120 after them.
 $split = [int](102 * $K); $end = [int](224 * $K)
@@ -178,9 +178,13 @@ $even = [math]::Abs(($mid[2] - $mid[1]) - $step) -le 2 -and [math]::Abs(($mid[3]
 $before = $mid[0] - $step / 2; $after = (ChartWidth) - ($mid[3] + $step / 2)
 Check 'the bars stand evenly, each 0.72 of its share wide, the four shares in the middle of the fence' ($even -and $before -ge 0 -and [math]::Abs($before - $after) -le 3) "$said before=$before after=$after"
 $red = [PxBox]::Of($g, 255, 0, 0, 40, $split, $end); $green = [PxBox]::Of($g, 0, 255, 0, 40, $split, $end); $ink = [PxBox]::Grey($g, 0, 150, $split, $end)
+# The third chart, under the line's: two datasets stacked.
+$cyan = [PxBox]::Of($g, 0, 255, 255, 40, $end, [int](336 * $K)); $yellow = [PxBox]::Of($g, 255, 255, 0, 40, $end, [int](336 * $K))
 $g.Dispose()
 Check 'the line is drawn across the chart, with the area under it filled down to the axis' ($red[0] -gt 100 -and ($red[3] - $red[1]) -gt 250 * $K -and $green[0] -gt 1000 -and $green[4] -gt $red[2] + 20 * $K) "red=$($red -join ',') green=$($green -join ',')"
 Check 'the legend and the axes have their texts in the dark ink of the light theme' ($ink -gt 60) "ink=$ink"
+$stood = [math]::Abs(($cyan[4] - $cyan[2] + 1) - 48 * $K) -le 2 -and [math]::Abs(($cyan[4] - $yellow[4]) - 24 * $K) -le 2 -and [math]::Abs(($cyan[4] - $yellow[2] + 1) - 72 * $K) -le 2
+Check 'two stacked datasets: the second one''s bars stand on the first one''s, in the same places' ($stood -and [math]::Abs($cyan[1] - $yellow[1]) -le 1 -and [math]::Abs($cyan[3] - $yellow[3]) -le 1) "cyan=$($cyan -join ',') yellow=$($yellow -join ',')"
 Check 'a key that PecoFence does not read is named in the log' ([bool](PfWaitLog 'chart.options.animation' 5)) ''
 # The dark theme: PecoFence picks the ink of a fence's texts by its plate, which stays light
 # over the boxes' light wallpaper, so the texts may be dark or light here.
