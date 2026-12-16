@@ -76,6 +76,23 @@ impl std::fmt::Debug for OldCanvas<'_> {
     }
 }
 
+/// A row's chart by the fields it had before containers (Chart.js's configuration came later),
+/// as its `Debug` text was then.
+struct OldChart<'a>(&'a Option<view::Chart>);
+
+impl std::fmt::Debug for OldChart<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Some(c) = self.0 else {
+            return write!(f, "None");
+        };
+        write!(
+            f,
+            "Some(Chart {{ values: {:?}, color: {:?}, height: {:?} }})",
+            c.values, c.color, c.height
+        )
+    }
+}
+
 /// A row's pieces by the fields they had before containers (a piece's click and style came
 /// later), as their `Debug` text was then.
 struct OldSpans<'a>(&'a [view::Span]);
@@ -114,7 +131,7 @@ fn row(r: &Row) -> String {
         &r.image,
         r.height,
         r.progress,
-        &r.chart,
+        OldChart(&r.chart),
         OldCanvas(&r.canvas),
         OldInput(&r.input),
         &r.pane,
