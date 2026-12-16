@@ -280,6 +280,19 @@ impl App {
                 }
             })
             .collect();
+        // A row that is followed inside a region that scrolls by itself keeps that region at
+        // its end; the fence's own scrolling follows a top-level row only.
+        for at in 0..rows.len() {
+            if rows[at].follow.is_some() && rows[at].parent.is_some() {
+                rows[at].follow = None;
+                let up = |i: &usize| rows[*i].parent.filter(|p| p < i);
+                let region = std::iter::successors(rows[at].parent, up)
+                    .find(|p| rows[*p].style.as_ref().is_some_and(|s| s.scroll));
+                if let Some(region) = region {
+                    rows[region].sticks = true;
+                }
+            }
+        }
         // Of the radio buttons of one name that the view checks, the last one counts, as in
         // HTML.
         for at in 0..rows.len() {

@@ -705,7 +705,7 @@ impl FenceChrome {
         pointer: (&[((usize, usize), f32)], Option<(usize, usize)>),
         fx: (Option<&(Brush, f32)>, &RefCell<crate::bitmaps::BitmapCache>),
         (painted, clip): (&mut Records, u16),
-        tops: &mut Vec<f32>,
+        (tops, regions): (&mut Vec<f32>, &mut Vec<RegionDrawn>),
     ) -> Result<f32> {
         let (width, line_h) = size;
         let boxes = self.flex_boxes(tt, rows, first, width, line_h, px.scale)?;
@@ -717,10 +717,28 @@ impl FenceChrome {
         let mut records: Vec<Option<u32>> = vec![None; boxes.nodes.len()];
         let mut todo = None;
         let mut cache = self.flex.borrow_mut();
+        // The containers that cut what overflows them and whose rows are being painted, the
+        // innermost last, each with its clip; and the regions that scroll: their place, the
+        // clip of their rows' records and how far their content is moved up.
+        let mut cuts = Cuts(Vec::new());
+        let mut scrolls: Vec<(usize, u16, f32)> = Vec::new();
+        let drawn = regions.len();
+        let within_of = |k: usize, c: usize| {
+            let up = |k: usize| rows[first + k].parent.filter(|_| k > 0).map(|p| p - first);
+            std::iter::successors(up(k), |p| up(*p)).any(|p| p == c)
+        };
         for (k, b) in boxes.order.iter().map(|k| (*k, &boxes.nodes[*k])) {
             if !b.placed.shown {
                 continue;
             }
+            // The clip of a container whose rows are all painted goes.
+            while cuts.0.last().is_some_and(|(c, _)| !within_of(k, *c)) {
+                cuts.0.pop();
+            }
+            // A row inside a region stands where the region's content is moved to, and its
+            // records stand in the region's clip.
+            let moved = (b.placed.region).and_then(|r| scrolls.iter().find(|s| s.0 == r));
+            let (clip, oy) = moved.map_or((clip, oy), |s| (s.1, oy - s.2));
             let (i, row) = (first + k, &rows[first + k]);
             let (r, inner) = (b.placed.rect, b.placed.inner);
             let rect = Rect {
@@ -746,6 +764,39 @@ impl FenceChrome {
                 right: ox + r[2],
                 bottom: oy + r[3],
             };
+            // A region that scrolls: what shows of it (inside its border), how far its content
+            // is moved up (as asked, held to what there is; at its end when it follows), and
+            // its thumb.
+            if let Some((wanted, follows)) = row.scroll.filter(|_| row.container) {
+                let edge = row.style.map_or(0.0, |s| s.border);
+                let view = on([r[0] + edge, r[1] + edge, r[2] - edge, r[3] - edge]);
+                let max = b.placed.scroll;
+                let offset = px.snap(if follows { max } else { wanted.clamp(0.0, max) });
+                let within = painted.clip(PaintClip {
+                    rect: view,
+                    radius: (row.style.map_or(0.0, |s| s.radius) - edge).max(0.0),
+                    region: Some(i),
+                    parent: Some(clip),
+                });
+                scrolls.push((k, within, offset));
+                let thumb = (max > 0.5).then(|| {
+                    let h = view.height();
+                    let len = (h * h / (h + max)).max(20.0).min(h);
+                    Rect::from_xywh(
+                        view.right - 5.0,
+                        view.top + (h - len) * offset / max,
+                        3.0,
+                        len,
+                    )
+                });
+                regions.push(RegionDrawn {
+                    row: i,
+                    view,
+                    offset,
+                    max,
+                    thumb,
+                });
+            }
             // What it stands in: the first row upward that has a record.
             let mut up = row.parent.filter(|_| k > 0).map(|p| p - first);
             while let Some(p) = up.filter(|p| records[*p].is_none()) {
@@ -857,6 +908,21 @@ impl FenceChrome {
                 let r = if radius > 0.0 { radius } else { 4.0 };
                 session.fill_rounded_rect(&RoundedRect::uniform(rect, r), &brush);
             }
+            if row.container {
+                // A container that cuts what overflows it: its rows are painted inside its
+                // border, round with its corners.
+                if let Some(s) = css.filter(|s| s.hidden) {
+                    let view = Rect {
+                        left: rect.left + s.border,
+                        top: rect.top + s.border,
+                        right: rect.right - s.border,
+                        bottom: rect.bottom - s.border,
+                    };
+                    cuts.0
+                        .push((k, push_cut(session, view, (radius - s.border).max(0.0))?));
+                }
+                continue;
+            }
             if let Some(picture) = &row.image {
                 Self::paint_picture(&p, picture, content);
             } else if let Some(chart) = row.chart {
@@ -895,8 +961,76 @@ impl FenceChrome {
                 )?;
             }
         }
+        // The regions' thumbs, over their rows.
+        drop(cuts);
+        for thumb in regions[drawn..].iter().filter_map(|r| r.thumb) {
+            brush.set_color(with_alpha(theme.text_primary, 0.4));
+            session.fill_rounded_rect(&RoundedRect::uniform(thumb, 1.5), &brush);
+        }
         Ok(boxes.height)
     }
+}
+
+/// The clips that are on, with the container each belongs to: they go in the order they came
+/// in, the last one first, also when the painting ends early.
+struct Cuts(Vec<(usize, Cut)>);
+
+impl Drop for Cuts {
+    fn drop(&mut self) {
+        while self.0.pop().is_some() {}
+    }
+}
+
+/// A clip that is on until it is dropped: a rectangle, or one with round corners (a layer
+/// whose mask is the rounded rectangle).
+pub(super) enum Cut {
+    Square(#[allow(dead_code)] pecofence_platform::d2d::AxisAlignedClip),
+    Round(b::ID2D1DeviceContext),
+}
+
+impl Drop for Cut {
+    fn drop(&mut self) {
+        if let Cut::Round(context) = self {
+            // SAFETY: pairs with the PushLayer of `push_cut` on the same context.
+            unsafe { context.PopLayer() };
+        }
+    }
+}
+
+/// Clips what is painted from now on to `rect`, round with `radius` at its corners.
+fn push_cut(session: &DrawingSession<'_>, rect: Rect, radius: f32) -> Result<Cut> {
+    if radius <= 0.0 {
+        let (l, t, r, b) = (rect.left, rect.top, rect.right, rect.bottom);
+        let clip = pecofence_platform::d2d::push_axis_aligned_clip(session.raw(), l, t, r, b)?;
+        return Ok(Cut::Square(clip));
+    }
+    let (x0, y0) = (f64::from(rect.left), f64::from(rect.top));
+    let round = kurbo::RoundedRect::new(
+        x0,
+        y0,
+        f64::from(rect.right),
+        f64::from(rect.bottom),
+        f64::from(radius),
+    );
+    let mask = canvas::geometry(session, &kurbo::Shape::to_path(&round, 0.05), true)?;
+    let context: b::ID2D1DeviceContext = session.raw().cast()?;
+    let geometry: b::ID2D1Geometry = mask.raw().cast()?;
+    let params = b::D2D1_LAYER_PARAMETERS1 {
+        contentBounds: b::D2D_RECT_F {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        },
+        geometricMask: ManuallyDrop::new(Some(geometry)),
+        maskTransform: windows_numerics::Matrix3x2::identity(),
+        opacity: 1.0,
+        ..Default::default()
+    };
+    // SAFETY: inside the session's draw; the layer is popped when the `Cut` is dropped.
+    unsafe { context.PushLayer(&params, None::<&b::ID2D1Layer>) };
+    drop(ManuallyDrop::into_inner(params.geometricMask));
+    Ok(Cut::Round(context))
 }
 
 /// What the painting of a row of a container has at hand.

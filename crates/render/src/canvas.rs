@@ -59,7 +59,11 @@ fn shape(step: &Step, ring: bool) -> Option<BezPath> {
 }
 
 /// `shape` as a Direct2D path, filled by the nonzero rule when `winding` (else even-odd).
-fn geometry(session: &DrawingSession<'_>, shape: &BezPath, winding: bool) -> Result<Path> {
+pub(super) fn geometry(
+    session: &DrawingSession<'_>,
+    shape: &BezPath,
+    winding: bool,
+) -> Result<Path> {
     enum Pen {
         Up(PathBuilder),
         Down(PathFigure),

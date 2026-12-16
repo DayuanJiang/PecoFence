@@ -419,6 +419,16 @@ pub(super) fn on_lbuttondown(
             queue.push(Command::RaiseFence(hwnd));
             return Some(0);
         }
+        // The thumb of a plugin's region that scrolls by itself: held, it moves the region's
+        // content with the pointer.
+        if let Some((at, _, cy)) = v.region_at(x, y, true) {
+            let r = v.script_regions[at];
+            v.region_drag = Some((r.row, cy - r.thumb.map_or(cy, |t| t.top)));
+            drop(guard);
+            window::set_capture(hwnd);
+            queue.push(Command::RaiseFence(hwnd));
+            return Some(0);
+        }
         // A slider of a script's row of cells: the script gets the position at once, and the
         // pointer keeps moving it until the release.
         if let Some(cmd) = v.script_slider_press(x, y) {
@@ -602,6 +612,11 @@ pub(super) fn on_lbuttonup(
     let fence_id = h.fence_id;
     let x = msg::lo_i16(lparam);
     let y = msg::hi_i16(lparam);
+    // The thumb of a plugin's region let go.
+    if (view.borrow_mut().as_mut()).is_some_and(|v| v.region_drag.take().is_some()) {
+        window::release_capture();
+        return Some(0);
+    }
     // A slider of a script fence let go: its last position.
     let slider_up = view
         .borrow_mut()
@@ -943,6 +958,7 @@ pub(super) fn on_capturechanged(
     if let Some(v) = guard.as_mut() {
         v.drag = None;
         v.slider_drag = None;
+        v.region_drag = None;
         v.click_pending = None;
         v.rbutton_press = None;
         // A note press that lost the capture is no click, and a dragged to-do goes back. A
@@ -1567,6 +1583,15 @@ pub(super) fn on_mousewheel(
             return Some(0);
         }
         v.wheel_plugin_accum = (None, 0);
+        // Over a region that scrolls by itself the wheel is the region's, three lines a notch,
+        // until the region is at its end that way; then it is the fence's.
+        if let Some((at, ..)) = v.region_at(pt.x, pt.y, false) {
+            let step = 3.0 * v.script_scroll.row_step.max(16.0);
+            let to = v.script_regions[at].offset - delta as f32 / msg::WHEEL_DELTA as f32 * step;
+            if v.region_scroll_to(at, to) {
+                return Some(0);
+            }
+        }
         // Windows "lines per notch" (SPI_GETWHEELSCROLLLINES) rows in
         // List / Details, one grid row in Icons, a viewport when set to
         // "one screen at a time". Whole notches (|delta| >= 120) glide

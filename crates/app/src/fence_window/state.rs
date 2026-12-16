@@ -466,6 +466,12 @@ pub struct FenceViewState {
     /// The key that went down last went to a plugin that hears the keys: the character it
     /// makes is not typed into the fence.
     pub(super) key_to_plugin: bool,
+    /// A plugin's regions that scroll by themselves: by key ([`super::region_key`]), how far
+    /// the content is moved up and whether that is its end; the regions as drawn last; and a
+    /// thumb that is held: its region's row and where on the thumb it was taken (DIPs).
+    pub(super) region_scroll: Vec<(u64, f32, bool)>,
+    pub(super) script_regions: Vec<pecofence_render::fence_chrome::RegionDrawn>,
+    pub(super) region_drag: Option<(usize, f32)>,
     /// A `draggable` row of a plugin's view is being dragged among its siblings (the pressed
     /// row): where it would go now, and when the rows last scrolled for it.
     pub(super) reorder: Option<(Option<super::ReorderGap>, Instant)>,
@@ -1339,6 +1345,77 @@ impl FenceViewState {
                 (p.row, cells + 1 + pieces + step)
             }
         }
+    }
+
+    /// The region that scrolls by itself under client point (`x`, `y`), with the point in
+    /// content DIPs; `thumb`: only when the point is on its thumb (a little wider than drawn).
+    pub(super) fn region_at(&self, x: i32, y: i32, thumb: bool) -> Option<(usize, f32, f32)> {
+        if self.script.is_none() || self.rolled_up {
+            return None;
+        }
+        let scale = self.scale();
+        let cx = (x - self.content_x) as f32 / scale;
+        let cy = (y - self.content_y) as f32 / scale;
+        let inside = |r: &pecofence_render::Rect| {
+            cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom
+        };
+        let on_thumb = |r: &pecofence_render::fence_chrome::RegionDrawn| {
+            r.thumb.is_some_and(|t| {
+                cx >= t.left - 6.0 && cx < t.right + 3.0 && cy >= t.top && cy < t.bottom
+            })
+        };
+        let at = (self.script_regions.iter())
+            .position(|r| inside(&r.view) && (!thumb || on_thumb(r)))?;
+        Some((at, cx, cy))
+    }
+
+    /// Moves the content of the region drawn at `at` to `offset` (held to what there is) and
+    /// draws the fence again; false when it stands there already. The editor of a text box
+    /// that stands in the region closes with its text: the box moves away under it.
+    pub(super) fn region_scroll_to(&mut self, at: usize, offset: f32) -> bool {
+        let Some(r) = self.script_regions.get(at).copied() else {
+            return false;
+        };
+        let to = offset.clamp(0.0, r.max);
+        if (to - r.offset).abs() < 0.5 {
+            return false;
+        }
+        let rows = self.script.as_ref().map_or(&[][..], |s| &s.rows[..]);
+        let Some(key) = rows.get(r.row).map(|row| super::region_key(row, r.row)) else {
+            return false;
+        };
+        let inside = |row: usize| {
+            let up = |i: &usize| rows.get(*i).and_then(|r| r.parent).filter(|p| p < i);
+            std::iter::successors(Some(row), up).any(|p| p == r.row)
+        };
+        if let Some((row, _, _)) = self.line_opened.filter(|l| inside(l.0)) {
+            self.line_opened = None;
+            self.queue.push(Command::PluginLineMoved {
+                fence: self.active,
+                row,
+            });
+        }
+        self.region_scroll.retain(|k| k.0 != key);
+        self.region_scroll.push((key, to, to >= r.max - 0.5));
+        tracing::debug!(fence = %self.active, row = r.row, to, max = r.max, "plugin region scrolled");
+        let _ = self.redraw_content();
+        true
+    }
+
+    /// The held thumb of the region of row `row`, taken `grab` DIPs under its top, follows the
+    /// pointer at client `y`: the region's content goes where the thumb stands for.
+    pub(super) fn region_drag_to(&mut self, row: usize, grab: f32, y: i32) {
+        let Some(at) = self.script_regions.iter().position(|r| r.row == row) else {
+            self.region_drag = None;
+            return;
+        };
+        let r = self.script_regions[at];
+        let Some(thumb) = r.thumb else {
+            return;
+        };
+        let cy = (y - self.content_y) as f32 / self.scale();
+        let way = (r.view.bottom - r.view.top - (thumb.bottom - thumb.top)).max(1.0);
+        self.region_scroll_to(at, (cy - grab - r.view.top) / way * r.max);
     }
 
     /// A plugin fence: what its plugin hears of a press (`up`: of the release after one) on

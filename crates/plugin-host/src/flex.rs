@@ -44,6 +44,11 @@ pub struct Placed {
     pub rect: [f32; 4],
     pub inner: [f32; 4],
     pub clip: [f32; 4],
+    /// A region that scrolls: how far its content can be moved up (0: all of it shows).
+    pub scroll: f32,
+    /// The region the row stands in (its place in the list). Its `clip` is then what the
+    /// containers between the region and the row leave, and moves with the region's content.
+    pub region: Option<usize>,
     /// Not `display: none`, nor inside one.
     pub shown: bool,
 }
@@ -388,13 +393,33 @@ pub fn place(
             rect[2] - l.border.right - l.padding.right,
             rect[3] - l.border.bottom - l.padding.bottom,
         ];
+        // A container cuts what overflows it when it says so (`overflow`): for the eye and
+        // for the pointer. A region's rows start anew: the region's own box is theirs to move
+        // under.
         let all = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
-        let clip = parent.map_or(all, |p| meet(p.clip, p.rect));
+        let above = node.parent.filter(|_| k > 0).and_then(|p| nodes[p].style);
+        let (cuts, scrolls) = above.map_or((false, false), |s| (s.hidden, s.scroll));
+        let clip = match parent {
+            Some(p) if cuts && !scrolls => meet(p.clip, p.rect),
+            Some(p) if !cuts => p.clip,
+            _ => all,
+        };
+        let region = match (parent, scrolls) {
+            (Some(_), true) => node.parent,
+            (Some(p), false) => p.region,
+            (None, _) => None,
+        };
+        let scroll = match node.style.is_some_and(|s| s.scroll) {
+            true => l.scroll_height(),
+            false => 0.0,
+        };
         let shown = parent.is_none_or(|p| p.shown) && !node.style.is_some_and(|s| s.none);
         placed.push(Placed {
             rect,
             inner,
             clip,
+            scroll,
+            region,
             shown,
         });
     }
@@ -614,10 +639,33 @@ mod tests {
             (b[1].rect[3], b[2].rect[3], b[3].rect[1]),
             (40.0, 70.0, 40.0)
         );
-        // The tall text is painted over the row under it; what can be clicked of it ends with
-        // its container, so the 30 DIPs of overlap are the row's.
-        assert_eq!(meet(b[2].clip, b[2].rect)[3], 40.0);
+        // The tall text is painted over the row under it, and all of it can be clicked: its
+        // container does not say that it cuts what overflows it.
+        assert_eq!(meet(b[2].clip, b[2].rect), b[2].rect);
         assert_eq!(meet(b[3].clip, b[3].rect), b[3].rect);
+        // With `overflow: "hidden"` the text ends with its container, for the eye and for the
+        // pointer; with `overflowY: "auto"` the container is a region: its 30 DIPs that do not
+        // show can be scrolled to, and the text's own clip is the region's to move.
+        let cut = |overflow: &str| {
+            boxes(
+                &format!(
+                    r#"{{"rows":[{{"style":{{"flexDirection":"column"}},"children":[
+                    {{"style":{{"height":40,"flexDirection":"column",{overflow}}},"children":[
+                      {{"text":"aaaa bbbb cccc dddd","id":"tall","style":{{"width":40,"flexShrink":0}}}}]}},
+                    {{"text":"under","id":"under"}}]}}]}}"#
+                ),
+                200.0,
+            )
+        };
+        let b = cut(r#""overflow":"hidden""#);
+        assert_eq!(meet(b[2].clip, b[2].rect)[3], 40.0);
+        assert_eq!((b[1].scroll, b[2].region), (0.0, None));
+        let b = cut(r#""overflowY":"auto""#);
+        assert_eq!(
+            (b[1].scroll, b[2].region, b[3].region),
+            (30.0, Some(1), None)
+        );
+        assert_eq!(meet(b[2].clip, b[2].rect), b[2].rect);
     }
 
     #[test]

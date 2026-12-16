@@ -5259,6 +5259,9 @@ pub struct ScriptRowDraw<'a> {
     /// A row that is dragged among its siblings would go here: a line at this row's top
     /// (false) or bottom (true).
     pub insert: Option<bool>,
+    /// A container that scrolls by itself: how far its content is to be moved up, and whether
+    /// it stays at its end (a row in it is followed and it stood at its end).
+    pub scroll: Option<(f32, bool)>,
     pub hover: bool,
     /// A row inside a container (a plugin row with `children`): its container's place in the
     /// rows. A container's rows follow it. `key`: of a top-level container, a number that
@@ -5381,6 +5384,20 @@ pub struct ScriptDrawn {
     /// The offsets at which a line of the band's rows is at the band's top, as a note's text
     /// has them: a wheel notch and a thumb let go rest on one, and so does the end.
     pub tops: Vec<f32>,
+    /// The regions of a plugin's view that scroll by themselves, as drawn.
+    pub regions: Vec<RegionDrawn>,
+}
+
+/// A region of a plugin's view that scrolls by itself (a container with `overflowY: "auto"`),
+/// as drawn: its row, what shows of it on the surface (inside its border), how far its
+/// content is moved up and how far it can be, and its thumb (None: all of its content shows).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegionDrawn {
+    pub row: usize,
+    pub view: Rect,
+    pub offset: f32,
+    pub max: f32,
+    pub thumb: Option<Rect>,
 }
 
 #[cfg(test)]
@@ -6073,6 +6090,7 @@ impl FenceChrome {
                 row_step,
                 follow: None,
                 tops: Vec::new(),
+                regions: Vec::new(),
             });
         }
         let px = Px::new(scale);
@@ -6084,6 +6102,7 @@ impl FenceChrome {
         let arrow_w = (SCRIPT_ARROW_W * tt.k).round();
         let glyph_w = (14.0 * tt.k).round();
         let mut painted = Records::default();
+        let mut regions = Vec::new();
         let area_clip = |top: f32, bottom: f32, parent: Option<u16>| PaintClip {
             rect: Rect {
                 left: 0.0,
@@ -6163,6 +6182,7 @@ impl FenceChrome {
                         row_step,
                         follow: None,
                         tops: Vec::new(),
+                        regions: Vec::new(),
                     });
                 }
                 clip = painted.clip(area_clip(band_top, height, Some(surface)));
@@ -6209,7 +6229,7 @@ impl FenceChrome {
                     (hover, pressed),
                     (halo.as_ref(), bitmaps),
                     (&mut painted, clip),
-                    &mut tops,
+                    (&mut tops, &mut regions),
                 )?;
                 // The wheel rests on the tops of its rows and text lines: a box's top at the
                 // band's top.
@@ -6611,6 +6631,7 @@ impl FenceChrome {
             row_step,
             follow,
             tops,
+            regions,
         })
     }
 
@@ -7369,6 +7390,7 @@ mod tests {
             line: None,
             dropdown: false,
             insert: None,
+            scroll: None,
             hover: false,
             parent: None,
             container: false,
@@ -7764,6 +7786,68 @@ mod tests {
         );
         assert!(x > under.left && x < under.right && y > under.top && y < under.bottom);
         assert_eq!(drawn.painted.at(x, y), Some(badge_at));
+    }
+
+    /// A region that scrolls by itself: its rows stand where its content is moved to, what is
+    /// outside its box takes no click, its content cannot be moved past its end, and one that
+    /// follows stands at its end. A container that hides what overflows it cuts the click too;
+    /// one that does not lets it through.
+    #[test]
+    fn a_region_scrolls_its_rows_and_a_container_cuts_what_it_hides() {
+        let column = css(serde_json::json!({ "flexDirection": "column" }));
+        let style = |overflow: &str| {
+            css(
+                serde_json::json!({ "flexDirection": "column", "height": 50, "overflowY": overflow }),
+            )
+        };
+        let lines = ["one", "two", "three", "four", "five", "six"];
+        let draw = |overflow: &str, scroll: Option<(f32, bool)>| {
+            let inner = style(overflow);
+            let mut rows = vec![container(None, false, Some(&column))];
+            rows.push(ScriptRowDraw {
+                scroll,
+                ..container(Some(0), false, Some(&inner))
+            });
+            rows.extend(lines.iter().map(|t| in_container(t, true, Some(1), None)));
+            drawn_pixels(200.0, 220.0, &rows, 0, 0.0, None).0
+        };
+        // The part of row `row`'s area that shows, if any.
+        let shown = |d: &ScriptDrawn, row: usize| {
+            let at = d.painted.items.iter().position(|p| p.row == row)?;
+            d.painted.shown(at)
+        };
+        // Not moved: the first rows show, the sixth is below the region's 50 DIPs and takes
+        // no click; the region can be moved by what does not fit.
+        let d = draw("auto", Some((0.0, false)));
+        let r = d.regions[0];
+        let line = shown(&d, 2).expect("the first row").height();
+        assert!(
+            (r.row, r.offset) == (1, 0.0) && (r.max - (6.0 * line - 50.0)).abs() < 0.6,
+            "{r:?}"
+        );
+        assert!(shown(&d, 7).is_none() && r.thumb.is_some());
+        let first_top = shown(&d, 2).unwrap().top;
+        assert!((first_top - r.view.top).abs() < 0.6);
+        // Moved by two lines: the third row stands at the region's top, the first is gone.
+        let d = draw("auto", Some((2.0 * line, false)));
+        assert!(shown(&d, 2).is_none());
+        assert!(
+            (shown(&d, 4).unwrap().top - first_top).abs() < 1.0,
+            "{:?}",
+            shown(&d, 4)
+        );
+        // Asked for more than there is: held at the end; a region that follows stands there.
+        let end = draw("auto", Some((10_000.0, false))).regions[0];
+        let follows = draw("auto", Some((0.0, true))).regions[0];
+        assert!((end.offset - end.max).abs() < 1.0 && (follows.offset - follows.max).abs() < 1.0);
+        let d = draw("auto", Some((0.0, true)));
+        assert!((shown(&d, 7).unwrap().bottom - r.view.bottom).abs() < 1.0);
+        // `hidden` cuts the sixth row for the pointer and has nothing to scroll; `visible`
+        // leaves it whole.
+        let d = draw("hidden", None);
+        assert!(d.regions.is_empty() && shown(&d, 7).is_none());
+        let d = draw("visible", None);
+        assert!((shown(&d, 7).expect("the sixth row").height() - line).abs() < 0.6);
     }
 
     /// A style as a plugin writes it.
