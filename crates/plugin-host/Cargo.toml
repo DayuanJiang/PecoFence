@@ -12,7 +12,7 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 pecofence-core = { path = "../core" }
 # The boxes of a view's containers (CSS flexbox): the flexbox algorithm only.
-taffy = { version = "=0.16.1", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid"] }
+taffy = { version = "=0.16.1", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
 
 [lints]
 workspace = true

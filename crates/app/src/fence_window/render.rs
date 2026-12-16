@@ -2484,6 +2484,14 @@ impl FenceViewState {
                 insert: (self.reorder.and_then(|r| r.0))
                     .filter(|gap| gap.row == i)
                     .map(|gap| gap.below),
+                // A region that scrolls: where it stood; one that follows a row is at its
+                // end when it is new and while it stands there.
+                scroll: (r.container && r.style.as_ref().is_some_and(|s| s.scroll)).then(|| {
+                    let key = super::region_key(r, i);
+                    let kept = self.region_scroll.iter().find(|k| k.0 == key);
+                    let (offset, at_end) = kept.map_or((0.0, true), |k| (k.1, k.2));
+                    (offset, r.sticks && at_end)
+                }),
                 // Also a row with a look under the pointer, the wheel or a menu of its own (a
                 // right-click finds it).
                 hover: r.plugin
@@ -2603,6 +2611,16 @@ impl FenceViewState {
             return Ok(None);
         };
         self.script_painted = drawn.painted;
+        // The regions that scroll by themselves keep their place by their id: where each
+        // stands now (held to its content) and whether that is its end.
+        let rows = self.script.as_ref().map_or(&[][..], |s| &s.rows[..]);
+        self.region_scroll = (drawn.regions.iter())
+            .filter_map(|r| {
+                let key = super::region_key(rows.get(r.row)?, r.row);
+                Some((key, r.offset, r.offset >= r.max - 0.5))
+            })
+            .collect();
+        self.script_regions = drawn.regions;
         self.script_scroll.band_top = drawn.band.top;
         self.script_scroll.band_h = drawn.band.height;
         self.script_scroll.content_h = drawn.band.content;

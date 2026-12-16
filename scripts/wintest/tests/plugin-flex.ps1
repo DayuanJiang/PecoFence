@@ -225,7 +225,7 @@ if ($Part -eq 'demo') {
   [G]::Type('the second text'); Start-Sleep -Milliseconds 300
   Pf fence move $script:D --rect "60,20,$(Size 300 520)" | Out-Null
   Check 'the fence made narrower: the editor closes and the plugin has the text' ($ed -ne [IntPtr]::Zero -and (WaitGoneWin 'PecoFence.Rename' 4) -and (WaitOut $script:D 'box=the second text')) (Ev $script:D)
-  Check 'the log says why it closed' ([bool](PfWaitLog "the fence's width or scale changed, the text box in a container closes" 5)) ''
+  Check 'the log says why it closed' ([bool](PfWaitLog "the text box in a container moved and closes with its text" 5)) ''
   FenceShot $script:D 'demo-narrow'
   Pf fence move $script:D --rect "60,20,$(Size 420 520)" | Out-Null; Start-Sleep -Seconds 2
   ClickHit 'Flex' 10 | Out-Null

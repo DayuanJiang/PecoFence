@@ -303,6 +303,19 @@ impl App {
                 }
             })
             .collect();
+        // A row that is followed inside a region that scrolls by itself keeps that region at
+        // its end; the fence's own scrolling follows a top-level row only.
+        for at in 0..rows.len() {
+            if rows[at].follow.is_some() && rows[at].parent.is_some() {
+                rows[at].follow = None;
+                let up = |i: &usize| rows[*i].parent.filter(|p| p < i);
+                let region = std::iter::successors(rows[at].parent, up)
+                    .find(|p| rows[*p].style.as_ref().is_some_and(|s| s.scroll));
+                if let Some(region) = region {
+                    rows[region].sticks = true;
+                }
+            }
+        }
         // Of the radio buttons of one name that the view checks, the last one counts, as in
         // HTML.
         for at in 0..rows.len() {
@@ -888,12 +901,12 @@ impl App {
     }
 
     /// The open editor of the text box of row `row` of `fence`, a box inside a container,
-    /// closes with its text: the content's width or the scale changed.
+    /// closes with its text: the content's width, the scale or the place of its region changed.
     pub(super) fn plugin_line_moved(&mut self, fence: FenceId, row: usize) {
         use crate::rename::RenameTarget;
         if matches!(crate::rename::active_target(), Some(RenameTarget::PluginLine(f, t)) if f == fence && t.row == row)
         {
-            tracing::info!(%fence, row, "plugin fence: the fence's width or scale changed, the text box in a container closes with its text");
+            tracing::info!(%fence, row, "plugin fence: the text box in a container moved and closes with its text (the fence's width, the scale or the place of its region changed)");
             crate::rename::end_active(true);
         }
     }

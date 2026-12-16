@@ -191,6 +191,8 @@ plugin-canvas      3   ec2    debug   plugin-canvas.ps1
 plugin-keys        4   ec2    debug   plugin-keys.ps1
 # A CSS grid in a light plugin's view: two lines of seven equal columns, a badge placed by hand over the first day (it takes the click there), a box with aspectRatio.
 plugin-grid        3   ec2    debug   plugin-grid.ps1
+# Regions that scroll by themselves in a light plugin's view and overflow hidden: the wheel, the areas after it, a click, the place over new views, the end, a shorter view, the thumb, an open box, a region that follows its end, a container that cuts and one that does not.
+plugin-scroll      4   ec2    debug   plugin-scroll.ps1
 # Manual: the three examples (the Translator, the calendar, the cards of plugin pull request #53) need copies of their plugins beside the kit (--extra <folder>, the steps file's header); the recorded views of the store's 20 light plugins are compared with pixels-diff.sh against runs of the build before a change (a view with a text sized to the fence counts as within one level there: the script's header; its test is pixels-diff-test.sh).
 plugin-flex-examples 3 manual debug   plugin-flex.ps1                --var Part=examples
 legacy-pixels      4   manual debug   legacy-pixels.ps1

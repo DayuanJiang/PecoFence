@@ -834,6 +834,9 @@ pub struct ScriptRowView {
     pub drag: Option<RowDrag>,
     /// The user may drag the row to another place among its siblings (`draggable`).
     pub draggable: bool,
+    /// A region that scrolls by itself in which a row is followed (`follow`): it stays at its
+    /// end while it stands there.
+    pub sticks: bool,
     /// A row inside a container (a plugin row with `children`): its container's place in the
     /// rows. A container's rows follow it. `key`: of a top-level container, a number that
     /// changes with what places its boxes. `style`: the row's CSS style.
@@ -984,6 +987,17 @@ pub fn target_id(rows: &[ScriptRowView], row: usize, cell: usize) -> Option<Stri
             None => (r.canvas.as_ref()?.draw).get(p - r.spans.len())?.id.clone(),
         },
     }
+}
+
+/// What a region that scrolls by itself keeps its place by: its id, else its row's place.
+pub fn region_key(row: &ScriptRowView, at: usize) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match &row.id {
+        Some(id) => id.hash(&mut h),
+        None => at.hash(&mut h),
+    }
+    h.finish()
 }
 
 /// What stands at `row`, `cell` of the rows of run `run`, as a target.

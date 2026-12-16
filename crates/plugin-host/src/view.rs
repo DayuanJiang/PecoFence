@@ -16,6 +16,8 @@ const MAX_TEXT: usize = 4096;
 const MAX_PARTS: usize = 64;
 /// At most this many values in a chart and steps in a canvas.
 const MAX_VALUES: usize = 1000;
+/// The regions that scroll by themselves in one view.
+pub const MAX_REGIONS: usize = 8;
 /// The steps of one canvas that take the pointer by themselves.
 const MAX_STEP_IDS: usize = 200;
 /// The texts of the paths of one canvas, in bytes.
@@ -417,6 +419,9 @@ pub struct Style {
     pub aspect: Option<f32>,
     /// `overflow: "hidden"`, `whiteSpace: "nowrap"`, `textOverflow: "ellipsis"`.
     pub hidden: bool,
+    /// `overflowY: "auto"` or `"scroll"` on a container (PecoFence 0.5.7): a region that
+    /// scrolls by itself. It is `hidden` too.
+    pub scroll: bool,
     pub nowrap: bool,
     pub ellipsis: bool,
     /// The properties that were not read (a name or a value PecoFence does not know).
@@ -663,13 +668,21 @@ impl Style {
                 }
                 self.decoration = Some(lines);
             }
-            "overflow" => {
-                self.hidden = match word? {
-                    "hidden" => true,
-                    "visible" => false,
+            // `auto` and `scroll` make a container a region that scrolls up and down; sideways
+            // it is cut, as `hidden`.
+            "overflow" | "overflowY" => {
+                (self.hidden, self.scroll) = match word? {
+                    "visible" => (false, false),
+                    "hidden" => (true, false),
+                    "auto" | "scroll" => (true, true),
                     _ => return None,
                 }
             }
+            "overflowX" => match word? {
+                "visible" => {}
+                "hidden" | "auto" | "scroll" => self.hidden = true,
+                _ => return None,
+            },
             "whiteSpace" => {
                 self.nowrap = match word? {
                     "nowrap" => true,
@@ -740,7 +753,7 @@ impl Style {
             self.justify,
             self.align_content,
             self.text_align,
-            u8::from(self.hidden),
+            u8::from(self.hidden) + 2 * u8::from(self.scroll),
             u8::from(self.nowrap),
             match self.bold {
                 None => 0,
@@ -1252,6 +1265,30 @@ impl Row {
     /// A container, or a row inside one at `level` (a top-level container is level 1), cut to
     /// the limits: `left` rows of containers more in the view. What only places a top-level
     /// row is left out and named in `dropped`. Err: why the top-level container is not shown.
+    /// The regions that scroll among a container's rows: only a container is one, none stands
+    /// inside another, and a view has at most [`MAX_REGIONS`]; what is past that is cut where
+    /// it overflows and named. A `follow` row keeps the region it stands in at its end; in a
+    /// container outside a region it is left out, as before.
+    fn regions(&mut self, top: bool, inside: bool, left: &mut usize, dropped: &mut Vec<String>) {
+        let mut region = false;
+        if let Some(s) = self.style.as_mut().filter(|s| s.scroll) {
+            region = !inside && *left > 0 && self.children.is_some();
+            s.scroll = region;
+            match region {
+                true => *left -= 1,
+                false => dropped.push(
+                    "style.overflowY (a container alone scrolls, not inside another region, 8 in a view)".into(),
+                ),
+            }
+        }
+        if !top && !inside && self.follow.take().is_some() {
+            dropped.push("follow (inside a container)".into());
+        }
+        for row in self.children.iter_mut().flatten() {
+            row.regions(false, inside || region, left, dropped);
+        }
+    }
+
     fn nest(
         &mut self,
         level: usize,
@@ -1276,7 +1313,6 @@ impl Row {
         if level > 1 {
             self.limit();
             leave(self.pane.take().is_some(), "pane");
-            leave(self.follow.take().is_some(), "follow");
             leave(std::mem::take(&mut self.separator), "separator");
             leave(self.size.as_deref() == Some("fit"), "size \"fit\"");
             self.size = self.size.take().filter(|s| s != "fit");
@@ -1425,7 +1461,7 @@ pub fn read(json: &str) -> serde_json::Result<(View, Vec<String>)> {
     let value: Value = serde_json::from_str(json)?;
     let rows = value.get("rows").and_then(|r| r.as_array());
     let (mut view, mut dropped) = (View::default(), Vec::new());
-    let mut left = MAX_NODES;
+    let (mut left, mut regions) = (MAX_NODES, MAX_REGIONS);
     for row in rows.into_iter().flatten().take(MAX_ROWS) {
         let row = Row::deserialize(row).ok().or_else(|| {
             let row = without_wrong_fields(row, &mut dropped)?;
@@ -1464,6 +1500,7 @@ pub fn read(json: &str) -> serde_json::Result<(View, Vec<String>)> {
             if row.children.is_some() {
                 match row.nest(1, &mut left, &mut dropped) {
                     Ok(()) => {
+                        row.regions(true, false, &mut regions, &mut dropped);
                         let mut h = DefaultHasher::new();
                         row.hash_layout(&mut h);
                         row.key = h.finish();
@@ -1924,7 +1961,7 @@ mod tests {
     fn what_a_style_does_not_know_is_left_out_and_named() {
         let (r, dropped) = rows(
             r##"{"rows":[{"style":{"gap":-4,"color":"teal","position":"fixed","zIndex":2,"width":"3vw","flexWrap":"wrap"},
-              "children":[{"text":"a","pane":"p","follow":"f","separator":true,"size":"fit","style":{"overflow":"scroll"}}]}]}"##,
+              "children":[{"text":"a","pane":"p","follow":"f","separator":true,"size":"fit","style":{"overflow":"clip"}}]}]}"##,
         );
         let names = [
             "follow (inside a container)",
@@ -2083,6 +2120,44 @@ mod tests {
         assert_eq!(kids[0].style.as_ref().map(|s| s.text_align), Some(1));
         assert!(r[1].children.is_none() && r[1].style.is_none() && r[1].cells.len() == 1);
         assert!(r[2].children.is_none() && r[2].key == 0);
+    }
+
+    #[test]
+    fn regions_that_scroll_are_containers_not_inside_one_another_and_eight_in_a_view() {
+        let region = |inner: &str| {
+            format!(r#"{{"style":{{"height":40,"overflowY":"auto"}},"children":[{inner}]}}"#)
+        };
+        let nine: Vec<String> = (0..9).map(|_| region(r#"{"text":"a"}"#)).collect();
+        let (r, dropped) = rows(&format!(
+            r#"{{"rows":[{{"style":{{"flexDirection":"column"}},"children":[{},
+              {{"text":"no container","style":{{"overflow":"scroll"}}}},{{"text":"b","follow":"x"}}]}},
+              {{"children":[{}]}},{{"children":[{{"style":{{"overflow":"hidden","overflowX":"auto"}},"children":[]}}]}}]}}"#,
+            region(&format!(
+                r#"{{"text":"kept","follow":"log"}},{}"#,
+                region(r#"{"text":"inner"}"#)
+            )),
+            nine.join(",")
+        ));
+        let scrolls = |row: &Row| row.style.as_ref().is_some_and(|s| s.scroll);
+        let kids = |row: &Row| row.children.clone().unwrap_or_default();
+        // A region; a followed row in it is kept; a region in it and a text that says so are
+        // cut where they overflow, and named; a followed row outside a region is left out.
+        let first = &kids(&r[0])[0];
+        assert!(scrolls(first) && kids(first)[0].follow.is_some());
+        let inner = &kids(first)[1];
+        assert!(!scrolls(inner) && inner.style.as_ref().is_some_and(|s| s.hidden));
+        assert!(!scrolls(&kids(&r[0])[1]) && kids(&r[0])[2].follow.is_none());
+        // Eight regions in a view: the first one above and seven of these nine.
+        assert_eq!(kids(&r[1]).iter().filter(|k| scrolls(k)).count(), 7);
+        let plain = &kids(&r[2])[0];
+        assert!(!scrolls(plain) && plain.style.as_ref().is_some_and(|s| s.hidden));
+        assert_eq!(
+            dropped,
+            [
+                "follow (inside a container)",
+                "style.overflowY (a container alone scrolls, not inside another region, 8 in a view)"
+            ]
+        );
     }
 
     #[test]

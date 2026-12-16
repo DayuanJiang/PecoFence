@@ -34,6 +34,11 @@ pub(super) fn on_mousemove(
         queue.push(Command::PortalPointerIn(v.active));
     }
     v.note_pointer_move();
+    // The held thumb of a plugin's region moves the region's content with the pointer.
+    if let Some((row, grab)) = v.region_drag {
+        v.region_drag_to(row, grab, y as i32);
+        return Some(0);
+    }
     // A held slider of a script fence follows the pointer, wherever it goes.
     if v.slider_drag.is_some() {
         let cmd = v.slider_drag_move(x as i32);
