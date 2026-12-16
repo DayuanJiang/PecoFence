@@ -920,10 +920,8 @@ pub struct Canvas {
     pub unread: Vec<String>,
 }
 
-/// Groups stand in groups this deep; a canvas has at most this many groups that clip or fade
-/// (each is a layer of Direct2D).
+/// Groups stand in groups this deep.
 const MAX_GROUP_DEPTH: usize = 4;
-const MAX_LAYERS: usize = 16;
 
 /// The steps of a canvas in one row: a group (`g`) stands before the steps it holds, and its
 /// `span` says how many those are. A group deeper than four is left out with its steps.
@@ -980,11 +978,11 @@ pub struct Step {
     /// SVG: a click on it is `click` with its id, and `tip` is its tooltip.
     pub id: Option<String>,
     pub tip: Option<String>,
-    /// SVG's `g` (PecoFence 0.5.7): a step that holds steps. Its `transform` turns them all;
-    /// `opacity` fades the group as a whole; CSS's `clipPath` (`inset()`, `circle()`,
-    /// `path()`) cuts it, measured from the box round what the group holds. When the view is
-    /// read the steps of a group stand after it in the canvas' one row of steps, and `span`
-    /// says how many they are.
+    /// SVG's `g` (PecoFence 0.5.7): a step that holds steps, and its `transform` turns them
+    /// all. When the view is read the steps of a group stand after it in the canvas' one row
+    /// of steps, and `span` says how many they are. A group's `clipPath` and `opacity` are
+    /// not read (a layer a group cost too much on a PC without a graphics card); they are
+    /// named in the log.
     pub g: Option<Vec<Step>>,
     pub clip_path: Option<String>,
     pub opacity: Option<f32>,
@@ -1517,34 +1515,19 @@ impl Row {
             let steps = std::mem::take(&mut canvas.draw);
             flatten(steps, 0, &mut canvas.draw, &mut canvas.unread);
             canvas.draw.truncate(MAX_VALUES);
-            let (count, mut layers) = (canvas.draw.len(), 0);
+            let count = canvas.draw.len();
             // The texts of a canvas' paths: 64 KB in all, a path past that is left out; a
             // shape of points has at most 4,096 numbers.
             let mut room = MAX_PATH_TEXT;
             let mut ids = 0;
             for (k, step) in canvas.draw.iter_mut().enumerate() {
-                // A group ends with the canvas' steps. Its `clipPath` is one of three shapes,
-                // and 16 groups of a canvas clip or fade: the ones after them are drawn whole.
+                // A group ends with the canvas' steps; what cuts or fades it is not read.
                 step.span = step.span.map(|span| span.min(count - k - 1));
-                step.opacity = step.opacity.filter(|o| o.is_finite() && *o < 1.0);
-                step.opacity = step.opacity.map(|o| o.max(0.0));
-                let shape = |c: &String| {
-                    ["inset(", "circle(", "path("]
-                        .iter()
-                        .any(|s| c.trim().starts_with(s))
-                };
-                if step.clip_path.as_ref().is_some_and(|c| !shape(c)) {
+                if step.clip_path.take().is_some() {
                     canvas.unread.push("clipPath".into());
-                    step.clip_path = None;
                 }
-                let layer =
-                    step.span.is_some() && (step.clip_path.is_some() || step.opacity.is_some());
-                layers += usize::from(layer);
-                if layer && layers > MAX_LAYERS {
-                    canvas.unread.push(format!(
-                        "g (more than {MAX_LAYERS} groups that clip or fade)"
-                    ));
-                    (step.clip_path, step.opacity) = (None, None);
+                if step.opacity.take().is_some() {
+                    canvas.unread.push("opacity".into());
                 }
                 // At most 200 steps of a canvas take the pointer; the ones after them are drawn.
                 ids += usize::from(step.id.is_some());
@@ -2438,7 +2421,7 @@ mod tests {
     }
 
     /// SVG's groups in a canvas (PecoFence 0.5.7): a group stands before the steps it holds,
-    /// four levels deep, with a `clipPath` of one of three shapes; 16 groups clip or fade.
+    /// four levels deep; its `clipPath` and `opacity` are not read and are named.
     #[test]
     fn a_canvas_group_stands_before_its_steps_and_is_held_to_its_limits() {
         let (r, dropped) = rows(
@@ -2454,7 +2437,8 @@ mod tests {
             dropped,
             [
                 "canvas.draw.clipPath",
-                "canvas.draw.g (more than 4 levels of groups)"
+                "canvas.draw.g (more than 4 levels of groups)",
+                "canvas.draw.opacity"
             ]
         );
         let draw = &r[0].canvas.as_ref().unwrap().draw;
@@ -2466,23 +2450,11 @@ mod tests {
         );
         assert!(draw.iter().all(|s| s.g.is_none()));
         assert_eq!(draw[2].id.as_deref(), Some("a"));
-        // An opacity of 1 or more is none; a shape that is not read is no clip.
-        assert_eq!((draw[1].opacity, draw[3].opacity), (None, Some(0.5)));
-        assert!(draw[1].clip_path.is_some() && draw[6].clip_path.is_none());
-        assert_eq!(draw[1].transform.as_deref(), Some("translate(5 5)"));
-        // The seventeenth group that fades is drawn whole.
-        let faded = r#"{"g":[{"rect":[0,0,1,1]}],"opacity":0.5}"#;
-        let many = vec![faded; 18].join(",");
-        let (r, dropped) = rows(&format!(
-            r#"{{"rows":[{{"canvas":{{"height":50,"draw":[{many}]}}}}]}}"#
-        ));
-        assert_eq!(
-            dropped,
-            ["canvas.draw.g (more than 16 groups that clip or fade)"]
+        assert!(
+            draw.iter()
+                .all(|s| s.clip_path.is_none() && s.opacity.is_none())
         );
-        let draw = &r[0].canvas.as_ref().unwrap().draw;
-        let fades = draw.iter().filter(|s| s.opacity.is_some()).count();
-        assert_eq!((draw.len(), fades), (36, 16));
+        assert_eq!(draw[1].transform.as_deref(), Some("translate(5 5)"));
         // A group that the limit of 1,000 steps cuts ends with the steps.
         let squares = vec![r#"{"rect":[0,0,1,1]}"#; 1200].join(",");
         let (r, _) = rows(&format!(

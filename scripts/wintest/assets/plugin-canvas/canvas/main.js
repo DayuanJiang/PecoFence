@@ -8,26 +8,12 @@
 //   a cyan bar turned a quarter about (270, 47): it stands from (267, 39) to (273, 55);
 //   two circles with an id that overlap: "under" round (300, 30) and "over" round (320, 30),
 //   each of radius 20; a click on one is a click with its id.
-// The second canvas has 200 paths, which move a little every second. After a click on the row
-// "groups" the same paths stand in 16 groups, each cut to a circle and faded a little (16
-// layers).
+// The second canvas has 200 paths, which move a little every second.
 // The third canvas has SVG's groups (the steps find its top left by the yellow square there):
-//   a red square from (20, 5) to (80, 65) cut to a disc of radius 30 about its middle;
-//   a blue square from (60, 5) to (120, 65) cut 15 at its top and its bottom, over the disc;
-//   a green square from (140, 5) to (180, 45) with a black one at half strength over it;
-//   a magenta square that its group moves to (200, 20), 20 wide;
-//   a circle "in" of radius 15 that its group moves to (260, 35) and cuts to its left half.
-let n = 0, clicked = "-", grouped = false;
-
-// The steps in 16 groups, each a layer: cut to a circle wider than what it holds, and faded.
-function layers(steps) {
-  const groups = [];
-  for (let i = 0; i < 16; i++) {
-    const from = Math.floor(i * steps.length / 16), to = Math.floor((i + 1) * steps.length / 16);
-    groups.push({ g: steps.slice(from, to), clipPath: "circle(120%)", opacity: 0.9 });
-  }
-  return groups;
-}
+//   a magenta square that its group moves to (40, 20), 20 wide;
+//   a red square, 10 wide, in a group in that group: it stands at (100, 30), twice as large;
+//   a circle "in" of radius 15 that its group moves to (200, 35).
+let n = 0, clicked = "-";
 
 function draw() {
   const around = 2 * Math.PI * 36;
@@ -49,26 +35,19 @@ function draw() {
       { circle: [300, 30, 20], fill: "#808080", id: "under", tip: "the lower one" },
       { circle: [320, 30, 20], fill: "#404040", id: "over" },
     ] } },
-    { canvas: { height: 60, draw: grouped ? layers(wedges) : wedges } },
+    { canvas: { height: 60, draw: wedges } },
     { canvas: { height: 70, draw: [
       { rect: [0, 0, 6, 6], fill: "#ffff00" },
-      { g: [{ rect: [20, 5, 60, 60], fill: "#ff0000" }], clipPath: "circle(30px at 30px 30px)" },
-      { g: [{ rect: [60, 5, 60, 60], fill: "#0000ff" }], clipPath: "inset(15px 0 15px 0)" },
-      { rect: [140, 5, 40, 40], fill: "#00ff00" },
-      { g: [{ rect: [140, 5, 40, 40], fill: "#000000" }], opacity: 0.5 },
-      { g: [{ rect: [0, 0, 20, 20], fill: "#ff00ff" }], transform: "translate(200 20)" },
-      { g: [{ circle: [0, 0, 15], fill: "#808000", id: "in" }], transform: "translate(260 35)",
-        clipPath: "inset(0 50% 0 0)" },
+      { g: [
+        { rect: [0, 0, 20, 20], fill: "#ff00ff" },
+        { g: [{ rect: [0, 0, 10, 10], fill: "#ff0000" }], transform: "translate(60 10) scale(2)" },
+      ], transform: "translate(40 20)" },
+      { g: [{ circle: [0, 0, 15], fill: "#808000", id: "in" }], transform: "translate(200 35)" },
     ] } },
-    { text: "groups", id: "groups" },
-    { text: "views: " + n + " clicked=" + clicked + " grouped=" + grouped, color: "gray" },
+    { text: "views: " + n + " clicked=" + clicked, color: "gray" },
   ] });
 }
 
 pf.on("start", draw);
-pf.on("click", (e) => {
-  if (e.id === "groups") grouped = !grouped;
-  else clicked = e.id;
-  draw();
-});
+pf.on("click", (e) => { clicked = e.id; draw(); });
 pf.every(1, () => { n++; draw(); });

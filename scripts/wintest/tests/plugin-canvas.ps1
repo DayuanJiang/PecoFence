@@ -3,10 +3,9 @@
 # and runs clockwise) with a text in its middle, a filled polygon, a path with a hole by the
 # even-odd rule, a bar filled with a gradient, a bar turned by a transform, two circles with an id that overlap (a click goes to the one painted last, a
 # point in a circle's box and outside the circle is no click), and a canvas of 200 paths that
-# is drawn again every second; SVG's groups in a third canvas (a group cut to a circle, one cut
-# by inset over it, a faded group, a group's transform, a circle with an id in a group that is
-# moved and cut: the half that shows takes the click), and the frames of the fence while the 200
-# paths stand in 16 groups that are a layer each. With the test plugin assets/plugin-canvas/chart: charts by
+# is drawn again every second; SVG's groups in a third canvas (a group's transform moves what it
+# holds, a group in a group adds its own, a circle with an id in a moved group takes the click
+# where it is drawn). With the test plugin assets/plugin-canvas/chart: charts by
 # Chart.js's configuration (four bars whose heights are their values on an axis to 100, a
 # filled line with axes and a legend, in the light theme and after a switch to the dark one, a key that is not read
 # named in the log).
@@ -66,7 +65,7 @@ Case 'setup'
 CloseWindows
 PfPlacePlugin "$Assets\canvas" 'canvas'
 PfPlacePlugin "$Assets\chart" 'chart'
-PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug,pecofence::script_frame=trace'
+PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
 Pf settings set tools.enabled true | Out-Null
 Pf settings set theme light | Out-Null
 ClearFences | Out-Null
@@ -126,7 +125,7 @@ for ($y = 104; $y -le 124; $y += 2) { for ($x = 0; $x -lt 290; $x++) { $c = At $
 $g.Dispose()
 Check 'the plugin showed new views and the 200 paths are drawn' ($more -ge 3 -and $blue -gt 20 -and $orange -gt 20) "views=$more blue=$blue orange=$orange"
 
-Case 'groups: turned, cut to a shape and faded'
+Case 'groups: a transform for all that a group holds'
 # The fence's content as a picture with where its top left is, and the top left of the third
 # canvas in it: the first pixel of the yellow square there.
 function GrabGroups() {
@@ -139,60 +138,19 @@ function Origin3($g) {
     $c = $g.GetPixel($x, $y); if ($c.R -gt 200 -and $c.G -gt 200 -and $c.B -lt 80) { return @($x, $y) } } }
   return $null
 }
-function Blue($c) { return $c.B -gt 200 -and $c.R -lt 80 -and $c.G -lt 80 }
-function Olive($c) { return [math]::Abs($c.R - 128) -lt 30 -and [math]::Abs($c.G - 128) -lt 30 -and $c.B -lt 50 }
 $grab = GrabGroups; $g = $grab[0]; $o = Origin3 $g
 Check 'the third canvas is drawn (the yellow square at its top left)' ($null -ne $o) "origin=$o"
-$disc = At $g $o 30 35; $corner = At $g $o 24 9
-Check 'a group cut to a circle: the middle of its square shows, the square''s corner is cut' ((Red $disc) -and -not (Red $corner)) "middle=$disc corner=$corner"
-$over = At $g $o 70 35; $band = At $g $o 100 35; $top = At $g $o 100 12
-Check 'a group cut by inset() over it: its band shows, over the disc too, and its top is cut' ((Blue $over) -and (Blue $band) -and -not (Blue $top)) "over the disc=$over band=$band top=$top"
-$faded = At $g $o 160 25
-Check 'a group at half strength: its black over the green square is a dark green' ($faded.G -gt 100 -and $faded.G -lt 156 -and $faded.R -lt 40 -and $faded.B -lt 40) "faded=$faded"
-Check 'a group''s transform moves what it holds' ((Magenta (At $g $o 210 30)) -and -not (Magenta (At $g $o 10 30))) "moved=$(At $g $o 210 30) where it was=$(At $g $o 10 30)"
-$half = At $g $o 252 35; $cut = At $g $o 268 35
-Check 'a circle in a group that is moved and cut to its left half shows that half' ((Olive $half) -and -not (Olive $cut)) "left=$half right=$cut"
+Check 'a group''s transform moves the square it holds' ((Magenta (At $g $o 50 30)) -and -not (Magenta (At $g $o 10 10))) "moved=$(At $g $o 50 30) where it was=$(At $g $o 10 10)"
+Check 'a group in a group adds its own transform: its square stands moved by both and twice as large' ((Red (At $g $o 104 34)) -and (Red (At $g $o 116 46)) -and -not (Red (At $g $o 70 20)) -and -not (Red (At $g $o 126 40))) "inside=$(At $g $o 104 34),$(At $g $o 116 46) by its own transform alone=$(At $g $o 70 20) past it=$(At $g $o 126 40)"
 $g.Dispose()
 function Click3($x, $y) {
   $px = $grab[1] + $o[0] + [int]($x * $K); $py = $grab[2] + $o[1] + [int]($y * $K)
   [G]::MoveTo($px, $py); Start-Sleep -Milliseconds 400; [G]::Click($px, $py); Start-Sleep -Milliseconds 900
 }
-Click3 268 35
+Click3 8 12
 $none = -not ((FenceOut $script:Fence) -match 'clicked=in\b')
-Click3 252 35
-Check 'the half that is cut takes no click; a click on the half that shows is a click with the circle''s id' ($none -and (Clicked 'in')) (FenceOut $script:Fence)
-
-Case 'the 200 paths in 16 groups, each a layer of its own'
-# The "script frame" lines of the fence in the log from byte pos on: the frames' times (ms).
-function Frames([long]$pos) {
-  Start-Sleep -Milliseconds 600
-  $fs = [IO.File]::Open((PfLogPath), 'Open', 'Read', 'ReadWrite'); $fs.Position = $pos
-  $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8); $buf = $sr.ReadToEnd(); $sr.Close()
-  return @([regex]::Matches($buf, "script frame fence=$($script:Fence) ms=([\d.]+) rows=[1-9]") | ForEach-Object { [double]$_.Groups[1].Value })
-}
-function Stat($list) {
-  $a = @($list | Sort-Object); if (-not $a.Count) { return 'n=0' }
-  return "n=$($a.Count) median=$($a[[int][math]::Floor(($a.Count - 1) / 2)]) p95=$($a[[int][math]::Floor(($a.Count - 1) * 0.95)]) worst=$($a[-1])"
-}
-function P95($list) { $a = @($list | Sort-Object); if ($a.Count) { return $a[[int][math]::Floor(($a.Count - 1) * 0.95)] }; return 99 }
-ParkMouse; Start-Sleep -Seconds 1
-$pos = StepPos
-Start-Sleep -Seconds 20
-$plain = Frames $pos
-Click3 30 82
-$on = $false; for ($n = 0; $n -lt 25 -and -not $on; $n++) { $on = (FenceOut $script:Fence) -match 'grouped=true'; Start-Sleep -Milliseconds 200 }
-ParkMouse; Start-Sleep -Seconds 1
-$pos = StepPos
-Start-Sleep -Seconds 20
-$layers = Frames $pos
-$grab2 = GrabContent; $g = $grab2[0]; $o1 = Origin $g
-$blue = 0; $orange = 0
-if ($o1) { for ($y = 104; $y -le 124; $y += 2) { for ($x = 0; $x -lt 290; $x++) { $c = At $g $o1 $x $y; if ($c.B -gt 130 -and $c.R -lt 110) { $blue++ }; if ($c.R -gt 130 -and $c.B -lt 110) { $orange++ } } } }
-$g.Dispose()
-Check 'a click on the row "groups" puts the 200 paths into 16 groups, and they are drawn (a little fainter)' ($on -and $blue -gt 20 -and $orange -gt 20) "grouped=$on blue=$blue orange=$orange"
-# (Three runs on test boxes, 2026-12-16: 1.69, 1.90 and 1.91 ms with the 16 layers against 1.27, 1.31 and 1.62 ms without: a layer costs about 25 microseconds there, and 1.7 ms is not kept.)
-Check 'the frames of the fence, drawn again every second: with the 16 layers the 95th percentile stays under 2.5 ms' ($layers.Count -ge 10 -and (P95 $layers) -lt 2.5) "plain: $(Stat $plain); in 16 groups: $(Stat $layers)"
-Click3 30 82
+Click3 200 35
+Check 'a circle in a moved group takes the click where it is drawn, and none where it stood before the move' ($none -and (Clicked 'in')) (FenceOut $script:Fence)
 
 Case 'charts by Chart.js'
 $script:Chart = PfPluginFence 'Chart' "$([int](80 + 400 * $K)),20,$([int](400 * $K)),$([int](340 * $K))" 'chart'
