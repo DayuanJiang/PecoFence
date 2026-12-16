@@ -14,6 +14,8 @@ thread_local! {
 pub const SYSTEM_FOREGROUND: u32 = EVENT_SYSTEM_FOREGROUND as u32;
 pub const SYSTEM_MINIMIZESTART: u32 = EVENT_SYSTEM_MINIMIZESTART as u32;
 pub const SYSTEM_MINIMIZEEND: u32 = EVENT_SYSTEM_MINIMIZEEND as u32;
+/// A menu started in a window (the event names that window): a menu bar's, or a context menu.
+pub const SYSTEM_MENUSTART: u32 = 0x0004;
 /// A popup menu opened, closed. The event names the menu window's client area (`OBJID_CLIENT`).
 pub const SYSTEM_MENUPOPUPSTART: u32 = 0x0006;
 pub const SYSTEM_MENUPOPUPEND: u32 = 0x0007;

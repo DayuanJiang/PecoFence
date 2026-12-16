@@ -283,6 +283,9 @@ struct QuickHide {
     marquee_reported: Option<Instant>,
     /// What raw input reported while the desktop was in front (logged when it leaves).
     seen: SinkCounts,
+    /// When the right button last came up while its clicks were followed
+    /// (`on_desktop_menu_button_up`): the menu that opens right after it is that click's.
+    menu_click: Option<Instant>,
 }
 
 /// Raw input while the desktop is in front, counted for the log line written when it leaves
@@ -679,6 +682,18 @@ fn is_explorer_window(root: HWND) -> bool {
 fn is_shell_popup(class: &str) -> bool {
     class == "XamlExplorerHostIslandWindow"
 }
+
+/// The window of Explorer's that has the foreground while Windows 11's desktop menu is open
+/// (build 26100; it has no size).
+const DESKTOP_MENU_HOST: &str = "XamlExplorerHostIslandWindow_WASDK";
+
+/// Is `hwnd` that window?
+fn is_desktop_menu_host(hwnd: HWND) -> bool {
+    is_explorer_window(hwnd) && desktop::class_name(hwnd) == DESKTOP_MENU_HOST
+}
+
+/// A menu that opens this soon after a right-click that was seen is that click's menu.
+const MENU_OF_CLICK: Duration = Duration::from_millis(500);
 
 /// The band of ordinary windows (`desktop::window_band`).
 const ORDINARY_BAND: u32 = 1;
@@ -1670,11 +1685,16 @@ impl DesktopAnchor {
     /// one at sign-in, where the click on the desktop from the window that opened then (Notepad
     /// from the Startup folder, then Windows' Copilot) came without an event and the poll found
     /// the desktop in front only after that press: the first double-click was lost.
+    /// The window of Windows 11's desktop menu counts as the desktop: it keeps the foreground
+    /// after the menu was closed with Esc, and a click where one of Windows' own icons stands
+    /// changes nothing about that, so no event came and the next right-click there went unseen
+    /// (GitHub #341).
     fn follows_desktop_clicks(&self, hwnd: HWND) -> bool {
         self.generation == Generation::Legacy
             || hwnd.0.is_null()
             || self.is_desktop_window(hwnd)
             || self.is_taskbar(hwnd)
+            || is_desktop_menu_host(hwnd)
     }
 
     /// One of our fences, popups (rename, notice) or menus: show desktop goes on while it is in
@@ -2079,6 +2099,11 @@ impl DesktopAnchor {
         }
         let root = desktop::root_ancestor(hwnd);
         let cls = desktop::class_name(root);
+        // Windows 11's desktop menu: this window of Explorer's comes to the front with it, and
+        // with no other menu (the taskbar's and a folder window's leave their window in front).
+        if is_desktop_menu_host(root) {
+            self.on_desktop_menu_up("the window of Windows 11's desktop menu came to the front");
+        }
         // A window of the shell helper or of a 属性 process is a dialog of ours, as it was when
         // it opened inside PecoFence: no window of another program came to the front. One
         // that shows belongs to the fence it was opened from, which takes the keyboard back
@@ -2869,6 +2894,7 @@ impl DesktopAnchor {
     /// 新建 and 粘贴 make goes to that spot on a Windows desktop (#238). The App keeps the point
     /// for the next new icons of 「桌面」 when it places them freely.
     fn on_desktop_menu_button_up(&mut self) {
+        self.quick.menu_click = Some(Instant::now());
         // With Windows' own icons shown 「桌面」 does not arrange like the desktop, and asking
         // Explorer which icon is under the pointer (up to 200 ms) would come just as it builds
         // its menu.
@@ -2889,6 +2915,52 @@ impl DesktopAnchor {
         if bare {
             self.note_foreign_desktop_window(hit, "right button up");
             self.emit_marquee(MarqueeEvent::MenuAt(pt));
+        }
+    }
+
+    /// Windows' desktop menu is up (`sign`: how that is known), and the right-click that opened
+    /// it was not seen (GitHub #341). On Windows 11 the desktop's clicks are followed only
+    /// while the desktop, the taskbar or no window is in front (`follows_desktop_clicks`). A
+    /// click on the bare desktop brings the desktop to the front first, so it is seen; where
+    /// one of Windows' own icons stands, also while they are hidden, Explorer takes the click
+    /// without that: the window in front loses the foreground, none gets it, no event tells,
+    /// and the menu opens (measured on build 26100: 47 ms from the press to its release, the
+    /// menu 11 ms later; the poll that finds "no window in front" comes every 250 ms). With
+    /// another program in front such a right-click left no place for what the menu's 新建
+    /// makes and no name box (#238, #314), on a desktop with many files nearly everywhere.
+    /// The menu itself is the sign then: the pointer is still where it was opened.
+    fn on_desktop_menu_up(&mut self, sign: &'static str) {
+        let seen = (self.quick.menu_click).is_some_and(|at| at.elapsed() < MENU_OF_CLICK);
+        if seen || !shell_icons::desktop_icons_hidden() {
+            return;
+        }
+        let pt = window::cursor_pos();
+        let hit = desktop::window_from_point(pt.x, pt.y);
+        let root = desktop::root_ancestor(hit);
+        // The desktop, or by now the menu over it: not one of our windows, the taskbar or a
+        // folder window (a menu opened with the keyboard while the pointer rests elsewhere).
+        let bare = !self.all_windows().contains(&root)
+            && is_explorer_window(root)
+            && !self.is_taskbar(hit)
+            && desktop::class_name(root) != "CabinetWClass";
+        tracing::info!(
+            ?pt,
+            bare,
+            sign,
+            under = %desktop::class_name(hit),
+            "Windows' desktop menu is up and its right-click was not seen (another window was in front): the place is the pointer's"
+        );
+        if bare {
+            self.emit_marquee(MarqueeEvent::MenuAt(pt));
+        }
+    }
+
+    /// A menu started in the window `owner` of another program (`dnd::watch_desktop_drops`):
+    /// in the desktop's own window it is Windows' desktop menu in its classic form (Windows
+    /// 10's, and Windows 11's where the old menu is switched back on).
+    pub fn on_menu_started(&mut self, owner: HWND) {
+        if self.is_desktop_window(owner) {
+            self.on_desktop_menu_up("a menu started in the desktop's window");
         }
     }
 

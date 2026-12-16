@@ -799,6 +799,8 @@ pub enum Command {
     FadeOutDone(HWND),
     /// A tool fence's window was shown, hidden, rolled up or opened: its plugin learns it.
     ToolShownChanged,
+    /// A menu started in this window of another program (`dnd::watch_desktop_drops`).
+    MenuStarted(HWND),
     /// The user clicked a fence: bring it above the other fences.
     RaiseFence(HWND),
     /// A hover peek (or a file drag resting on its title) opened a rolled fence: above the

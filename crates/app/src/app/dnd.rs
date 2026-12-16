@@ -52,7 +52,7 @@ const SYSTEM_CAPTUREEND: u32 = 0x0009;
 /// drag (OLE's clipboard window of the dragging thread): File Explorer, browsers and every
 /// program that drags through OLE end their drags with a release by it.
 const DRAG_CAPTURE_CLASS: &str = "CLIPBRDWNDCLASS";
-use pecofence_platform::winevent::{SYSTEM_MENUPOPUPEND, SYSTEM_MENUPOPUPSTART};
+use pecofence_platform::winevent::{SYSTEM_MENUPOPUPEND, SYSTEM_MENUPOPUPSTART, SYSTEM_MENUSTART};
 /// How long a mouse release over the bare desktop stands for a drop there
 /// (`watch_desktop_drops`): the dropped files show on the desktop well within it.
 pub(super) const DROP_PLACE_FOR: Duration = Duration::from_secs(3);
@@ -93,10 +93,16 @@ pub(super) fn watch_desktop_drops(
     // The window that holds the mouse for a drag of another program that is on.
     let mut dragging: Option<HWND> = None;
     let hook = pecofence_platform::winevent::WinEventHook::install(
-        SYSTEM_MENUPOPUPSTART,
+        SYSTEM_MENUSTART,
         SYSTEM_CAPTUREEND,
         Box::new(move |event, captured| {
             match event {
+                // The desktop's own menu, when it is a classic one, is known by this
+                // (`DesktopAnchor::on_menu_started`).
+                SYSTEM_MENUSTART => {
+                    queue.push(Command::MenuStarted(captured));
+                    return;
+                }
                 SYSTEM_MENUPOPUPSTART => {
                     // A count that never came back to zero (a program ended with its menu
                     // open) starts again.

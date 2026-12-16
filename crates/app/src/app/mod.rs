@@ -1193,6 +1193,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::DesktopCellsPlaced { .. }
             | Command::DesktopIconsAtRest
             | Command::NewDesktopIconsAt { .. }
+            | Command::MenuStarted(_)
             | Command::BeginFenceRename(_)
             | Command::EndItemRename { .. }
             | Command::RenameItemEnter { .. }
@@ -4946,6 +4947,11 @@ impl App {
             Command::ClearFenceSelection => self.set_fence_selection(Vec::new()),
             Command::CancelCut => self.cancel_cut(),
             Command::EndItemSelection { except } => self.end_item_selection(except),
+            Command::MenuStarted(owner) => {
+                if let Some(a) = self.anchor.borrow_mut().as_mut() {
+                    a.on_menu_started(owner);
+                }
+            }
             Command::RaiseForHover(hwnd) => {
                 let above_windows = self.can_raise_hover_front(hwnd);
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {

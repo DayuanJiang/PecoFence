@@ -16,13 +16,21 @@
 #   W  the wait for what the menu makes is for one thing: an empty file that another program puts
 #      on the desktop within the 30 s gets no name box after the menu's own new item, after a
 #      click on a fence, and after another program's window came to the front
-#   run.sh [--var Part=FKPDLRGOVW] tests/gh314-new-rename.ps1
+#   H  GitHub #341: the desktop's own menu after a right-click where one of Windows' own (hidden)
+#      icons stands, while another program's window is in front. Windows takes such a click
+#      without bringing the desktop to the front, so on Windows 11 PecoFence did not see it: the
+#      new folder went into the fence its rule names with no name box (0.5.6). A folder that a
+#      rule files, a zipped folder that stays in 「桌面」 (it goes under the click), and a folder
+#      after a first menu at that spot was closed with Esc
+#   run.sh [--var Part=FKPDLRGOVWH] tests/gh314-new-rename.ps1
+#   --var Classic=1   Windows 11 with its old desktop menu switched back on (a registry value and
+#      a restart of Explorer, both undone at the end; the manual line new-rename-classic-menu)
 #   --var Rec=before|after   records the desktop menu's 新建 > 文本文档 for the before / after clip
 #   --var Explorer=1   what Windows does by itself (no PecoFence, its own icons): case D only
 # What is seen goes to shots\gh314.tsv: where the item landed, whether Windows' own (unseen) name
 # box was up, PecoFence's name box, and what a typed name did.
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'FKPDLRGOVW' }
+if (-not $Part) { $Part = 'FKPDLRGOVWH' }
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class Lv {
@@ -52,6 +60,8 @@ function WinMenuClick($name) {
       try { $e = [Windows.Automation.AutomationElement]::FromHandle($h).FindFirst([Windows.Automation.TreeScope]::Descendants, $cond) } catch { $e = $null }
       if ($e) { $r = $e.Current.BoundingRectangle; if ($r.Width -gt 0) { [G]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)); return $true } }
     }
+    # Windows 11's old menu hands UI Automation no rows (build 26100): the classic menu's own rows.
+    foreach ($h in @([W]::Tops('#32768'))) { $p = MenuPoint $h "^$([regex]::Escape($name))$"; if ($p) { [G]::Click($p[0], $p[1]); return $true } }
     Start-Sleep -Milliseconds 300
   }
   Log "menu item '$name' not found"
@@ -84,7 +94,7 @@ function BoxUp([int]$ms = 3000) {
 # One item made by $make in $dir: where it landed, the name boxes, and what a typed name does
 # ($key: 0x0D Enter keeps the typed name, 0x1B Esc the default one, 1 a click on the bare desktop
 # keeps the typed name too).
-function One($case, $dir, [scriptblock]$make, $typed, [int]$key = 0x0D, [bool]$wantBox = $true) {
+function One($case, $dir, [scriptblock]$make, $typed, [int]$key = 0x0D, [bool]$wantBox = $true, $wantWhere = '') {
   $before = Names $dir
   $made = & $make
   $box = BoxUp 3000
@@ -120,6 +130,7 @@ function One($case, $dir, [scriptblock]$make, $typed, [int]$key = 0x0D, [bool]$w
   } else {
     Check "$($case): no name box opens" ($box -lt 0) "name box: $box ms; landed in '$where'"
   }
+  if ($wantWhere) { $now = ItemFence $wantName; Check "$($case): it stands in '$wantWhere' under its name" ($now -eq $wantWhere) "'$wantName' is in '$now'" }
   CloseDeskMenu
   foreach ($n in $after) { Remove-Item -LiteralPath (Join-Path $dir $n) -Recurse -Force -ErrorAction SilentlyContinue }
   Start-Sleep -Milliseconds 1500
@@ -127,6 +138,16 @@ function One($case, $dir, [scriptblock]$make, $typed, [int]$key = 0x0D, [bool]$w
 
 Case 'setup'
 CloseWindows
+$ClassicKey = 'HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}'
+function RestartExplorer() {
+  Stop-Process -Name explorer -Force; Start-Sleep -Seconds 6
+  if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe; Start-Sleep -Seconds 5 }
+}
+if ($Classic) {
+  & reg.exe add "$ClassicKey\InprocServer32" /ve /d '' /f | Out-Null
+  RestartExplorer
+  Log "Windows 11's old desktop menu is switched on; taskbar window: $([G]::FindWindowW('Shell_TrayWnd', [NullString]::Value))"
+}
 Get-ChildItem -LiteralPath $PfDesk -Force | Where-Object { $_.Name -like 'New *' -or $_.Name -like 'gh314*' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 if ($Explorer) {
   # Windows by itself: its own icons show, no PecoFence.
@@ -191,6 +212,46 @@ if ($Explorer) {
     One 'O the desktop menu, a rule takes the file into rolled Alpha' $PfDesk { DeskMenu @('New', 'Text Document') } 'gh314 o'
     Check 'O the rolled fence was rolled up before and is open for the new item' ($rolled -and -not (FenceGet Alpha).rolledUp) "rolled before: $rolled; now: $((FenceGet Alpha).rolledUp)"
     foreach ($r in @(Rules)) { if ($r -and $r.name -eq 'gh314 txt') { Pf rule remove "$($r.id)" | Out-Null } }
+  }
+  if ($Part -match 'H') {
+    Case 'H: the right-click is where one of Windows'' own (hidden) icons stands, another program in front'
+    Pf rule add --name 'gh341 txt' --ext txt --to Alpha --index 0 | Out-Null
+    Pf rule add --name 'gh341 folders' --type folders --to Alpha --index 0 | Out-Null
+    1..6 | ForEach-Object { Set-Content -LiteralPath (Join-Path $PfDesk ("gh314 doc {0:d2}.txt" -f $_)) -Value 'x' }
+    Start-Sleep -Seconds 4
+    # Windows' own desktop has an icon for each of them, at a place of its own; the files stand
+    # in Alpha, so that place is bare desktop for PecoFence. The lowest one of Windows' column.
+    [DeskIcons]::ResumeNotices(8); [DeskIcons]::Refresh(); Start-Sleep -Seconds 3
+    $spot = @([DeskIcons]::List()) | ForEach-Object { $f = $_ -split '\|'; [pscustomobject]@{ name = $f[3]; x = [int]$f[1]; y = [int]$f[2] } } | Where-Object { $_.name -like 'gh314 doc*' } | Sort-Object y -Descending | Select-Object -First 1
+    $hx = $spot.x + 36; $hy = $spot.y + 30
+    Start-Process notepad.exe
+    for ($i = 0; $i -lt 60 -and -not (@([W]::Tops('Notepad')).Count); $i++) { Start-Sleep -Milliseconds 250 }
+    $nw = @([W]::Tops('Notepad'))[0]
+    [void][L]::MoveWindow($nw, 300, 300, 420, 300, $true)
+    Check 'H setup: the files stand in Alpha, and Windows has a hidden icon of one of them on bare desktop' ($spot -and (ItemFence "$($spot.name).txt") -eq 'Alpha' -and [W]::RootClassAt($hx, $hy) -notmatch 'PecoFence|Notepad') "Windows has '$($spot.name)' at $($spot.x),$($spot.y); PecoFence has it in '$(ItemFence "$($spot.name).txt")'; at $hx,$hy stands: $([W]::RootClassAt($hx, $hy))"
+    # The other program's window is in front; then the right-click at that place, and the rows.
+    function HiddenSpotMenu([string[]]$path, [bool]$escFirst = $false) {
+      [void][G]::SetForegroundWindow($nw); Start-Sleep -Milliseconds 800
+      if ($escFirst) { [G]::RClick($hx, $hy); Start-Sleep -Milliseconds 1300; CloseDeskMenu; Start-Sleep -Milliseconds 500 }
+      Log "H in front before the right-click at $hx,$($hy): $([W]::Cls([L]::GetForegroundWindow()))"
+      $said = { @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'desktop menu opened there' }).Count }
+      $before = & $said
+      [G]::RClick($hx, $hy); Start-Sleep -Milliseconds 1300
+      $script:HNoticed = (& $said) - $before
+      $ok = $true
+      foreach ($n in $path) { $ok = $ok -and (WinMenuClick $n); Start-Sleep -Milliseconds 900 }
+      if (-not $ok) { CloseDeskMenu }
+      return $ok
+    }
+    One 'H another program in front, a hidden icon''s place: a folder that a rule files' $PfDesk { HiddenSpotMenu @('New', 'Folder') } 'gh341 h' 0x0D $true 'Alpha'
+    $placed = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match "new icons placed at the desktop menu's click" }).Count
+    One 'H another program in front, a hidden icon''s place: a zipped folder, which stays in 「桌面」' $PfDesk { HiddenSpotMenu @('New', 'Compressed (zipped) Folder') } 'gh341 hz'
+    $placedNow = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match "new icons placed at the desktop menu's click" }).Count
+    Check 'H the zipped folder''s icon went under the click' ($placedNow -gt $placed) "log lines 'new icons placed at the desktop menu''s click': $placed before, $placedNow after"
+    One 'H the same after a first menu there was closed with Esc: a folder' $PfDesk { HiddenSpotMenu @('New', 'Folder') $true } 'gh341 he' 0x0D $true 'Alpha'
+    Check 'H that second right-click was noticed itself (the menu''s own window was in front, left there by the first)' ($HNoticed -ge 1) "log lines 'desktop menu opened there' with the second right-click: $HNoticed"
+    Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    foreach ($r in @(Rules)) { if ($r -and $r.name -like 'gh341*') { Pf rule remove "$($r.id)" | Out-Null } }
   }
   if ($Rec) {
     # The before / after clip: 新建 > 文本文档 in the desktop's menu, then a name is typed.
@@ -259,5 +320,11 @@ if ($Explorer) {
 Case 'cleanup'
 CloseDeskMenu
 if (PfAlive) { PfQuit }
+Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+if ($Classic) {
+  & reg.exe delete $ClassicKey /f | Out-Null
+  RestartExplorer
+  Log "Windows 11's own desktop menu is back"
+}
 Get-ChildItem -LiteralPath $PfDesk -Force | Where-Object { $_.Name -like 'New *' -or $_.Name -like 'gh314*' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $G -ErrorAction SilentlyContinue
