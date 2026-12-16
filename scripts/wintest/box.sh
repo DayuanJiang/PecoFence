@@ -285,6 +285,12 @@ case "${1:-}" in
     # ahead: a new box's disk is filled from the image as it is read.
     # ngen.ps1 compiles, at the same time, the .NET native images an image made right after a .NET
     # update left in Windows' queue: without them PowerShell starts in 1.4 to 2 s on every box.
+    # Its process is held by its handle from the start ($n.Handle), and the wait for it ends
+    # after 15 minutes: one box of a fleet of 8 stood in this command for 24 minutes with both
+    # scripts ended (2026-12-16), and the fleet waited for it. The reading, not reproduced: the
+    # object Start-Process gives knows its process by the id alone, ngen.ps1 ends within a
+    # second when nothing waits and warm.ps1 runs four minutes, so WaitForExit waited for
+    # another process that had the id by then.
     expire="Register-ScheduledTask -TaskName PFExpire -User SYSTEM -Force -Action (New-ScheduledTaskAction -Execute shutdown.exe -Argument '/s /f /t 0') -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date).AddHours(${WINTEST_FLEET_HOURS:-3})) | Out-Null; exit 0"
     ready=
     for name in $names; do
@@ -292,7 +298,7 @@ case "${1:-}" in
         ssh_box "$name" "$expire" &&
         scp -q -i "$CONF/pfwin" -o IdentitiesOnly=yes -o UserKnownHostsFile="$CONF/known_hosts" -o ControlPath="$STATE/ssh-$name" \
           "$(dirname "$0")/warm.ps1" "$(dirname "$0")/ngen.ps1" "Administrator@$(box_ip "$name"):C:/pf/" &&
-        ssh_box "$name" '$n = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File C:\pf\ngen.ps1" -WindowStyle Hidden -PassThru -RedirectStandardOutput C:\pf\ngen.txt; powershell -NoProfile -ExecutionPolicy Bypass -File C:\pf\warm.ps1 | Out-Null; $n.WaitForExit(); Get-Content C:\pf\ngen.txt; exit 0' > "$STATE/ngen-$name.txt" &&
+        ssh_box "$name" '$n = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File C:\pf\ngen.ps1" -WindowStyle Hidden -PassThru -RedirectStandardOutput C:\pf\ngen.txt; $null = $n.Handle; powershell -NoProfile -ExecutionPolicy Bypass -File C:\pf\warm.ps1 | Out-Null; $null = $n.WaitForExit(900000); Get-Content C:\pf\ngen.txt; exit 0' > "$STATE/ngen-$name.txt" &&
         echo "$name" >> "$STATE/fleet-$$"; } &
     done
     wait
