@@ -27,9 +27,44 @@ source "$CONF/config.sh"
 export AWS_REGION=${WINTEST_REGION:-ap-northeast-1}
 STATE=${WINTEST_STATE:-/tmp/pecofence-wintest}
 mkdir -p "$STATE"
-# Microsoft's update day: last_update_day, updates_missed.
+# Microsoft's update day: last_update_day, updates_missed, box_updates_verdict.
 # shellcheck source=update-day.sh
 source "$(dirname "$0")/update-day.sh"
+
+# The image a new box is made of (box.sh create). WINTEST_AMI in config.sh names it: Amazon's
+# parameter for the newest image of a Windows, written as run-instances takes it
+# (resolve:ssm:/aws/service/ami-windows-latest/Windows_Server-2025-English-Full-Base), so that
+# a box made today has the updates of Amazon's newest image; or an image id, for a fixed one.
+base_ami() {
+  local a=${WINTEST_AMI:?no WINTEST_AMI in $CONF/config.sh}
+  case "$a" in
+    resolve:ssm:*) aws ssm get-parameter --name "${a#resolve:ssm:}" --query 'Parameter.Value' --output text ;;
+    *) echo "$a" ;;
+  esac
+}
+# The day an image was made, as seconds since the epoch (0 when the image is gone).
+image_made() {
+  local d
+  d=$(aws ec2 describe-images --image-ids "$1" --query 'Images[0].CreationDate' --output text 2>/dev/null)
+  [ -n "$d" ] && [ "$d" != None ] && date -d "$d" +%s || echo 0
+}
+# Whether a box may work, by the updates its Windows has: prints ok, patch or refuse
+# (box_updates_verdict) and, after a space, the day of its updates. The Patched tag that
+# box.sh patch writes counts, else the day the box's image was made. An "ok" is kept for the
+# update day it was found for, so that a job's start asks AWS once a month.
+box_updates() {
+  local name=$1 iid=$2 day patched has tagged launched image launch verdict
+  day=$(last_update_day)
+  [ "$(cat "$STATE/updates-$name" 2>/dev/null)" = "$iid $day" ] && { echo ok; return; }
+  patched=$(aws ec2 describe-tags --filters "Name=resource-id,Values=$iid" Name=key,Values=Patched --query 'Tags[0].Value' --output text)
+  read -r image launch < <(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[0].Instances[0].[ImageId,LaunchTime]' --output text)
+  if [ -n "$patched" ] && [ "$patched" != None ]; then has=$(date -d "$patched" +%s); tagged=yes
+  else has=$(image_made "$image"); tagged=no; fi
+  launched=$(date -d "$launch" +%s)
+  verdict=$(box_updates_verdict "$has" "$tagged" "$launched")
+  [ "$verdict" = ok ] && echo "$iid $day" > "$STATE/updates-$name"
+  echo "$verdict $(date -u -d "@$has" +%F)"
+}
 
 box_line() { grep -E "^$1 " "$CONF/boxes" 2>/dev/null | head -1; }
 box_id() { box_line "$1" | awk '{print $2}'; }
@@ -125,7 +160,14 @@ case "${1:-}" in
   create)
     name=${2:?name}
     [ -n "$(box_id "$name")" ] && { echo "box $name exists"; exit 1; }
-    iid=$(aws ec2 run-instances --image-id "$WINTEST_AMI" --instance-type "${WINTEST_TYPE:-m6i.xlarge}" \
+    # Amazon's newest image of the Windows that WINTEST_AMI names. When even that one was made
+    # before Microsoft's last update day (and the day is more than 3 days ago), the box's first
+    # box.sh up installs Windows' updates before any job runs on it.
+    ami=$(base_ami) || exit 1
+    made=$(image_made "$ami")
+    echo "image $ami, $(aws ec2 describe-images --image-ids "$ami" --query 'Images[0].Name' --output text), made $(date -u -d "@$made" +%F)"
+    [ "$(box_updates_verdict "$made" no "$(date +%s)")" = ok ] || echo "it lacks Microsoft's update day of $(date -u -d "@$(last_update_day)" +%F): box.sh up $name installs Windows' updates first (box.sh patch, about 40 minutes)"
+    iid=$(aws ec2 run-instances --image-id "$ami" --instance-type "${WINTEST_TYPE:-m6i.xlarge}" \
       --subnet-id "$WINTEST_SUBNET" --security-group-ids "$WINTEST_SG" --user-data "file://$CONF/userdata.ps1" \
       --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=60,VolumeType=gp3,DeleteOnTermination=true}' \
       --metadata-options HttpTokens=required \
@@ -140,13 +182,21 @@ case "${1:-}" in
     name=${2:?name}; iid=$(box_id "$name")
     [ -z "$iid" ] && { echo "no box $name in $CONF/boxes"; exit 1; }
     st=$(aws ec2 describe-instances --instance-ids "$iid" --query 'Reservations[0].Instances[0].State.Name' --output text)
-    # A box that stood stopped has no security update since box.sh patch wrote its Patched tag:
-    # refused when that is over 35 days ago, or before Microsoft's last update day once that
-    # day is more than 3 days ago.
-    if [ "$st" = stopped ] && [ "${WINTEST_UPDATES:-off}" != on ]; then
-      patched=$(aws ec2 describe-tags --filters "Name=resource-id,Values=$iid" Name=key,Values=Patched --query 'Tags[0].Value' --output text)
-      [ "$patched" != None ] && [ $(( ($(date +%s) - $(date -d "$patched" +%s)) / 86400 )) -le 35 ] && ! updates_missed "$(date -d "$patched" +%s)" \
-        || { echo "box $name: Windows' updates last installed: $patched. First: box.sh patch $name"; exit 1; }
+    # A box takes no security update by itself: it has those of the day box.sh patch wrote
+    # into its Patched tag, else those of its image (the kit's image of a fleet box, Amazon's
+    # base image of a box.sh create). Asked at every up, so also at every job of a box that
+    # stays up (run.sh begins with up): a box whose updates are over 35 days old, or older than
+    # Microsoft's last update day once that day is more than 3 days ago, is refused until
+    # box.sh patch ran; a new box whose image lacked the update day already at its launch is
+    # patched here, before its first job. WINTEST_UPDATES=on (box.sh patch itself) and
+    # WINTEST_OLD_IMAGE=1 (the box a new image is made of) pass.
+    patch_first=
+    if [ "${WINTEST_UPDATES:-off}" != on ] && [ -z "${WINTEST_OLD_IMAGE:-}" ]; then
+      read -r verdict has < <(box_updates "$name" "$iid")
+      case "$verdict" in
+        refuse) echo "box $name: its Windows has the updates of $has, before Microsoft's update day of $(date -u -d "@$(last_update_day)" +%F) or over 35 days old. First: box.sh patch $name" >&2; exit 1 ;;
+        patch) patch_first=$has ;;
+      esac
     fi
     if [ "$st" = stopped ]; then aws ec2 start-instances --instance-ids "$iid" >/dev/null; fi
     [ "$st" != running ] && aws ec2 wait instance-running --instance-ids "$iid"
@@ -155,6 +205,10 @@ case "${1:-}" in
       sleep 10
     done
     ssh_box "$name" 'Test-Path C:\userdata.done' 2>/dev/null | grep -q True || { echo "box $name: no ssh or user data not done"; exit 1; }
+    if [ -n "$patch_first" ]; then
+      echo "box $name: its image is of $patch_first, before Microsoft's update day of $(date -u -d "@$(last_update_day)" +%F): Windows' updates first (box.sh patch)" >&2
+      "$0" patch "$name" >&2 || exit 1
+    fi
     sweep_xvfb
     sweep_fuse
     # No second loop while the first one waits to connect again (its client was ended: two loops
@@ -324,7 +378,7 @@ case "${1:-}" in
       ssh -O exit -o ControlPath="$STATE/ssh-$name" x 2>/dev/null
       flock "$CONF/boxes.lock" sed -i "/^$name /d" "$CONF/boxes"
       ssh-keygen -R "$ip" -f "$CONF/known_hosts" >/dev/null 2>&1
-      rm -f "$STATE/rdp-$name.log" "$STATE/rdp-$name.stop" "$STATE/rdp-$name.display" "$STATE/take-$name.lock"
+      rm -f "$STATE/rdp-$name.log" "$STATE/rdp-$name.stop" "$STATE/rdp-$name.display" "$STATE/take-$name.lock" "$STATE/updates-$name"
     done
     [ ${#ids[@]} -gt 0 ] && aws ec2 terminate-instances --instance-ids "${ids[@]}" \
       --query 'TerminatingInstances[].[InstanceId,CurrentState.Name]' --output text

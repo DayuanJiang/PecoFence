@@ -16,6 +16,22 @@ last_update_day() {
   done
 }
 
+# What box.sh up does with a box whose Windows has the updates of a moment (the day box.sh
+# patch wrote into its Patched tag, else the day its image was made): "ok"; "patch" for a box
+# that was never patched and whose image lacked an update day already when the box was
+# launched (a box.sh create from a base image of last month: the updates are installed before
+# its first job); "refuse" for a box that was current once and stood, up or stopped, over an
+# update day (box.sh patch by hand: it takes the box away for half an hour). A box lacks an
+# update day by updates_missed, or when its updates are more than 35 days old.
+#   box_updates_verdict <updates of: seconds> <tagged: yes|no> <launched: seconds> [now]
+box_updates_verdict() {
+  local has=$1 tagged=$2 launched=$3 now=${4:-$(date -u +%s)}
+  stale() { updates_missed "$has" "$1" || [ $(( ($1 - has) / 86400 )) -gt 35 ]; }
+  if ! stale "$now"; then echo ok
+  elif [ "$tagged" = no ] && stale "$launched"; then echo patch
+  else echo refuse; fi
+}
+
 # True when what was made or patched at a moment (seconds since the epoch) lacks the updates of
 # the last update day, and that day is more than 3 days ago (the second value: now).
 updates_missed() {

@@ -401,7 +401,7 @@ once can see that.
 
 ## The boxes
 
-`box.sh create <name>` launches a box from `~/.config/pecofence-wintest/userdata.ps1` (OpenSSH
+`box.sh create <name>` launches a box from Amazon's newest base image (see the updates below) with `~/.config/pecofence-wintest/userdata.ps1` (OpenSSH
 for the dev box key, a standard user `pf` that signs in by itself, the `PFJob` task, WebView2,
 Chinese fonts, Windows Update off); it is ready about 20 minutes later. `box.sh up` starts a
 stopped box and keeps an RDP session for pf open from a virtual X server, so pf's desktop is
@@ -470,11 +470,21 @@ check, the UI thread's answer within 300 ms (two lines of 502 in the whole suite
   with `ngen.ps1` (ngen.exe executeQueuedItems for both frameworks), and `fleet` runs it on every box
   beside `warm.ps1`: about 330 s on a new box from such an image (a fleet was ready after 491 to 495 s
   for 385 s), no time when nothing waits; `fleet` prints what each box compiled. `fleet` refuses an image older than 35 days
-  (`WINTEST_OLD_IMAGE=1` for the box that makes the new one), and `up` refuses to start a stopped box
-  whose `Patched` tag is older than that. Both also refuse what was made or patched before Microsoft's
+  (`WINTEST_OLD_IMAGE=1` for the box that makes the new one), and also one made before Microsoft's
   last update day (the second Tuesday of a month, 18:00 UTC) once that day is more than 3 days ago, so
   that no box runs for weeks without a month's security updates (`update-day.sh`, tested by
   `update-day-test.sh`).
+- The same rule holds for every box at every `up`, and so at every job (`run.sh` begins with `up`):
+  a box has the updates of its `Patched` tag, or without the tag those of its image. A box of
+  `box.sh create` is made from Amazon's newest base image of its Windows: `WINTEST_AMI` in
+  `config.sh` is Amazon's parameter for it, in the form `run-instances` takes
+  (`resolve:ssm:/aws/service/ami-windows-latest/Windows_Server-2025-English-Full-Base`; an image id
+  there is a fixed image), and `create` prints the image it took. Amazon publishes these images a
+  few days after each update day. When even the newest lacked the update day at the box's launch, the
+  box's first `up` installs Windows' updates before any job (`box.sh patch`, about 40 minutes). A box
+  that was current once and stood, up or stopped, over an update day is refused from the fourth day
+  after it until `box.sh patch <name>` ran ("its Windows has the updates of ..., before Microsoft's
+  update day of ...").
 
 Private settings live outside the repo in `~/.config/pecofence-wintest/`: `config.sh` (pf's
 password on the boxes `WINTEST_PF_PASSWORD` and in the Hyper-V guests `WINTEST_HV_PASSWORD`, AMI,
