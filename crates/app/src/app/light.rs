@@ -137,6 +137,21 @@ const POINTER_EVERY_MS: u32 = 33;
 /// How often the focus thread reads the focus and the caret.
 const FOCUS_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// How many of a plugin fence's saved settings hold something: a text the user typed (a box
+/// emptied again is saved as an empty text and does not count), a choice, a device, a secret.
+/// For the line of a plugin's start: feedback #354 said that the weather plugin shows the wrong
+/// place, and the log could not tell a city left empty (the place is then the weather
+/// service's guess from the network address) from a city typed.
+fn typed_settings(saved: &serde_json::Map<String, Value>) -> usize {
+    let holds = |v: &Value| match v {
+        Value::Null => false,
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Object(map) => !map.is_empty(),
+        _ => true,
+    };
+    saved.values().filter(|v| holds(v)).count()
+}
+
 impl App {
     fn light_send(&self, cmd: host::Command) {
         if let Some((tx, _)) = &self.light.thread {
@@ -309,7 +324,9 @@ impl App {
         }
         let init = self.plugin_init(fence, &m);
         let (shown, size, _) = self.light_shown(fence);
-        tracing::info!(%fence, id, version = m.version, shown, ?size, background = p.background, "plugin fence starts its main.js");
+        let settings_typed = (self.state.config.scripts.get(&fence))
+            .map_or(0, |spec| typed_settings(&spec.settings));
+        tracing::info!(%fence, id, version = m.version, shown, ?size, background = p.background, settings_typed, "plugin fence starts its main.js");
         self.light.stopped.remove(&fence);
         self.light.starts += 1;
         let number = self.light.starts;
@@ -1237,3 +1254,24 @@ impl App {
 }
 
 const WM_CLIPBOARDUPDATE: u32 = 0x031D;
+
+#[cfg(test)]
+mod tests {
+    use super::typed_settings;
+    use serde_json::json;
+
+    #[test]
+    fn a_setting_left_empty_is_not_one_the_user_typed() {
+        let saved = |v: serde_json::Value| v.as_object().cloned().unwrap();
+        assert_eq!(typed_settings(&saved(json!({}))), 0);
+        assert_eq!(typed_settings(&saved(json!({ "city": "" }))), 0);
+        assert_eq!(
+            typed_settings(&saved(json!({ "city": "  ", "note": null }))),
+            0
+        );
+        assert_eq!(typed_settings(&saved(json!({ "city": "北京" }))), 1);
+        // A choice, a number, and the devices and secrets kept under their own keys.
+        let full = json!({ "city": "Tokyo", "units": false, "days": 0, "__devices": { "host": "nas.local" }, "__secrets": {} });
+        assert_eq!(typed_settings(&saved(full)), 4);
+    }
+}
