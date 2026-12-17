@@ -1084,6 +1084,9 @@ pub struct Input {
     /// HTML's `autofocus` on a box to type in: it opens when it comes into the view, in a view
     /// that the user's action made.
     pub autofocus: bool,
+    /// HTML's `readOnly`: the box shows its value on a fainter plate and does not open.
+    #[serde(rename = "readOnly", alias = "readonly")]
+    pub read_only: bool,
     /// What a field shows when that is not its value: a date or a time as Windows' region
     /// writes it. The app sets it.
     #[serde(skip)]

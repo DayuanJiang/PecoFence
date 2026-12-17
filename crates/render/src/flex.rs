@@ -259,13 +259,12 @@ pub(super) fn gradient_brush(
 fn css_color(theme: &Theme, color: &str) -> Option<ColorF> {
     let dark = theme.text_primary.r > 0.5;
     match color.trim().to_ascii_lowercase().as_str() {
-        // WinUI's ControlFillColorDefault and ControlStrokeColorSecondary: a control's face
-        // and the edge that sets it off (a card's CardBackgroundFillColorDefault is the same
-        // fill).
-        "buttonface" if dark => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x0F)),
-        "buttonface" => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0xB3)),
-        "buttonborder" if dark => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x18)),
-        "buttonborder" => Some(ColorF::from_rgba8(0, 0, 0, 0x29)),
+        // A card or a group: a little lighter than the fence's plate (the lowest of the
+        // three tiers of fill: a card, a field, a button), in a faint hairline.
+        "buttonface" if dark => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x0A)),
+        "buttonface" => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x2E)),
+        "buttonborder" if dark => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x12)),
+        "buttonborder" => Some(ColorF::from_rgba8(0, 0, 0, 0x0F)),
         "canvastext" => Some(theme.text_primary),
         "graytext" => Some(theme.text_secondary),
         "accentcolor" => Some(theme.accent),
@@ -419,7 +418,7 @@ impl FenceChrome {
         Kind::Fixed {
             natural: INPUT_W,
             narrowest: INPUT_W,
-            height: controls::field_size(tt.k, line_h * lines.max(1) as f32).0,
+            height: controls::field_size(tt.k, line_h * lines.max(1) as f32, lines).0,
         }
     }
 
@@ -1111,9 +1110,9 @@ impl FenceChrome {
         let text_h = p.line_h * lines.max(1) as f32;
         let box_y = match lines {
             1 => (content.height() - text_h) / 2.0,
-            _ => controls::field_size(p.tt.k, text_h).1,
+            _ => controls::field_size(p.tt.k, text_h, lines).1,
         };
-        let field = controls::Plate::Field;
+        let field = controls::field_plate(row);
         controls::draw_plate(p.session, p.theme, p.px, p.brush, content, field, state)?;
         if row.dropdown {
             p.brush.set_color(p.theme.text_secondary);

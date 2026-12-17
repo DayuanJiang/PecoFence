@@ -31,7 +31,7 @@ mod cells;
 mod chart;
 #[path = "controls.rs"]
 mod controls;
-pub use controls::{FIELD_PAD_X, FIELD_PAD_Y};
+pub use controls::{CONTROL_H, FIELD_PAD_X, FIELD_PAD_Y};
 #[path = "flex.rs"]
 mod flex;
 
@@ -5208,7 +5208,7 @@ const SCRIPT_CELL_GAP: f32 = 2.0;
 const SCRIPT_SLIDER_MIN_W: f32 = 48.0;
 /// A slider's thumb is `2 * SCRIPT_SLIDER_INSET` DIPs wide; its position 0 and 1 are this far
 /// from the ends of the slider's area, which is where a click turns into a position.
-pub const SCRIPT_SLIDER_INSET: f32 = 7.0;
+pub const SCRIPT_SLIDER_INSET: f32 = controls::THUMB_R;
 const SCRIPT_SLIDER_TRACK_H: f32 = 4.0;
 /// 时钟与日期 in a new clock (240 × 140 DIPs, so 104 DIPs under its title row): the time and
 /// date sizes in DIPs. A clock of another size scales them (`FenceChrome::clock_text_sizes`).
@@ -5259,6 +5259,8 @@ pub struct ScriptRowDraw<'a> {
     pub line: Option<(&'a str, &'a str, usize)>,
     /// The box (`line`) is a drop-down: a chevron stands at its right end.
     pub dropdown: bool,
+    /// The box (`line`) cannot be typed in (HTML's `readOnly`): a fainter plate.
+    pub read_only: bool,
     /// A row that is dragged among its siblings would go here: a line at this row's top
     /// (false) or bottom (true).
     pub insert: Option<bool>,
@@ -5316,11 +5318,21 @@ pub struct ScriptCellDraw<'a> {
     pub hover: bool,
     /// What the box before the text is (with `checkbox`).
     pub mark: CellMark,
-    /// A button as WinUI draws one (HTML's input of type `button`); true: the accent button
-    /// (type `submit`).
-    pub button: Option<bool>,
-    /// The cell stands for one of HTML's inputs: its line is as tall as a WinUI control.
-    pub tall: bool,
+    /// A button with a plate of its own (HTML's input of type `button` or `submit`).
+    pub button: Option<ButtonKind>,
+    /// The least height of the cell's line in DIPs at the normal text size: a cell that
+    /// stands for one of HTML's inputs is as tall as a control ([`CONTROL_H`]). 0: none.
+    pub line: f32,
+}
+
+/// What a button looks like: the standard one, the accent one (HTML's `submit`, a view's one
+/// main action) or a quiet one, which has no plate at rest (a tool button; a `button` whose
+/// style says `backgroundColor: "transparent"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonKind {
+    Standard,
+    Accent,
+    Quiet,
 }
 
 /// The box before a cell's text: a check box, a radio button (round, a dot when it is chosen)
@@ -6254,7 +6266,7 @@ impl FenceChrome {
                 } else {
                     tops.truncate(from);
                 }
-                y = top + h + SCRIPT_ROW_PAD_Y;
+                y = top + h + 2.0 * SCRIPT_ROW_PAD_Y;
                 continue;
             }
             if let Some(picture) = &row.image {
@@ -6414,7 +6426,7 @@ impl FenceChrome {
                 n => line_h * n as f32,
             };
             // A box is as tall as a WinUI control, its text in the middle of it.
-            let (field_h, box_y) = controls::field_size(tt.k, text_h);
+            let (field_h, box_y) = controls::field_size(tt.k, text_h, lines);
             let text_y = y + if row.line.is_some() { box_y } else { 0.0 };
             let mut h = if row.line.is_some() { field_h } else { text_h };
             if row.progress.is_some() {
@@ -6475,18 +6487,11 @@ impl FenceChrome {
             let reveal = fade_of(hover, (i, 0));
             let field = Rect::from_xywh(NOTE_PAD_X, y, w, field_h);
             if row.line.is_some() {
-                // A text box as WinUI draws one; only a drop-down has a held look (a box
-                // that is typed in keeps its look until its editor opens over it).
+                // Only a drop-down has a held look (a box that is typed in keeps its look
+                // until its editor opens over it).
                 let state = (hot, row.dropdown && pressed == Some((i, 0)));
-                controls::draw_plate(
-                    session,
-                    theme,
-                    px,
-                    &plate,
-                    field,
-                    controls::Plate::Field,
-                    state,
-                )?;
+                let kind = controls::field_plate(row);
+                controls::draw_plate(session, theme, px, &plate, field, kind, state)?;
                 if row.dropdown {
                     self.draw_dropdown_chevron(session, tt, field, box_x, &secondary)?;
                 }
@@ -6849,9 +6854,21 @@ impl TodoBrushes {
                 session.draw_ellipse(&ring, &self.ring, px.hair());
             }
             CellMark::Swatch(color) => {
+                // A round swatch 20 DIPs across: a hairline ring, 2 DIPs of the plate, the
+                // colour (as the tint circles of the Settings page).
+                let radius = (10.0 * tt.k).round();
+                let centre = Vector2::new(px.snap(at.0) + radius, px.snap(at.1 + line_h / 2.0));
+                let ring = if self.ink.r > 0.5 { 0.2 } else { 0.16 };
+                self.ring.set_color(with_alpha(self.ink, ring));
+                let hair = px.hair();
+                session.draw_ellipse(
+                    &Ellipse::circle(centre, radius - hair / 2.0),
+                    &self.ring,
+                    hair,
+                );
                 self.fill.set_color(color);
-                session.fill_rounded_rect(&RoundedRect::uniform(r, 4.0), &self.fill);
-                session.draw_rounded_rect(&px.ring(r, 4.0), &self.ring, px.hair());
+                let inner = radius - hair - (2.0 * tt.k).round();
+                session.fill_ellipse(&Ellipse::circle(centre, inner), &self.fill);
             }
         }
     }
@@ -7413,6 +7430,7 @@ mod tests {
             canvas: None,
             line: None,
             dropdown: false,
+            read_only: false,
             insert: None,
             scroll: None,
             hover: false,
@@ -8526,7 +8544,7 @@ mod tests {
             hover: false,
             mark: CellMark::Check,
             button: None,
-            tall: false,
+            line: 0.0,
         }
     }
 
@@ -8665,27 +8683,38 @@ mod tests {
             boxed.line = Some((&long, "", lines));
             rows_drawn(320.0, &[boxed]).hits()[0].2.height()
         };
-        // One line is as tall as a WinUI control (32 DIPs); more lines stand in a frame of 6
-        // DIPs over and under them.
+        // One line is as tall as a control (28 DIPs); more lines stand in a frame of 6 DIPs
+        // over and under them.
         let (one, two, four) = (field.height(), tall(2), tall(4));
         let line = (four - two) / 2.0;
         assert!(
-            one == 32.0 && two > one && (two - 2.0 * line - 12.0).abs() < 0.5,
+            one == 28.0 && two > one && (two - 2.0 * line - 12.0).abs() < 0.5,
             "{one} {two} {four}"
         );
     }
 
-    /// HTML's button: its plate is its cell, as tall as a WinUI control, with the text 11 DIPs
-    /// in from its sides and starting where a text box's frame starts. A plain button's plate
-    /// reaches 7 DIPs past its text and is as tall as a row.
+    /// HTML's button: its plate is its cell, as tall as a control, with the text 12 DIPs in
+    /// from its sides (and never narrower than 64), starting where a text box's frame starts.
+    /// A plain button's plate reaches 7 DIPs past its text and is as tall as a row. A quiet
+    /// button with an icon alone is a square.
     #[test]
     fn a_button_is_a_plate_as_tall_as_a_control() {
-        let plain = [text_cell("Save", false, false)];
         let button = [ScriptCellDraw {
-            button: Some(true),
-            tall: true,
+            button: Some(ButtonKind::Accent),
+            line: CONTROL_H,
             align: 0.5,
-            ..text_cell("Save", false, false)
+            ..text_cell("Save and close", false, false)
+        }];
+        let plain = [text_cell("Save and close", false, false)];
+        let short = [ScriptCellDraw {
+            button: Some(ButtonKind::Standard),
+            line: CONTROL_H,
+            ..text_cell("OK", false, false)
+        }];
+        let tool = [ScriptCellDraw {
+            button: Some(ButtonKind::Quiet),
+            line: 32.0,
+            ..text_cell("\u{E768}", false, false)
         }];
         let plate = |cells: &[ScriptCellDraw<'_>]| {
             let row = ScriptRowDraw {
@@ -8697,12 +8726,15 @@ mod tests {
             cell.map(|p| p.rect).expect("the cell's record")
         };
         let (plain, button) = (plate(&plain), plate(&button));
-        assert_eq!((button.left, button.height()), (NOTE_PAD_X, 32.0));
+        assert_eq!((button.left, button.height()), (NOTE_PAD_X, 28.0));
         let text = plain.width() - 14.0;
         assert!(
-            (button.width() - text - 22.0).abs() < 0.01 && plain.height() < 32.0,
+            (button.width() - text - 24.0).abs() < 0.01 && plain.height() < 28.0,
             "{plain:?} {button:?}"
         );
+        let (short, tool) = (plate(&short), plate(&tool));
+        assert_eq!((short.width(), short.height()), (64.0, 28.0));
+        assert_eq!((tool.width(), tool.height()), (32.0, 32.0));
     }
 
     #[test]

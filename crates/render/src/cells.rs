@@ -113,27 +113,32 @@ impl FenceChrome {
                 &tt.body
             };
             let layout = self.layout_in(text, format, f32::MAX, f32::MAX)?;
-            let room = if cell.checkbox.is_some() {
-                tt.todo_room()
-            } else if cell.button.is_some() {
-                // A button's plate is its cell: the text stands in from its sides.
-                2.0 * (controls::BUTTON_PAD_X * tt.k).round()
-            } else {
-                0.0
-            };
-            natural.push(
-                room + cell
-                    .width
-                    .map_or(layout.metrics().width_including_trailing_whitespace, |w| {
-                        (w * tt.k).round()
-                    }),
-            );
+            let text_w = layout.metrics().width_including_trailing_whitespace;
+            let own = cell.width.map(|w| (w * tt.k).round());
+            let scaled = |dip: f32| (dip * tt.k).round();
+            natural.push(match cell.button {
+                // A button's plate is its cell: as wide as the plugin says; a tool button
+                // with an icon alone is a square; else the text with its side padding, and
+                // never narrower than a button.
+                Some(kind) => own.unwrap_or_else(|| {
+                    let padded = text_w + 2.0 * scaled(controls::BUTTON_PAD_X);
+                    match kind {
+                        ButtonKind::Quiet if is_icon_text(text) => {
+                            scaled(cell.line.max(controls::CONTROL_H))
+                        }
+                        // (Its plate shows only under the pointer: its text keeps its place
+                        // 12 DIPs from where the button ends.)
+                        ButtonKind::Quiet => padded,
+                        _ => padded.max(scaled(controls::BUTTON_MIN_W)),
+                    }
+                }),
+                None => Self::mark_room(tt, cell) + own.unwrap_or(text_w),
+            });
             layouts.push(Some(layout));
         }
-        // One of HTML's inputs is as tall as a WinUI control.
-        if cells.iter().any(|c| c.tall) {
-            cell_h = cell_h.max((controls::CONTROL_H * tt.k).round());
-        }
+        // A cell that stands for a control makes the line as tall as the control.
+        let tallest = cells.iter().map(|c| c.line).fold(0.0, f32::max);
+        cell_h = cell_h.max((tallest * tt.k).round());
         // A cell with `under=true` goes under the text cell before it, in the same column: the
         // first cell of a column leads it, and the column is as wide as its widest cell.
         let plain = |i: usize| cells[i].slider.is_none() && cells[i].image.is_none();
@@ -285,11 +290,7 @@ impl FenceChrome {
                 continue;
             };
             // A check box takes room before the text.
-            let room = if cell.checkbox.is_some() {
-                tt.todo_room()
-            } else {
-                0.0
-            };
+            let room = Self::mark_room(tt, cell);
             // A column is as wide as its widest cell; a `fill=true` cell takes what is left and
             // ends its text with an ellipsis where it does not fit, as does a column wider than
             // the whole line (a check box's label in a narrow fence).
@@ -412,24 +413,20 @@ impl FenceChrome {
                         slider_w,
                         cell_h + 2.0 * SCRIPT_ROW_PAD_Y,
                     );
+                    // The track runs from the cell's left edge to its right one, as a field
+                    // does; the thumb stays whole inside it.
                     let span = (slider_w - 2.0 * SCRIPT_SLIDER_INSET).max(1.0);
                     let mid = y + cell_h / 2.0;
-                    let left = x + SCRIPT_SLIDER_INSET;
-                    let thumb_x = left + span * value;
+                    let thumb_x = x + SCRIPT_SLIDER_INSET + span * value;
                     let half = SCRIPT_SLIDER_TRACK_H / 2.0;
                     let bar = |w: f32| {
                         RoundedRect::uniform(
-                            Rect::from_xywh(left, mid - half, w, SCRIPT_SLIDER_TRACK_H),
+                            Rect::from_xywh(x, mid - half, w, SCRIPT_SLIDER_TRACK_H),
                             half,
                         )
                     };
-                    session.fill_rounded_rect(&bar(span), &track);
-                    if thumb_x > left {
-                        session.fill_rounded_rect(
-                            &bar(thumb_x - left),
-                            own.as_ref().unwrap_or(&accent),
-                        );
-                    }
+                    session.fill_rounded_rect(&bar(slider_w), &track);
+                    session.fill_rounded_rect(&bar(thumb_x - x), own.as_ref().unwrap_or(&accent));
                     let dot = own.as_ref().unwrap_or(&accent);
                     controls::draw_thumb(session, theme, px, &plate, (thumb_x, mid), hot, dot);
                     if cell.clickable {
@@ -484,11 +481,12 @@ impl FenceChrome {
                     shown,
                 } => {
                     let (cx, ty, w, text_x) = (*cx, *ty, *w, *text_x);
-                    if let Some(accent) = cell.button {
-                        // A button: WinUI's plate, as tall as the line, the text in its middle.
-                        let kind = match accent {
-                            true => controls::Plate::Accent,
-                            false => controls::Plate::Button,
+                    if let Some(kind) = cell.button {
+                        // A button: its plate, as tall as the line, the text in its middle.
+                        let kind = match kind {
+                            ButtonKind::Standard => controls::Plate::Button,
+                            ButtonKind::Accent => controls::Plate::Accent,
+                            ButtonKind::Quiet => controls::Plate::Quiet,
                         };
                         let down = pressed == Some((row, c));
                         let on = Rect::from_xywh(cx, ty - (cell_h - line_h) / 2.0, w, cell_h);
@@ -496,7 +494,7 @@ impl FenceChrome {
                         if cell.clickable {
                             painted.push(row, Part::Cell(c), on, clip, parent);
                         }
-                        let ink = cell.color.unwrap_or(controls::plate_ink(theme, kind, down));
+                        let ink = cell.color.unwrap_or(controls::plate_ink(theme, kind));
                         plate.set_color(ink);
                         let top = ty + (line_h - layout.metrics().height) / 2.0;
                         let at =
@@ -557,6 +555,16 @@ impl FenceChrome {
             }
         }
         Ok(())
+    }
+
+    /// The room the box before a cell's text takes: a check box's or a radio button's, and a
+    /// colour's swatch, which is 4 DIPs wider.
+    fn mark_room(tt: &ToolText, cell: &ScriptCellDraw<'_>) -> f32 {
+        match (cell.checkbox, cell.mark) {
+            (None, _) => 0.0,
+            (Some(_), CellMark::Swatch(_)) => tt.todo_room() + (4.0 * tt.k).round(),
+            (Some(_), _) => tt.todo_room(),
+        }
     }
 
     /// The width and height (DIPs) of a cell that holds a picture: as tall as asked (never under

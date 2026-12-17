@@ -215,7 +215,7 @@ impl App {
                         ..host::view::Row::default()
                     };
                 }
-                let line = r.input.as_ref().is_some_and(host::view::Input::is_field);
+                let line = (r.input.as_ref()).is_some_and(|i| i.is_field() && !i.read_only);
                 if r.draggable && r.drag.is_some() {
                     tracing::info!(%fence, row = ?r.id, "plugin row: it has drag and draggable, draggable is left out");
                 }
@@ -254,6 +254,7 @@ impl App {
                     wheel: c.wheel,
                     control: None,
                     button: None,
+                    line: 0.0,
                 });
                 // A check box, a slider, a radio button and a colour are drawn as a cell with
                 // the row's text beside it.
@@ -285,18 +286,34 @@ impl App {
                         ..ScriptCellView::default()
                     }
                 });
-                // HTML's button: a cell drawn as WinUI's button (`submit`: the accent one)
-                // with the input's `value` on it; a click on it is a `click` with its id.
+                // HTML's button: a cell drawn as a button with the input's `value` on it; a
+                // click on it is a `click` with its id. `submit` is the accent button; a
+                // style with `backgroundColor: "transparent"` makes a quiet one (no plate at
+                // rest); a width and a height in px in the style are the button's own.
                 let button = r.input.as_ref().filter(|i| i.is_button()).map(|i| {
+                    use pecofence_render::fence_chrome::ButtonKind;
                     let id = i.id.clone().or(r.id.clone());
+                    let style = r.style.as_ref();
+                    let clear = |c: &str| c.trim().eq_ignore_ascii_case("transparent");
+                    let quiet = style.is_some_and(|s| s.background.as_deref().is_some_and(clear));
+                    let px = |l: host::view::Len| match l {
+                        host::view::Len::Px(v) => Some(v),
+                        _ => None,
+                    };
                     ScriptCellView {
+                        width: style.and_then(|s| px(s.width)),
+                        line: style.and_then(|s| px(s.height)).unwrap_or(0.0),
                         text: if i.value.is_empty() { r.text.clone() } else { i.value.clone() },
                         tip: r.tip.clone(),
                         clickable: id.is_some(),
                         dbl: id.is_some(),
                         align: 0.5,
                         id,
-                        button: Some(i.kind == "submit"),
+                        button: Some(match (i.kind.as_str(), quiet) {
+                            ("submit", _) => ButtonKind::Accent,
+                            (_, true) => ButtonKind::Quiet,
+                            _ => ButtonKind::Standard,
+                        }),
                         ..ScriptCellView::default()
                     }
                 });

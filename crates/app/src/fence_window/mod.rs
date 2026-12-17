@@ -1130,9 +1130,10 @@ pub struct ScriptCellView {
     pub wheel: bool,
     /// The cell stands for a plugin row's input of one of HTML's types.
     pub control: Option<Control>,
-    /// The cell is HTML's input of type `button`, drawn as WinUI's button; true: of type
-    /// `submit`, the accent button.
-    pub button: Option<bool>,
+    /// The cell is HTML's input of type `button` or `submit`, drawn as a button of this kind.
+    pub button: Option<pecofence_render::fence_chrome::ButtonKind>,
+    /// A button's own height in DIPs (its style's `height`); 0: a control's.
+    pub line: f32,
 }
 
 /// A plugin row's input that is drawn as a cell, with what its events carry.
