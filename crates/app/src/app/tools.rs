@@ -386,6 +386,13 @@ impl App {
             None => {
                 w.set_web(None);
                 w.set_plugin_drop(self.plugin_takes_drops(shown));
+                // A plugin that cannot run says so in its fence: a fence that took the
+                // height of the plugin's one row grows to show the message (said before the
+                // view is set, which draws it).
+                let blocked = (self.state.config.scripts.get(&shown))
+                    .and_then(|spec| super::plugins::plugin_id(&spec.path))
+                    .is_some_and(|id| self.plugin_blocked_text(id).is_some());
+                w.grow_to_rows(blocked);
                 w.set_script((tool == Some(FenceTool::Script)).then(|| self.script_view(shown)));
             }
         }

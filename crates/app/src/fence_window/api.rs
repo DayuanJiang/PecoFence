@@ -280,6 +280,7 @@ impl FenceWindow {
             plate_kept: RefCell::new(None),
             backing_fade: Cell::new(None),
             fit_first_rows: false,
+            grow_to_rows: None,
             bare_dark_text: Cell::new(None),
             light_text: Cell::new(None),
             content_look: Cell::new(None),
@@ -2308,6 +2309,15 @@ impl FenceWindow {
     /// drawn.
     pub fn fit_first_rows(&self) {
         self.with_view(|v| v.fit_first_rows = true);
+    }
+
+    /// The fence shows a message of PecoFence's own in place of its plugin's rows (`on`):
+    /// where it is too short for the message it asks for the height that shows it.
+    pub fn grow_to_rows(&self, on: bool) {
+        self.with_view(|v| match on {
+            true => v.grow_to_rows = v.grow_to_rows.or(Some(0)),
+            false => v.grow_to_rows = None,
+        });
     }
 
     /// A plugin's text box of row `row`, which stands inside a container, has its editor open

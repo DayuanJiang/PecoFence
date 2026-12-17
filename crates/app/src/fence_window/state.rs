@@ -571,6 +571,10 @@ pub struct FenceViewState {
     /// A plugin fence made just now: when its first rows are drawn it asks for the height
     /// they need (`Command::FirstRowsDrawn`), once.
     pub(super) fit_first_rows: bool,
+    /// The fence shows a message of PecoFence's own (its plugin is not installed or was
+    /// taken down): where it is too short for the message it asks for the height that shows
+    /// it. The height asked for last, so that it asks once for a height (0: none yet).
+    pub(super) grow_to_rows: Option<i32>,
     /// Last contrast choice of a fully transparent fence for the bare wallpaper (its plate
     /// hidden); `glass_dark_text` keeps the one for its plate. Reset with it.
     pub(super) bare_dark_text: Cell<Option<bool>>,

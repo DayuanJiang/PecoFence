@@ -1539,7 +1539,7 @@ impl App {
 
     /// A new plugin fence drew its first rows (`FirstRowsDrawn`): it takes the height they
     /// need, `height` px, at most down to its work area's bottom. Not when it was rolled up
-    /// meanwhile.
+    /// meanwhile. (Also a fence that is too short for a message of PecoFence's own.)
     pub(super) fn fit_first_rows(&mut self, fence: FenceId, height: i32) {
         let Some(w) = self.fences.get(&fence) else {
             return;

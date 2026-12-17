@@ -2769,6 +2769,21 @@ impl FenceViewState {
             self.queue
                 .push(Command::FirstRowsDrawn(self.fence_id, height));
         }
+        // A message of PecoFence's own in a fence that is too short for it (the fence took
+        // the height of its plugin's one row, and the plugin was taken down since): the
+        // fence asks for the height that shows the message over its footer.
+        if let Some(asked) = self.grow_to_rows {
+            // (The band ends over the footer: the window is that much taller than the rows.)
+            let need = drawn.rows_end + 16.0;
+            let short = need - (drawn.band.top + drawn.band.height);
+            let now = pecofence_platform::window::window_rect(self.hwnd);
+            let height = now.bottom - now.top + (short * self.scale()).ceil() as i32;
+            if drawn.rows_end > 0.0 && short > 0.5 && height != asked {
+                self.grow_to_rows = Some(height);
+                self.queue
+                    .push(Command::FirstRowsDrawn(self.fence_id, height));
+            }
+        }
         // The wheel and a thumb let go rest on a line's top, as in a note.
         self.tool_line_tops = drawn.tops;
         Ok(Some((drawn.band, drawn.follow)))
