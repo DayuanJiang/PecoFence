@@ -126,6 +126,8 @@ struct Closing {
     backup: Vec<u16>,
     result: bool,
     ended: bool,
+    /// The result string changed the text: the plugin hears its last `input` at the close.
+    changed: bool,
     /// Ctrl+Enter in a box of several lines: the plugin hears `submit` after `change`.
     submit: bool,
     /// A press that closed the box and acts when the box is closed.
@@ -478,6 +480,7 @@ pub(super) fn close(
             backup,
             result: false,
             ended: false,
+            changed: false,
             submit,
             replay,
         });
@@ -539,7 +542,7 @@ fn finish(h: &Ctx<'_>, hwnd: HWND, how: &'static str) {
     ended(hwnd, &b);
     let text = b.text.text();
     tracing::info!(fence = %b.fence, why = c.why, how, kept_composition = kept, result = c.result, ended = c.ended, units = b.text.len(), "plugin box: closed with its text");
-    if kept && b.live {
+    if (kept || c.changed) && b.live {
         h.queue.push(Command::PluginLineTyped {
             fence: b.fence,
             target: b.target,
@@ -680,6 +683,7 @@ pub(super) fn on_message(
                     changed.set(b.text.compose_result(r));
                     if let Some(c) = b.closing.as_mut() {
                         c.result = true;
+                        c.changed |= changed.get();
                     }
                 }
                 if !comp.is_empty() || b.text.composition().is_some() {

@@ -22,6 +22,10 @@ $script:AddedZh = -not ($langs | Where-Object { $_.LanguageTag -like 'zh-Hans*' 
 New-Item -Path 'HKCU:\Software\Microsoft\InputMethod\Settings\CHS' -Force | Out-Null
 Set-ItemProperty 'HKCU:\Software\Microsoft\InputMethod\Settings\CHS' -Name 'Default Mode' -Value 0 -Type DWord
 if ($script:AddedZh) { $langs.Add('zh-Hans-CN'); Set-WinUserLanguageList $langs -Force }
+# Microsoft Pinyin is the language's one input method for the run, whatever else the box has
+# installed (with Sogou Pinyin installed the language came with Sogou's).
+$langs = Get-WinUserLanguageList; $zh = @($langs | Where-Object { $_.LanguageTag -like 'zh-Hans*' })[0]
+if ($zh) { $zh.InputMethodTips.Clear(); $zh.InputMethodTips.Add('0804:{81D4E9C9-1D3B-41BC-9E6C-4B40BF79E35E}{FA550B04-5AD7-411F-A5AC-CA038EC515D7}'); Set-WinUserLanguageList $langs -Force }
 Start-Process notepad
 $np = WaitWin 'Notepad' 10
 [L]::MoveWindow($np, 700, 300, 500, 300, $true) | Out-Null
@@ -114,7 +118,7 @@ Check 'Space puts the word into the box: one input with it' ((WaitEv 'event: inp
 ClickAt (Hit 4)
 $b = Compose 'shijie'
 ClickAt (Hit 1)
-Check 'a press on another box while a word is composed: the word is kept in the first box, nothing of it is in the other' ((Field 'c') -match '^73,68,69(,27)?,6a,69,65$' -and (Box) -like '1 4f60,597d 0..2 *' -and (Field 'q') -eq '4f60,597d') "box '$(Box)'; $(Ev $script:F)"
+Check 'a press on another box while a word is composed: the word is kept in the first box, the plugin hears it as input and then text, nothing of it is in the other' ((Field 'c') -match '^73,68,69(,27)?,6a,69,65$' -and (Field 'seq') -match 'it$' -and (Box) -like '1 4f60,597d 0..2 *' -and (Field 'q') -eq '4f60,597d') "box '$(Box)'; $(Ev $script:F)"
 [G]::Press(0x1B); Start-Sleep -Milliseconds 500
 LayoutTo '0409' | Out-Null
 
