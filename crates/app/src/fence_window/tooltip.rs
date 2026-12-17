@@ -348,7 +348,37 @@ impl FenceViewState {
 
     pub(super) fn show_tip(&mut self) {
         let (x, y, above) = pointer_tip_place(self.scale());
+        // A plugin's button with a control under it: the tip stands over the button (under
+        // the pointer it lay on that control). A place with no room below sends it there.
+        if let Some(bottom) = self.tip_over_button() {
+            return self.show_tip_at(x, i32::MAX / 2, bottom);
+        }
         self.show_tip_at(x, y, above);
+    }
+
+    /// The tip's target is a plugin's button, and another part of the view starts where the
+    /// tip would lie under the pointer (within 44 DIPs under the button, beside or under
+    /// it): where the tip's bottom edge goes instead, 6 DIPs over the button (screen px).
+    fn tip_over_button(&self) -> Option<i32> {
+        let Some(TipTarget::ScriptRow(t)) = self.tip_target else {
+            return None;
+        };
+        let (i, c) = self.script_resolve(&t)?;
+        self.script.as_ref()?.rows.get(i)?.cells.get(c)?.button?;
+        let records = &self.script_painted;
+        let at = (records.items.iter()).position(|p| self.script_pair(p) == (i, c))?;
+        let own = records.shown(at)?;
+        let under = (0..records.items.len())
+            .filter(|k| self.script_pair(&records.items[*k]).0 != i)
+            .filter_map(|k| records.shown(k))
+            .any(|r| {
+                r.top >= own.bottom - 1.0
+                    && r.top < own.bottom + 44.0
+                    && r.right > own.left
+                    && r.left < own.right + 160.0
+            });
+        let top = window::window_rect(self.hwnd).top + self.content_y;
+        under.then(|| top + ((own.top - 6.0) * self.scale()).round() as i32)
     }
 
     /// Keyboard focus (arrow keys, type-to-select, the Peek search's current match) moved to
