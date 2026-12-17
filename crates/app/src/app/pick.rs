@@ -36,6 +36,8 @@ pub(super) struct PickFlyout {
     bounds: (i32, i32, i32, i32),
     margin: i32,
     target: RenderTarget,
+    /// The picture of the flyout's ground and shadow, drawn once.
+    frame: Vec<u8>,
     /// The picture is to be drawn again.
     dirty: bool,
     done: Option<Done>,
@@ -84,13 +86,18 @@ impl PickFlyout {
             }
             Kind::Date(cal, CalendarPlaces { k, clear }, (Part::None, Part::None))
         };
-        let (size, time) = match &kind {
-            Kind::Date(_, places, _) => (places.size(), false),
-            Kind::Time(_, places, _) => (places.size(), true),
-        };
         let px = |dip: f32| (dip * scale).round() as i32;
-        let (w, h, margin) = (px(size.0), px(size.1), px(margin));
-        let (x, y) = flyout::place(field, (w, h), time);
+        // A time's chosen row lies over its field; a calendar stands under its field.
+        let (size, anchor) = match &kind {
+            Kind::Date(_, places, _) => (places.size(), None),
+            Kind::Time(_, places, _) => {
+                let row = places.item(0, 0);
+                let middle = (px(places.size().0 / 2.0), px((row[1] + row[3]) / 2.0));
+                (places.size(), Some(middle))
+            }
+        };
+        let (time, (w, h), margin) = (anchor.is_some(), (px(size.0), px(size.1)), px(margin));
+        let (x, y) = flyout::place(field, (w, h), anchor);
         let bounds = (x - margin, y - margin, w + 2 * margin, h + 2 * margin);
         tracing::info!(
             time,
@@ -105,12 +112,13 @@ impl PickFlyout {
             over_field = y < field.bottom,
             "plugin fence: the flyout of its date or time input opens"
         );
-        Some(Self {
+        let mut flyout = Self {
             target: look
                 .0
                 .create_render_target(bounds.2 as u32, bounds.3 as u32)
                 .ok()?,
             text: look.1.picker_text(k).ok()?,
+            frame: Vec::new(),
             look,
             region,
             kind,
@@ -122,7 +130,9 @@ impl PickFlyout {
             pressed_at: (0, 0),
             typed: None,
             held: None,
-        })
+        };
+        flyout.frame = flyout.draw(true)?;
+        Some(flyout)
     }
 
     /// Runs the flyout for the fence's window `owner` until it ends: the value for its input
@@ -228,7 +238,8 @@ impl PickFlyout {
         }
     }
 
-    fn draw(&self) -> Option<Vec<u8>> {
+    /// The flyout's frame alone (`frame`), or what stands in it on a clear ground.
+    fn draw(&self, frame: bool) -> Option<Vec<u8>> {
         let (_, chrome, theme, scale) = &self.look;
         let by = PickerLook {
             theme,
@@ -247,6 +258,12 @@ impl PickFlyout {
         let drawn = self.target.draw(|s| {
             s.set_transform(&all);
             match &self.kind {
+                Kind::Date(_, places, _) if frame => {
+                    chrome.draw_picker_frame(s, &by, places.size())
+                }
+                Kind::Time(_, places, _) if frame => {
+                    chrome.draw_picker_frame(s, &by, places.size())
+                }
                 Kind::Date(cal, places, on) => {
                     let [year, month, _] = cal.focus;
                     let words = CalendarWords {
@@ -321,10 +338,11 @@ impl Popup for PickFlyout {
             return None;
         }
         let began = Instant::now();
-        let picture = self.draw();
+        let mut picture = self.frame.clone();
+        flyout::lay_over(&mut picture, &self.draw(false)?);
         let ms = began.elapsed().as_secs_f32() * 1000.0;
         tracing::debug!(ms, "flyout frame: its picture drawn again");
-        picture
+        Some(picture)
     }
 
     /// The first repeat of a held arrow button after 400 ms, then every 60.

@@ -180,14 +180,25 @@ impl FenceChrome {
         })
     }
 
-    /// The list's frame and shadow for a flyout of `size`, and the pen for what stands in it.
+    /// The frame of a flyout of `size` alone: the list's ground and shadow. It is drawn once;
+    /// what stands in the flyout is drawn over a clear ground each time and laid over it
+    /// (the shadow is most of a picture's cost where Windows renders without a graphics card).
+    pub fn draw_picker_frame(
+        &self,
+        session: &DrawingSession<'_>,
+        by: &PickerLook<'_>,
+        size: (f32, f32),
+    ) -> Result<()> {
+        self.draw_list_frame(session, by.theme, by.scale, size, by.margin)
+    }
+
+    /// The pen for what stands in a flyout, on a clear ground.
     fn picker_pen<'a, 's>(
         &'a self,
         session: &'a DrawingSession<'s>,
         by: &PickerLook<'_>,
-        size: (f32, f32),
     ) -> Result<Pen<'a, 's>> {
-        self.draw_list_frame(session, by.theme, by.scale, size, by.margin)?;
+        session.clear(ColorF::TRANSPARENT);
         Ok(Pen {
             chrome: self,
             session,
@@ -210,7 +221,7 @@ impl FenceChrome {
         words: &CalendarWords<'_>,
     ) -> Result<()> {
         let (text, size) = (by.text, places.size());
-        let pen = self.picker_pen(session, by, size)?;
+        let pen = self.picker_pen(session, by)?;
         let (c, px, k) = (&pen.c, pen.px, pen.k);
         let on = |part: Part| (hover == part, pressed == part);
 
@@ -339,7 +350,7 @@ impl FenceChrome {
         region: &Region,
     ) -> Result<()> {
         let (text, size) = (by.text, places.size());
-        let pen = self.picker_pen(session, by, size)?;
+        let pen = self.picker_pen(session, by)?;
         let (c, px, k) = (&pen.c, pen.px, pen.k);
         let on = |part: TimePart| (hover == part, pressed == part);
         // An item's or a button's plate inside its place.

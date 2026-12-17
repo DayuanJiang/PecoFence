@@ -15,11 +15,13 @@
 #   a slider (input while it moves, change at the release), radio buttons of one name, a number
 #   box (letters refused, the arrows step, a value past max is told as it was typed with
 #   valid false, an empty box) and a colour (Windows' dialog: OK, Cancel, new views meanwhile).
-# With the kit's test plugin assets/plugin-inputs/dates, HTML's date and time: a click opens the
-#   date and time picker of Windows over the field; its calendar drops by F4 and by a click on
-#   its arrow while the picker stays; a day by the keyboard and by the mouse, typed digits, Esc,
-#   no date (the picker's box unticked) and a date again; a time by the arrow keys; the picker
-#   in dark mode (a picture in the shots).
+# With the kit's test plugin assets/plugin-inputs/dates, HTML's date and time as they open with
+#   a screen reader running (and under a high-contrast theme): the date and time picker of
+#   Windows over the field; its calendar drops by F4 and by a click on its arrow while the
+#   picker stays; a day by the keyboard and by the mouse, typed digits, Esc, no date (the
+#   picker's box unticked) and a date again; a time by the arrow keys; the picker in dark mode
+#   (a picture in the shots). Without a screen reader they open PecoFence's flyouts:
+#   plugin-date.ps1.
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-inputs.ps1
 $Assets = 'C:\pf\kit\assets\plugin-inputs'
 if (-not "$Scale") { $Scale = '100' }
@@ -285,6 +287,8 @@ function Calendar() { return [G]::FindWindowW('DropDown', [NullString]::Value) }
 function OpenPicker($row) { DClick (DHit $row); $h = WaitWin 'PecoFence.Rename' 5; Start-Sleep -Milliseconds 500; return $h }
 
 Case 'a date: the picker of Windows over the field, its calendar by the keyboard'
+# Windows' picker opens while a screen reader runs: the steps say that one does.
+[G]::SystemParametersInfoW(0x47, 1, [NullString]::Value, 2) | Out-Null
 $script:Dt = PfPluginFence 'Dates' "$([int](60 + 420 * $K + 30)),$([int](20 + 330 * $K + 20)),$([int](340 * $K)),$([int](170 * $K))" 'dates'
 Check 'the test plugin runs and its view shows' (WaitEv $script:Dt 'event: - \| due=\[2026-12-24\] at=09:30' 15) (Ev $script:Dt)
 ParkMouse; Start-Sleep -Seconds 1
@@ -349,4 +353,5 @@ $stays = (Popup) -ne [IntPtr]::Zero
 [G]::Press(0x1B); Start-Sleep -Milliseconds 800
 Check 'in dark mode the picker and its calendar open (Windows draws them light); Esc closes the calendar, Esc again the picker, and nothing is sent' ($ed -ne [IntPtr]::Zero -and $cal -ne [IntPtr]::Zero -and $stays -and (WaitGoneWin 'PecoFence.Rename' 3) -and (Count $script:Dt 'ev') -eq $heard) "calendar=$cal the picker stayed after the first Esc: $stays; $(Ev $script:Dt)"
 Pf settings set theme light | Out-Null
+[G]::SystemParametersInfoW(0x47, 0, [NullString]::Value, 2) | Out-Null
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')

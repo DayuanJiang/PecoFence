@@ -317,7 +317,7 @@ impl Calendar {
     /// The state in one line, for the test script's dump.
     pub fn state(&self) -> String {
         format!(
-            "view={:?} from={} focus={} chosen={} today={} keys={} on_clear={} prev={} next={}",
+            "view={:?} from={} focus={} chosen={} today={} keys={} on_clear={} back={} on={}",
             self.view,
             day_text(self.cells()[0].day),
             day_text(self.focus),
@@ -1252,7 +1252,7 @@ mod tests {
         let c = cal(Some([2026, 12, 24]), None, None);
         assert_eq!(
             c.state(),
-            "view=Month from=2026-11-29 focus=2026-12-24 chosen=2026-12-24 today=2026-12-17 keys=false on_clear=false prev=true next=true"
+            "view=Month from=2026-11-29 focus=2026-12-24 chosen=2026-12-24 today=2026-12-17 keys=false on_clear=false back=true on=true"
         );
         assert_eq!(
             cal(None, None, None).state().split(' ').nth(3),

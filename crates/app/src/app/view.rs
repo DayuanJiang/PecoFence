@@ -35,8 +35,9 @@ pub(super) struct Held {
     /// The popup of a plugin's input that the control window runs next, with the App free.
     popup: Option<PluginPopup>,
     /// The popup whose loop runs now (a drop-down's list, a date's or a time's flyout): its
-    /// fence, its input and the input's kind. It counts as the fence's open input.
-    popup_open: Option<(FenceId, ScriptTarget, String)>,
+    /// fence, its input, the input's kind and, for a flyout, its id. It counts as the
+    /// fence's open input.
+    popup_open: Option<(FenceId, ScriptTarget, String, Option<String>)>,
 }
 
 /// A popup of a plugin's input: Windows' own message loop runs while it is open, so it runs
@@ -834,25 +835,26 @@ impl App {
         // A list or a flyout is the fence's open input while its loop runs (Windows' colour
         // dialog is a window of its own that the App cannot close).
         if job.color.is_none() {
-            let kind = if job.pick.is_some() {
-                job.value.clone()
-            } else {
-                "select".into()
+            let (kind, id) = match &job.pick {
+                Some((_, id)) => (job.value.clone(), Some(id.clone())),
+                None => ("select".into(), None),
             };
-            self.held.popup_open = Some((job.fence, job.target, kind));
+            self.held.popup_open = Some((job.fence, job.target, kind, id));
         }
         Some(job)
     }
 
     /// `rows` is the new view of `fence`: its open list or flyout closes without a value
-    /// when the view has no input of its kind at its target any more.
+    /// when the view has no input of its kind (a flyout: and of its id) at its target any
+    /// more.
     pub(super) fn plugin_popup_gone(&mut self, fence: FenceId, rows: &[ScriptRowView]) {
-        let Some((_, target, kind)) = self.held.popup_open.as_ref().filter(|p| p.0 == fence) else {
+        let Some((_, target, kind, id)) = self.held.popup_open.as_ref().filter(|p| p.0 == fence)
+        else {
             return;
         };
         let still = resolve_target(target.run, rows, target)
             .and_then(|(row, _)| rows.get(row)?.input.as_ref())
-            .is_some_and(|i| i.kind == *kind);
+            .is_some_and(|i| i.kind == *kind && (id.is_none() || i.id == *id));
         if !still {
             let closed = pecofence_platform::flyout::close_active();
             tracing::info!(%fence, closed, "plugin fence: the new view has no such input, its open list or flyout closes without a value");

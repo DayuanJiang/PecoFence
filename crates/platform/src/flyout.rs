@@ -96,27 +96,43 @@ pub fn shown() -> Option<(RECT, String)> {
     ))
 }
 
+/// The picture `top` laid over `under` (both premultiplied BGRA of one size).
+pub fn lay_over(under: &mut [u8], top: &[u8]) {
+    for (d, s) in under
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(top.as_chunks::<4>().0)
+    {
+        let keep = 255 - u32::from(s[3]);
+        for i in 0..4 {
+            d[i] = (u32::from(s[i]) + (u32::from(d[i]) * keep + 127) / 255).min(255) as u8;
+        }
+    }
+}
+
 /// Where a popup of `size` opens for the field `field` (screen px): under it with their left
 /// edges in line, 2 px apart, or over it where the room under it is too low and the room
-/// over it is larger; `centred`: its middle on the field's (a time's chosen row lies over the
-/// field, as WinUI places it). Always inside the work area of the field's monitor.
-pub fn place(field: RECT, (w, h): (i32, i32), centred: bool) -> (i32, i32) {
+/// over it is larger; with `anchor`, that point of the popup on the field's middle (a time's
+/// chosen row lies over its field, as WinUI places it). Always inside the work area of the
+/// field's monitor.
+pub fn place(field: RECT, (w, h): (i32, i32), anchor: Option<(i32, i32)>) -> (i32, i32) {
     let monitor =
         crate::monitors::query(crate::monitors::monitor_from_point(field.left, field.top));
     let work = monitor.map_or(field, |m| m.work_area);
-    let gap = 2;
-    let (x, y) = match centred {
-        true => (
-            (field.left + field.right - w) / 2,
-            (field.top + field.bottom - h) / 2,
+    let (gap, middle) = (
+        2,
+        (
+            (field.left + field.right) / 2,
+            (field.top + field.bottom) / 2,
         ),
-        false
-            if field.bottom + gap + h > work.bottom
-                && field.top - work.top > work.bottom - field.bottom =>
-        {
-            (field.left, field.top - gap - h)
-        }
-        false => (field.left, field.bottom + gap),
+    );
+    let over =
+        field.bottom + gap + h > work.bottom && field.top - work.top > work.bottom - field.bottom;
+    let (x, y) = match (anchor, over) {
+        (Some(on), _) => (middle.0 - on.0, middle.1 - on.1),
+        (None, true) => (field.left, field.top - gap - h),
+        (None, false) => (field.left, field.bottom + gap),
     };
     (
         x.min(work.right - w).max(work.left),
@@ -312,20 +328,18 @@ mod tests {
         };
         // Room under the field: 2 px under it, left edges in line.
         let f = field(work.left + 40, work.top + 40);
-        assert_eq!(place(f, (300, 351), false), (f.left, f.bottom + 2));
+        assert_eq!(place(f, (300, 351), None), (f.left, f.bottom + 2));
         // At the bottom edge: over the field.
         let f = field(work.left + 40, work.bottom - 30);
-        assert_eq!(place(f, (300, 351), false), (f.left, f.top - 2 - 351));
+        assert_eq!(place(f, (300, 351), None), (f.left, f.top - 2 - 351));
         // At the right edge: moved left, inside the work area.
         let f = field(work.right - 100, work.top + 40);
-        assert_eq!(place(f, (300, 351), false).0, work.right - 300);
-        // Centred on the field, and held inside the work area at the top.
+        assert_eq!(place(f, (300, 351), None).0, work.right - 300);
+        // A point of the popup on the field's middle, and held inside the work area at the top.
         let f = field(work.left + 400, work.top + 400);
-        assert_eq!(
-            place(f, (242, 398), true),
-            (f.left + 100 - 121, f.top + 14 - 199)
-        );
+        let at = (f.left + 100 - 121, f.top + 14 - 179);
+        assert_eq!(place(f, (242, 398), Some((121, 179))), at);
         let f = field(work.left + 400, work.top + 10);
-        assert_eq!(place(f, (242, 398), true).1, work.top);
+        assert_eq!(place(f, (242, 398), Some((121, 179))).1, work.top);
     }
 }
