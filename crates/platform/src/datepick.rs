@@ -185,8 +185,25 @@ pub fn short_time() -> String {
 }
 
 /// `at` as Windows' region writes a short date, or (`time`) a time of day by its short time
-/// pattern.
+/// pattern; with `month` the month of its year ("December 2026", "2026年12月").
 pub fn region_text(at: Moment, time: bool) -> String {
+    moment_text(
+        at,
+        if time {
+            None
+        } else {
+            Some(DATE_SHORTDATE as u32)
+        },
+    )
+}
+
+pub fn year_month_text(year: u16, month: u16) -> String {
+    const DATE_YEARMONTH: u32 = 0x8;
+    moment_text([year, month, 1, 0, 0], Some(DATE_YEARMONTH))
+}
+
+/// `at` as a date by `date` (the flags of GetDateFormatEx), else as a time of day.
+fn moment_text(at: Moment, date: Option<u32>) -> String {
     let st = system_time(at);
     let mut text = [0u16; 80];
     let (to, room, none) = (
@@ -197,9 +214,9 @@ pub fn region_text(at: Moment, time: bool) -> String {
     let form: Vec<u16> = short_time().encode_utf16().chain([0]).collect();
     // SAFETY: the buffers are live and the length is passed; `st` is a valid SYSTEMTIME.
     let n = unsafe {
-        match time {
-            true => GetTimeFormatEx(none, 0, Some(&st), PCWSTR(form.as_ptr()), to, room),
-            false => GetDateFormatEx(none, DATE_SHORTDATE as u32, Some(&st), none, to, room, none),
+        match date {
+            Some(flags) => GetDateFormatEx(none, flags, Some(&st), none, to, room, none),
+            None => GetTimeFormatEx(none, 0, Some(&st), PCWSTR(form.as_ptr()), to, room),
         }
     };
     String::from_utf16_lossy(&text[..(n - 1).max(0) as usize])
@@ -228,27 +245,6 @@ pub fn region() -> Region {
         am: locale_text(LOCALE_SAM),
         pm: locale_text(LOCALE_SAM + 1),
     }
-}
-
-/// A month of a year as the region writes it ("December 2026", "2026年12月").
-pub fn year_month_text(year: u16, month: u16) -> String {
-    const DATE_YEARMONTH: u32 = 0x8;
-    let st = system_time([year, month, 1, 0, 0]);
-    let mut text = [0u16; 80];
-    let (to, none) = (Some(PWSTR(text.as_mut_ptr())), PCWSTR::null());
-    // SAFETY: the buffer is live and its length is passed; `st` is a valid SYSTEMTIME.
-    let n = unsafe {
-        GetDateFormatEx(
-            none,
-            DATE_YEARMONTH,
-            Some(&st),
-            none,
-            to,
-            text.len() as i32,
-            none,
-        )
-    };
-    String::from_utf16_lossy(&text[..(n - 1).max(0) as usize])
 }
 
 /// The local date and time of now.

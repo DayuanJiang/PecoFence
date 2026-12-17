@@ -154,83 +154,46 @@ pub fn run(owner: HWND, bounds: (i32, i32, i32, i32), popup: &mut dyn Popup) -> 
                     ctrl: window::key_down(VK_CONTROL),
                     alt,
                 };
+                // What the user did is handed on; what ends the popup goes on to Windows.
+                let ends = |why: Left| {
+                    leave(why);
+                    None
+                };
                 match message {
-                    WM_MOUSEMOVE => {
-                        if point.replace(Some(at)).is_some_and(|p| p != at) {
-                            hear(Input::Move(at.0, at.1));
-                        }
-                        Some(0)
+                    WM_MOUSEMOVE if point.replace(Some(at)).is_some_and(|p| p != at) => {
+                        hear(Input::Move(at.0, at.1))
                     }
                     WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
-                        let on = at.0 >= 0 && at.0 < w && at.1 >= 0 && at.1 < h;
-                        match (on, message == WM_LBUTTONDOWN) {
+                        match (at.0 >= 0 && at.0 < w && at.1 >= 0 && at.1 < h, message) {
                             (false, _) => leave(Left::Outside),
-                            (true, true) => hear(Input::Down(at.0, at.1)),
-                            (true, false) => {}
+                            (true, WM_LBUTTONDOWN) => hear(Input::Down(at.0, at.1)),
+                            _ => {}
                         }
-                        Some(0)
                     }
-                    WM_LBUTTONUP => {
-                        hear(Input::Up(at.0, at.1));
-                        Some(0)
-                    }
+                    WM_LBUTTONUP => hear(Input::Up(at.0, at.1)),
                     // (The wheel's point is a point of the screen.)
                     WM_MOUSEWHEEL => {
                         let p = window::screen_to_client(hwnd, POINT { x: at.0, y: at.1 });
                         hear(Input::Wheel(p.x, p.y, (wparam >> 16) as u16 as i16 as i32));
-                        Some(0)
                     }
-                    WM_KEYDOWN => {
-                        hear(key(wparam, false));
-                        Some(0)
-                    }
+                    WM_KEYDOWN => hear(key(wparam, false)),
                     // With Alt held; Alt+F4 leaves. A lone Alt opens no menu.
-                    WM_SYSKEYDOWN => {
-                        match wparam {
-                            0x73 => leave(Left::Cancelled),
-                            _ => hear(key(wparam, true)),
-                        }
-                        Some(0)
-                    }
-                    WM_SYSCHAR => Some(0),
-                    WM_SYSCOMMAND if wparam & 0xFFF0 == SC_KEYMENU => Some(0),
-                    WM_CHAR => {
-                        if let Some(c) = char::from_u32(wparam as u32) {
-                            hear(Input::Char(c));
-                        }
-                        Some(0)
-                    }
-                    WM_TIMER if wparam == TIMER => {
-                        hear(Input::Tick);
-                        Some(0)
-                    }
-                    WM_ACTIVATE if lo_u16(wparam) == 0 => {
-                        leave(Left::Foreground);
-                        None
-                    }
-                    WM_CAPTURECHANGED | WM_KILLFOCUS => {
-                        leave(Left::Foreground);
-                        None
-                    }
-                    WM_CANCELMODE => {
-                        leave(Left::Cancelled);
-                        None
-                    }
-                    WM_CLOSE => {
-                        leave(Left::Cancelled);
-                        Some(0)
-                    }
-                    WM_DISPLAYCHANGE | WM_DPICHANGED => {
-                        leave(Left::Display);
-                        None
-                    }
-                    WM_QUERYENDSESSION | WM_ENDSESSION => {
-                        leave(Left::Quit);
-                        None
-                    }
-                    WM_MOUSEACTIVATE => Some(MA_ACTIVATE),
-                    _ => None,
+                    WM_SYSKEYDOWN if wparam == 0x73 => leave(Left::Cancelled),
+                    WM_SYSKEYDOWN => hear(key(wparam, true)),
+                    WM_CHAR => hear(Input::Char(char::from_u32(wparam as u32).unwrap_or(' '))),
+                    WM_TIMER if wparam == TIMER => hear(Input::Tick),
+                    WM_MOUSEMOVE | WM_SYSCHAR => {}
+                    WM_SYSCOMMAND if wparam & 0xFFF0 == SC_KEYMENU => {}
+                    WM_CLOSE => leave(Left::Cancelled),
+                    WM_MOUSEACTIVATE => return Some(MA_ACTIVATE),
+                    WM_ACTIVATE if lo_u16(wparam) == 0 => return ends(Left::Foreground),
+                    WM_CAPTURECHANGED | WM_KILLFOCUS => return ends(Left::Foreground),
+                    WM_CANCELMODE => return ends(Left::Cancelled),
+                    WM_DISPLAYCHANGE | WM_DPICHANGED => return ends(Left::Display),
+                    WM_QUERYENDSESSION | WM_ENDSESSION => return ends(Left::Quit),
+                    _ => return None,
                 }
+                Some(0)
             },
         )
     };

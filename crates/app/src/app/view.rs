@@ -60,15 +60,15 @@ pub(super) struct PluginPopup {
     /// A drop-down's list as a window of PecoFence's own: where it opens and its pictures
     /// (None: Windows' menu shows the choices, under a high-contrast theme).
     list: Option<((i32, i32), pecofence_platform::listpopup::ListPictures)>,
-    /// A date's or a time's flyout.
-    pick: Option<super::pick::PickFlyout>,
+    /// A date's or a time's flyout, and the id of its input.
+    pick: Option<(super::pick::PickFlyout, String)>,
 }
 
 impl PluginPopup {
     /// Shows the choices as a menu, the chosen one ticked, and waits for the user: the value
     /// chosen, None when the menu was closed without a choice.
     pub(super) fn run(&mut self) -> Option<String> {
-        if let Some(pick) = self.pick.as_mut() {
+        if let Some((pick, _)) = self.pick.as_mut() {
             return pick.run(self.owner);
         }
         if let Some((initial, accent)) = self.color {
@@ -885,8 +885,8 @@ impl App {
         chosen: Option<String>,
     ) -> Option<serde_json::Value> {
         let fence = job.fence;
-        if job.pick.is_some() {
-            return self.apply_picked(fence, job.target, &job.value, chosen?);
+        if let Some((_, id)) = &job.pick {
+            return self.apply_picked(fence, job.target, (&job.value, id), chosen?);
         }
         let Some(value) = chosen else {
             match job.color {
@@ -938,36 +938,36 @@ impl App {
     }
 
     /// A date's or a time's flyout closed with `value` (the empty text: no date) for the
-    /// input of kind `kind` at `target`: as HTML's, `change` is told when the value is
-    /// another one. A day outside the input's `min` and `max` of now takes nothing.
+    /// input `id` of kind `kind` at `target`. It is taken by the input of this very id and
+    /// kind in the view of the same run as it stands now (never by the input at its old
+    /// place), when that can still be changed and a day lies inside its `min` and `max` of
+    /// now; `change` is told, as HTML's, when the value is another one than it has now.
     fn apply_picked(
         &mut self,
         fence: FenceId,
         target: ScriptTarget,
-        kind: &str,
+        (kind, id): (&str, &str),
         value: String,
     ) -> Option<serde_json::Value> {
         let input = self.light.running.get_mut(&fence).and_then(|r| {
-            let run = r.3;
-            let rows = r.0.as_mut()?;
-            let (row, _) = resolve_target(run, rows, &target)?;
-            rows.get_mut(row)?.input.as_mut()
+            let (row, _) = resolve_target(r.3, r.0.as_ref()?, &target)?;
+            r.0.as_mut()?.get_mut(row)?.input.as_mut()
         });
-        let Some(input) = input.filter(|i| i.kind == kind) else {
-            tracing::info!(%fence, "plugin fence: the date or time input is not in the newest view, nothing is taken");
-            return None;
-        };
+        let found = input.filter(|i| i.kind == kind && i.id.as_deref() == Some(id) && !i.read_only);
         let day = host::view::date_of(&value)
             .map(|[y, m, d]| f64::from(u32::from(y) * 10_000 + u32::from(m) * 100 + u32::from(d)));
-        let inside = day.is_none_or(|d| {
-            input.min.is_none_or(|min| d >= min) && input.greatest.is_none_or(|max| d <= max)
-        });
-        let same = input.value == value;
-        tracing::info!(%fence, id = ?input.id, inside, same, cleared = value.is_empty(), "plugin fence: a value of its date or time flyout (inside min and max, the same as before)");
-        if !inside || same {
-            return None;
-        }
-        let id = input.id.clone();
+        let inside = |i: &host::view::Input| {
+            day.is_none_or(|d| {
+                i.min.is_none_or(|min| d >= min) && i.greatest.is_none_or(|max| d <= max)
+            })
+        };
+        let (there, legal, same) = (
+            found.is_some(),
+            found.as_deref().is_some_and(inside),
+            found.as_deref().is_some_and(|i| i.value == value),
+        );
+        tracing::info!(%fence, id, there, legal, same, cleared = value.is_empty(), "plugin fence: a value of its date or time flyout (its input is in the newest view, the value is inside min and max, it is the value the input has)");
+        let input = found.filter(|_| legal && !same)?;
         input.value = value.clone();
         set_region(input);
         self.push_tool_view(self.state.host_of(fence));
@@ -1073,16 +1073,18 @@ impl App {
             return;
         }
         // A date or a time: PecoFence's flyout. With a screen reader or a high-contrast
-        // theme Windows' own picker opens over the field, as below.
-        if line.picked() && !pecofence_platform::datepick::windows_picker_wanted() {
+        // theme, and for an input without an id (its value could not be given back to it for
+        // sure), Windows' own picker opens over the field, as below.
+        let flyout = !pecofence_platform::datepick::windows_picker_wanted();
+        if let (true, true, Some(id)) = (line.picked(), flyout, line.id.clone()) {
             let Some(rect) = w.script_row_screen_rect(index, target.cell) else {
                 return;
             };
             let size = self.state.fence(fence).map_or(1, super::text_size_index);
             let pick = (w.flyout_look())
                 .and_then(|look| super::pick::PickFlyout::open(look, size, rect, &line));
-            tracing::info!(%fence, index, id = ?line.id, made = pick.is_some(), "plugin fence: its date or time field opens PecoFence's flyout");
-            if pick.is_some() {
+            tracing::info!(%fence, index, id, made = pick.is_some(), "plugin fence: its date or time field opens PecoFence's flyout");
+            if let Some(pick) = pick {
                 self.held.popup = Some(PluginPopup {
                     fence,
                     target,
@@ -1094,7 +1096,7 @@ impl App {
                     value: line.kind,
                     color: None,
                     list: None,
-                    pick,
+                    pick: Some((pick, id)),
                 });
             }
             return;

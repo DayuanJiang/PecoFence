@@ -38,7 +38,7 @@ pub use controls::{CONTROL_H, FIELD_PAD_X, FIELD_PAD_Y};
 mod flex;
 #[path = "pickers.rs"]
 mod pickers;
-pub use pickers::{CalendarWords, PickerText};
+pub use pickers::{CalendarWords, PickerLook, PickerText};
 
 /// Icon-label font: the system icon-title font (`SPI_GETICONTITLELOGFONT`, which carries
 /// Settings › Accessibility › Text size, see `sysparams::icon_title_font`) with its

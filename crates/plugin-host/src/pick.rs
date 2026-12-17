@@ -105,14 +105,6 @@ pub struct Cell {
     pub focus: bool,
 }
 
-/// What the header says: a month of a year, a year, a decade's first and last year.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Title {
-    Month(u16, u16),
-    Year(u16),
-    Decade(u16, u16),
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Calendar {
     pub view: View,
@@ -138,13 +130,12 @@ impl Calendar {
     /// `max` before `min` counts as `min` (our rule, as a number's span).
     pub fn open(
         value: Option<Day>,
-        min: Option<Day>,
-        max: Option<Day>,
+        range: (Option<Day>, Option<Day>),
         today: Day,
         first: u16,
     ) -> Self {
-        let min = min.unwrap_or(FIRST).clamp(FIRST, LAST);
-        let max = max.unwrap_or(LAST).clamp(min, LAST);
+        let min = range.0.unwrap_or(FIRST).clamp(FIRST, LAST);
+        let max = range.1.unwrap_or(LAST).clamp(min, LAST);
         Self {
             view: View::Month,
             focus: value.unwrap_or(today).clamp(min, max),
@@ -159,8 +150,8 @@ impl Calendar {
         }
     }
 
-    /// The first and the last day of what is shown.
-    fn scope(&self) -> (Day, Day) {
+    /// The first and the last day of what is shown: a month, a year, a decade.
+    pub fn scope(&self) -> (Day, Day) {
         let [y, m, _] = self.focus;
         match self.view {
             View::Month => ([y, m, 1], [y, m, days_in(y, m)]),
@@ -186,82 +177,61 @@ impl Calendar {
         self.on_clear = false;
     }
 
-    /// A month, a year or a decade back or on, by the view.
-    fn page(&mut self, pages: i32) {
+    /// The keys' day in another month: the same day, or the month's last.
+    fn at(&self, year: u16, month: u16) -> Day {
+        [year, month, self.focus[2].min(days_in(year, month))]
+    }
+
+    /// The keys' day a month, a year or a decade back or on, by the view.
+    fn paged(&self, pages: i32) -> Day {
         let months = match self.view {
             View::Month => 1,
             View::Year => 12,
             View::Decade => 120,
         };
-        self.go(add_months(self.focus, pages * months));
+        add_months(self.focus, pages * months)
     }
 
-    pub fn title(&self) -> Title {
-        let (from, to) = self.scope();
-        match self.view {
-            View::Month => Title::Month(from[0], from[1]),
-            View::Year => Title::Year(from[0]),
-            View::Decade => Title::Decade(from[0], to[0]),
-        }
+    /// The arrows and the wheel: what is shown goes back or on.
+    pub fn page(&mut self, pages: i32) {
+        self.go(self.paged(pages));
     }
 
-    /// The day in the grid's first place: the first day of the week on or before the first
-    /// of the month.
-    fn first_shown(&self) -> i32 {
-        let start = [self.focus[0], self.focus[1], 1];
-        number(start) - i32::from((weekday(start) + 7 - self.first) % 7)
-    }
-
-    /// The grid: 42 days in the month view; in the year view the twelve months and four of
-    /// the next year; in the decade view ten years and six of the next decade (our layout:
-    /// WinUI's panel starts at its first year).
+    /// The grid: 42 days from the week's first day on or before the first of the month; in
+    /// the year view the twelve months and four of the next year; in the decade view ten
+    /// years and six of the next decade (our layout: WinUI's panel starts at its first year).
     pub fn cells(&self) -> Vec<Cell> {
         let [fy, fm, _] = self.focus;
-        let inside = |from: Day, to: Day| to >= self.min && from <= self.max;
-        match self.view {
-            View::Month => (0..42)
-                .map(|i| {
-                    let day = of_number(self.first_shown() + i);
-                    Cell {
-                        day,
-                        shows: day[2],
-                        out: (day[0], day[1]) != (fy, fm),
-                        today: day == self.today,
-                        chosen: Some(day) == self.chosen,
-                        blocked: !inside(day, day),
-                        focus: day == self.focus,
-                    }
-                })
-                .collect(),
-            View::Year => (0..16u16)
-                .map(|i| {
-                    let (y, m) = (fy + i / 12, i % 12 + 1);
-                    Cell {
-                        day: [y, m, 1],
-                        shows: m,
-                        out: i >= 12,
-                        today: (y, m) == (self.today[0], self.today[1]),
-                        chosen: false,
-                        blocked: y > LAST[0] || !inside([y, m, 1], [y, m, days_in(y, m)]),
-                        focus: i + 1 == fm,
-                    }
-                })
-                .collect(),
-            View::Decade => (0..16u16)
-                .map(|i| {
-                    let y = fy - fy % 10 + i;
-                    Cell {
-                        day: [y, 1, 1],
-                        shows: y,
-                        out: i >= 10,
-                        today: y == self.today[0],
-                        chosen: false,
-                        blocked: y > LAST[0] || !inside([y, 1, 1], [y, 12, 31]),
-                        focus: y == fy,
-                    }
-                })
-                .collect(),
-        }
+        // A place stands for the days from `day` to `last`.
+        let cell = |day: Day, last: Day, shows: u16, out: bool| Cell {
+            day,
+            shows,
+            out,
+            today: (day..=last).contains(&self.today),
+            chosen: self.view == View::Month && Some(day) == self.chosen,
+            blocked: last < self.min || day > self.max,
+            focus: (day..=last).contains(&self.focus),
+        };
+        let first = number([fy, fm, 1]) - i32::from((weekday([fy, fm, 1]) + 7 - self.first) % 7);
+        let place = |i: u16| match self.view {
+            View::Month => {
+                let day = of_number(first + i32::from(i));
+                cell(day, day, day[2], (day[0], day[1]) != (fy, fm))
+            }
+            View::Year => {
+                let (y, m) = (fy + i / 12, i % 12 + 1);
+                cell([y, m, 1], [y, m, days_in(y, m)], m, i >= 12)
+            }
+            View::Decade => cell(
+                [fy - fy % 10 + i, 1, 1],
+                [fy - fy % 10 + i, 12, 31],
+                fy - fy % 10 + i,
+                i >= 10,
+            ),
+        };
+        (0..if self.view == View::Month { 42 } else { 16 })
+            .map(place)
+            .collect()
     }
 
     /// A click on `part` (a release where the press began).
@@ -274,24 +244,18 @@ impl Calendar {
             (Part::Clear, _) if self.clear => return Some(Done::Value(String::new())),
             (Part::Cell(i), view) => {
                 let cell = *self.cells().get(i).filter(|c| !c.blocked)?;
-                let [_, fm, fd] = self.focus;
                 match view {
                     // The chosen day too: the value is the same and nothing is sent.
                     View::Month => return Some(Done::Value(day_text(cell.day))),
                     // The month or the year changes; the day stays where it exists.
-                    View::Year => {
-                        self.go([
-                            cell.day[0],
-                            cell.shows,
-                            fd.min(days_in(cell.day[0], cell.shows)),
-                        ]);
-                        self.view = View::Month;
-                    }
-                    View::Decade => {
-                        self.go([cell.shows, fm, fd.min(days_in(cell.shows, fm))]);
-                        self.view = View::Year;
-                    }
+                    View::Year => self.go(self.at(cell.day[0], cell.shows)),
+                    View::Decade => self.go(self.at(cell.shows, self.focus[1])),
                 }
+                self.view = if view == View::Year {
+                    View::Month
+                } else {
+                    View::Year
+                };
             }
             _ => {}
         }
@@ -300,56 +264,54 @@ impl Calendar {
 
     /// A key (its virtual key code) with or without Ctrl.
     pub fn key(&mut self, vk: u32, ctrl: bool) -> Option<Done> {
-        let (from, to) = self.scope();
-        // A step sideways and a step up or down, in months; a day's in the month view.
-        let (side, row) = match self.view {
-            View::Month => (0, 0),
-            View::Year => (1, 4),
-            View::Decade => (12, 48),
+        let ((from, to), [fy, fm, _]) = (self.scope(), self.focus);
+        // A step sideways and a step up or down: days in the month view, else months.
+        let by = |days: i32, months: i32| match self.view {
+            View::Month => of_number(number(self.focus) + days),
+            View::Year => add_months(self.focus, months),
+            View::Decade => add_months(self.focus, months * 12),
         };
-        let by = |me: &Self, days: i32, months: i32| match me.view {
-            View::Month => of_number(number(me.focus) + days),
-            _ => add_months(me.focus, months),
+        // The first (last) day, month or year of what is shown.
+        let end = |last: bool| match self.view {
+            View::Month => {
+                if last {
+                    to
+                } else {
+                    from
+                }
+            }
+            View::Year => self.at(fy, if last { 12 } else { 1 }),
+            View::Decade => self.at(if last { to[0] } else { from[0] }, fm),
         };
-        match (vk, ctrl, self.view) {
+        let next = match (vk, ctrl, self.view) {
             (0x1B, ..) => return Some(Done::Leave),
-            (0x09, ..) => self.on_clear = self.clear && !self.on_clear,
             (0x0D | 0x20, ..) if self.on_clear => return self.click(Part::Clear),
             (0x0D | 0x20, ..) => {
                 let at = self.cells().iter().position(|c| c.focus)?;
                 return self.click(Part::Cell(at));
             }
-            (0x26, true, View::Month) => self.view = View::Year,
-            (0x26, true, View::Year) => self.view = View::Decade,
-            (0x28, true, View::Decade) => self.view = View::Year,
-            (0x28, true, View::Year) => self.view = View::Month,
-            (0x26 | 0x28, true, _) => {}
-            (0x25, ..) => self.go(by(self, -1, -side)),
-            (0x27, ..) => self.go(by(self, 1, side)),
-            (0x26, ..) => self.go(by(self, -7, -row)),
-            (0x28, ..) => self.go(by(self, 7, row)),
-            (0x24, _, View::Month) => self.go(from),
-            (0x23, _, View::Month) => self.go(to),
-            (0x24, _, View::Year) => self.go(add_months(self.focus, 1 - i32::from(self.focus[1]))),
-            (0x23, _, View::Year) => self.go(add_months(self.focus, 12 - i32::from(self.focus[1]))),
-            (0x24, _, View::Decade) => {
-                self.go(add_months(self.focus, -12 * i32::from(self.focus[0] % 10)))
-            }
-            (0x23, _, View::Decade) => self.go(add_months(
-                self.focus,
-                12 * (9 - i32::from(self.focus[0] % 10)),
-            )),
-            (0x21, ..) => self.page(-1),
-            (0x22, ..) => self.page(1),
+            (0x26, true, View::Month) | (0x28, true, View::Decade) => Err(View::Year),
+            (0x26, true, View::Year) => Err(View::Decade),
+            (0x28, true, View::Year) => Err(View::Month),
+            (0x09, ..) | (0x26 | 0x28, true, _) => Err(self.view),
+            (0x25, ..) => Ok(by(-1, -1)),
+            (0x27, ..) => Ok(by(1, 1)),
+            (0x26, ..) => Ok(by(-7, -4)),
+            (0x28, ..) => Ok(by(7, 4)),
+            (0x24, ..) => Ok(end(false)),
+            (0x23, ..) => Ok(end(true)),
+            (0x21, ..) => Ok(self.paged(-1)),
+            (0x22, ..) => Ok(self.paged(1)),
             _ => return None,
+        };
+        match next {
+            // Tab: between the grid and the button that takes the value away.
+            _ if vk == 0x09 => self.on_clear = self.clear && !self.on_clear,
+            Ok(day) => self.go(day),
+            Err(view) => self.view = view,
         }
         self.keys = true;
         None
-    }
-
-    /// The wheel: `steps` months, years or decades on (back when negative).
-    pub fn wheel(&mut self, steps: i32) {
-        self.page(steps);
     }
 
     /// The state in one line, for the test script's dump.
@@ -659,26 +621,27 @@ pub enum TimePart {
     None,
 }
 
-/// Where the time flyout's parts stand: 242 wide and `height` tall (398 where there is
-/// room), a frame of 1, columns with a line of 1 between them, items of 40 with the chosen
-/// one in the middle, arrow buttons of 34 at a column's ends, and a row of 41 for the tick
-/// and the cross.
+/// Where the time flyout's parts stand: `width` wide (its field's width, at least 242) and
+/// `height` tall (398 where there is room), both already at `k`; a frame of 1, columns with
+/// a line of 1 between them, items of 40 with the chosen one in the middle, arrow buttons of
+/// 34 at a column's ends, and a row of 41 for the tick and the cross.
 #[derive(Clone, Copy, Debug)]
 pub struct TimePlaces {
     pub k: f32,
     pub columns: usize,
+    pub width: f32,
     pub height: f32,
 }
 
 impl TimePlaces {
     pub fn size(&self) -> (f32, f32) {
-        (242.0 * self.k, self.height)
+        (self.width, self.height)
     }
 
     /// The room of column `c`'s items.
     pub fn column(&self, c: usize) -> Place {
         let n = self.columns as f32;
-        let w = (240.0 * self.k - (n - 1.0) * self.k) / n;
+        let w = (self.width - (n + 1.0) * self.k) / n;
         let left = self.k + (w + self.k) * c as f32;
         [left, self.k, left + w, self.height - 42.0 * self.k]
     }
@@ -692,32 +655,26 @@ impl TimePlaces {
 
     /// The tick's (true) and the cross's half of the foot row.
     pub fn command(&self, accept: bool) -> Place {
-        let (w, top) = (242.0 * self.k, self.height - 41.0 * self.k);
+        let (w, top) = (self.width, self.height - 41.0 * self.k);
         match accept {
             true => [self.k, top, w / 2.0, self.height - self.k],
             false => [w / 2.0, top, w - self.k, self.height - self.k],
         }
     }
 
-    /// The part at a point; `arrows`: the column under the pointer shows its arrow buttons.
+    /// The part at a point: the ends of a column are its arrow buttons.
     pub fn part_at(&self, x: f32, y: f32) -> TimePart {
-        if inside(self.command(true), x, y) {
-            return TimePart::Accept;
-        }
-        if inside(self.command(false), x, y) {
-            return TimePart::Dismiss;
-        }
-        let Some(c) = (0..self.columns).find(|c| inside(self.column(*c), x, y)) else {
-            return TimePart::None;
-        };
-        let [_, top, _, bottom] = self.column(c);
-        if y < top + 34.0 * self.k {
-            TimePart::Up(c)
-        } else if y >= bottom - 34.0 * self.k {
-            TimePart::Down(c)
-        } else {
-            let middle = (top + bottom) / 2.0;
-            TimePart::Item(c, ((y - middle) / (40.0 * self.k)).round() as i32)
+        let column = (0..self.columns).find(|c| inside(self.column(*c), x, y));
+        match column.map(|c| (c, self.column(c))) {
+            _ if inside(self.command(true), x, y) => TimePart::Accept,
+            _ if inside(self.command(false), x, y) => TimePart::Dismiss,
+            None => TimePart::None,
+            Some((c, [_, top, ..])) if y < top + 34.0 * self.k => TimePart::Up(c),
+            Some((c, [.., bottom])) if y >= bottom - 34.0 * self.k => TimePart::Down(c),
+            Some((c, [_, top, _, bottom])) => TimePart::Item(
+                c,
+                ((y - (top + bottom) / 2.0) / (40.0 * self.k)).round() as i32,
+            ),
         }
     }
 }
@@ -727,7 +684,7 @@ mod tests {
     use super::*;
 
     fn cal(value: Option<Day>, min: Option<Day>, max: Option<Day>) -> Calendar {
-        Calendar::open(value, min, max, [2026, 12, 17], 6)
+        Calendar::open(value, (min, max), [2026, 12, 17], 6)
     }
 
     #[test]
@@ -770,8 +727,7 @@ mod tests {
             for month in 0..24 {
                 let c = Calendar::open(
                     Some(add_months([2026, 1, 1], month)),
-                    None,
-                    None,
+                    (None, None),
                     [2026, 12, 17],
                     first,
                 );
@@ -787,7 +743,7 @@ mod tests {
             }
         }
         // December 2026 begins on a Tuesday.
-        let monday = Calendar::open(Some([2026, 12, 24]), None, None, [2026, 12, 17], 0);
+        let monday = Calendar::open(Some([2026, 12, 24]), (None, None), [2026, 12, 17], 0);
         assert_eq!(monday.cells()[0].day, [2026, 11, 30]);
         let sunday = cal(Some([2026, 12, 24]), None, None);
         assert_eq!(sunday.cells()[0].day, [2026, 11, 29]);
@@ -815,7 +771,7 @@ mod tests {
         last.key(0x27, false);
         assert_eq!(last.focus, LAST);
         last.view = View::Decade;
-        assert!(last.cells()[10].blocked && last.title() == Title::Decade(9990, 9999));
+        assert!(last.cells()[10].blocked && last.scope() == ([9990, 1, 1], [9999, 12, 31]));
     }
 
     #[test]
@@ -841,22 +797,25 @@ mod tests {
         assert_eq!(keys([2026, 12, 24], 0x22), [2027, 1, 24]);
         let mut c = cal(Some([2026, 12, 31]), None, None);
         c.key(0x27, false);
-        assert_eq!(c.title(), Title::Month(2027, 1));
+        assert_eq!(c.scope(), ([2027, 1, 1], [2027, 1, 31]));
     }
 
     #[test]
     fn the_views_by_the_header_by_ctrl_and_by_a_choice() {
         let mut c = cal(Some([2026, 12, 24]), None, None);
         c.click(Part::Header);
-        assert_eq!((c.view, c.title()), (View::Year, Title::Year(2026)));
+        assert_eq!(
+            (c.view, c.scope()),
+            (View::Year, ([2026, 1, 1], [2026, 12, 31]))
+        );
         let months = c.cells();
         assert_eq!(months.len(), 16);
         assert!(months[11].focus && months[11].today && !months[11].out);
         assert_eq!((months[12].day, months[12].out), ([2027, 1, 1], true));
         c.click(Part::Header);
         assert_eq!(
-            (c.view, c.title()),
-            (View::Decade, Title::Decade(2020, 2029))
+            (c.view, c.scope()),
+            (View::Decade, ([2020, 1, 1], [2029, 12, 31]))
         );
         let years = c.cells();
         assert!(years[6].focus && years[6].today && years[10].out && years[10].shows == 2030);
@@ -995,6 +954,31 @@ mod tests {
     }
 
     #[test]
+    fn today_the_keys_day_and_the_chosen_day_are_three_things() {
+        // An empty field whose range lies in the future: the keys on the nearest day that
+        // can be chosen, nothing chosen, and today's mark where today is.
+        let mut c = cal(None, Some([2027, 3, 10]), Some([2027, 3, 20]));
+        assert_eq!((c.focus, c.chosen, c.clear), ([2027, 3, 10], None, false));
+        assert!(!c.cells().iter().any(|x| x.today || x.chosen));
+        assert_eq!(c.cells().iter().filter(|x| x.focus).count(), 1);
+        c.view = View::Decade;
+        let years = c.cells();
+        assert!(years[6].today && years[6].blocked && years[7].focus && !years[7].today);
+        // A value, today and the keys in one month.
+        let mut c = cal(Some([2026, 12, 24]), None, None);
+        c.key(0x25, false);
+        let marks = |c: &Calendar, day: Day| *c.cells().iter().find(|x| x.day == day).unwrap();
+        let (today, chosen, keys) = (
+            marks(&c, [2026, 12, 17]),
+            marks(&c, [2026, 12, 24]),
+            marks(&c, [2026, 12, 23]),
+        );
+        assert!(today.today && !today.chosen && !today.focus);
+        assert!(chosen.chosen && !chosen.today && !chosen.focus);
+        assert!(keys.focus && !keys.today && !keys.chosen);
+    }
+
+    #[test]
     fn how_the_calendar_ends() {
         let mut c = cal(Some([2026, 12, 24]), None, None);
         let at = |c: &Calendar, day: Day| c.cells().iter().position(|x| x.day == day).unwrap();
@@ -1042,15 +1026,15 @@ mod tests {
     #[test]
     fn the_wheel_pages_and_its_deltas_are_summed() {
         let mut c = cal(Some([2026, 12, 24]), None, None);
-        c.wheel(1);
+        c.page(1);
         assert_eq!(c.focus, [2027, 1, 24]);
-        c.wheel(-2);
+        c.page(-2);
         assert_eq!(c.focus, [2026, 11, 24]);
         c.view = View::Year;
-        c.wheel(1);
+        c.page(1);
         assert_eq!(c.focus, [2027, 11, 24]);
         c.view = View::Decade;
-        c.wheel(-1);
+        c.page(-1);
         assert_eq!(c.focus, [2017, 11, 24]);
         let mut sum = WheelSum::default();
         let steps: Vec<i32> = [30, 30, 30, 30, 120, -60, -60, 240, 15]
@@ -1071,6 +1055,11 @@ mod tests {
         assert_eq!(clock_form("H 'h' mm"), (false, false));
         assert_eq!(clock_form("'at' h:mm tt"), (true, false));
         assert_eq!(clock_form(""), (false, false));
+        // One t is AM and PM too (A, P), also before the hour; a quoted t or h is text.
+        assert_eq!(clock_form("t h:mm"), (true, true));
+        assert_eq!(clock_form("h:mm t"), (true, false));
+        assert_eq!(clock_form("'t' h:mm tt"), (true, false));
+        assert_eq!(clock_form("H:mm 'h'"), (false, false));
     }
 
     #[test]
@@ -1237,6 +1226,7 @@ mod tests {
             let t = TimePlaces {
                 k,
                 columns: 3,
+                width: 300.0 * k,
                 height: 398.0 * k,
             };
             let at = |(x, y): (f32, f32)| t.part_at(x, y);
@@ -1251,7 +1241,7 @@ mod tests {
                 assert_eq!(t.part_at(left + 5.0, bottom - 5.0), TimePart::Down(c));
             }
             // The columns fill the width with a line between them.
-            assert!((t.column(2)[2] - 241.0 * k).abs() < 0.01);
+            assert!((t.column(2)[2] - 299.0 * k).abs() < 0.01);
             assert!((t.column(1)[0] - t.column(0)[2] - k).abs() < 0.01);
             assert_eq!(t.part_at(0.2, 100.0), TimePart::None);
         }
