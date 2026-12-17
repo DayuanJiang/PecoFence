@@ -11,8 +11,13 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Texts kept, by content; past this many all go (and the boxes with them).
 const MAX_LEAVES: usize = 4000;
-/// Containers' boxes kept: the present width of the containers in view.
-const MAX_BOXES: usize = 8;
+/// Rows of containers' boxes kept (a container and the rows in it, at one width, text size and
+/// scale); past this many the boxes used longest ago go. One `FenceChrome` draws every fence,
+/// so the bound is on what is kept and not on a count of containers: a view holds at most
+/// 1,000 rows in containers, and the boxes of all that shows stay, in however many containers
+/// and fences. (It was 8 containers, for all fences together: a form of nine lines, or three
+/// fences with ten containers between them, laid its boxes out again at every frame.)
+const MAX_BOX_ROWS: usize = 4000;
 /// A text box is this wide by itself (172 with its plate), a chart this wide.
 const INPUT_W: f32 = 160.0;
 const CHART_W: f32 = 200.0;
@@ -197,10 +202,35 @@ pub(super) struct Boxes {
 #[derive(Default)]
 pub(super) struct FlexCache {
     leaves: HashMap<u64, Leaf>,
-    /// The boxes computed last, the latest first, by content, width, text size and scale.
-    boxes: Vec<(u64, Rc<Boxes>)>,
+    /// The boxes kept, by content, width, text size and scale, each with the count of uses
+    /// (`used`) at its last one.
+    boxes: HashMap<u64, (Rc<Boxes>, u64)>,
+    /// How many rows the kept boxes hold together, and how often boxes were asked for.
+    rows: usize,
+    used: u64,
     /// How many times boxes were computed (the tests and the log read it).
     pub(super) computed: u64,
+}
+
+impl FlexCache {
+    /// Past the bound: the boxes used longest ago go, until three quarters of the bound are
+    /// kept (the next ones computed do not each drop again).
+    fn drop_oldest(&mut self) {
+        if self.rows <= MAX_BOX_ROWS {
+            return;
+        }
+        let mut oldest: Vec<(u64, u64, usize)> = (self.boxes.iter())
+            .map(|(key, (boxes, used))| (*used, *key, boxes.nodes.len()))
+            .collect();
+        oldest.sort_unstable();
+        for (_, key, rows) in oldest {
+            if self.rows <= MAX_BOX_ROWS / 4 * 3 {
+                break;
+            }
+            self.boxes.remove(&key);
+            self.rows -= rows;
+        }
+    }
 }
 
 /// How opaque a style's colour is, whatever the theme (the system colours of buttons are
@@ -516,10 +546,11 @@ impl FenceChrome {
             .hash(&mut h);
         let key = h.finish();
         let mut cache = self.flex.borrow_mut();
-        if let Some(at) = cache.boxes.iter().position(|(k, _)| *k == key) {
-            let kept = cache.boxes.remove(at);
-            cache.boxes.insert(0, kept);
-            return Ok(cache.boxes[0].1.clone());
+        cache.used += 1;
+        let now = cache.used;
+        if let Some((kept, used)) = cache.boxes.get_mut(&key) {
+            *used = now;
+            return Ok(kept.clone());
         }
         let n = 1
             + (rows[first + 1..].iter())
@@ -528,6 +559,7 @@ impl FenceChrome {
         if cache.leaves.len() + 2 * n > MAX_LEAVES {
             cache.leaves.clear();
             cache.boxes.clear();
+            cache.rows = 0;
         }
         let rem = TOOL_TEXT_SIZES[1] * tt.k;
         // What each row is and what its content measures.
@@ -680,8 +712,9 @@ impl FenceChrome {
             nodes: boxes,
             order,
         });
-        cache.boxes.truncate(MAX_BOXES - 1);
-        cache.boxes.insert(0, (key, boxes.clone()));
+        cache.rows += n;
+        cache.boxes.insert(key, (boxes.clone(), now));
+        cache.drop_oldest();
         Ok(boxes)
     }
 

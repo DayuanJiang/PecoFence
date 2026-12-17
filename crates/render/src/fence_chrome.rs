@@ -8486,6 +8486,92 @@ mod tests {
         assert_eq!(draw(300.0, 0.0, &[]), 2);
     }
 
+    /// One `FenceChrome` draws every fence. A form of twelve lines (twelve containers, more
+    /// than the eight whose boxes were kept before) lays its boxes out once, also while
+    /// another fence's view is drawn in between; and what is kept has a bound: of views drawn
+    /// one after the other the boxes used longest ago go.
+    #[test]
+    fn the_boxes_of_every_container_in_view_are_kept_and_the_oldest_go_past_the_bound() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        let target = gpu.create_render_target(300, 300).unwrap();
+        let chrome = FenceChrome::new().unwrap();
+        let (theme, bitmaps) = (
+            Theme::dark(),
+            RefCell::new(crate::bitmaps::BitmapCache::new()),
+        );
+        let draw = |rows: &[ScriptRowDraw<'_>]| {
+            let bar = |_: ScriptBand| None;
+            let scroll = ScriptScroll {
+                pinned_rows: 0,
+                offset: 0.0,
+                follow_row: None,
+                bar: &bar,
+            };
+            target
+                .draw(|s| {
+                    chrome.draw_script(
+                        s,
+                        &theme,
+                        1.0,
+                        300.0,
+                        300.0,
+                        1,
+                        rows,
+                        &[],
+                        None,
+                        &bitmaps,
+                        "",
+                        "",
+                        &scroll,
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            chrome.flex_computed()
+        };
+        let line = css(serde_json::json!({ "flexDirection": "row", "gap": 6 }));
+        // A view of `lines` containers (their keys from `key` on), each a label and a value.
+        let labels: Vec<String> = (0..12).map(|i| format!("label {i}")).collect();
+        let form = |key: u64, lines: usize| {
+            let mut rows = Vec::new();
+            for (i, label) in labels.iter().take(lines).enumerate() {
+                let at = rows.len();
+                rows.push(ScriptRowDraw {
+                    key: key + i as u64,
+                    ..container(None, false, Some(&line))
+                });
+                rows.push(in_container(label, false, Some(at), None));
+                rows.push(in_container("value", false, Some(at), None));
+            }
+            rows
+        };
+        let (twelve, other) = (form(100, 12), form(200, 5));
+        assert_eq!(draw(&twelve), 12);
+        assert_eq!(draw(&twelve), 12, "the second frame lays out nothing");
+        // Another fence's view, and both in turn.
+        assert_eq!(draw(&other), 17);
+        assert_eq!(draw(&twelve), 17);
+        assert_eq!(draw(&other), 17);
+        // Nine views of one container of 500 rows each: 4,509 rows of boxes, more than are
+        // kept. The latest view's boxes are there, the first one's went.
+        let column = css(serde_json::json!({ "flexDirection": "column" }));
+        let texts: Vec<String> = (0..500).map(|i| format!("row {i}")).collect();
+        let tall = |key: u64| {
+            let mut rows = vec![ScriptRowDraw {
+                key,
+                ..container(None, false, Some(&column))
+            }];
+            rows.extend(texts.iter().map(|t| in_container(t, false, Some(0), None)));
+            rows
+        };
+        for key in 300..309 {
+            assert_eq!(draw(&tall(key)), 18 + (key - 300));
+        }
+        assert_eq!(draw(&tall(308)), 26);
+        assert_eq!(draw(&tall(300)), 27, "the boxes used longest ago went");
+    }
+
     /// A clickable text cell, as a script writes `text | action=x`.
     fn text_cell(text: &str, fill: bool, under: bool) -> ScriptCellDraw<'_> {
         ScriptCellDraw {
