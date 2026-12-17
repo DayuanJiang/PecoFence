@@ -45,8 +45,10 @@ pub(super) struct PluginPopup {
     owner: HWND,
     /// Where it opens, on the screen: under its field's left end.
     at: (i32, i32),
-    /// The field's width (px): a drop-down's menu is at least as wide.
+    /// The field's width (px): a drop-down's menu is at least as wide. And the size of the
+    /// field's text (px): the list's text is as large.
     width: i32,
+    text_px: i32,
     /// A drop-down's choices (value, label, whether it can be chosen) and the chosen value.
     options: Vec<(String, String, bool)>,
     value: String,
@@ -74,7 +76,7 @@ impl PluginPopup {
         for (i, (value, label, enabled)) in self.options.iter().enumerate() {
             menu.item(i as u32 + 1, label, *value == self.value, !enabled);
         }
-        menu.drop_down(self.width);
+        menu.drop_down(self.width, self.text_px);
         let chosen = menu.show_context(self.owner, self.at.0, self.at.1);
         let index = (chosen as usize).checked_sub(1)?;
         self.options.get(index).map(|o| o.0.clone())
@@ -622,6 +624,7 @@ impl App {
                         owner: w.hwnd(),
                         at: (0, 0),
                         width: 0,
+                        text_px: 0,
                         options: Vec::new(),
                         value,
                         color: Some((initial, accent)),
@@ -911,12 +914,17 @@ impl App {
                 (o.value.clone(), o.label().to_string(), !o.disabled)
             };
             tracing::info!(%fence, index, id = ?line.id, options = line.options.len(), "plugin fence: its drop-down opens");
+            // The list's text is the field's: the fence's 文字大小 at the window's scale.
+            let size = self.state.fence(fence).map_or(1, super::text_size_index);
+            let font_dip = pecofence_render::fence_chrome::TOOL_TEXT_SIZES[usize::from(size)];
+            let dpi = pecofence_platform::monitors::dpi_for_window(w.hwnd()).max(96);
             self.held.popup = Some(PluginPopup {
                 fence,
                 target,
                 owner: w.hwnd(),
                 at: (rect.left, rect.bottom),
                 width: rect.right - rect.left,
+                text_px: (font_dip * dpi as f32 / 96.0).round() as i32,
                 options: line.options.iter().map(option).collect(),
                 value: line.value,
                 color: None,

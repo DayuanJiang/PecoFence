@@ -665,8 +665,8 @@ pub struct PopupMenu {
     windows_11_look: Cell<bool>,
     /// The least width in pixels of the menu (`at_least_wide`); 0: none.
     least_width: Cell<i32>,
-    /// The menu is a drop-down's list (`drop_down`).
-    drop_down: Cell<bool>,
+    /// The menu is a drop-down's list (`drop_down`): the size of its field's text in pixels.
+    drop_down: Cell<Option<i32>>,
     /// Where the next item goes (`insert_from`); None appends.
     at: Cell<Option<u32>>,
     /// The position of the item added last, for `icon`, `tip` and `radio`.
@@ -821,7 +821,7 @@ impl PopupMenu {
             keys: RefCell::default(),
             windows_11_look: Cell::new(false),
             least_width: Cell::new(0),
-            drop_down: Cell::new(false),
+            drop_down: Cell::new(None),
             at: Cell::new(None),
             last: Cell::new(None),
         }
@@ -1053,9 +1053,9 @@ impl PopupMenu {
     /// PecoFence draws its menus in Windows 11's look the rows are drawn as WinUI's ComboBox
     /// draws its choices (`menu_w11::Look::list`); else Windows draws the menu, padded to the
     /// width.
-    pub fn drop_down(&self, px: i32) -> &Self {
+    pub fn drop_down(&self, px: i32, text_px: i32) -> &Self {
         self.windows_11_look.set(true);
-        self.drop_down.set(true);
+        self.drop_down.set(Some(text_px));
         self.least_width.set(px);
         self
     }
@@ -1068,7 +1068,8 @@ impl PopupMenu {
         // 菜单样式 is about the fence's menu and the tray's: a drop-down's list is a control's
         // flyout and stays one, except where the look cannot be drawn at all.
         let forced = crate::menu_w11::forced_classic().is_some();
-        let classic = crate::menu_w11::classic_reason().filter(|_| forced || !self.drop_down.get());
+        let classic =
+            crate::menu_w11::classic_reason().filter(|_| forced || self.drop_down.get().is_none());
         if let Some(reason) = classic {
             // `forced`: the menus are classic whatever 菜单样式 says.
             tracing::info!(look = "classic", reason, forced, "popup menu look");
@@ -1081,7 +1082,7 @@ impl PopupMenu {
         let dark = DARK_MENUS.load(Ordering::Relaxed);
         let colors = crate::menu_w11::colors(dark);
         // A drop-down's list has its width from its rows here: no padding of its text later.
-        let list = (self.drop_down.get()).then(|| self.least_width.replace(0));
+        let list = (self.drop_down.get()).map(|text_px| (self.least_width.replace(0), text_px));
         let scaled = |dip: f32| (dip * dpi as f32 / 96.0).round() as i32;
         let small = scaled(crate::menu_w11::SMALL_GLYPH);
         let marks = [

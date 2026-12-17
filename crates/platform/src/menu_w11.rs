@@ -227,6 +227,12 @@ const SHORTCUT_GAP: f32 = 32.0;
 pub(crate) const SMALL_GLYPH: f32 = 12.0;
 const ARROW_COL: f32 = 28.0;
 const TEXT_PX: f32 = 14.0;
+/// A drop-down's list: its rows' height, where its texts start (its field's text inset) and
+/// the room at a row's right end (the chosen row's check mark of 12 with 12 at each side).
+const LIST_ROW_H: f32 = 28.0;
+const LIST_TEXT_X: f32 = 8.0;
+const LIST_CHECK_ROOM: f32 = 36.0;
+const ANTIALIASED_QUALITY: u8 = 4;
 const HOT_INSET_X: f32 = 4.0;
 const HOT_INSET_Y: f32 = 2.0;
 const HOT_RADIUS: f32 = 4.0;
@@ -263,11 +269,11 @@ pub(crate) struct Look<'a> {
     pub arrow: H,
     /// The height of the work area the menu opens on, in pixels.
     pub max_height: i32,
-    /// A drop-down's list: the least width of the menu in pixels. Its rows are drawn as WinUI's
-    /// ComboBox draws its choices: no column of marks, the chosen one on the highlight's plate
-    /// with a short line in the accent colour at its left, the window's corners rounded as a
-    /// flyout's (OverlayCornerRadius).
-    pub list: Option<i32>,
+    /// A drop-down's list: the least width of the menu and the size of its field's text, in
+    /// pixels. Its rows are as tall as the field and have the field's text; there is no
+    /// column of marks; the chosen row stands on a tint of the accent with a check mark at
+    /// its right end; the window's corners are a flyout's (8 DIPs).
+    pub list: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -390,8 +396,12 @@ fn row_height(menus: &[(i32, i32)], scale: f32, max_height: i32) -> i32 {
 /// Returns the GDI objects made for it, to delete when the menu has closed.
 pub(crate) fn begin(hmenu: H, look: &Look) -> Vec<H> {
     let scale = look.dpi as f32 / 96.0;
-    let (font, family, weight, smoothing) =
-        text_font((TEXT_PX * scale).round() as i32, look.han_face);
+    // A drop-down's list has its field's text size, with grey-scale smoothing as the fence
+    // draws its text (the face stays the menus': Segoe UI Variable is thin in GDI's greys).
+    let (font, family, weight, smoothing) = match look.list {
+        Some((_, text_px)) => text_font(text_px, look.han_face, true),
+        None => text_font((TEXT_PX * scale).round() as i32, look.han_face, false),
+    };
     // SAFETY: plain FFI call.
     let back = unsafe { CreateSolidBrush(colors(look.dark).back) };
     ROWS.with(|r| r.borrow_mut().clear());
@@ -399,6 +409,11 @@ pub(crate) fn begin(hmenu: H, look: &Look) -> Vec<H> {
     let mut menus = Vec::new();
     convert(hmenu, font, &mut menus);
     let row_h = row_height(&menus, scale, look.max_height);
+    // A list's rows are as tall as its field.
+    let row_h = match look.list {
+        Some(_) => row_h.min((LIST_ROW_H * scale).round() as i32),
+        None => row_h,
+    };
     // AccentFillColorDefault: the light shade in a dark menu, the dark one in a light menu.
     let accent = crate::theme::accent_palette().map_or(0x00D4_7800, |p| {
         let [r, g, b] = if look.dark { p.light2 } else { p.dark1 };
@@ -414,7 +429,7 @@ pub(crate) fn begin(hmenu: H, look: &Look) -> Vec<H> {
             check: look.check,
             dot: look.dot,
             arrow: look.arrow,
-            list: look.list,
+            list: look.list.map(|l| l.0),
             accent,
         }))
     });
@@ -599,7 +614,9 @@ pub(crate) fn measure_first_text() -> bool {
     }
 }
 
-fn text_font(px: i32, han: Option<&str>) -> (H, String, i32, u8) {
+/// The font of the rows' text, `px` tall: Windows' menu font, in the face `han` when one is
+/// given; `grey`: with grey-scale smoothing whatever Windows' setting is.
+fn text_font(px: i32, han: Option<&str>, grey: bool) -> (H, String, i32, u8) {
     // SAFETY: an all-zero NONCLIENTMETRICSW is a valid value; the out-pointer is a sized local.
     let mut metrics: NonClientMetrics = unsafe { core::mem::zeroed() };
     metrics.cb_size = size_of::<NonClientMetrics>() as u32;
@@ -630,6 +647,9 @@ fn text_font(px: i32, han: Option<&str>) -> (H, String, i32, u8) {
     }
     font.height = -px;
     font.width = 0;
+    if grey {
+        font.quality = ANTIALIASED_QUALITY;
+    }
     let len = font.face_name.iter().position(|c| *c == 0).unwrap_or(32);
     let family = String::from_utf16_lossy(&font.face_name[..len]);
     // SAFETY: plain FFI call with a filled LOGFONTW.
@@ -815,6 +835,11 @@ pub fn owner_draw(msg: u32, lparam: isize) -> Option<isize> {
                 }
                 let icons = row.icons && style.list.is_none();
                 let mut w = px(if icons { TEXT_X_WITH_ICONS } else { TEXT_X }) + row.text_w;
+                if style.list.is_some() {
+                    w += px(LIST_TEXT_X) - 3 - px(TEXT_X);
+                    // The room of the chosen row's check mark at the right.
+                    w += px(LIST_CHECK_ROOM - RIGHT_PAD);
+                }
                 if row.shortcut_w > 0 {
                     w += px(SHORTCUT_GAP) + row.shortcut_w;
                 }
@@ -969,10 +994,30 @@ unsafe fn draw(d: &DrawItem, row: &Row, style: &Style) {
             return;
         }
         let off = d.item_state & ODS_GRAYED != 0;
-        // The chosen row of a drop-down's list stands on the highlight's plate.
+        // The plate under a row: the highlight's under the pointer; in a drop-down's list a
+        // faint one under the pointer and a tint of the accent under the chosen row (a little
+        // stronger with the pointer on it), never the same two.
         let chosen = style.list.is_some() && d.item_state & ODS_CHECKED != 0;
-        if (d.item_state & ODS_SELECTED != 0 || chosen) && !off {
-            let brush = CreateSolidBrush(c.hot);
+        let hovered = d.item_state & ODS_SELECTED != 0 && !off;
+        let mix = |from: u32, to: u32, part: f32| {
+            let (f, t) = (from.to_le_bytes(), to.to_le_bytes());
+            let m = |i: usize| (f32::from(f[i]) + (f32::from(t[i]) - f32::from(f[i])) * part) as u8;
+            u32::from_le_bytes([m(0), m(1), m(2), 0])
+        };
+        let plate = match (style.list.is_some(), chosen, hovered, style.dark) {
+            (true, true, over, true) => {
+                Some(mix(c.back, style.accent, if over { 0.22 } else { 0.16 }))
+            }
+            (true, true, over, false) => {
+                Some(mix(c.back, style.accent, if over { 0.18 } else { 0.12 }))
+            }
+            (true, false, true, true) => Some(mix(c.back, 0x00FF_FFFF, 0.06)),
+            (true, false, true, false) => Some(mix(c.back, 0, 0.04)),
+            (false, _, true, _) => Some(c.hot),
+            _ => None,
+        };
+        if let Some(plate) = plate {
+            let brush = CreateSolidBrush(plate);
             let old_brush = SelectObject(d.hdc, brush);
             let old_pen = SelectObject(d.hdc, GetStockObject(NULL_PEN));
             let _ = RoundRect(
@@ -992,26 +1037,13 @@ unsafe fn draw(d: &DrawItem, row: &Row, style: &Style) {
         let mark_alpha = if off { GREYED_ALPHA } else { 255 };
         // The icon column: the row's mark when it is checked, its icon otherwise.
         let icon_x = rc.left + px(ICON_X) + px(ICON) / 2;
-        if chosen {
-            // ComboBoxItemPill: 3 by 16 DIPs in the accent colour, at the plate's left end.
-            let brush = CreateSolidBrush(style.accent);
-            let old_brush = SelectObject(d.hdc, brush);
-            let old_pen = SelectObject(d.hdc, GetStockObject(NULL_PEN));
-            let left = rc.left + px(HOT_INSET_X);
-            let _ = RoundRect(
-                d.hdc,
-                left,
-                middle - px(8.0),
-                left + px(3.0) + 1,
-                middle + px(8.0) + 1,
-                px(3.0),
-                px(3.0),
-            );
-            let _ = SelectObject(d.hdc, old_pen);
-            let _ = SelectObject(d.hdc, old_brush);
-            let _ = DeleteObject(brush);
-        } else if style.list.is_some() {
-            // No column of marks in a drop-down's list.
+        if style.list.is_some() {
+            // No column of marks in a drop-down's list: the chosen row has a check mark of 12
+            // DIPs at its right end, 12 DIPs in.
+            if chosen {
+                let x = rc.right - px(12.0) - px(SMALL_GLYPH) / 2;
+                blend(d.hdc, style.check, x, middle, mark_alpha);
+            }
         } else if d.item_state & ODS_CHECKED != 0 {
             let mark = if row.radio { style.dot } else { style.check };
             blend(d.hdc, mark, icon_x, middle, mark_alpha);
@@ -1023,8 +1055,14 @@ unsafe fn draw(d: &DrawItem, row: &Row, style: &Style) {
         let old = SelectObject(d.hdc, style.font);
         let _ = SetTextColor(d.hdc, if off { c.off } else { c.text });
         let icons = row.icons && style.list.is_none();
+        // A list's texts start where its field's text starts: 8 DIPs in from the field's left
+        // edge, which is the window's, whose classic frame is 3 px.
+        let text_x = match style.list {
+            Some(_) => (px(LIST_TEXT_X) - 3).max(0),
+            None => px(if icons { TEXT_X_WITH_ICONS } else { TEXT_X }),
+        };
         let mut text = Rect {
-            left: rc.left + px(if icons { TEXT_X_WITH_ICONS } else { TEXT_X }),
+            left: rc.left + text_x,
             top: rc.top,
             right: rc.right,
             bottom: rc.bottom,
