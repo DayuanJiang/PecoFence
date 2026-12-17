@@ -1225,6 +1225,12 @@ impl Input {
         matches!(self.kind.as_str(), "checkbox" | "range" | "radio" | "color")
     }
 
+    /// HTML's `button`, or `submit` (a form's default button, drawn in the accent colour):
+    /// its `value` is the text on it and a click is a `click` with its `id`.
+    pub fn is_button(&self) -> bool {
+        matches!(self.kind.as_str(), "button" | "submit")
+    }
+
     /// A `range`'s or a `number`'s least value, greatest value and step, as HTML's defaults
     /// are: a range runs from 0 to 100, both step by 1.
     pub fn span(&self) -> (f64, f64, f64) {

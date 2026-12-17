@@ -253,6 +253,7 @@ impl App {
                     hover: c.hover,
                     wheel: c.wheel,
                     control: None,
+                    button: None,
                 });
                 // A check box, a slider, a radio button and a colour are drawn as a cell with
                 // the row's text beside it.
@@ -284,6 +285,22 @@ impl App {
                         ..ScriptCellView::default()
                     }
                 });
+                // HTML's button: a cell drawn as WinUI's button (`submit`: the accent one)
+                // with the input's `value` on it; a click on it is a `click` with its id.
+                let button = r.input.as_ref().filter(|i| i.is_button()).map(|i| {
+                    let id = i.id.clone().or(r.id.clone());
+                    ScriptCellView {
+                        text: if i.value.is_empty() { r.text.clone() } else { i.value.clone() },
+                        tip: r.tip.clone(),
+                        clickable: id.is_some(),
+                        dbl: id.is_some(),
+                        align: 0.5,
+                        id,
+                        button: Some(i.kind == "submit"),
+                        ..ScriptCellView::default()
+                    }
+                });
+                let control = control.or(button);
                 ScriptRowView {
                     // A row that is dragged out is not also dragged among its siblings.
                     draggable: r.draggable && r.id.is_some() && r.drag.is_none(),

@@ -410,11 +410,10 @@ impl FenceChrome {
 
     /// A text box of a container: never narrower than itself, as tall as its lines and its frame.
     fn measure_input(tt: &ToolText, line_h: f32, lines: usize) -> Kind {
-        let box_y = (4.0 * tt.k).round();
         Kind::Fixed {
             natural: INPUT_W,
             narrowest: INPUT_W,
-            height: line_h * lines.max(1) as f32 + 2.0 * box_y,
+            height: controls::field_size(tt.k, line_h * lines.max(1) as f32).0,
         }
     }
 
@@ -911,7 +910,8 @@ impl FenceChrome {
                 brush: &brush,
             };
             if let Some(line) = row.line {
-                self.paint_input(&p, (i, row), line, content, hot)?;
+                let state = (hot, row.dropdown && pressed == Some((i, 0)));
+                self.paint_input(&p, (i, row), line, content, state)?;
                 continue;
             }
             // The plate of a row a click does something on, under what is in it.
@@ -1090,25 +1090,25 @@ struct RowPaint<'a> {
 }
 
 impl FenceChrome {
-    /// A text box in `content`, as the row loop draws one: a faint field in a hairline frame
-    /// with its text or its hint (the value, the hint and the lines).
+    /// A text box in `content`, as the row loop draws one: WinUI's plate with its text or its
+    /// hint (the value, the hint and the lines), under the pointer and held as `state` says.
     fn paint_input(
         &self,
         p: &RowPaint<'_>,
         (i, row): (usize, &ScriptRowDraw<'_>),
         (value, hint, lines): (&str, &str, usize),
         content: Rect,
-        hot: f32,
+        state: (f32, bool),
     ) -> Result<()> {
-        let (box_x, box_y) = ((6.0 * p.tt.k).round(), (4.0 * p.tt.k).round());
-        // A text box as the row loop draws one: a faint field in a hairline frame.
-        p.brush
-            .set_color(with_alpha(p.theme.text_primary, 0.05 + 0.04 * hot));
-        p.session
-            .fill_rounded_rect(&RoundedRect::uniform(content, 4.0), p.brush);
-        p.brush.set_color(with_alpha(p.theme.text_primary, 0.32));
-        p.session
-            .draw_rounded_rect(&p.px.ring(content, 4.0), p.brush, p.px.hair());
+        let box_x = (controls::FIELD_PAD_X * p.tt.k).round();
+        // One line stands in the middle of its box, several lines under its top padding.
+        let text_h = p.line_h * lines.max(1) as f32;
+        let box_y = match lines {
+            1 => (content.height() - text_h) / 2.0,
+            _ => controls::field_size(p.tt.k, text_h).1,
+        };
+        let field = controls::Plate::Field;
+        controls::draw_plate(p.session, p.theme, p.px, p.brush, content, field, state)?;
         if row.dropdown {
             p.brush.set_color(p.theme.text_secondary);
             self.draw_dropdown_chevron(p.session, p.tt, content, box_x, p.brush)?;

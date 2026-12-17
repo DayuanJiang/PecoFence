@@ -29,6 +29,9 @@ mod canvas;
 mod cells;
 #[path = "chart.rs"]
 mod chart;
+#[path = "controls.rs"]
+mod controls;
+pub use controls::{FIELD_PAD_X, FIELD_PAD_Y};
 #[path = "flex.rs"]
 mod flex;
 
@@ -5313,6 +5316,11 @@ pub struct ScriptCellDraw<'a> {
     pub hover: bool,
     /// What the box before the text is (with `checkbox`).
     pub mark: CellMark,
+    /// A button as WinUI draws one (HTML's input of type `button`); true: the accent button
+    /// (type `submit`).
+    pub button: Option<bool>,
+    /// The cell stands for one of HTML's inputs: its line is as tall as a WinUI control.
+    pub tall: bool,
 }
 
 /// The box before a cell's text: a check box, a radio button (round, a dot when it is chosen)
@@ -5332,6 +5340,10 @@ const PLUGIN_BLUR_DIP: f32 = 4.0;
 /// alpha: `pecofence_core::script_output::plugin_rgba`).
 fn plugin_color(theme: &Theme, color: Option<&str>) -> Option<ColorF> {
     let dark = theme.text_primary.r > 0.5;
+    // Grey is the theme's secondary text, which keeps its contrast on the plate.
+    if matches!(color?.trim().to_ascii_lowercase().as_str(), "gray" | "grey") {
+        return Some(theme.text_secondary);
+    }
     let [r, g, b, a] = pecofence_core::script_output::plugin_rgba(color?, dark)?;
     Some(ColorF::from_rgba8(r, g, b, a))
 }
@@ -6127,7 +6139,7 @@ impl FenceChrome {
         let fit_h =
             (height - NOTE_PAD_TOP - others as f32 * row_step).max(CLOCK_BASE_H * CLOCK_SCALE_MIN);
         // A one-line box's text stands this far in from its frame; a bar under a row's text.
-        let (box_x, box_y) = ((6.0 * tt.k).round(), (4.0 * tt.k).round());
+        let box_x = (controls::FIELD_PAD_X * tt.k).round();
         let (bar_gap, bar_h) = ((3.0 * tt.k).round(), (3.0 * tt.k).round().max(2.0));
         // The rows before `pinned` stay in place; from there on, the band scrolls: `y` is where
         // the next row goes on the surface (the offset already taken off), `band_top` where the
@@ -6401,8 +6413,10 @@ impl FenceChrome {
                 1 => layout.metrics().height.max(line_h),
                 n => line_h * n as f32,
             };
+            // A box is as tall as a WinUI control, its text in the middle of it.
+            let (field_h, box_y) = controls::field_size(tt.k, text_h);
             let text_y = y + if row.line.is_some() { box_y } else { 0.0 };
-            let mut h = text_h + if row.line.is_some() { 2.0 * box_y } else { 0.0 };
+            let mut h = if row.line.is_some() { field_h } else { text_h };
             if row.progress.is_some() {
                 h += bar_gap + bar_h;
             }
@@ -6459,14 +6473,20 @@ impl FenceChrome {
                 0.0
             };
             let reveal = fade_of(hover, (i, 0));
-            let field = Rect::from_xywh(NOTE_PAD_X, y, w, text_h + 2.0 * box_y);
+            let field = Rect::from_xywh(NOTE_PAD_X, y, w, field_h);
             if row.line.is_some() {
-                // A text box as WinUI draws one: a faint field in a hairline frame.
-                plate.set_color(with_alpha(theme.text_primary, 0.05 + 0.04 * hot));
-                session.fill_rounded_rect(&RoundedRect::uniform(field, 4.0), &plate);
-                rule.set_color(with_alpha(theme.text_primary, 0.32));
-                session.draw_rounded_rect(&px.ring(field, 4.0), &rule, px.hair());
-                rule.set_color(with_alpha(theme.text_primary, 0.14));
+                // A text box as WinUI draws one; only a drop-down has a held look (a box
+                // that is typed in keeps its look until its editor opens over it).
+                let state = (hot, row.dropdown && pressed == Some((i, 0)));
+                controls::draw_plate(
+                    session,
+                    theme,
+                    px,
+                    &plate,
+                    field,
+                    controls::Plate::Field,
+                    state,
+                )?;
                 if row.dropdown {
                     self.draw_dropdown_chevron(session, tt, field, box_x, &secondary)?;
                 }
@@ -8505,6 +8525,8 @@ mod tests {
             blur: false,
             hover: false,
             mark: CellMark::Check,
+            button: None,
+            tall: false,
         }
     }
 

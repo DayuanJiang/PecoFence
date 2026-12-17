@@ -115,6 +115,9 @@ impl FenceChrome {
             let layout = self.layout_in(text, format, f32::MAX, f32::MAX)?;
             let room = if cell.checkbox.is_some() {
                 tt.todo_room()
+            } else if cell.button.is_some() {
+                // A button's plate is its cell: the text stands in from its sides.
+                2.0 * (controls::BUTTON_PAD_X * tt.k).round()
             } else {
                 0.0
             };
@@ -126,6 +129,10 @@ impl FenceChrome {
                     }),
             );
             layouts.push(Some(layout));
+        }
+        // One of HTML's inputs is as tall as a WinUI control.
+        if cells.iter().any(|c| c.tall) {
+            cell_h = cell_h.max((controls::CONTROL_H * tt.k).round());
         }
         // A cell with `under=true` goes under the text cell before it, in the same column: the
         // first cell of a column leads it, and the column is as wide as its widest cell.
@@ -484,6 +491,26 @@ impl FenceChrome {
                     shown,
                 } => {
                     let (cx, ty, w, text_x) = (*cx, *ty, *w, *text_x);
+                    if let Some(accent) = cell.button {
+                        // A button: WinUI's plate, as tall as the line, the text in its middle.
+                        let kind = match accent {
+                            true => controls::Plate::Accent,
+                            false => controls::Plate::Button,
+                        };
+                        let down = pressed == Some((row, c));
+                        let on = Rect::from_xywh(cx, ty - (cell_h - line_h) / 2.0, w, cell_h);
+                        controls::draw_plate(session, theme, px, &plate, on, kind, (hot, down))?;
+                        if cell.clickable {
+                            painted.push(row, Part::Cell(c), on, clip, parent);
+                        }
+                        let ink = cell.color.unwrap_or(controls::plate_ink(theme, kind, down));
+                        plate.set_color(ink);
+                        let top = ty + (line_h - layout.metrics().height) / 2.0;
+                        let at =
+                            Vector2::new(text_x, if is_icon_text(cell.text) { top } else { ty });
+                        session.draw_text_layout_color(at, layout, &plate);
+                        continue;
+                    }
                     if cell.clickable {
                         let plate_rect = Rect::from_xywh(
                             cx - pad,

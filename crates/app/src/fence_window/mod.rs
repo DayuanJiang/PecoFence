@@ -1130,6 +1130,9 @@ pub struct ScriptCellView {
     pub wheel: bool,
     /// The cell stands for a plugin row's input of one of HTML's types.
     pub control: Option<Control>,
+    /// The cell is HTML's input of type `button`, drawn as WinUI's button; true: of type
+    /// `submit`, the accent button.
+    pub button: Option<bool>,
 }
 
 /// A plugin row's input that is drawn as a cell, with what its events carry.

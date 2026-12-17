@@ -2409,7 +2409,13 @@ impl FenceViewState {
         // Colour names take the shade for the plate they are on: light text means a dark one.
         let dark = picked.text_primary.r > 0.5;
         let theme = picked.with_label_color(self.behavior.label_color.get());
-        let color_of = |plugin: bool, c: &Option<String>| super::script_color(plugin, c, dark);
+        // A plugin's grey is the theme's secondary text, which keeps its contrast on the plate.
+        let grey = |c: &str| matches!(c.trim().to_ascii_lowercase().as_str(), "gray" | "grey");
+        let quiet = theme.text_secondary;
+        let color_of = |plugin: bool, c: &Option<String>| match c.as_deref() {
+            Some(c) if plugin && grey(c) => Some(quiet),
+            _ => super::script_color(plugin, c, dark),
+        };
         // A plugin row's or cell's look under the pointer (`hover: {color, text}`), in place of
         // its own.
         fn look(
@@ -2458,6 +2464,8 @@ impl FenceViewState {
                             }
                             _ => CellMark::Check,
                         },
+                        button: c.button,
+                        tall: c.control.is_some() || c.button.is_some(),
                     })
                     .collect()
             })
