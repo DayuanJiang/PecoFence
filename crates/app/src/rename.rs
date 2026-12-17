@@ -370,7 +370,7 @@ pub fn begin_line_input(
         let shown = copy.ground(side / 2)?;
         Some((
             copy,
-            focused_ground(shown, ink, lines > 1),
+            focused_ground(shown),
             if glass { 8.0 } else { 4.0 },
         ))
     });
@@ -458,21 +458,33 @@ pub(crate) fn box_colors(ink: ColorF) -> (bool, u32) {
 }
 
 /// The ground of a plugin's open box: the colour its field shows (`shown`, a COLORREF), a
-/// step lighter, so that the box that is typed in stands out and does not flash white. On a
-/// light plate a box of several lines goes from white 26 % to white 45 %, a one-line field
-/// from 38 % to 70 %; on a dark plate from 6 % to 10 % and from 8 % to 14 % (the part of the
-/// way to white that takes a field at rest there).
-fn focused_ground(shown: u32, ink: ColorF, several: bool) -> u32 {
-    let light_text = 0.2126 * ink.r + 0.7152 * ink.g + 0.0722 * ink.b > 0.5;
-    let (to, part) = match (light_text, several) {
-        (false, true) => (255.0, (0.45 - 0.26) / (1.0 - 0.26)),
-        (false, false) => (255.0, (0.70 - 0.38) / (1.0 - 0.38)),
-        (true, true) => (255.0, 0.043),
-        (true, false) => (255.0, 0.065),
-    };
+/// little lighter, so that the box that is typed in stands out without a flash: towards
+/// white until it is 3 L* (CIE) lighter, in every look and for one line as for several.
+fn focused_ground(shown: u32) -> u32 {
     let [r, g, b, _] = shown.to_le_bytes();
-    let mix = |c: u8| (f32::from(c) + (to - f32::from(c)) * part).round() as u8;
-    u32::from_le_bytes([mix(r), mix(g), mix(b), 0])
+    let from = [r, g, b].map(f32::from);
+    let at = |part: f32| from.map(|c| c + (255.0 - c) * part);
+    // (In steps of a 400th of the way: a dark field gains 4 L* within one 100th.)
+    let lighter = (1..=400u16)
+        .map(|step| at(f32::from(step) / 400.0))
+        .find(|c| lstar(*c) - lstar(from) >= 3.0)
+        .unwrap_or(at(1.0));
+    let [r, g, b] = lighter.map(|c| c.round() as u8);
+    u32::from_le_bytes([r, g, b, 0])
+}
+
+/// CIE L* (0 to 100) of an sRGB colour given in 0 to 255.
+fn lstar(rgb: [f32; 3]) -> f32 {
+    let linear = |c: f32| match c / 255.0 {
+        c if c <= 0.04045 => c / 12.92,
+        c => ((c + 0.055) / 1.055).powf(2.4),
+    };
+    let y = 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2]);
+    if y > 0.008856 {
+        116.0 * y.cbrt() - 16.0
+    } else {
+        903.3 * y
+    }
 }
 
 /// The colour (COLORREF) `ink` shows as on the ground `field` (COLORREF): its own alpha
@@ -732,35 +744,20 @@ fn paint_item_box(hwnd: HWND, dark: bool, dpi: u32) {
         let s = a.as_ref()?;
         let (copy, color, radius) = s.ground.as_ref()?;
         p.copy(copy);
-        let several = s.item_box.is_some_and(|b| b.breaks);
-        if several {
-            // A box of several lines: the accent as a hairline all round (a line at the
-            // bottom is far from the caret).
-            p.round_rect(all, px(*radius), *color, accent);
-        } else {
-            let d = px(2.0);
-            p.fill(
-                RECT {
-                    left: d,
-                    top: d,
-                    right: w - d,
-                    bottom: h - d,
-                },
-                *color,
-            );
-        }
-        Some((several, px(*radius / 2.0)))
+        // One focus mark for every box of a plugin, of one line or of several: the accent
+        // as a hairline all round, with the field's corners.
+        p.round_rect(all, px(*radius), *color, accent);
+        Some(())
     });
     if field.is_none() {
         p.fill(all, back);
         p.round_rect(all, px(4.0), back, border);
     }
-    // The line of a focused one-line box along its bottom edge, inside the round corners.
-    let inset = match field {
-        Some((true, _)) => return,
-        Some((false, inset)) => inset,
-        None => px(3.0),
-    };
+    // The line of a focused name box along its bottom edge, inside the round corners.
+    if field.is_some() {
+        return;
+    }
+    let inset = px(3.0);
     p.fill(
         RECT {
             left: inset,
@@ -1338,10 +1335,26 @@ pub fn end_active(commit: bool) {
 #[cfg(test)]
 mod tests {
     use super::{
-        ITEM_BOX_MAX_LINES, TitlePlace, box_colors, has_reserved_char, invalid_file_name,
-        item_box_place, rename_hidden_suffix, rename_select_len, title_box_place,
+        ITEM_BOX_MAX_LINES, TitlePlace, box_colors, focused_ground, has_reserved_char,
+        invalid_file_name, item_box_place, lstar, rename_hidden_suffix, rename_select_len,
+        title_box_place,
     };
     use pecofence_core::TitleAlign;
+
+    #[test]
+    fn a_plugins_open_box_is_a_little_lighter_than_its_field_and_never_a_flash() {
+        // Fields as they show over dark, middle and light plates (COLORREF: 0x00BBGGRR).
+        for shown in [0x0038_2A20u32, 0x0080_7868, 0x00C8_B4A0, 0x00F0_E6DC] {
+            let l = |c: u32| {
+                let [r, g, b, _] = c.to_le_bytes();
+                lstar([r, g, b].map(f32::from))
+            };
+            let lift = l(focused_ground(shown)) - l(shown);
+            assert!((2.0..=4.0).contains(&lift), "{shown:08X}: {lift} L*");
+        }
+        // A white field stays white.
+        assert_eq!(focused_ground(0x00FF_FFFF), 0x00FF_FFFF);
+    }
     use pecofence_platform::RECT;
     use pecofence_render::{Image, Theme};
 
