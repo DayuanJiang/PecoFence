@@ -203,12 +203,13 @@ pub(super) struct FlexCache {
     pub(super) computed: u64,
 }
 
-/// How opaque a style's colour is, whatever the theme (the system colours of buttons are
-/// faint: the glass shows through).
+/// How opaque a style's colour is, whatever the theme (the system colours of buttons count
+/// as faint: on a dark plate the glass shows through a button's face, and on a light one the
+/// text's halo does not show on it).
 fn css_alpha(color: &str) -> f32 {
     match color.trim().to_ascii_lowercase().as_str() {
         "buttonface" => 0.07,
-        "buttonborder" => 0.32,
+        "buttonborder" => 0.16,
         "canvastext" | "graytext" | "accentcolor" => 1.0,
         c => pecofence_core::script_output::css_rgba(c, false)
             .map_or(0.0, |c| f32::from(c[3]) / 255.0),
@@ -258,8 +259,13 @@ pub(super) fn gradient_brush(
 fn css_color(theme: &Theme, color: &str) -> Option<ColorF> {
     let dark = theme.text_primary.r > 0.5;
     match color.trim().to_ascii_lowercase().as_str() {
-        "buttonface" => Some(with_alpha(theme.text_primary, 0.07)),
-        "buttonborder" => Some(with_alpha(theme.text_primary, 0.32)),
+        // WinUI's ControlFillColorDefault and ControlStrokeColorSecondary: a control's face
+        // and the edge that sets it off (a card's CardBackgroundFillColorDefault is the same
+        // fill).
+        "buttonface" if dark => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x0F)),
+        "buttonface" => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0xB3)),
+        "buttonborder" if dark => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x18)),
+        "buttonborder" => Some(ColorF::from_rgba8(0, 0, 0, 0x29)),
         "canvastext" => Some(theme.text_primary),
         "graytext" => Some(theme.text_secondary),
         "accentcolor" => Some(theme.accent),
