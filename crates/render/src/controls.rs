@@ -77,8 +77,112 @@ pub(super) fn plate_ink(theme: &Theme, plate: Plate) -> ColorF {
     }
 }
 
-/// A slider's thumb round `at`: a disc 16 DIPs across in a hairline, and in it a dot drawn
-/// with `dot` that grows a little under the pointer.
+/// The ground of a drop-down's list (opaque: it stands over other windows) and its hairline,
+/// for dark text and for light text.
+fn list_colors(theme: &Theme) -> (ColorF, ColorF) {
+    match theme.text_primary.r > 0.5 {
+        true => (
+            ColorF::from_rgba8(0x20, 0x26, 0x35, 0xFF),
+            ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x1F),
+        ),
+        false => (
+            ColorF::from_rgba8(0xE8, 0xF0, 0xF6, 0xFF),
+            ColorF::from_rgba8(0, 0, 0, 0x14),
+        ),
+    }
+}
+
+impl FenceChrome {
+    /// How tall a row of a drop-down's list is at 文字大小 `text_size`: as its field.
+    pub fn list_row_height(&self, text_size: u8) -> f32 {
+        (CONTROL_H * self.tool_text(text_size).k).round()
+    }
+
+    /// The window of a drop-down's list, `width` by `height` DIPs: its ground with corners of
+    /// 8 and a hairline.
+    pub fn draw_list_frame(
+        &self,
+        session: &DrawingSession<'_>,
+        theme: &Theme,
+        scale: f32,
+        (width, height): (f32, f32),
+    ) -> Result<()> {
+        session.clear(ColorF::TRANSPARENT);
+        let px = Px::new(scale);
+        let (ground, line) = list_colors(theme);
+        let all = Rect::from_xywh(0.0, 0.0, width, height);
+        let brush = session.create_solid_brush(ground)?;
+        session.fill_rounded_rect(&RoundedRect::uniform(all, 8.0), &brush);
+        brush.set_color(line);
+        session.draw_rounded_rect(&px.ring(all, 8.0), &brush, px.hair());
+        Ok(())
+    }
+
+    /// The rows of a drop-down's list one under the other on a clear ground, `width` DIPs
+    /// wide: each row's text (and whether it can be chosen) in the fence's text format, where
+    /// the field's text starts; the row `chosen` on a tint of the accent with a check mark at
+    /// its right end; with `hover` every row as it is under the pointer (a faint plate, the
+    /// chosen one's tint a little stronger).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_list_rows(
+        &self,
+        session: &DrawingSession<'_>,
+        theme: &Theme,
+        text_size: u8,
+        width: f32,
+        rows: &[(&str, bool)],
+        chosen: Option<usize>,
+        hover: bool,
+    ) -> Result<()> {
+        session.clear(ColorF::TRANSPARENT);
+        let tt = self.tool_text(text_size);
+        let row_h = self.list_row_height(text_size);
+        let dark = theme.text_primary.r > 0.5;
+        let accent = theme.accent_beside_text();
+        let brush = session.create_solid_brush(theme.text_primary)?;
+        let inset = (FIELD_PAD_X * tt.k).round();
+        let check_room = (36.0 * tt.k).round();
+        for (i, (text, enabled)) in rows.iter().enumerate() {
+            let top = i as f32 * row_h;
+            let plate = match (chosen == Some(i), hover && *enabled, dark) {
+                (true, over, _) => Some(with_alpha(accent, if over { 0.2 } else { 0.14 })),
+                (false, true, true) => Some(with_alpha(theme.text_primary, 0.08)),
+                (false, true, false) => Some(with_alpha(theme.text_primary, 0.06)),
+                _ => None,
+            };
+            if let Some(plate) = plate {
+                brush.set_color(plate);
+                let on = Rect::from_xywh(4.0, top + 1.0, width - 8.0, row_h - 2.0);
+                session.fill_rounded_rect(&RoundedRect::uniform(on, 4.0), &brush);
+            }
+            let room = (width - inset - check_room).max(1.0);
+            let shown = self.fit_width(text, &tt.body, room);
+            let shown = if shown.is_empty() {
+                " "
+            } else {
+                shown.as_str()
+            };
+            let layout = self.layout_in(shown, &tt.body, f32::MAX, f32::MAX)?;
+            let at = Vector2::new(inset, top + (row_h - layout.metrics().height) / 2.0);
+            brush.set_color(match enabled {
+                true => theme.text_primary,
+                false => with_alpha(theme.text_primary, 0.4),
+            });
+            session.draw_text_layout_color(at, &layout, &brush);
+            if chosen == Some(i) {
+                brush.set_color(accent);
+                let glyph = (12.0 * tt.k).round();
+                let mark = Rect::from_xywh(width - glyph - glyph, top, glyph, row_h);
+                session.draw_text(CHECK_GLYPH, &tt.glyph, &mark, &brush);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A slider's thumb round `at`: a disc 16 DIPs across whose ring of 2 DIPs stands out from the
+/// plate (white on a light plate, a dark grey on a dark one), and in it a dot drawn with
+/// `dot`.
 pub(super) fn draw_thumb(
     session: &DrawingSession<'_>,
     theme: &Theme,

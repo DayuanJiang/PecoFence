@@ -52,7 +52,7 @@ function OpenMenu($row) {
   $p = Mid (Hit $row)
   [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 400
   [G]::Click($p[0], $p[1])
-  return (WaitWin '#32768' 5)
+  return (WaitWin 'PecoFence.List' 5)
 }
 # A click on entry number of count in the open menu (its entries are equally tall).
 function ClickEntry($menu, [int]$number, [int]$count) {
@@ -86,22 +86,43 @@ $fw = if (Hit 1) { [int](((Hit 1).r - (Hit 1).l) * $K) } else { 0 }
 Check 'the menu is at least as wide as its field, and at most 12 DIPs wider' ($m -and $fw -gt 0 -and ($m.R - $m.L) -ge $fw -and ($m.R - $m.L) -le $fw + [int](12 * $K)) "menu $($m.R - $m.L) px wide, the field $fw px"
 $n = Count $script:D 'n'
 Start-Sleep -Milliseconds 2600
-$open = @([W]::Tops('#32768')).Count -gt 0
+$open = @([W]::Tops('PecoFence.List')).Count -gt 0
 Check 'the plugin''s new views are shown while the menu is open' ($open -and (Count $script:D 'n') -ge $n + 2) "n $n -> $(Count $script:D 'n'); the menu is open: $open"
 if ($m) { Shot 'menu-light' }
 ClickEntry $menu 4 4
-Check 'the fourth choice: the plugin gets change with the drop-down''s id and the value, and the menu is gone' ((WaitOut $script:D 'event: change to=fr \| to=fr') -and (WaitGoneWin '#32768' 3)) (Ev $script:D)
+Check 'the fourth choice: the plugin gets change with the drop-down''s id and the value, and the menu is gone' ((WaitOut $script:D 'event: change to=fr \| to=fr') -and (WaitGoneWin 'PecoFence.List' 3)) (Ev $script:D)
 $menu = OpenMenu 1
 ClickEntry $menu 3 4
-$still = @([W]::Tops('#32768')).Count -gt 0
+$still = @([W]::Tops('PecoFence.List')).Count -gt 0
 [G]::Press(0x1B); Start-Sleep -Milliseconds 600
-Check 'a click on the choice that cannot be chosen takes nothing, and Esc closes the menu without a choice' ($still -and (WaitGoneWin '#32768' 3) -and (Ev $script:D) -match 'event: change to=fr \| to=fr') "$(Ev $script:D); the menu stayed open: $still"
+Check 'a click on the choice that cannot be chosen takes nothing, and Esc closes the menu without a choice' ($still -and (WaitGoneWin 'PecoFence.List' 3) -and (Ev $script:D) -match 'event: change to=fr \| to=fr') "$(Ev $script:D); the menu stayed open: $still"
 Check 'the log says so' ([bool](PfWaitLog 'its drop-down closed without a choice' 3)) ''
 
 Case 'a drop-down inside a container'
 $menu = OpenMenu 4
 ClickEntry $menu 2 2
 Check 'the second choice of the drop-down in the card' (WaitOut $script:D 'event: change in=b \| to=fr in=b') (Ev $script:D)
+
+Case 'the list by the keys'
+# The list opens on the chosen entry (the fourth). Home goes to the first, down to the second,
+# Enter chooses it; a typed letter goes to the entry that starts with it; down from the second
+# passes the one that cannot be chosen; Esc leaves without a choice.
+$menu = OpenMenu 1
+ParkMouse; Start-Sleep -Milliseconds 400
+[G]::Press(0x24); Start-Sleep -Milliseconds 150; [G]::Press(0x28); Start-Sleep -Milliseconds 150; [G]::Press(0x0D)
+Check 'Home, down and Enter choose the second entry, and the list is gone' ((WaitOut $script:D 'event: change to=ja \| to=ja') -and (WaitGoneWin 'PecoFence.List' 3)) (Ev $script:D)
+$menu = OpenMenu 1
+ParkMouse; Start-Sleep -Milliseconds 400
+[G]::Type('e'); Start-Sleep -Milliseconds 200; [G]::Press(0x0D)
+Check 'a typed letter goes to the entry that starts with it' ((WaitOut $script:D 'event: change to=en \| to=en') -and (WaitGoneWin 'PecoFence.List' 3)) (Ev $script:D)
+$menu = OpenMenu 1
+ParkMouse; Start-Sleep -Milliseconds 400
+[G]::Press(0x28); Start-Sleep -Milliseconds 150; [G]::Press(0x28); Start-Sleep -Milliseconds 150; [G]::Press(0x0D)
+Check 'down passes the entry that cannot be chosen: from the first, two downs choose the fourth' ((WaitOut $script:D 'event: change to=fr \| to=fr') -and (WaitGoneWin 'PecoFence.List' 3)) (Ev $script:D)
+$menu = OpenMenu 1
+ParkMouse; Start-Sleep -Milliseconds 400
+[G]::Press(0x24); Start-Sleep -Milliseconds 150; [G]::Press(0x1B)
+Check 'Esc leaves the list without a choice' ((WaitGoneWin 'PecoFence.List' 3) -and (Ev $script:D) -match 'to=fr ') (Ev $script:D)
 
 Case 'the menu in dark mode'
 Pf settings set theme dark | Out-Null; Start-Sleep -Seconds 2

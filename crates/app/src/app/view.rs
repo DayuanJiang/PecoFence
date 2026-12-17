@@ -54,6 +54,9 @@ pub(super) struct PluginPopup {
     value: String,
     /// A `color` input: Windows' colour dialog opens on this colour, with this accent.
     color: Option<([u8; 3], [u8; 3])>,
+    /// A drop-down's list as a window of PecoFence's own: where it opens and its pictures
+    /// (None: Windows' menu shows the choices, under a high-contrast theme).
+    list: Option<((i32, i32), pecofence_platform::listpopup::ListPictures)>,
 }
 
 impl PluginPopup {
@@ -71,6 +74,13 @@ impl PluginPopup {
                 Some(fence),
             )?;
             return Some(format!("#{r:02x}{g:02x}{b:02x}"));
+        }
+        if let Some((at, pictures)) = &self.list {
+            let labels: Vec<String> = self.options.iter().map(|o| o.1.clone()).collect();
+            let enabled: Vec<bool> = self.options.iter().map(|o| o.2).collect();
+            let now = self.options.iter().position(|o| o.0 == self.value);
+            let row = pecofence_platform::listpopup::run(*at, pictures, &labels, &enabled, now)?;
+            return self.options.get(row).map(|o| o.0.clone());
         }
         let menu = pecofence_platform::tray::PopupMenu::new();
         for (i, (value, label, enabled)) in self.options.iter().enumerate() {
@@ -632,6 +642,7 @@ impl App {
                         options: Vec::new(),
                         value,
                         color: Some((initial, accent)),
+                        list: None,
                     });
                 }
                 return true;
@@ -922,6 +933,18 @@ impl App {
             let size = self.state.fence(fence).map_or(1, super::text_size_index);
             let font_dip = pecofence_render::fence_chrome::TOOL_TEXT_SIZES[usize::from(size)];
             let dpi = pecofence_platform::monitors::dpi_for_window(w.hwnd()).max(96);
+            // The list is a window of PecoFence's own, drawn as the fence draws; under a
+            // high-contrast theme the colours are Windows' to choose: its menu.
+            let rows: Vec<(String, bool)> = (line.options.iter())
+                .map(|o| (o.label().to_string(), !o.disabled))
+                .collect();
+            let now = line.options.iter().position(|o| o.value == line.value);
+            let contrast = pecofence_platform::menu_w11::forced_classic() == Some("highContrast");
+            let list = match contrast {
+                true => None,
+                false => w.list_pictures(size, &rows, now, rect),
+            };
+            tracing::info!(%fence, index, own_window = list.is_some(), high_contrast = contrast, "plugin fence: its drop-down's list is PecoFence's own window, or Windows' menu");
             self.held.popup = Some(PluginPopup {
                 fence,
                 target,
@@ -932,6 +955,7 @@ impl App {
                 options: line.options.iter().map(option).collect(),
                 value: line.value,
                 color: None,
+                list,
             });
             return;
         }

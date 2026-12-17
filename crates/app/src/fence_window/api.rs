@@ -2146,6 +2146,79 @@ impl FenceWindow {
         })
     }
 
+    /// The pictures of the list of a drop-down whose field stands at `field` (screen px), and
+    /// where the list opens: its window's ground, and every row at rest and under the pointer,
+    /// drawn with this fence's text (its face, its size `text_size`, its ink) and its accent.
+    /// `options`: each row's text and whether it can be chosen; `chosen`: the row that is.
+    pub fn list_pictures(
+        &self,
+        text_size: u8,
+        options: &[(String, bool)],
+        chosen: Option<usize>,
+        field: RECT,
+    ) -> Option<((i32, i32), pecofence_platform::listpopup::ListPictures)> {
+        use pecofence_platform::listpopup::{self, ListPictures};
+        let guard = self.view.borrow();
+        let v = guard.as_ref()?;
+        let scale = v.scale();
+        let theme = v
+            .material_foreground()
+            .with_label_color(v.behavior.label_color.get());
+        let row_dip = v.chrome.list_row_height(text_size);
+        let (row_h, pad) = (
+            (row_dip * scale).round() as i32,
+            (4.0 * scale).round() as i32,
+        );
+        let width = field.right - field.left;
+        if width <= 0 || options.is_empty() {
+            return None;
+        }
+        let (at, visible) = listpopup::place(field, row_h, pad, options.len());
+        let height = visible as i32 * row_h + 2 * pad;
+        // A row is a whole number of pixels tall: the rows' pictures are cut into rows.
+        let scaled = |down: f32| pecofence_render::Matrix3x2 {
+            m11: scale,
+            m12: 0.0,
+            m21: 0.0,
+            m22: down,
+            m31: 0.0,
+            m32: 0.0,
+        };
+        let rows: Vec<(&str, bool)> = options.iter().map(|o| (o.0.as_str(), o.1)).collect();
+        let (w_dip, h_dip) = (width as f32 / scale, height as f32 / scale);
+        let frame = v
+            .stack
+            .create_render_target(width as u32, height as u32)
+            .ok()?;
+        (frame.draw(|s| {
+            s.set_transform(&scaled(scale));
+            v.chrome.draw_list_frame(s, &theme, scale, (w_dip, h_dip))
+        }))
+        .ok()?;
+        let all = rows.len() as u32 * row_h as u32;
+        let strip = |hover: bool| {
+            let target = v.stack.create_render_target(width as u32, all).ok()?;
+            (target.draw(|s| {
+                s.set_transform(&scaled(row_h as f32 / row_dip));
+                (v.chrome).draw_list_rows(s, &theme, text_size, w_dip, &rows, chosen, hover)
+            }))
+            .ok()?;
+            target.read_pixels().ok()
+        };
+        Some((
+            at,
+            ListPictures {
+                width,
+                row_h,
+                pad,
+                visible,
+                frame: frame.read_pixels().ok()?,
+                rows: strip(false)?,
+                rows_hover: strip(true)?,
+            },
+        ))
+    }
+
     /// The script row and cell whose own area holds screen point (x, y), if any (a
     /// right-click's row; in a container the innermost one there).
     pub fn script_row_at_screen(&self, x: i32, y: i32) -> Option<(usize, usize)> {
