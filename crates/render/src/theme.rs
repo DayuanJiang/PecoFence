@@ -100,7 +100,7 @@ pub struct Theme {
     pub plate: Option<ColorF>,
     /// How opaque the dark backing behind a script or plugin fence's rows is (0: none): light
     /// text over a plate with a bright part gets [`BACKING`] behind it, as strong as the text
-    /// needs there ([`Self::with_backing_on`]).
+    /// needs there ([`Self::with_backing_over`]).
     pub backing: f32,
 }
 
@@ -553,7 +553,7 @@ impl Theme {
         };
         self.with_ink_of(foreground)
             .with_quiet_text_on(self.plate_color(image, opacity, tint))
-            .with_backing_on(self.brightest_row(image, opacity, tint))
+            .with_backing_over(&self, image, opacity, tint)
     }
 
     /// A fully transparent plate (外观 → 全透明) while it is hidden: the captions sit on the
@@ -608,7 +608,7 @@ impl Theme {
         };
         self.with_ink_of(foreground)
             .with_quiet_text_on(self.plate_color(image, 1.0, tint))
-            .with_backing_on(self.brightest_row(image, 1.0, tint))
+            .with_backing_over(&self, image, 1.0, tint)
     }
 
     /// Fluent with 「文字颜色」 自动: the plate is see-through and takes its brightness from the
@@ -667,7 +667,7 @@ impl Theme {
         theme.text_halo |= weak_share >= needed;
         theme
             .with_quiet_text_on(self.plate_color(image, opacity, tint))
-            .with_backing_on(self.brightest_row(image, opacity, tint))
+            .with_backing_over(&self, image, opacity, tint)
     }
 
     /// What [`Self::over_acrylic`] decides from: the mean brightness (0..=1) of the Fluent
@@ -754,32 +754,54 @@ impl Theme {
         }
     }
 
-    /// The plate's brightest part over `image`: the mean colour of the sixteen brightest of
-    /// the 256 samples of the grid. Light text is weakest there (a wallpaper's bright ridge
-    /// under one row of text is a few samples, which the mean of a whole row hides).
-    fn brightest_row(&self, image: &crate::Image, opacity: f32, tint: Option<ColorF>) -> [f32; 3] {
-        let mut cells: Vec<[f32; 3]> = sample_grid(image)
-            .map(|p| self.plate_over([p[2], p[1], p[0]].map(|c| c as f32 / 255.0), opacity, tint))
-            .collect();
-        cells.sort_by(|a, b| relative_luminance(*b).total_cmp(&relative_luminance(*a)));
-        let top = &cells[..cells.len().min(16)];
-        [0, 1, 2].map(|i| top.iter().map(|c| c[i]).sum::<f32>() / top.len().max(1) as f32)
+    /// The plate's brightest part over `image`: the plate where the crop has the mean colour of
+    /// its sixteen brightest samples of the 256 of the grid. Light text is weakest there (a
+    /// wallpaper's bright ridge under one row of text is a few samples, which a mean of more
+    /// hides). Every step of the plate's recipe is a straight blend, so the plate of the mean
+    /// is the mean of the plates: one pass over the samples and one plate.
+    fn brightest_part(&self, image: &crate::Image, opacity: f32, tint: Option<ColorF>) -> [f32; 3] {
+        let mut cells = [(0u32, [0u8; 3]); 256];
+        let mut count = 0;
+        for (cell, p) in cells.iter_mut().zip(sample_grid(image)) {
+            let luma = 2126 * u32::from(p[2]) + 7152 * u32::from(p[1]) + 722 * u32::from(p[0]);
+            *cell = (luma, [p[2], p[1], p[0]]);
+            count += 1;
+        }
+        let cells = &mut cells[..count];
+        let most = count.min(16);
+        if most == 0 {
+            return [0.0; 3];
+        }
+        let first = count - most;
+        cells.select_nth_unstable_by_key(first, |c| c.0);
+        let top = &cells[first..];
+        let mean = [0, 1, 2]
+            .map(|i| top.iter().map(|c| f32::from(c.1[i])).sum::<f32>() / (255.0 * most as f32));
+        self.plate_over(mean, opacity, tint)
     }
 
-    /// Light text over a plate whose `brightest` part leaves it less than 4.5 : 1 (white over
+    /// Light text over a plate whose brightest part leaves it less than 4.5 : 1 (white over
     /// a wallpaper's bright ridge measured 2 : 1): the backing behind the rows of a script or
     /// plugin fence, from 35 % up in steps of 5 until the text has 4.5 : 1 there, at most
-    /// 85 %. Dark text, and light text that reads already, get none. Worked out where the
-    /// text colour is picked, from the same 256 samples of the fence's wallpaper crop.
-    fn with_backing_on(mut self, brightest: [f32; 3]) -> Self {
+    /// 85 %. Dark text, and light text that reads already, get none (dark text does not look
+    /// at the samples at all). `plate` is the theme the plate is drawn by. Worked out where
+    /// the text colour is picked, from the same samples of the fence's wallpaper crop.
+    fn with_backing_over(
+        mut self,
+        plate: &Theme,
+        image: &crate::Image,
+        opacity: f32,
+        tint: Option<ColorF>,
+    ) -> Self {
         self.backing = 0.0;
         if self.text_primary.r <= 0.5 {
             return self;
         }
+        let brightest = plate.brightest_part(image, opacity, tint);
         let under = |a: f32| [0, 1, 2].map(|i| brightest[i] + (BACKING[i] - brightest[i]) * a);
         let reads = |a: &f32| contrast_over(self.text_primary, under(*a)) >= SECONDARY_BAR;
-        let steps = std::iter::once(0.0).chain((0..=10u8).map(|s| 0.35 + 0.05 * f32::from(s)));
-        self.backing = steps.clone().find(reads).unwrap_or(0.85);
+        let mut steps = std::iter::once(0.0).chain((0..=10u8).map(|s| 0.35 + 0.05 * f32::from(s)));
+        self.backing = steps.find(reads).unwrap_or(0.85);
         if let (Some(plate), true) = (self.plate, self.backing > 0.0) {
             let a = self.backing;
             let mix = |c: f32, to: f32| c + (to - c) * a;
