@@ -37,6 +37,13 @@ const WM_BOX_CLOSE: u32 = msg::WM_APP + 0x71;
 /// The fence's note to itself after a drawing that moved the box's caret on the window (the
 /// plugin's new view moved the row): the input method and the system caret are told again.
 const WM_BOX_PLACE: u32 = msg::WM_APP + 0x72;
+/// Posted by every close, before the press that closed the box acts: the input context is
+/// taken from the window and given back where it belongs. The boxes of one fence share the
+/// window's input context, and an input method that keeps the typed letters to itself until
+/// a word is chosen (Sogou Pinyin sends no composition before that) learns only from a
+/// change of the context that the text it typed into is gone: without this the letters
+/// typed in the closed box went into the box opened next (measured, plan section 3b).
+const WM_BOX_RESET: u32 = msg::WM_APP + 0x73;
 /// The caret's blink.
 const TIMER_BOX_CARET: usize = 0x7B01;
 
@@ -385,8 +392,10 @@ fn finish(h: &Ctx<'_>, hwnd: HWND, how: &'static str) {
             v.box_edit = Some(b);
             return;
         };
-        // No result came: what was composed, as it stood, is the text.
-        let kept = !c.result && !c.backup.is_empty() && {
+        // No result came: what was composed, as it stood, is the text. Blanks alone are a
+        // placeholder and no text: Rime draws the letters in its own window and keeps one
+        // blank as the composition on the window (measured, plan section 3b).
+        let kept = !c.result && c.backup.iter().any(|u| !matches!(*u, 0x20 | 0x3000)) && {
             b.text.compose_result(&c.backup);
             true
         };
@@ -415,6 +424,7 @@ fn finish(h: &Ctx<'_>, hwnd: HWND, how: &'static str) {
         text: Some(text),
         submit: false,
     });
+    window::post_message(hwnd, WM_BOX_RESET, 0, 0);
     if let Some((message, wparam, lparam)) = c.replay {
         window::post_message(hwnd, message, wparam, lparam);
     }
@@ -432,6 +442,7 @@ fn cancel(h: &Ctx<'_>, hwnd: HWND) {
     if let Some(b) = gone {
         window::kill_timer(hwnd, TIMER_BOX_CARET);
         ime::drop_system_caret(hwnd);
+        window::post_message(hwnd, WM_BOX_RESET, 0, 0);
         tracing::info!(fence = %b.fence, "plugin box: closed by Esc, its row keeps the text it had");
         h.queue.push(Command::PluginLineClosed {
             fence: b.fence,
@@ -457,6 +468,21 @@ pub(super) fn on_message(
     let (open, swallow) = (h.view.try_borrow().ok())
         .and_then(|g| g.as_ref().map(|v| (v.box_edit.is_some(), v.box_swallow)))
         .unwrap_or((false, false));
+    if message == WM_BOX_RESET {
+        ime::set_enabled(hwnd, false);
+        if open {
+            ime::set_enabled(hwnd, true);
+        } else if let Ok(g) = h.view.try_borrow()
+            && let Some(v) = g.as_ref()
+        {
+            v.box_ime_back();
+        }
+        tracing::debug!(
+            open,
+            "plugin box: after a close the input context was taken from the window and given back"
+        );
+        return Some(0);
+    }
     if !open {
         if !swallow {
             return None;
