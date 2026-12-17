@@ -48,6 +48,34 @@ pub(super) fn plate_ink(theme: &Theme, plate: Plate, down: bool) -> ColorF {
     }
 }
 
+/// A slider's thumb round `at`, as WinUI's: a disc of the control's solid fill 18 DIPs across
+/// (SliderHorizontalThumbWidth, ControlSolidFillColorDefault) in a hairline, and in it a dot
+/// drawn with `dot` that grows under the pointer (SliderInnerThumbWidth 12, at 0.86 of it at
+/// rest and 1.167 under the pointer).
+pub(super) fn draw_thumb(
+    session: &DrawingSession<'_>,
+    theme: &Theme,
+    px: Px,
+    brush: &Brush,
+    at: (f32, f32),
+    hot: f32,
+    dot: &Brush,
+) {
+    let dark = theme.text_primary.r > 0.5;
+    let disc =
+        |r: f32| RoundedRect::uniform(Rect::from_xywh(at.0 - r, at.1 - r, 2.0 * r, 2.0 * r), r);
+    let (face, edge) = match dark {
+        true => (0x45, ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x18)),
+        false => (0xFF, ColorF::from_rgba8(0, 0, 0, 0x29)),
+    };
+    brush.set_color(ColorF::from_rgba8(face, face, face, 0xFF));
+    session.fill_rounded_rect(&disc(9.0), brush);
+    brush.set_color(edge);
+    let half = px.hair() / 2.0;
+    session.draw_rounded_rect(&disc(9.0 - half), brush, px.hair());
+    session.fill_rounded_rect(&disc(6.0 * (0.86 + 0.307 * hot)), dot);
+}
+
 /// The plate of a control in `rect`: its fill at rest, under the pointer (`hot`, 0 to 1) and
 /// held (`down`), a hairline round it, and one edge drawn stronger (a field's bottom edge,
 /// the edge a button's elevation shows at).

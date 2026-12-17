@@ -430,15 +430,8 @@ impl FenceChrome {
                             own.as_ref().unwrap_or(&accent),
                         );
                     }
-                    // The thumb grows a little under the pointer.
-                    let r = SCRIPT_SLIDER_INSET - 1.5 * (1.0 - hot);
-                    session.fill_rounded_rect(
-                        &RoundedRect::uniform(
-                            Rect::from_xywh(thumb_x - r, mid - r, 2.0 * r, 2.0 * r),
-                            r,
-                        ),
-                        &primary,
-                    );
+                    let dot = own.as_ref().unwrap_or(&accent);
+                    controls::draw_thumb(session, theme, px, &plate, (thumb_x, mid), hot, dot);
                     if cell.clickable {
                         painted.push(row, Part::Cell(c), hit, clip, parent);
                     }
