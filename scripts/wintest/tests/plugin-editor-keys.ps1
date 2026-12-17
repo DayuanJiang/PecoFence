@@ -81,8 +81,8 @@ Reset
 ClickAt (Hit 3); $b = Box
 Keys 'a2b'
 Check 'it opens with its text selected and takes no letters' ($b -like '3 31 0..1 - *' -and (Txt) -eq '32') "box '$b'; after a, 2, b '$(Box)'"
-[G]::Press(0x26); $n1 = Txt; [G]::Press(0x26); $n2 = Txt; [G]::Press(0x26); $n3 = Txt; [G]::Press(0x28); $n4 = Txt
-Check 'the arrows step the value and stop at its greatest' ($n1 -eq '32,2e,35' -and $n2 -eq '33' -and $n3 -eq '33' -and $n4 -eq '32,2e,35') "Up $n1; Up $n2; Up $n3; Down $n4"
+[G]::Press(0x26); $n1 = Txt; $s1 = Sel; [G]::Press(0x26); $n2 = Txt; [G]::Press(0x26); $n3 = Txt; [G]::Press(0x28); $n4 = Txt
+Check 'the arrows step the value and stop at its greatest, the caret after the value as in today''s box' ($n1 -eq '32,2e,35' -and $s1 -eq '3..3' -and $n2 -eq '33' -and $n3 -eq '33' -and $n4 -eq '32,2e,35') "Up $n1, selection $s1; Up $n2; Up $n3; Down $n4"
 [G]::Press(0x0D)
 Check 'Enter closes it: the plugin hears the text, its number and that it is valid' ((WaitEv 'event: text n=32,2e,35 as 2\.5 valid=true \|') -and (Box) -eq 'closed') "box '$(Box)'; $(Ev $script:F)"
 

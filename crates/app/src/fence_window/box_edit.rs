@@ -1126,7 +1126,6 @@ fn step(h: &Ctx<'_>, up: bool) {
         };
         let value = (base + next * step).clamp(min, max);
         changed.set(b.text.set_all(&host_view::number_text(value)));
-        b.text.select_all();
     });
     if changed.get() {
         tell(h);
