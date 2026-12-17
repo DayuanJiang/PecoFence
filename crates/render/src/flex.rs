@@ -203,14 +203,14 @@ pub(super) struct FlexCache {
     pub(super) computed: u64,
 }
 
-/// How opaque a style's colour is, whatever the theme (the system colours of buttons count
-/// as faint: on a dark plate the glass shows through a button's face, and on a light one the
-/// text's halo does not show on it).
+/// How opaque a style's colour is, whatever the theme: a system colour is as opaque as the
+/// fainter of its two (a button's face is nearly opaque, the chosen one's fill is faint).
 fn css_alpha(color: &str) -> f32 {
+    let least = |shade: look::Shade| shade.of(false).a.min(shade.of(true).a);
     match color.trim().to_ascii_lowercase().as_str() {
-        "buttonface" => 0.07,
-        "buttonborder" => 0.16,
-        "selecteditem" => 0.55,
+        "buttonface" => least(look::COLOR_NEUTRAL_BACKGROUND_ALPHA2),
+        "buttonborder" => least(look::COLOR_NEUTRAL_STROKE1),
+        "selecteditem" => least(look::SUBTLE_FILL_COLOR_SECONDARY),
         "canvastext" | "graytext" | "accentcolor" | "selecteditemtext" => 1.0,
         c => pecofence_core::script_output::css_rgba(c, false)
             .map_or(0.0, |c| f32::from(c[3]) / 255.0),
