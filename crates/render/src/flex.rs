@@ -1199,12 +1199,15 @@ impl FenceChrome {
         if row.dropdown {
             p.brush.set_color(p.theme.text_secondary);
             self.draw_dropdown_chevron(p.session, p.tt, content, p.brush)?;
+        } else if row.calendar {
+            p.brush.set_color(p.theme.text_secondary);
+            self.draw_calendar_glyph(p.session, p.tt, content, p.brush)?;
         }
         let (format, _) = self.flex_format(p.tt, row)?;
-        // A drop-down's text ends before the column of its glyph.
-        let chevron = match row.dropdown {
-            true => ((look::COMBO_BOX_DROP_DOWN_COLUMN_WIDTH * p.tt.k).round() - box_r).max(0.0),
-            false => 0.0,
+        // A drop-down's text ends before the column of its glyph, a date's too.
+        let chevron = match row.glyph_column() {
+            Some(column) => ((column * p.tt.k).round() - box_r).max(0.0),
+            None => 0.0,
         };
         let text_w = (content.width() - box_l - box_r - chevron).max(1.0);
         let placeholder = value.is_empty();

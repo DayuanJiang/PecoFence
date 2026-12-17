@@ -36,6 +36,9 @@ pub(crate) use controls::texts_on_fills;
 pub use controls::{CONTROL_H, FIELD_PAD_X, FIELD_PAD_Y};
 #[path = "flex.rs"]
 mod flex;
+#[path = "pickers.rs"]
+mod pickers;
+pub use pickers::{CalendarWords, PickerText};
 
 /// Icon-label font: the system icon-title font (`SPI_GETICONTITLELOGFONT`, which carries
 /// Settings › Accessibility › Text size, see `sysparams::icon_title_font`) with its
@@ -5303,6 +5306,9 @@ pub struct ScriptRowDraw<'a> {
     pub line: Option<(&'a str, &'a str, usize)>,
     /// The box (`line`) is a drop-down: a chevron stands at its right end.
     pub dropdown: bool,
+    /// The box (`line`) is a date: a calendar glyph stands at its right end, as on WinUI's
+    /// CalendarDatePicker.
+    pub calendar: bool,
     /// The box (`line`) cannot be typed in (HTML's `readOnly`): a fainter plate.
     pub read_only: bool,
     /// A row that is dragged among its siblings would go here: a line at this row's top
@@ -5322,6 +5328,18 @@ pub struct ScriptRowDraw<'a> {
     /// A to-do row of a plugin: as tall as a control, its box and text in the middle, and 4
     /// DIPs from the next such row (a script fence's to-do rows keep their distances).
     pub check: bool,
+}
+
+impl ScriptRowDraw<'_> {
+    /// How wide the column of the glyph at the right end of the row's box is: a drop-down's
+    /// chevron, a date's calendar.
+    fn glyph_column(&self) -> Option<f32> {
+        match (self.dropdown, self.calendar) {
+            (true, _) => Some(look::COMBO_BOX_DROP_DOWN_COLUMN_WIDTH),
+            (false, true) => Some(look::CALENDAR_DATE_PICKER_GLYPH_COLUMN_WIDTH),
+            _ => None,
+        }
+    }
 }
 
 /// The picture of an `image=` row: its decoded pixels, their cache key and the height (DIPs) it
@@ -6486,10 +6504,10 @@ impl FenceChrome {
                 Some(_) => box_x,
                 None => 0.0,
             };
-            // A drop-down's text ends before the column of its glyph.
-            let chevron = match row.dropdown {
-                true => ((look::COMBO_BOX_DROP_DOWN_COLUMN_WIDTH * tt.k).round() - inset).max(0.0),
-                false => 0.0,
+            // A drop-down's text ends before the column of its glyph, a date's too.
+            let chevron = match row.glyph_column() {
+                Some(column) => ((column * tt.k).round() - inset).max(0.0),
+                None => 0.0,
             };
             // A box's `paddingRight` keeps its text that far from its frame's right edge (a
             // button stands in its corner).
@@ -6620,6 +6638,8 @@ impl FenceChrome {
                 controls::draw_plate(session, theme, px, &plate, field, kind, state)?;
                 if row.dropdown {
                     self.draw_dropdown_chevron(session, tt, field, &secondary)?;
+                } else if row.calendar {
+                    self.draw_calendar_glyph(session, tt, field, &secondary)?;
                 }
             } else if hot > 0.0 {
                 // Held: the pressed fill, lighter than the hover's (as a WinUI list row).
@@ -6807,6 +6827,22 @@ impl FenceChrome {
         let right = field.right - (look::COMBO_BOX_DROP_DOWN_GLYPH_MARGIN_RIGHT * tt.k).round();
         let on = Rect::from_xywh(right - size, field.top, size, field.height());
         session.draw_text("\u{E70D}", &format, &on, brush);
+        Ok(())
+    }
+
+    /// The calendar glyph of a date at the right end of its `field`, in the middle of its
+    /// column, as on WinUI's CalendarDatePicker.
+    fn draw_calendar_glyph(
+        &self,
+        session: &DrawingSession<'_>,
+        tt: &ToolText,
+        field: Rect,
+        brush: &Brush,
+    ) -> Result<()> {
+        let format = self.glyph_format(look::CALENDAR_DATE_PICKER_GLYPH_FONT_SIZE * tt.k)?;
+        let column = (look::CALENDAR_DATE_PICKER_GLYPH_COLUMN_WIDTH * tt.k).round();
+        let on = Rect::from_xywh(field.right - column, field.top, column, field.height());
+        session.draw_text("\u{E787}", &format, &on, brush);
         Ok(())
     }
 
@@ -7553,6 +7589,7 @@ mod tests {
             canvas: None,
             line: None,
             dropdown: false,
+            calendar: false,
             read_only: false,
             insert: None,
             scroll: None,

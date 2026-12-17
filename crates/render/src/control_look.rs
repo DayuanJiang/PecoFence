@@ -119,6 +119,48 @@ pub const CONTROL_STROKE_COLOR_SECONDARY: Shade = Shade(0x2900_0000, 0x18FF_FFFF
 /// SubtleFillColorSecondary: ListViewItemBackgroundSelected, the chosen one of several
 /// (CSS SelectedItem).
 pub const SUBTLE_FILL_COLOR_SECONDARY: Shade = Shade(0x0900_0000, 0x0FFF_FFFF);
+/// SubtleFillColorTertiary: CalendarViewCalendarItemPressedBackground and
+/// LoopingSelectorItemBackgroundPressed, a day or a time item that is held.
+pub const SUBTLE_FILL_COLOR_TERTIARY: Shade = Shade(0x0600_0000, 0x0AFF_FFFF);
+/// ControlStrongFillColorDisabled: CalendarViewNavigationButtonForegroundDisabled, an arrow
+/// with nothing to go to. (An arrow that has: ControlStrongFillColorDefault, also the
+/// CalendarViewBlackoutStrikethroughBrush.)
+pub const CONTROL_STRONG_FILL_COLOR_DISABLED: Shade = Shade(0x5100_0000, 0x3FFF_FFFF);
+/// TextFillColorDisabled: CalendarViewHeaderNavigationButtonForegroundDisabled, the header
+/// of the last view.
+pub const TEXT_FILL_COLOR_DISABLED: Shade = Shade(0x5C00_0000, 0x5DFF_FFFF);
+/// DividerStrokeColorDefault: TimePickerFlyoutPresenterSpacerFill, the lines inside a
+/// flyout.
+pub const DIVIDER_STROKE_COLOR_DEFAULT: Shade = Shade(0x0F00_0000, 0x15FF_FFFF);
+
+// controls/dev/CommonStyles/CalendarDatePicker_themeresources.xaml
+
+/// The CalendarGlyph of a date's field (E787): its FontSize, and its column's Width.
+pub const CALENDAR_DATE_PICKER_GLYPH_FONT_SIZE: f32 = 12.0;
+pub const CALENDAR_DATE_PICKER_GLYPH_COLUMN_WIDTH: f32 = 32.0;
+
+// controls/dev/CommonStyles/CalendarView_themeresources.xaml
+
+/// CalendarViewHeaderNavigationFontWeight and CalendarViewWeekDayFontWeight (SemiBold); the
+/// day names are CaptionTextBlockStyle (12).
+pub const CALENDAR_VIEW_HEADER_NAVIGATION_FONT_WEIGHT: i32 = 600;
+pub const CALENDAR_VIEW_WEEK_DAY_FONT_SIZE: f32 = 12.0;
+/// CalendarViewNavigationButtonFontSize: the arrows (EDDB, EDDC), also a time column's.
+pub const CALENDAR_VIEW_NAVIGATION_BUTTON_FONT_SIZE: f32 = 8.0;
+/// CalendarViewHeaderNavigationButtonPadding, its left side.
+pub const CALENDAR_VIEW_HEADER_NAVIGATION_BUTTON_PADDING_LEFT: f32 = 8.0;
+/// A day that cannot be chosen: a line through a square this many times the text's size
+/// (CalendarViewBaseItemChrome.cpp, s_strikethroughFontSizeMultiplier).
+pub const CALENDAR_VIEW_STRIKETHROUGH_FONT_SIZE_MULTIPLIER: f32 = 1.25;
+
+// controls/dev/CommonStyles/TimePicker_themeresources.xaml, DateTimePickerFlyout_themeresources.xaml
+
+/// LoopingSelectorItemMargin: an item's plate inside its place, sideways and up and down.
+pub const LOOPING_SELECTOR_ITEM_MARGIN: [f32; 2] = [4.0, 2.0];
+/// LoopingSelectorUpDownButtonHeight.
+pub const LOOPING_SELECTOR_UP_DOWN_BUTTON_HEIGHT: f32 = 34.0;
+/// The tick and the cross (E8FB, E711) of TimePickerFlyoutPresenter: their FontSize.
+pub const TIME_PICKER_FLYOUT_COMMAND_FONT_SIZE: f32 = 16.0;
 
 // ---------------------------------------------------------------------------------------
 // Fluent UI React v9: microsoft/fluentui

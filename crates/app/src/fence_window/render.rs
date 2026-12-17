@@ -2613,6 +2613,7 @@ impl FenceViewState {
                     (l.shown(), l.placeholder.as_str(), lines)
                 }),
                 dropdown: r.input.as_ref().is_some_and(|i| i.kind == "select"),
+                calendar: r.input.as_ref().is_some_and(|i| i.kind == "date"),
                 read_only: r.input.as_ref().is_some_and(|i| i.read_only),
                 insert: (self.reorder.and_then(|r| r.0))
                     .filter(|gap| gap.row == i)
