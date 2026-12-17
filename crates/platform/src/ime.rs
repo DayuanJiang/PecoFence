@@ -213,8 +213,6 @@ pub const GCS_COMP_STR: u32 = 0x0008;
 pub const GCS_COMP_ATTR: u32 = 0x0010;
 pub const GCS_CURSOR_POS: u32 = 0x0080;
 pub const GCS_RESULT_STR: u32 = 0x0800;
-pub const IMR_RECONVERTSTRING: usize = 4;
-pub const IMR_CONFIRMRECONVERTSTRING: usize = 5;
 pub const IMR_QUERYCHARPOSITION: usize = 6;
 pub const IMR_DOCUMENTFEED: usize = 7;
 
@@ -322,10 +320,9 @@ pub fn answer_char(lparam: isize, at: POINT, line_height: u32, document: RECT) {
     }
 }
 
-/// The answer to IMR_DOCUMENTFEED and IMR_RECONVERTSTRING: `text` with the part that is (or
-/// is to become) the composition, `from` for `len` units. Returns the bytes needed, or 0
-/// when the buffer is too small; with no buffer (lParam 0) only the size. ImmPad
-/// OnDocumentFeed, OnReconvertString.
+/// The answer to IMR_DOCUMENTFEED: `text` with the part that is the composition, `from`
+/// for `len` units. Returns the bytes needed, or 0 when the buffer is too small; with no
+/// buffer (lParam 0) only the size. ImmPad OnDocumentFeed.
 pub fn answer_reconvert(lparam: isize, text: &[u16], from: usize, len: usize) -> isize {
     let head = size_of::<ReconvertString>();
     let size = head + text.len() * 2;
@@ -352,14 +349,6 @@ pub fn answer_reconvert(lparam: isize, text: &[u16], from: usize, len: usize) ->
         );
     }
     size as isize
-}
-
-/// IMR_CONFIRMRECONVERTSTRING: the part the input method settled on, as (first unit, units)
-/// inside the text that was handed to it.
-pub fn confirmed_reconvert(lparam: isize) -> Option<(usize, usize)> {
-    let p = lparam as *const ReconvertString;
-    // SAFETY: Windows hands the structure back that `answer_reconvert` filled.
-    unsafe { (!p.is_null()).then(|| ((*p).comp_offset as usize / 2, (*p).comp_len as usize)) }
 }
 
 /// What the keyboard layout of this thread says of its input method: IGP_PROPERTY (bit
