@@ -906,12 +906,24 @@ impl Theme {
         };
         let mut steps = std::iter::once(0.0).chain((0..=13u8).map(|s| first + 0.05 * f32::from(s)));
         let a = steps.find(reads).unwrap_or(0.85).min(0.85);
-        if a > 0.0 {
-            self.backing = ColorF::new(to[0], to[1], to[2], a);
-            if let Some(plate) = self.plate {
-                let [r, g, b] = over([plate.r, plate.g, plate.b], self.backing);
-                self.plate = Some(ColorF::new(r, g, b, 1.0));
-            }
+        match a > 0.0 {
+            true => self.with_backing(ColorF::new(to[0], to[1], to[2], a)),
+            false => self,
+        }
+    }
+
+    /// These text colours with the backing `backing` over the plate (a fence that is being
+    /// dragged keeps the backing it had).
+    pub fn with_backing(mut self, backing: ColorF) -> Self {
+        self.backing = backing;
+        if let (Some(plate), true) = (self.plate, backing.a > 0.0) {
+            let mix = |under: f32, top: f32| under + (top - under) * backing.a;
+            self.plate = Some(ColorF::new(
+                mix(plate.r, backing.r),
+                mix(plate.g, backing.g),
+                mix(plate.b, backing.b),
+                1.0,
+            ));
         }
         self
     }

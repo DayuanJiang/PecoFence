@@ -4251,6 +4251,10 @@ impl App {
                 tracing::debug!(%fence, ?rect, "bounds of a fence with a room for dragged icons not saved");
             }
             Command::FenceBoundsChanged { fence, rect } => {
+                // (A script or plugin fence's backing is worked out for where it stands now.)
+                if let Some(w) = self.fences.get(&fence) {
+                    w.redraw_after_move();
+                }
                 let (rolled, expanded) = self
                     .fences
                     .get(&fence)

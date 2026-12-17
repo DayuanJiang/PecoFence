@@ -423,8 +423,20 @@ impl FenceViewState {
             (plate, live.as_ref().or(self.backdrop_crop.as_ref()))
         else {
             self.plate_kept.replace(None);
+            self.backing_fade.set(None);
             return ink;
         };
+        // While the fence is dragged its backing stays as it was (worked out again when the
+        // move ends, `redraw_after_move`): the plate does not change under the pointer as
+        // the fence crosses the wallpaper. Not when the text colour turned meanwhile: the
+        // other text needs the other backing.
+        let light = |t: &Theme| t.text_primary.r > 0.5;
+        if self.dragged()
+            && let Some(kept) = self.plate_kept.borrow().as_ref()
+            && light(&kept.backed) == light(&ink)
+        {
+            return self.faded(ink.with_backing(kept.backed.backing));
+        }
         // This runs several times a frame: the backing and the plate's colours by cell are
         // kept for the crop, the plate and the text colour they were worked out for. (Not
         // over a live wallpaper, whose picture is another one at every frame.)
@@ -438,7 +450,7 @@ impl FenceViewState {
         if live.is_none()
             && let Some(kept) = self.plate_kept.borrow().as_ref().filter(|k| k.key == key)
         {
-            return kept.backed;
+            return self.faded(kept.backed);
         }
         let backed = ink.with_backing_over(&self.theme, image, opacity, tint);
         let grid = backed.plate_grid(&self.theme, image, opacity, tint);
@@ -462,7 +474,56 @@ impl FenceViewState {
                 "backing of a fence of rows picked for the plate's weakest part"
             );
         }
-        backed
+        self.faded(backed)
+    }
+
+    /// The user is moving this fence: by its title (`remote_drag`) or in Windows' own move
+    /// and size loop.
+    fn dragged(&self) -> bool {
+        self.remote_drag.is_some()
+            || (self.behavior.size_move.try_borrow()).is_ok_and(|m| {
+                (m.as_ref()).is_some_and(|m| m.hwnd == self.hwnd || m.group.contains(&self.hwnd))
+            })
+    }
+
+    /// `theme` with its backing as strong as it shows now: a backing of another strength
+    /// (or none) comes in over 150 ms from the one that showed, with the app's own tween
+    /// (the plate and the rows are drawn each frame meanwhile, `backing_fading`). A fence's
+    /// first backing and the other backing (the text colour turned) show at once.
+    fn faded(&self, mut theme: Theme) -> Theme {
+        const FADE: Duration = Duration::from_millis(150);
+        let now = Instant::now();
+        let to = theme.backing;
+        let light = |c: ColorF| c.r > 0.5;
+        let next = match self.backing_fade.get() {
+            Some((t, c)) if (t.target() - to.a).abs() < 1e-4 => {
+                (t, if to.a > 0.0 { to } else { c })
+            }
+            Some((t, c)) if to.a == 0.0 || t.target() == 0.0 || light(c) == light(to) => (
+                Tween::new(t.value_at(now), to.a, FADE, Curve::Linear, now),
+                if to.a > 0.0 { to } else { c },
+            ),
+            _ => (Tween::at(to.a, now), to),
+        };
+        self.backing_fade.set(Some(next));
+        theme.backing = ColorF {
+            a: next.0.value_at(now),
+            ..next.1
+        };
+        theme
+    }
+
+    /// The backing is on its way to another strength (`faded`).
+    pub(super) fn backing_fading(&self, now: Instant) -> bool {
+        (self.backing_fade.get()).is_some_and(|(t, _)| !t.is_done(now))
+    }
+
+    /// The fence was moved (the app hears its new bounds): a script or plugin fence is drawn
+    /// once more, with the backing for where it stands now.
+    pub(super) fn redraw_after_move(&mut self) {
+        if self.script.is_some() {
+            let _ = self.redraw();
+        }
     }
 
     /// Adapt content to the clear plate instead of darkening the whole wallpaper.
@@ -1357,7 +1418,8 @@ impl FenceViewState {
             || !self.peek_t.is_done(now)
             || !self.tab_slide.is_empty()
             || self.tab_settle.is_some()
-            || self.lock_pulse.is_some();
+            || self.lock_pulse.is_some()
+            || self.backing_fading(now);
         if self.chrome_busy {
             self.frames.request();
         }
@@ -2694,7 +2756,7 @@ impl FenceViewState {
             })?;
         self.note_draw_result(ok);
         // The frame clock goes on until the plates have faded.
-        self.content_busy = self.script_fades.busy(now);
+        self.content_busy = self.script_fades.busy(now) || self.backing_fading(now);
         if self.content_busy {
             self.frames.request();
         }

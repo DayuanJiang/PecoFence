@@ -590,6 +590,9 @@ pub struct FenceViewState {
     /// A script or plugin fence's text colours with its backing and the plate's colours by
     /// cell, as worked out last (`material_foreground`).
     pub(super) plate_kept: RefCell<Option<PlateKept>>,
+    /// The backing's strength on its way to the one worked out last, and its colour
+    /// (`faded`). None: no backing was shown yet.
+    pub(super) backing_fade: Cell<Option<(Tween, ColorF)>>,
     /// Screen rect (left, top, width, height) `backdrop_crop` was cut for. While the height
     /// animates the crop covers the taller end, so the per-frame chrome draws reuse it.
     pub(super) backdrop_rect: Option<(i32, i32, i32, i32)>,

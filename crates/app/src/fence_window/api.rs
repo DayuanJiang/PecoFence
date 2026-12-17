@@ -278,6 +278,7 @@ impl FenceWindow {
             backing_logged: Cell::new(0.0),
             crop_serial: 0,
             plate_kept: RefCell::new(None),
+            backing_fade: Cell::new(None),
             fit_first_rows: false,
             bare_dark_text: Cell::new(None),
             light_text: Cell::new(None),
@@ -2284,6 +2285,12 @@ impl FenceWindow {
         let v = guard.as_ref()?;
         let c = window::screen_to_client(v.hwnd, pecofence_platform::POINT { x, y });
         v.script_node_at(c.x, c.y)
+    }
+
+    /// The fence's move ended: a script or plugin fence is drawn once more (its backing is
+    /// kept while it is dragged).
+    pub fn redraw_after_move(&self) {
+        self.with_view(|v| v.redraw_after_move());
     }
 
     /// A plugin fence made just now: it takes the height of its first rows once they are
