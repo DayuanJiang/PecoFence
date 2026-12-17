@@ -482,8 +482,8 @@ fn press(out: &mut Vec<(&'static str, Value)>, id: &Value) {
 }
 
 /// The events a user's clicks send for the view's rows and cells with an id (the rows inside
-/// containers too), and for a row's own menu, a box of several lines, a row that hears of the
-/// pointer and the wheel.
+/// containers too), and for a row's own menu, a row's input (a button is clicked; a box is typed
+/// in unless it is `readOnly`), a row that hears of the pointer and the wheel.
 fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
     let mut out = Vec::new();
     let mut moved = false;
@@ -556,6 +556,28 @@ fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
         if let Some(input) = row.get("input") {
             let id = input.get("id").or(row.get("id")).cloned();
             let kind = input.get("type").and_then(Value::as_str);
+            // HTML's `button` and `submit`: a click with the input's id, as on a cell that is
+            // a button. (A button without an id of its own has the row's, and the row was
+            // clicked above.)
+            if matches!(kind, Some("button" | "submit")) {
+                let own = input.get("id").filter(|own| row.get("id") != Some(*own));
+                if let Some(own) = own {
+                    press(&mut out, own);
+                    out.push(("dblclick", json!({ "id": own })));
+                }
+                continue;
+            }
+            // A box, a drop-down or a date with `readOnly` does not open: nothing is typed
+            // or chosen in it.
+            let fixed = (["readOnly", "readonly"].iter())
+                .any(|name| input.get(*name).and_then(Value::as_bool) == Some(true));
+            let field = matches!(
+                kind,
+                Some("line" | "text" | "number" | "select" | "date" | "time")
+            );
+            if fixed && field {
+                continue;
+            }
             if kind == Some("select") {
                 // The second choice, else the first.
                 let options = input.get("options").and_then(Value::as_array);
@@ -1264,6 +1286,51 @@ mod tests {
             json!({ "wifi": true, "vol": "50", "unit": "f", "min": "7", "ink": "#336699" }),
             "{json}"
         );
+    }
+
+    #[test]
+    fn a_button_and_a_submit_button_are_clicked_and_a_read_only_box_is_left_alone() {
+        // Two buttons with an id of their own, one with its row's id, three fields that
+        // cannot be typed in or chosen from, and a box that can.
+        let main = "let got = [];
+            const draw = () => pf.show({ rows: [{ text: got.join(' ') },
+                { input: { type: 'button', id: 'no', value: 'Cancel' } },
+                { input: { type: 'submit', id: 'go', value: 'Save' }, tip: 'Saves it' },
+                { input: { type: 'button', value: 'Row' }, id: 'row' },
+                { input: { type: 'line', id: 'shown', value: 'kept', readOnly: true } },
+                { input: { type: 'text', id: 'notes', value: 'kept', readOnly: true } },
+                { input: { type: 'select', id: 'unit', value: 'c', readOnly: true,
+                    options: [{ value: 'c' }, { value: 'f' }] } },
+                { input: { type: 'line', id: 'name', value: '' } }] });
+            pf.on('start', draw);
+            for (const name of ['pointerdown', 'pointerup', 'click', 'dblclick', 'input', 'text', 'change', 'submit'])
+                pf.on(name, (e) => { got.push(name + ':' + e.id + (e.offsetX === undefined ? '' : '@' + e.offsetX)); draw(); });";
+        let (passed, json) = run("buttons", "0.5.7", main);
+        assert!(passed, "{json}");
+        let shown = json["lastView"]["rows"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        let heard = |what: &str| shown.split(' ').filter(|h| *h == what).count();
+        // Each button: the press, the release and the click where the pointer is, then the
+        // double-click; a submit button sends `click`, as a button does.
+        for id in ["no", "go"] {
+            for name in ["pointerdown", "pointerup", "click"] {
+                assert_eq!(
+                    heard(&format!("{name}:{id}@4")),
+                    1,
+                    "{name} {id} in {shown}"
+                );
+            }
+            assert_eq!(heard(&format!("dblclick:{id}")), 1, "{id} in {shown}");
+        }
+        assert_eq!(heard("submit:go"), 0, "{shown}");
+        // The button with its row's id is clicked once, with the row.
+        assert_eq!(heard("click:row@4"), 1, "{shown}");
+        // Nothing reaches the three that are read-only; the plain box is typed in.
+        for id in ["shown", "notes", "unit"] {
+            assert!(!shown.contains(&format!(":{id}")), "{id} in {shown}");
+        }
+        assert_eq!((heard("input:name"), heard("text:name")), (3, 1), "{shown}");
     }
 
     #[test]
