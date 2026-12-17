@@ -370,7 +370,7 @@ pub fn begin_line_input(
         let shown = copy.ground(side / 2)?;
         Some((
             copy,
-            focused_ground(shown, ink),
+            focused_ground(shown, ink, lines > 1),
             if glass { 8.0 } else { 4.0 },
         ))
     });
@@ -457,18 +457,18 @@ pub(crate) fn box_colors(ink: ColorF) -> (bool, u32) {
     (dark, ink_over(ink, edit::back_color(dark)))
 }
 
-/// The ground of a plugin's open box: the colour its field shows (`shown`, a COLORREF), taken
-/// part of the way to WinUI's fill of a focused text box (ControlFillColorInputActive: white
-/// under dark text, #1E1E1E under light text). A field under the pointer is more see-through
-/// than one at rest (ControlFillColorSecondary); this much brings it back to the resting look,
-/// so the open box stands among the fields beside it as one of them.
-fn focused_ground(shown: u32, ink: ColorF) -> u32 {
+/// The ground of a plugin's open box: the colour its field shows (`shown`, a COLORREF), a
+/// step lighter, so that the box that is typed in stands out and does not flash white. On a
+/// light plate a box of several lines goes from white 26 % to white 45 %, a one-line field
+/// from 38 % to 70 %; on a dark plate from 6 % to 10 % and from 8 % to 14 % (the part of the
+/// way to white that takes a field at rest there).
+fn focused_ground(shown: u32, ink: ColorF, several: bool) -> u32 {
     let light_text = 0.2126 * ink.r + 0.7152 * ink.g + 0.0722 * ink.b > 0.5;
-    // (On a light plate the fields are faint, white at 38 %: the open box is nearly white.)
-    let (to, part) = if light_text {
-        (30.0, 0.3)
-    } else {
-        (255.0, 0.85)
+    let (to, part) = match (light_text, several) {
+        (false, true) => (255.0, (0.45 - 0.26) / (1.0 - 0.26)),
+        (false, false) => (255.0, (0.70 - 0.38) / (1.0 - 0.38)),
+        (true, true) => (255.0, 0.043),
+        (true, false) => (255.0, 0.065),
     };
     let [r, g, b, _] = shown.to_le_bytes();
     let mix = |c: u8| (f32::from(c) + (to - f32::from(c)) * part).round() as u8;
@@ -978,7 +978,11 @@ fn begin_rename_at(
         ctl.set_back_color(*color);
     }
     if let Some((face, weight)) = font {
-        ctl.set_font_weight(face, font_dip, dpi, weight);
+        // A plugin's box stands over text drawn in grey-scale: its own text is smoothed so.
+        match ground {
+            Some(_) => ctl.set_font_grey(face, font_dip, dpi, weight),
+            None => ctl.set_font_weight(face, font_dip, dpi, weight),
+        }
         ctl.set_margins(0);
     }
     let item_box = item_box.map(|b| ItemBox {

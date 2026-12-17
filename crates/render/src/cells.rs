@@ -104,7 +104,12 @@ impl FenceChrome {
                 natural.push(w);
                 continue;
             }
-            let text = if cell.text.is_empty() { " " } else { cell.text };
+            // (A button's glyph before its text is drawn apart: the layout is the text's.)
+            let text = match Self::glyph_label(cell) {
+                Some((_, rest)) => rest,
+                None if cell.text.is_empty() => " ",
+                None => cell.text,
+            };
             let format = if cell.bold {
                 &tt.bold
             } else if is_icon_text(text) {
@@ -121,13 +126,19 @@ impl FenceChrome {
                 // with an icon alone is a square; else the text with its side padding, and
                 // never narrower than a button.
                 Some(kind) => own.unwrap_or_else(|| {
-                    let padded = text_w + 2.0 * scaled(controls::BUTTON_PAD_X);
+                    let padded = match Self::glyph_label(cell) {
+                        // A glyph, 8 from the text, both 8 in from the button's sides.
+                        Some(_) => Self::mark_room(tt, cell) + text_w + scaled(8.0),
+                        None => text_w + 2.0 * scaled(controls::BUTTON_PAD_X),
+                    };
                     match kind {
                         ButtonKind::Quiet if is_icon_text(text) => {
                             scaled(cell.line.max(controls::CONTROL_H))
                         }
-                        // (Its plate shows only under the pointer: its text keeps its place
-                        // 12 DIPs from where the button ends.)
+                        // (A tool button's text stands 8 DIPs in.)
+                        ButtonKind::Quiet if Self::glyph_label(cell).is_none() => {
+                            text_w + 2.0 * scaled(8.0)
+                        }
                         ButtonKind::Quiet => padded,
                         _ => padded.max(scaled(controls::BUTTON_MIN_W)),
                     }
@@ -331,7 +342,12 @@ impl FenceChrome {
             let ty = y
                 + (cell_h - stack) / 2.0
                 + (c - leader[c]) as f32 * (line_h + 2.0 * SCRIPT_ROW_PAD_Y);
-            let text_x = cx + room + (w - room - text_w).max(0.0) * cell.align;
+            // (After a button's glyph the text starts at once.)
+            let align = match Self::glyph_label(cell) {
+                Some(_) => 0.0,
+                None => cell.align,
+            };
+            let text_x = cx + room + (w - room - text_w).max(0.0) * align;
             places.push(Some(CellPlace::Text {
                 cx,
                 ty,
@@ -502,15 +518,45 @@ impl FenceChrome {
                         };
                         let down = pressed == Some((row, c));
                         let on = Rect::from_xywh(cx, ty - (cell_h - line_h) / 2.0, w, cell_h);
-                        controls::draw_plate(session, theme, px, &plate, on, kind, (hot, down))?;
+                        let state = (hot, down);
+                        controls::draw_plate_round(
+                            session,
+                            theme,
+                            px,
+                            &plate,
+                            on,
+                            kind,
+                            state,
+                            cell.radius,
+                        )?;
                         if cell.clickable {
                             painted.push(row, Part::Cell(c), on, clip, parent);
                         }
                         let ink = cell.color.unwrap_or(controls::plate_ink(theme, kind));
                         plate.set_color(ink);
+                        let icon = is_icon_text(cell.text);
+                        if icon && cell.glyph > 0.0 {
+                            // An icon in a size of its own, in the middle of the button.
+                            let format = TextFormat::with_locale(
+                                crate::theme::font_icons(),
+                                cell.glyph * tt.k,
+                                FontWeight::NORMAL,
+                                text_locale(),
+                            )?
+                            .with_alignment(TextAlignment::Center)
+                            .with_paragraph_alignment(ParagraphAlignment::Center)
+                            .with_word_wrapping(WordWrapping::NoWrap);
+                            session.draw_text(cell.text, &format, &on, &plate);
+                            continue;
+                        }
+                        if let Some((glyph, _)) = Self::glyph_label(cell) {
+                            let mark = self.layout_in(glyph, &tt.icon, f32::MAX, f32::MAX)?;
+                            let top = on.top + (cell_h - mark.metrics().height) / 2.0;
+                            let at = Vector2::new(cx + (8.0 * tt.k).round(), top);
+                            session.draw_text_layout_color(at, &mark, &plate);
+                        }
                         let top = ty + (line_h - layout.metrics().height) / 2.0;
-                        let at =
-                            Vector2::new(text_x, if is_icon_text(cell.text) { top } else { ty });
+                        let at = Vector2::new(text_x, if icon { top } else { ty });
                         session.draw_text_layout_color(at, layout, &plate);
                         continue;
                     }
@@ -569,9 +615,26 @@ impl FenceChrome {
         Ok(())
     }
 
+    /// A button whose label starts with a character of Segoe Fluent Icons and goes on with
+    /// text (HTML has no field for a button's glyph): the glyph and the text after it.
+    fn glyph_label<'a>(cell: &ScriptCellDraw<'a>) -> Option<(&'a str, &'a str)> {
+        cell.button?;
+        let first = cell.text.chars().next()?;
+        if !('\u{E000}'..='\u{F8FF}').contains(&first) {
+            return None;
+        }
+        let (glyph, rest) = cell.text.split_at(first.len_utf8());
+        let rest = rest.trim_start();
+        (!rest.is_empty()).then_some((glyph, rest))
+    }
+
     /// The room the box before a cell's text takes: a check box's or a radio button's, and a
     /// colour's swatch, which is 4 DIPs wider.
     fn mark_room(tt: &ToolText, cell: &ScriptCellDraw<'_>) -> f32 {
+        // A button's glyph: 8 in, 16 wide, 8 before the text.
+        if Self::glyph_label(cell).is_some() {
+            return (32.0 * tt.k).round();
+        }
         match (cell.checkbox, cell.mark) {
             (None, _) => 0.0,
             (Some(_), CellMark::Swatch(_)) => tt.todo_room() + (4.0 * tt.k).round(),

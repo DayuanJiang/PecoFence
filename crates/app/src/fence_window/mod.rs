@@ -1134,6 +1134,10 @@ pub struct ScriptCellView {
     pub button: Option<pecofence_render::fence_chrome::ButtonKind>,
     /// A button's own height in DIPs (its style's `height`); 0: a control's.
     pub line: f32,
+    /// A button's own corner radius (its style's `borderRadius`) and the size of its icon
+    /// (its style's `fontSize`; 0: the usual one).
+    pub radius: Option<f32>,
+    pub glyph: f32,
 }
 
 /// A plugin row's input that is drawn as a cell, with what its events carry.

@@ -210,7 +210,8 @@ fn css_alpha(color: &str) -> f32 {
     match color.trim().to_ascii_lowercase().as_str() {
         "buttonface" => 0.07,
         "buttonborder" => 0.16,
-        "canvastext" | "graytext" | "accentcolor" => 1.0,
+        "selecteditem" => 0.55,
+        "canvastext" | "graytext" | "accentcolor" | "selecteditemtext" => 1.0,
         c => pecofence_core::script_output::css_rgba(c, false)
             .map_or(0.0, |c| f32::from(c[3]) / 255.0),
     }
@@ -265,7 +266,11 @@ fn css_color(theme: &Theme, color: &str) -> Option<ColorF> {
         "buttonface" => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x2E)),
         "buttonborder" if dark => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x12)),
         "buttonborder" => Some(ColorF::from_rgba8(0, 0, 0, 0x0F)),
-        "canvastext" => Some(theme.text_primary),
+        // The chosen one of several (a segment, a chip): a standard button's fill, with the
+        // fence's text on it.
+        "selecteditem" if dark => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x24)),
+        "selecteditem" => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x8C)),
+        "canvastext" | "selecteditemtext" => Some(theme.text_primary),
         "graytext" => Some(theme.text_secondary),
         "accentcolor" => Some(theme.accent),
         c => pecofence_core::script_output::css_rgba(c, dark)

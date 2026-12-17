@@ -326,6 +326,28 @@ impl EditControl {
         }
     }
 
+    /// [`Self::set_font_weight`] with grey-scale smoothing: a box over text that the fence
+    /// draws in grey-scale (a plugin's box), so that opening it does not turn the text's
+    /// edges to ClearType's colours.
+    pub fn set_font_grey(&mut self, face: &str, font_dip: f32, dpi: u32, weight: i32) {
+        const ANTIALIASED_QUALITY: u32 = 4;
+        // SAFETY: plain GDI and message calls; the old font goes once the control has the new.
+        unsafe {
+            let font = make_font_smoothed(face, font_dip, dpi, weight, ANTIALIASED_QUALITY);
+            if font.0.is_null() {
+                return;
+            }
+            SendMessageW(
+                self.hwnd,
+                WM_SETFONT as u32,
+                WPARAM(font.0 as usize),
+                LPARAM(1),
+            );
+            let _ = DeleteObject(HGDIOBJ(self.font.0));
+            self.font = font;
+        }
+    }
+
     /// Left and right text margins in pixels (the default follows the font).
     pub fn set_margins(&self, px: i32) {
         let m = px.clamp(0, 0xFFFF) as usize;
@@ -682,6 +704,22 @@ pub fn caret_blink_ms() -> Option<u32> {
 /// # Safety
 /// A plain GDI call; the caller owns the font and deletes it.
 unsafe fn make_font(face: &str, font_dip: f32, dpi: u32, weight: i32) -> HFONT {
+    // SAFETY: as for the call below.
+    unsafe { make_font_smoothed(face, font_dip, dpi, weight, CLEARTYPE_QUALITY as u32) }
+}
+
+/// [`make_font`] with the smoothing given (ClearType, or grey-scale as Direct2D draws a
+/// fence's text).
+///
+/// # Safety
+/// A plain GDI call; the caller owns the font and deletes it.
+unsafe fn make_font_smoothed(
+    face: &str,
+    font_dip: f32,
+    dpi: u32,
+    weight: i32,
+    quality: u32,
+) -> HFONT {
     let face = to_wide(face);
     // SAFETY: the face buffer outlives the call.
     unsafe {
@@ -697,7 +735,7 @@ unsafe fn make_font(face: &str, font_dip: f32, dpi: u32, weight: i32) -> HFONT {
             DEFAULT_CHARSET as u32,
             OUT_DEFAULT_PRECIS as u32,
             CLIP_DEFAULT_PRECIS as u32,
-            CLEARTYPE_QUALITY as u32,
+            quality,
             (DEFAULT_PITCH | FF_DONTCARE) as u32,
             PCWSTR(face.as_ptr()),
         )

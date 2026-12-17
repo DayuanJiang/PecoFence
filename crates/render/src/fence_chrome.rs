@@ -5323,6 +5323,10 @@ pub struct ScriptCellDraw<'a> {
     /// The least height of the cell's line in DIPs at the normal text size: a cell that
     /// stands for one of HTML's inputs is as tall as a control ([`CONTROL_H`]). 0: none.
     pub line: f32,
+    /// A button's own corner radius (its style's `borderRadius`; None: the look's), and the
+    /// size of the icon of a button that is an icon alone (its style's `fontSize`; 0: 16).
+    pub radius: Option<f32>,
+    pub glyph: f32,
 }
 
 /// What a button looks like: the standard one, the accent one (HTML's `submit`, a view's one
@@ -8564,6 +8568,8 @@ mod tests {
             mark: CellMark::Check,
             button: None,
             line: 0.0,
+            radius: None,
+            glyph: 0.0,
         }
     }
 

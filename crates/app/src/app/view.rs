@@ -257,6 +257,8 @@ impl App {
                     control: None,
                     button: None,
                     line: 0.0,
+                    radius: None,
+                    glyph: 0.0,
                 });
                 // A check box, a slider, a radio button and a colour are drawn as a cell with
                 // the row's text beside it.
@@ -305,6 +307,8 @@ impl App {
                     ScriptCellView {
                         width: style.and_then(|s| px(s.width)),
                         line: style.and_then(|s| px(s.height)).unwrap_or(0.0),
+                        radius: style.map(|s| s.radius).filter(|r| *r > 0.0),
+                        glyph: style.and_then(|s| px(s.font_size)).unwrap_or(0.0),
                         text: if i.value.is_empty() { r.text.clone() } else { i.value.clone() },
                         tip: r.tip.clone(),
                         clickable: id.is_some(),

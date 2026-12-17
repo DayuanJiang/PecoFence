@@ -36,7 +36,7 @@ pub(super) enum Plate {
     Button,
     /// The accent button (HTML's `submit`).
     Accent,
-    /// A button without a plate at rest (a tool button).
+    /// A tool button: a faint plate without a hairline.
     Quiet,
 }
 
@@ -120,7 +120,23 @@ pub(super) fn draw_plate(
     brush: &Brush,
     rect: Rect,
     plate: Plate,
+    state: (f32, bool),
+) -> Result<()> {
+    draw_plate_round(session, theme, px, brush, rect, plate, state, None)
+}
+
+/// [`draw_plate`] with corners of the control's own (`corner`: a round button), else the
+/// look's.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_plate_round(
+    session: &DrawingSession<'_>,
+    theme: &Theme,
+    px: Px,
+    brush: &Brush,
+    rect: Rect,
+    plate: Plate,
     (hot, down): (f32, bool),
+    corner: Option<f32>,
 ) -> Result<()> {
     let dark = theme.text_primary.r > 0.5;
     let grey = |v: f32, percent: f32| ColorF {
@@ -136,11 +152,11 @@ pub(super) fn draw_plate(
     let accent = theme.accent_beside_text();
     // At rest, under the pointer, held.
     let [rest, over, held] = match (plate, dark) {
-        (Plate::Field, false) => [white(38.0), white(50.0), white(50.0)],
+        (Plate::Field, false) => [white(38.0), white(48.0), white(48.0)],
         (Plate::Field, true) => [white(8.0), white(11.0), white(11.0)],
         (Plate::Box, false) => [white(26.0), white(36.0), white(36.0)],
         (Plate::Box, true) => [white(6.0), white(9.0), white(9.0)],
-        (Plate::Select, false) => [white(38.0), white(50.0), white(30.0)],
+        (Plate::Select, false) => [white(38.0), white(48.0), white(30.0)],
         (Plate::Select, true) => [white(8.0), white(11.0), white(6.0)],
         (Plate::ReadOnly, false) => [white(14.0); 3],
         (Plate::ReadOnly, true) => [white(4.0); 3],
@@ -151,8 +167,9 @@ pub(super) fn draw_plate(
             lerp(accent, white(100.0), 0.1),
             lerp(accent, black(100.0), 0.16),
         ],
-        (Plate::Quiet, false) => [black(0.0), black(4.0), black(2.5)],
-        (Plate::Quiet, true) => [white(0.0), white(6.0), white(4.0)],
+        // (It reads as a button at rest, and held it is stronger than under the pointer.)
+        (Plate::Quiet, false) => [black(5.0), black(9.0), black(13.0)],
+        (Plate::Quiet, true) => [white(7.0), white(12.0), white(16.0)],
     };
     let fill = if down { held } else { lerp(rest, over, hot) };
     let glass = theme.liquid_glass;
@@ -173,7 +190,7 @@ pub(super) fn draw_plate(
         (Plate::Select, true) => Some((white(9.0), false)),
         _ => None,
     };
-    let radius = radius(theme);
+    let radius = corner.unwrap_or(radius(theme));
     if fill.a > 0.0 {
         brush.set_color(fill);
         session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), brush);
