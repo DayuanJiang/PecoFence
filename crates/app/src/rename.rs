@@ -56,8 +56,9 @@ struct RenameSession {
     /// (`true`: a time of day).
     picker: Option<(datepick::DatePicker, bool)>,
     /// A plugin's box: the field as the fence showed it when the box opened, and its ground's
-    /// colour. The box is painted from them, so opening it changes only the line under it.
-    ground: Option<(paint::ScreenCopy, u32)>,
+    /// colour, and the field's corner radius in DIPs. The box is painted from them, so opening
+    /// it changes only the accent line.
+    ground: Option<(paint::ScreenCopy, u32, f32)>,
 }
 
 /// What the picker of a plugin's date or time opens with: a time of day or a day, the value
@@ -350,6 +351,7 @@ pub fn begin_line_input(
     ink: ColorF,
     font_dip: f32,
     (live, number, pick): (bool, Option<(f64, f64, f64)>, Option<Pick>),
+    glass: bool,
 ) {
     let dpi = monitors::dpi_for_window(fence_hwnd).max(96);
     let px = |dip: f32| (dip * dpi as f32 / 96.0).round() as i32;
@@ -366,7 +368,11 @@ pub fn begin_line_input(
     // The field as it shows now: the box's frame, and its ground beside the text.
     let ground = paint::ScreenCopy::take(rect).and_then(|copy| {
         let shown = copy.ground(side / 2)?;
-        Some((copy, focused_ground(shown, ink)))
+        Some((
+            copy,
+            focused_ground(shown, ink),
+            if glass { 8.0 } else { 4.0 },
+        ))
     });
     let item_box = ItemBox {
         pad_x: side,
@@ -458,10 +464,11 @@ pub(crate) fn box_colors(ink: ColorF) -> (bool, u32) {
 /// so the open box stands among the fields beside it as one of them.
 fn focused_ground(shown: u32, ink: ColorF) -> u32 {
     let light_text = 0.2126 * ink.r + 0.7152 * ink.g + 0.0722 * ink.b > 0.5;
+    // (On a light plate the fields are faint, white at 38 %: the open box is nearly white.)
     let (to, part) = if light_text {
         (30.0, 0.3)
     } else {
-        (255.0, 0.4)
+        (255.0, 0.85)
     };
     let [r, g, b, _] = shown.to_le_bytes();
     let mix = |c: u8| (f32::from(c) + (to - f32::from(c)) * part).round() as u8;
@@ -713,35 +720,47 @@ fn paint_item_box(hwnd: HWND, dark: bool, dpi: u32) {
         right: w,
         bottom: h,
     };
+    let accent = pecofence_platform::theme::accent_palette().map_or(0x00B8_5F00, |c| {
+        let rgb = if dark { c.light2 } else { c.dark1 };
+        u32::from_le_bytes([rgb[0], rgb[1], rgb[2], 0])
+    });
     // A plugin's box: the field as the fence shows it (its frame and round corners), with its
     // own ground flat where the text was. `try_borrow`: a paint can come while the session is
     // being changed.
     let field = ACTIVE.with(|a| {
         let a = a.try_borrow().ok()?;
-        let (copy, color) = a.as_ref()?.ground.as_ref()?;
+        let s = a.as_ref()?;
+        let (copy, color, radius) = s.ground.as_ref()?;
         p.copy(copy);
-        let d = px(2.0);
-        p.fill(
-            RECT {
-                left: d,
-                top: d,
-                right: w - d,
-                bottom: h - d,
-            },
-            *color,
-        );
-        Some(())
+        let several = s.item_box.is_some_and(|b| b.breaks);
+        if several {
+            // A box of several lines: the accent as a hairline all round (a line at the
+            // bottom is far from the caret).
+            p.round_rect(all, px(*radius), *color, accent);
+        } else {
+            let d = px(2.0);
+            p.fill(
+                RECT {
+                    left: d,
+                    top: d,
+                    right: w - d,
+                    bottom: h - d,
+                },
+                *color,
+            );
+        }
+        Some((several, px(*radius / 2.0)))
     });
     if field.is_none() {
         p.fill(all, back);
         p.round_rect(all, px(4.0), back, border);
     }
-    let accent = pecofence_platform::theme::accent_palette().map_or(0x00B8_5F00, |c| {
-        let rgb = if dark { c.light2 } else { c.dark1 };
-        u32::from_le_bytes([rgb[0], rgb[1], rgb[2], 0])
-    });
-    // The line of a focused text box along its bottom edge, inside the round corners.
-    let inset = if field.is_some() { px(2.0) } else { px(3.0) };
+    // The line of a focused one-line box along its bottom edge, inside the round corners.
+    let inset = match field {
+        Some((true, _)) => return,
+        Some((false, inset)) => inset,
+        None => px(3.0),
+    };
     p.fill(
         RECT {
             left: inset,
@@ -765,7 +784,7 @@ fn begin_rename_at(
     item_box: Option<(ItemBox, &str, i32)>,
     queue: CommandQueue,
     ink: ColorF,
-    ground: Option<(paint::ScreenCopy, u32)>,
+    ground: Option<(paint::ScreenCopy, u32, f32)>,
 ) {
     // An item's box edits its name in the names' own font (face, weight), a title's in the
     // title's.
@@ -955,7 +974,7 @@ fn begin_rename_at(
         return;
     };
     ctl.set_text_color(text_color);
-    if let Some((_, color)) = &ground {
+    if let Some((_, color, _)) = &ground {
         ctl.set_back_color(*color);
     }
     if let Some((face, weight)) = font {

@@ -966,6 +966,7 @@ impl App {
             w.label_ink(self.theme_mode),
             font_dip,
             (self.light_listens(fence, "input"), number, pick),
+            self.ctx.theme.borrow().liquid_glass,
         );
         // A box inside a container: its editor closes when the box may stand elsewhere.
         let rows = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
