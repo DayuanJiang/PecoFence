@@ -74,7 +74,9 @@ Check 'Enter closes the box with its text: the plugin hears text after its last 
 ClickAt (Hit 1)
 $b = Box
 Check 'the box opens again with its whole text selected' ($b -like '1 7a 0..1 - *') "box '$b'"
-Keys 'q'; $seq1 = Field 'seq'
+# (The input of the typed letter has reached the plugin before the order is read: on a box
+# fresh from the image it came after, and the check took it for an event of the Esc.)
+Keys 'q'; WaitEv 'event: input q=71 \|' 5 | Out-Null; $seq1 = Field 'seq'
 [G]::Press(0x1B)
 Start-Sleep -Milliseconds 800
 Check 'Esc closes the box and its row keeps the text it had: no text event' ((Box) -eq 'closed' -and (Field 'seq') -eq $seq1 -and (Ev $script:F) -notmatch 'event: text') "box '$(Box)'; seq $seq1 -> $(Field 'seq'); $(Ev $script:F)"
@@ -100,6 +102,8 @@ Reset
 ClickAt (Hit 1)
 $layout = LayoutTo '0804'
 $i0 = [int](Field 'inputs')
+# (The box is empty: its caret stands where the word will start.)
+$start = [int]((((Box) -split ' ')[4] -split ',')[0])
 $before = [Bx]::Tops()
 $b = Compose 'nihao'
 $wins = @([Bx]::Tops() | Where-Object { $before -notcontains $_ })
@@ -109,7 +113,9 @@ Check 'a word is composed in the row''s own text: the dump names its place, the 
 $caret = @($p[4] -split ',' | ForEach-Object { [int]$_ })
 $letters = @($wins | Where-Object { $_ -like 'MSCTFIME Composition*' })
 $over = @($wins | Where-Object { $r = @(($_ -split ' \| ')[1] -split ',' | ForEach-Object { [int]$_ }); $r[1] -lt ($caret[1] + $caret[2]) -and $r[3] -gt $caret[1] -and $r[0] -lt $caret[0] -and $r[2] -gt ($caret[0] - 40) })
-Check 'Windows draws no window with the letters, and the candidate list stands clear of the word' ($wins.Count -ge 1 -and $letters.Count -eq 0 -and $over.Count -eq 0) "caret $($p[4]); windows $($wins -join ' ## ')"
+# The list stands under the word's start, as under today's edit control, not at the caret.
+$atStart = @($wins | Where-Object { [Math]::Abs([int]((($_ -split ' \| ')[1] -split ',')[0]) - $start) -le 12 })
+Check 'Windows draws no window with the letters, and the candidate list stands clear of the word, at the word''s start' ($wins.Count -ge 1 -and $letters.Count -eq 0 -and $over.Count -eq 0 -and $atStart.Count -ge 1) "the word starts at x $start; caret $($p[4]); windows $($wins -join ' ## ')"
 [G]::Press(0x20)
 Check 'Space puts the word into the box: one input with it' ((WaitEv 'event: input q=4f60,597d \|') -and [int](Field 'inputs') -eq $i0 + 1 -and (Box) -like '1 4f60,597d 2..2 - *') "box '$(Box)'; inputs $i0 -> $(Field 'inputs'); $(Ev $script:F)"
 [G]::Press(0x0D); Start-Sleep -Milliseconds 600

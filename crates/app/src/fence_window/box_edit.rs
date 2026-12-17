@@ -763,9 +763,14 @@ pub(super) fn on_message(
                 |x: i32, y: i32| window::client_to_screen(hwnd, pecofence_platform::POINT { x, y });
             match wparam {
                 ime::IMR_QUERYCHARPOSITION => {
-                    let asked = ime::asked_char(lparam)? as usize;
-                    let (from, to) = s.composition.unwrap_or((s.caret, s.caret));
-                    let at = v.box_point(&placed, (from + asked).min(to), false);
+                    // Whichever character of the word is asked about, the answer is the
+                    // word's first: Microsoft Pinyin and WeChat's input method ask about
+                    // the caret's and put their list there, where it moved with every
+                    // letter; under today's edit control the list stands at the word's
+                    // start (measured both ways).
+                    let asked = ime::asked_char(lparam)?;
+                    let from = s.composition.map_or(s.caret, |c| c.0);
+                    let at = v.box_point(&placed, from, false);
                     let room = v.box_room(&placed);
                     let (p, first) = (corner(at.0, at.1), corner(room.left, room.top));
                     let document = RECT {
@@ -775,6 +780,12 @@ pub(super) fn on_message(
                         bottom: first.y + room.bottom - room.top,
                     };
                     ime::answer_char(lparam, p, at.2 as u32, document);
+                    tracing::trace!(
+                        asked,
+                        x = p.x,
+                        y = p.y,
+                        "plugin box: the input method asked where a character of the word stands (screen px)"
+                    );
                     Some(1)
                 }
                 ime::IMR_DOCUMENTFEED => {
