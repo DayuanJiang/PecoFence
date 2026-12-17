@@ -779,6 +779,33 @@ pub struct NoteEditView {
     pub caret_on: bool,
 }
 
+impl ScriptView {
+    /// Whether the view holds a control: a box, a drop-down, a button, a slider, another of
+    /// HTML's inputs, or a plate (a card, a chip, a text with a background of its own). The
+    /// backing behind a fence's rows is for such a view; a view of plain rows, text pieces
+    /// and to-dos has none and looks as the note, clock and folder fences beside it.
+    pub fn has_controls(&self) -> bool {
+        let live = self.rows.iter().enumerate().filter(|(_, r)| !r.hidden);
+        live.into_iter().any(|(at, r)| {
+            let cell = |c: &ScriptCellView| {
+                c.slider.is_some() || c.button.is_some() || c.control.is_some()
+            };
+            // A plate is a background with something on it. An empty box with one is a rule
+            // line or a colour mark, and `transparent` paints nothing.
+            let paints = |c: &str| !c.trim().eq_ignore_ascii_case("transparent");
+            let filled = |s: &host_view::Style| {
+                s.background.as_deref().is_some_and(paints) || s.background_image.is_some()
+            };
+            let holds = !r.text.is_empty()
+                || !r.spans.is_empty()
+                || (self.rows.get(at + 1)).is_some_and(|next| next.parent == Some(at));
+            r.input.as_ref().is_some_and(|i| i.kind != "note")
+                || r.cells.iter().any(cell)
+                || (holds && r.style.as_ref().is_some_and(filled))
+        })
+    }
+}
+
 /// One row of a script fence as drawn (see `pecofence_core::script_output`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScriptRowView {

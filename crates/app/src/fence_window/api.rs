@@ -281,6 +281,7 @@ impl FenceWindow {
             backing_fade: Cell::new(None),
             fit_first_rows: false,
             grow_to_rows: None,
+            script_controls: false,
             bare_dark_text: Cell::new(None),
             light_text: Cell::new(None),
             content_look: Cell::new(None),
@@ -2392,8 +2393,12 @@ impl FenceWindow {
                 let first_result = v.script.as_ref().is_some_and(|s| s.quiet)
                     && script.as_ref().is_some_and(|s| !s.quiet);
                 // New rows of a fence that shows rows already: only the content is drawn
-                // again, as a clock's tick (a plugin clock's rows change every second).
-                let rows_only = v.script.is_some() && script.is_some();
+                // again, as a clock's tick (a plugin clock's rows change every second). A
+                // view that gains or loses its controls is drawn whole: the backing behind
+                // the rows is drawn with the plate.
+                let controls = script.as_ref().is_some_and(ScriptView::has_controls);
+                let rows_only =
+                    v.script.is_some() && script.is_some() && controls == v.script_controls;
                 let caption_changed = v.script.as_ref().and_then(|s| s.caption.as_deref())
                     != script.as_ref().and_then(|s| s.caption.as_deref());
                 // A plugin that hears the keys: its fence's window has no input method, as a web
@@ -2404,6 +2409,7 @@ impl FenceWindow {
                     pecofence_platform::ime::set_enabled(v.hwnd, !keys(&script));
                 }
                 v.script = script;
+                v.script_controls = controls;
                 // A row is being dragged among its siblings: its gap is found again in the new
                 // rows once they are drawn (below).
                 if let Some(drag) = v.reorder.as_mut() {

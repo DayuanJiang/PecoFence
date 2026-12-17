@@ -407,12 +407,14 @@ impl FenceViewState {
     }
 
     /// The text colours for the plate as it is now ([`Self::material_ink`]); a script or plugin
-    /// fence also gets the backing its weakest text needs over this part of the wallpaper.
+    /// fence whose view holds a control also gets the backing its weakest text needs over
+    /// this part of the wallpaper. A view of plain rows has none: it looks as the note,
+    /// clock and folder fences beside it.
     pub(super) fn material_foreground(&self) -> Theme {
         let ink = self.material_ink();
         // The plate as each look draws it: a fully transparent one only while it shows.
         let plate = match (self.is_clear(), self.theme.liquid_glass) {
-            _ if self.script.is_none() || self.bare() || self.behavior.floating.get() => None,
+            _ if !self.script_controls || self.bare() || self.behavior.floating.get() => None,
             (true, _) if !self.plate_visible_target() => None,
             (true, _) => Some((1.0, self.style.tint)),
             (false, true) => Some((self.material_opacity(), self.style.tint)),

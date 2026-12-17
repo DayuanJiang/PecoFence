@@ -2547,3 +2547,103 @@ fn a_row_of_a_container_hands_the_pointer_upward_when_it_has_nothing_of_its_own(
     assert_eq!((click(7), tip(7), menu(7)), (None, Some(7), None));
     assert_eq!(row_up(&rows, 99, |_| true), None);
 }
+
+#[test]
+fn a_view_holds_a_control_with_a_box_a_button_a_slider_an_input_or_a_cards_plate() {
+    use pecofence_plugin_host::view as host_view;
+    let view = |rows: Vec<ScriptRowView>| ScriptView {
+        rows,
+        ..ScriptView::default()
+    };
+    let text = |t: &str| ScriptRowView {
+        text: t.to_string(),
+        ..ScriptRowView::default()
+    };
+    let cell = |c: ScriptCellView| ScriptRowView {
+        cells: vec![c],
+        ..ScriptRowView::default()
+    };
+    let input = |kind: &str| ScriptRowView {
+        input: Some(host_view::Input {
+            kind: kind.to_string(),
+            ..host_view::Input::default()
+        }),
+        ..ScriptRowView::default()
+    };
+    let filled = |color: &str, row: ScriptRowView| ScriptRowView {
+        style: Some(host_view::Style {
+            background: Some(color.to_string()),
+            ..host_view::Style::default()
+        }),
+        ..row
+    };
+    let container = || ScriptRowView {
+        container: true,
+        ..ScriptRowView::default()
+    };
+    // Plain rows, a to-do, text pieces, a clickable cell and a ticked cell of a script: none.
+    let plain = view(vec![
+        text("a row"),
+        ScriptRowView {
+            todo: Some(false),
+            ..text("a to-do")
+        },
+        ScriptRowView {
+            spans: vec![host_view::Span::default()],
+            ..text("")
+        },
+        cell(ScriptCellView {
+            text: "Play".to_string(),
+            clickable: true,
+            checkbox: Some(true),
+            ..ScriptCellView::default()
+        }),
+        // A container without a background, and a note.
+        ScriptRowView {
+            container: true,
+            style: Some(host_view::Style::default()),
+            ..ScriptRowView::default()
+        },
+        input("note"),
+        // A rule line (an empty box with a background) and a text on `transparent`.
+        filled("GrayText", container()),
+        filled("transparent", text("clear")),
+    ]);
+    assert!(!plain.has_controls());
+    assert!(!ScriptView::default().has_controls());
+    // Each of these alone makes the view one with a control.
+    let controls = [
+        input("line"),
+        input("select"),
+        cell(ScriptCellView {
+            slider: Some(0.4),
+            ..ScriptCellView::default()
+        }),
+        cell(ScriptCellView {
+            button: Some(pecofence_render::fence_chrome::ButtonKind::Standard),
+            ..ScriptCellView::default()
+        }),
+        cell(ScriptCellView {
+            control: Some(Control::Checkbox),
+            ..ScriptCellView::default()
+        }),
+        // A chip: a text with a background of its own.
+        filled("SelectedItem", text("a chip")),
+    ];
+    for row in controls {
+        let with = view(vec![text("a row"), row.clone()]);
+        assert!(with.has_controls(), "{row:?}");
+        // A hidden row is not shown: it brings no backing.
+        let hidden = ScriptRowView {
+            hidden: true,
+            ..row
+        };
+        assert!(!view(vec![text("a row"), hidden]).has_controls());
+    }
+    // A card: a container with a background and a row in it.
+    let inside = ScriptRowView {
+        parent: Some(0),
+        ..text("in the card")
+    };
+    assert!(view(vec![filled("ButtonFace", container()), inside]).has_controls());
+}

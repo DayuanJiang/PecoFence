@@ -91,6 +91,7 @@ Write-Output "打开项目主页 | href=https://example.com"
 Write-Output "---"
 Write-Output "[x] 续费域名"
 '@, $utf8)
+[IO.File]::WriteAllText("$sd\音量.ps1", 'Write-Output ":: 音量 :: | slider=0.4"', $utf8)
 $T3Files = '第一行 Ag.txt', '周报.docx', '课程.txt', '攻略.txt'
 foreach ($n in $T3Files) { Remove-Item -LiteralPath (Join-Path $PfDesk $n) -Force -ErrorAction SilentlyContinue }
 PfStart -Lang 'zh-CN' -Script (DumpScript 500 25 3000)
@@ -133,11 +134,12 @@ Pf fence create --tool clock --title 时钟 --rect '1024,16,260,130' | Out-Null
 Pf fence create --title 最近下载 --smart-folder "$PfRun\空文件夹" --rect '728,202,280,150' | Out-Null
 Pf fence create --tool note --title 便签 --text "今天要做的事`n[x] 给安娜打电话" --rect '728,16,280,170' | Out-Null
 Pf fence create --script "$sd\状态.ps1" --title 脚本 --rect '1300,16,284,200' | Out-Null
+Pf fence create --script "$sd\音量.ps1" --title 音量 --rect '1300,232,284,130' | Out-Null
 Start-Sleep -Seconds 5
 ParkMouse 1500 800
 Start-Sleep -Milliseconds 600
 $c = (FenceGet '时钟').windowRect; $t = (FenceGet '工作').windowRect; $e = (FenceGet '最近下载').windowRect
-$n = (FenceGet '便签').windowRect; $s = (FenceGet '脚本').windowRect
+$n = (FenceGet '便签').windowRect; $s = (FenceGet '脚本').windowRect; $v = (FenceGet '音量').windowRect
 $time = [T3]::Read($c.x + 14, $c.y + 44, 130, 40)
 $date = [T3]::Read($c.x + 14, $c.y + 86, 180, 18)
 $tab = [T3]::Read($t.x + 16, $t.y + 9, 32, 16)
@@ -154,6 +156,15 @@ Check 'the name of a tab that is not shown reaches 2.6 : 1' ((Ratio $tab) -ge 2.
 Check 'a done to-do reaches 2.95 : 1 and stays under the time' ((Ratio $done) -ge 2.95 -and (Ratio $done) -lt (Ratio $time)) "done to-do: $done"
 Check 'the footer of a script fence reaches 2.95 : 1' ((Ratio $foot) -ge 2.95 -and (Ratio $foot) -lt (Ratio $time)) "footer: $foot"
 Check 'the count of a smart fence reaches 3.9 : 1 on its capsule' ((Ratio $count) -ge 3.9) "smart count: $count"
+# A script fence of plain rows has no backing behind its rows: its plate is the note fence's
+# (a point at the right of each, under the rows; the plate's own sheen is a level or two).
+$pl = Crop 's-plates' 720 0 880 380
+$pn = $pl.GetPixel($n.x + $n.w - 24 - 720, $n.y + 150); $ps = $pl.GetPixel($s.x + $s.w - 24 - 720, $s.y + 150); $pv = $pl.GetPixel($v.x + $v.w - 24 - 720, $v.y + 96); $pl.Dispose()
+$apart = [math]::Max([math]::Max([math]::Abs($pn.R - $ps.R), [math]::Abs($pn.G - $ps.G)), [math]::Abs($pn.B - $ps.B))
+Check 'a script fence of plain rows has the plate of the note fence beside it' ($apart -le 4) "note $($pn.R),$($pn.G),$($pn.B); script $($ps.R),$($ps.G),$($ps.B); apart $apart"
+# A script fence with a control (a slider) has the backing its grey text needs there: a darker plate.
+$darker = [math]::Max([math]::Max($pn.R - $pv.R, $pn.G - $pv.G), $pn.B - $pv.B)
+Check 'a script fence with a slider has the backing: its plate is darker than the note fence''s' ($darker -ge 12) "note $($pn.R),$($pn.G),$($pn.B); with a slider $($pv.R),$($pv.G),$($pv.B); darker by $darker"
 # A dark plate keeps the style's own secondary text: weaker than the primary text by a clear step.
 SolidWall 20 22 26
 Start-Sleep -Seconds 8
