@@ -5233,6 +5233,9 @@ const SCRIPT_ROW_PAD_Y: f32 = 3.0;
 /// button, a container) stand 8 DIPs apart: this much more than rows of text, which keep
 /// their 6 (a list keeps its pitch, a fence sized to its rows does not start to scroll).
 const SCRIPT_CONTROL_GAP: f32 = 2.0;
+/// Between two rows that are each a ticked or unticked line (a plugin's to-do rows, rows of
+/// check boxes): 28 high and this far apart, a list's pitch of 32.
+const SCRIPT_CHECK_GAP: f32 = 4.0;
 /// Height a `---` separator takes, its line in the middle (at the normal text size).
 const SCRIPT_SEPARATOR_H: f32 = 11.0;
 /// Room for the arrow of a row that opens something (at the normal text size).
@@ -5312,6 +5315,9 @@ pub struct ScriptRowDraw<'a> {
     pub container: bool,
     pub key: u64,
     pub style: Option<&'a pecofence_plugin_host::view::Style>,
+    /// A to-do row of a plugin: as tall as a control, its box and text in the middle, and 4
+    /// DIPs from the next such row (a script fence's to-do rows keep their distances).
+    pub check: bool,
 }
 
 /// The picture of an `image=` row: its decoded pixels, their cache key and the height (DIPs) it
@@ -6228,7 +6234,7 @@ impl FenceChrome {
         let mut band_y0 = NOTE_PAD_TOP;
         let mut tops = Vec::new();
         // Whether a row was drawn yet, and whether the last one was a control.
-        let mut before: Option<bool> = None;
+        let mut before: Option<(bool, bool)> = None;
         for (i, row) in rows.iter().enumerate() {
             // A row inside a container: its container draws it.
             if row.parent.is_some() {
@@ -6238,12 +6244,20 @@ impl FenceChrome {
                 follow = Some((start - SCRIPT_ROW_PAD_Y + offset - band_top, y - start));
             }
             if !row.hidden && !row.separator {
-                let control =
-                    row.line.is_some() || row.container || row.cells.iter().any(|c| c.line > 0.0);
-                if before.is_some_and(|last| last || control) {
-                    y += SCRIPT_CONTROL_GAP;
+                // A line to tick: a plugin's to-do row, or a row of check boxes alone.
+                let ticks = row.check
+                    || (!row.cells.is_empty()
+                        && (row.cells.iter()).all(|c| c.checkbox.is_some() && c.line > 0.0));
+                let control = ticks
+                    || row.line.is_some()
+                    || row.container
+                    || row.cells.iter().any(|c| c.line > 0.0);
+                match before {
+                    Some((_, true)) if ticks => y += SCRIPT_CHECK_GAP - 2.0 * SCRIPT_ROW_PAD_Y,
+                    Some((last, _)) if last || control => y += SCRIPT_CONTROL_GAP,
+                    _ => {}
                 }
-                before = Some(control);
+                before = Some((control, ticks));
             }
             if !in_band && i == pinned {
                 band_top = (y - SCRIPT_ROW_PAD_Y).max(0.0);
@@ -6482,8 +6496,9 @@ impl FenceChrome {
             };
             // A box is as tall as a WinUI control, its text in the middle of it.
             let (field_h, box_y) = controls::field_size(tt.k, text_h, lines);
-            let text_y = y + if row.line.is_some() { box_y } else { 0.0 };
-            let mut h = if row.line.is_some() { field_h } else { text_h };
+            let boxed = row.line.is_some() || row.check;
+            let text_y = y + if boxed { box_y } else { 0.0 };
+            let mut h = if boxed { field_h } else { text_h };
             if row.progress.is_some() {
                 h += bar_gap + bar_h;
             }
@@ -6524,13 +6539,17 @@ impl FenceChrome {
             };
             // The first row's plate starts at the content's top edge, a DIP under where the
             // others' would: its round corners stay whole.
-            let plate_top =
-                (y - SCRIPT_ROW_PAD_Y).max(if in_band { band_top - offset } else { 0.0 });
+            // (A to-do row of a plugin: its plate ends half way to the next such row.)
+            let plate_pad = match row.check {
+                true => SCRIPT_CHECK_GAP / 2.0,
+                false => SCRIPT_ROW_PAD_Y,
+            };
+            let plate_top = (y - plate_pad).max(if in_band { band_top - offset } else { 0.0 });
             let plate_rect = Rect::from_xywh(
                 NOTE_PAD_X - SCRIPT_ROW_PAD_X,
                 plate_top,
                 w + 2.0 * SCRIPT_ROW_PAD_X,
-                y + h + SCRIPT_ROW_PAD_Y - plate_top,
+                y + h + plate_pad - plate_top,
             );
             // How far this row's plate has faded in, and how far the pointer has taken a blur
             // off.
@@ -6561,7 +6580,7 @@ impl FenceChrome {
                     tt,
                     session,
                     px,
-                    (NOTE_PAD_X, y),
+                    (NOTE_PAD_X, text_y),
                     line_h,
                     done,
                     TodoBoxState::Rest,
@@ -7489,6 +7508,7 @@ mod tests {
             container: false,
             key: 0,
             style: None,
+            check: false,
         }
     }
 
@@ -8412,6 +8432,56 @@ mod tests {
             );
         }
         assert!((a.band.content + further - b.band.content).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_plugins_to_do_rows_are_28_tall_and_4_apart_and_a_script_fences_keep_their_distances() {
+        let todo = |text: &'static str, check: bool| ScriptRowDraw {
+            todo: Some(false),
+            check,
+            ..script_row(text, true)
+        };
+        let rows = |check: bool| {
+            [
+                script_row("first", true),
+                todo("a", check),
+                todo("b", check),
+                todo("c", check),
+            ]
+        };
+        let (plugin, _) = drawn_scrolled(300.0, 400.0, &rows(true), 0, 0.0, None);
+        let (script, _) = drawn_scrolled(300.0, 400.0, &rows(false), 0, 0.0, None);
+        let near = |x: f32, y: f32| (x - y).abs() < 0.01;
+        // A to-do row's area ends half way to the next one: 2 over and under its 28.
+        for i in 1..=3 {
+            let row = area(&plugin, i);
+            assert!(near(row.bottom - row.top, CONTROL_H + SCRIPT_CHECK_GAP), "{row:?}");
+        }
+        for i in 2..=3 {
+            let (above, row) = (area(&plugin, i - 1), area(&plugin, i));
+            assert!(near(row.top, above.bottom), "{above:?}, {row:?}");
+        }
+        // The first one is a control under a text row: 8 from the text row's own height.
+        let (text, first) = (area(&plugin, 0), area(&plugin, 1));
+        let gap = 2.0 * SCRIPT_ROW_PAD_Y + SCRIPT_CONTROL_GAP;
+        assert!(
+            near(
+                first.top + SCRIPT_CHECK_GAP / 2.0,
+                text.bottom - SCRIPT_ROW_PAD_Y + gap
+            ),
+            "{text:?}, {first:?}"
+        );
+        // A script fence's to-do rows are text rows: one after the other, as tall as a row
+        // (the first row's area is cut at the content's top edge).
+        let step = area(&script, 1).bottom - area(&script, 1).top;
+        assert!(step < CONTROL_H, "{step}");
+        for i in 2..=3 {
+            let (above, row) = (area(&script, i - 1), area(&script, i));
+            assert!(
+                near(row.top, above.bottom) && near(row.bottom - row.top, step),
+                "{above:?}, {row:?}"
+            );
+        }
     }
 
     #[test]

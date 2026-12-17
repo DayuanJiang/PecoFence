@@ -2582,6 +2582,7 @@ impl FenceViewState {
                 container: r.container,
                 key: r.key,
                 style: r.style.as_ref(),
+                check: r.plugin && r.todo.is_some(),
             })
             .collect();
         let chrome = self.chrome.clone();
