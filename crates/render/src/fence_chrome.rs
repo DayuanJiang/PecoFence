@@ -5195,7 +5195,11 @@ const CHECK_GLYPH: &str = "\u{E73E}";
 const OPEN_GLYPH: &str = "\u{E8A7}";
 /// A script row's hover plate reaches this far past its text.
 const SCRIPT_ROW_PAD_X: f32 = 6.0;
-const SCRIPT_ROW_PAD_Y: f32 = 4.0;
+const SCRIPT_ROW_PAD_Y: f32 = 3.0;
+/// Two top-level rows of which at least one is a control (a box, one of HTML's inputs, a
+/// button, a container) stand 8 DIPs apart: this much more than rows of text, which keep
+/// their 6 (a list keeps its pitch, a fence sized to its rows does not start to scroll).
+const SCRIPT_CONTROL_GAP: f32 = 2.0;
 /// Height a `---` separator takes, its line in the middle (at the normal text size).
 const SCRIPT_SEPARATOR_H: f32 = 11.0;
 /// Room for the arrow of a row that opens something (at the normal text size).
@@ -6209,6 +6213,8 @@ impl FenceChrome {
         // Where the band's first line stands at offset 0, and the offset of each line's top.
         let mut band_y0 = NOTE_PAD_TOP;
         let mut tops = Vec::new();
+        // Whether a row was drawn yet, and whether the last one was a control.
+        let mut before: Option<bool> = None;
         for (i, row) in rows.iter().enumerate() {
             // A row inside a container: its container draws it.
             if row.parent.is_some() {
@@ -6216,6 +6222,14 @@ impl FenceChrome {
             }
             if let Some(start) = follow_open.take() {
                 follow = Some((start - SCRIPT_ROW_PAD_Y + offset - band_top, y - start));
+            }
+            if !row.hidden && !row.separator {
+                let control =
+                    row.line.is_some() || row.container || row.cells.iter().any(|c| c.line > 0.0);
+                if before.is_some_and(|last| last || control) {
+                    y += SCRIPT_CONTROL_GAP;
+                }
+                before = Some(control);
             }
             if !in_band && i == pinned {
                 band_top = (y - SCRIPT_ROW_PAD_Y).max(0.0);
@@ -8316,8 +8330,10 @@ mod tests {
     }
 
     #[test]
-    fn rows_in_a_column_container_stand_where_top_level_rows_stand() {
-        let column = css(serde_json::json!({ "flexDirection": "column" }));
+    fn rows_in_a_column_container_are_their_own_boxes_with_only_the_gap_between_them() {
+        // A row's box in a container is its content's: no plate's inset round it. With a gap of
+        // 6 the rows stand at the pitch of top-level rows.
+        let column = css(serde_json::json!({ "flexDirection": "column", "gap": 6 }));
         let long = "a long text that wraps onto several lines in a fence that is this narrow, as a row does";
         let texts = ["one", long, "three"];
         // And a to-do, a text with a bar under it, pieces of one line and a blurred text.
@@ -8364,19 +8380,24 @@ mod tests {
         boxed.extend(more(Some(1)));
         let (a, _) = drawn_scrolled(300.0, 400.0, &plain, 0, 0.0, None);
         let (b, _) = drawn_scrolled(300.0, 400.0, &boxed, 0, 0.0, None);
+        // A top-level row's area is its plate, 6 past its text at the sides and 3 over and
+        // under it; the container (a control) stands 2 further under the row before it.
+        let further = SCRIPT_CONTROL_GAP;
         for i in 1..=7 {
             let (top, inside) = (area(&a, i), area(&b, i + 1));
             let same = |x: f32, y: f32| (x - y).abs() < 0.01;
             assert!(
-                same(top.left, inside.left) && same(top.right, inside.right),
+                same(top.left + SCRIPT_ROW_PAD_X, inside.left)
+                    && same(top.right - SCRIPT_ROW_PAD_X, inside.right),
                 "row {i}: {top:?} at top level, {inside:?} in the container"
             );
             assert!(
-                same(top.top, inside.top) && same(top.bottom, inside.bottom),
+                same(top.top + SCRIPT_ROW_PAD_Y + further, inside.top)
+                    && same(top.bottom - SCRIPT_ROW_PAD_Y + further, inside.bottom),
                 "row {i}: {top:?}, {inside:?}"
             );
         }
-        assert!((a.band.content - b.band.content).abs() < 0.01);
+        assert!((a.band.content + further - b.band.content).abs() < 0.01);
     }
 
     #[test]
@@ -8433,7 +8454,8 @@ mod tests {
 
     #[test]
     fn a_container_scrolls_with_the_rows_and_gives_the_wheel_its_stops() {
-        let column = css(serde_json::json!({ "flexDirection": "column" }));
+        // (Its rows a row's pitch apart: the gap of top-level rows of text.)
+        let column = css(serde_json::json!({ "flexDirection": "column", "gap": 6 }));
         let names: Vec<String> = (0..30).map(|i| format!("Day {i}")).collect();
         // Two pinned rows, the pane (row 2) and a container of thirty rows under it, a row after.
         let mut rows = vec![
@@ -8481,8 +8503,9 @@ mod tests {
         // The row after a follow marker is the whole container: its place is reported.
         let (followed, _) = drawn_scrolled(320.0, 300.0, &rows, 2, 0.0, Some(3));
         let (at, h) = followed.follow.unwrap();
+        // (A container is a control: it stands 2 further under the pane row.)
         assert!(
-            (at - step).abs() < 0.01 && (h - 30.0 * step).abs() < 0.01,
+            (at - step - SCRIPT_CONTROL_GAP).abs() < 0.01 && (h - 30.0 * step).abs() < 0.01,
             "{at} {h}"
         );
     }
@@ -8626,19 +8649,21 @@ mod tests {
                     part(&flat, 1, Part::Cell(c)),
                     part(&boxed, 2, Part::Cell(c)),
                 );
+                // (A container is a control: it stands 2 further under the row before it,
+                // and so does the row after it.)
                 let near = |x: f32, y: f32| (x - y).abs() < 0.01;
                 assert!(
                     near(a.left, b.left)
-                        && near(a.top, b.top)
+                        && near(a.top + SCRIPT_CONTROL_GAP, b.top)
                         && near(a.right, b.right)
-                        && near(a.bottom, b.bottom),
+                        && near(a.bottom + SCRIPT_CONTROL_GAP, b.bottom),
                     "width {width}, cell {c}: {a:?} at top level, {b:?} in the container"
                 );
             }
             let after = part(&flat, 2, Part::Row).top;
             let after_boxed = part(&boxed, 3, Part::Row).top;
             assert!(
-                (after - after_boxed).abs() < 0.01,
+                (after + 2.0 * SCRIPT_CONTROL_GAP - after_boxed).abs() < 0.01,
                 "width {width}: {after} {after_boxed}"
             );
             tall.push(after);
