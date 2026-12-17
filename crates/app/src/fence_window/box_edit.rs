@@ -811,8 +811,23 @@ pub(super) fn on_message(
             on_key(h, hwnd, wparam as u32);
             Some(0)
         }
-        // The menu key's message: the box's menu opened at the key.
-        msg::WM_CONTEXTMENU => Some(0),
+        // The menu key and Shift+F10 (Windows makes this message of them): the box's menu at
+        // the caret.
+        msg::WM_CONTEXTMENU => {
+            let at = read(h, |v, b, p| {
+                let c = v.box_point(p, b.text.shown().caret, b.after);
+                let at = pecofence_platform::POINT {
+                    x: c.0,
+                    y: c.1 + c.2,
+                };
+                let on = window::client_to_screen(hwnd, at);
+                (b.fence, (on.x, on.y))
+            });
+            if let Some((fence, at)) = at {
+                h.queue.push(Command::PluginBoxMenu { fence, at });
+            }
+            Some(0)
+        }
         WM_SETFOCUS => {
             place(h, hwnd, 1);
             None
@@ -869,8 +884,6 @@ fn on_key(h: &Ctx<'_>, hwnd: HWND, vk: u32) {
     const VK_RIGHT: u32 = 0x27;
     const VK_DOWN: u32 = 0x28;
     const VK_INSERT: u32 = 0x2D;
-    const VK_APPS: u32 = 0x5D;
-    const VK_F10: u32 = 0x79;
     let shift = window::key_down(msg::VK_SHIFT);
     let ctrl = window::key_down(msg::VK_CONTROL) && !window::key_down(msg::VK_MENU);
     let Some(kind) = read(h, |_, b, _| b.text.kind()) else {
@@ -938,24 +951,6 @@ fn on_key(h: &Ctx<'_>, hwnd: HWND, vk: u32) {
         (VK_INSERT, false) if shift => return act(h, hwnd, BoxDo::Paste),
         (0x5A, true) if !shift => return act(h, hwnd, BoxDo::Undo),
         (0x59 | 0x5A, true) => return act(h, hwnd, BoxDo::Redo),
-        // The menu key and Shift+F10: the box's menu at the caret.
-        (VK_APPS, _) | (VK_F10, _) if vk == VK_APPS || shift => {
-            let at = read(h, |v, b, p| {
-                let c = v.box_point(p, b.text.shown().caret, b.after);
-                let on = window::client_to_screen(
-                    hwnd,
-                    pecofence_platform::POINT {
-                        x: c.0,
-                        y: c.1 + c.2,
-                    },
-                );
-                (b.fence, (on.x, on.y))
-            });
-            if let Some((fence, at)) = at {
-                h.queue.push(Command::PluginBoxMenu { fence, at });
-            }
-            return;
-        }
         _ => return,
     }
     place(h, hwnd, 1);

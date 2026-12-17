@@ -397,9 +397,9 @@ pub struct ToolSettings {
     /// may start them. Off by default; off, `pf.run` is refused.
     #[serde(default)]
     pub allow_system: bool,
-    /// A light plugin's one-line text box is typed in on the fence itself, with the same
-    /// text drawing as at rest, in place of the popup with Windows' edit control. Off by
-    /// default; no row on the settings page.
+    /// A light plugin's text boxes (one line, several lines, a number) are typed in on the
+    /// fence itself, with the same text drawing as at rest, in place of the popup with
+    /// Windows' edit control. Off by default; no row on the settings page.
     #[serde(default)]
     pub own_editor: bool,
 }
