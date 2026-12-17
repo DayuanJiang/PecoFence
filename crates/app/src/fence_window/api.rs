@@ -2200,6 +2200,17 @@ impl FenceWindow {
         (pad, over)
     }
 
+    /// What a flyout of this fence is drawn with: its render stack and chrome, its text
+    /// colours (as a drop-down's list takes them) and its scale.
+    pub fn flyout_look(&self) -> Option<crate::app::FlyoutLook> {
+        let guard = self.view.borrow();
+        let v = guard.as_ref()?;
+        let theme = v
+            .material_foreground()
+            .with_label_color(v.behavior.label_color.get());
+        Some((v.stack.clone(), v.chrome.clone(), theme, v.scale()))
+    }
+
     /// The pictures of the list of a drop-down whose field stands at `field` (screen px), and
     /// where the list opens: its window's ground, and every row at rest and under the pointer,
     /// drawn with this fence's text (its face, its size `text_size`, its ink) and its accent.

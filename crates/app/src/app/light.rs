@@ -663,6 +663,7 @@ impl App {
                     let by_user = view.user;
                     let rows = self.plugin_rows(fence, view);
                     self.plugin_line_gone(fence, &rows);
+                    self.plugin_popup_gone(fence, &rows);
                     // A box with `autofocus` that comes into a view the user's action made.
                     let focus = by_user.then(|| self.autofocus_row(fence, &rows)).flatten();
                     // Shown now, or kept aside while its pictures are decoded (`hold_rows`).

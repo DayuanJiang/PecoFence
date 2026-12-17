@@ -683,6 +683,10 @@ impl App {
             );
         }
         let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
+        // The open flyout of a plugin's input: its window and its state.
+        if let Some((r, state)) = pecofence_platform::flyout::shown() {
+            tracing::info!(target: "pecofence::test", "[{tag}] flyout rect=({},{},{},{}) {state}", r.left, r.top, r.right, r.bottom);
+        }
         let outline = self
             .ctx
             .behavior

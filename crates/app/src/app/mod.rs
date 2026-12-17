@@ -87,6 +87,8 @@ mod menus;
 mod migrate;
 mod motion;
 mod peek;
+mod pick;
+pub(crate) use pick::Look as FlyoutLook;
 mod plugins;
 mod portals;
 mod push;
@@ -1518,7 +1520,7 @@ impl App {
                                 drop(guard);
                                 // A plugin's drop-down runs with the App free as well: the
                                 // plugin's new views are shown while its menu is open.
-                                if let Some(job) = popup {
+                                if let Some(mut job) = popup {
                                     let chosen = job.run();
                                     match cell.try_borrow_mut() {
                                         Ok(mut guard) => {

@@ -34,6 +34,9 @@ pub(super) struct Held {
     pointer: Option<(FenceId, ScriptTarget, serde_json::Value)>,
     /// The popup of a plugin's input that the control window runs next, with the App free.
     popup: Option<PluginPopup>,
+    /// The popup whose loop runs now (a drop-down's list, a date's or a time's flyout): its
+    /// fence, its input and the input's kind. It counts as the fence's open input.
+    popup_open: Option<(FenceId, ScriptTarget, String)>,
 }
 
 /// A popup of a plugin's input: Windows' own message loop runs while it is open, so it runs
@@ -57,12 +60,17 @@ pub(super) struct PluginPopup {
     /// A drop-down's list as a window of PecoFence's own: where it opens and its pictures
     /// (None: Windows' menu shows the choices, under a high-contrast theme).
     list: Option<((i32, i32), pecofence_platform::listpopup::ListPictures)>,
+    /// A date's or a time's flyout.
+    pick: Option<super::pick::PickFlyout>,
 }
 
 impl PluginPopup {
     /// Shows the choices as a menu, the chosen one ticked, and waits for the user: the value
     /// chosen, None when the menu was closed without a choice.
-    pub(super) fn run(&self) -> Option<String> {
+    pub(super) fn run(&mut self) -> Option<String> {
+        if let Some(pick) = self.pick.as_mut() {
+            return pick.run(self.owner);
+        }
         if let Some((initial, accent)) = self.color {
             let owner = Some(self.owner);
             // Beside the fence: the field that was clicked stays in sight.
@@ -662,6 +670,7 @@ impl App {
                         value,
                         color: Some((initial, accent)),
                         list: None,
+                        pick: None,
                     });
                 }
                 return true;
@@ -821,7 +830,33 @@ impl App {
 
     /// The popup that a click just asked for, for the control window to run with the App free.
     pub(super) fn take_plugin_popup(&mut self) -> Option<PluginPopup> {
-        self.held.popup.take()
+        let job = self.held.popup.take()?;
+        // A list or a flyout is the fence's open input while its loop runs (Windows' colour
+        // dialog is a window of its own that the App cannot close).
+        if job.color.is_none() {
+            let kind = if job.pick.is_some() {
+                job.value.clone()
+            } else {
+                "select".into()
+            };
+            self.held.popup_open = Some((job.fence, job.target, kind));
+        }
+        Some(job)
+    }
+
+    /// `rows` is the new view of `fence`: its open list or flyout closes without a value
+    /// when the view has no input of its kind at its target any more.
+    pub(super) fn plugin_popup_gone(&mut self, fence: FenceId, rows: &[ScriptRowView]) {
+        let Some((_, target, kind)) = self.held.popup_open.as_ref().filter(|p| p.0 == fence) else {
+            return;
+        };
+        let still = resolve_target(target.run, rows, target)
+            .and_then(|(row, _)| rows.get(row)?.input.as_ref())
+            .is_some_and(|i| i.kind == *kind);
+        if !still {
+            let closed = pecofence_platform::flyout::close_active();
+            tracing::info!(%fence, closed, "plugin fence: the new view has no such input, its open list or flyout closes without a value");
+        }
     }
 
     /// A drop-down closed with `chosen` (None: without a choice). Its input is looked up again
@@ -830,8 +865,31 @@ impl App {
     /// such choice any more, takes nothing.
     pub(super) fn finish_plugin_popup(&mut self, job: PluginPopup, chosen: Option<String>) {
         let fence = job.fence;
+        let open = self.held.popup_open.take().is_some();
+        let event = self.apply_plugin_popup(job, chosen);
+        // A restart or a stop held while the popup was open runs now: the new run gets the
+        // value.
+        if open {
+            self.release_held(fence);
+        }
+        if let Some(data) = event {
+            self.plugin_event(fence, "change", data);
+        }
+    }
+
+    /// The value of a closed popup goes into its input as it stands now and shows at once:
+    /// what the plugin is told (`change`), None when nothing changed.
+    fn apply_plugin_popup(
+        &mut self,
+        job: PluginPopup,
+        chosen: Option<String>,
+    ) -> Option<serde_json::Value> {
+        let fence = job.fence;
+        if job.pick.is_some() {
+            return self.apply_picked(fence, job.target, &job.value, chosen?);
+        }
         let Some(value) = chosen else {
-            return match job.color {
+            match job.color {
                 Some(_) => {
                     tracing::info!(%fence, "plugin fence: its colour dialog closed without a colour")
                 }
@@ -839,6 +897,7 @@ impl App {
                     tracing::info!(%fence, "plugin fence: its drop-down closed without a choice")
                 }
             };
+            return None;
         };
         if job.color.is_some() {
             // The colour's input as it stands now: its swatch shows the colour at once.
@@ -849,14 +908,14 @@ impl App {
                 rows.get_mut(row)?.cells.get_mut(cell)
             });
             let Some(cell) = cell.filter(|c| matches!(c.control, Some(Control::Color(_)))) else {
-                return tracing::info!(%fence, "plugin fence: the colour's input is not in the newest view, nothing is chosen");
+                tracing::info!(%fence, "plugin fence: the colour's input is not in the newest view, nothing is chosen");
+                return None;
             };
             let id = cell.id.clone();
             cell.control = Some(Control::Color(value.clone()));
             tracing::info!(%fence, ?id, "plugin fence: a colour chosen in the dialog");
             self.push_tool_view(self.state.host_of(fence));
-            let data = serde_json::json!({ "id": id, "value": value });
-            return self.plugin_event(fence, "change", data);
+            return Some(serde_json::json!({ "id": id, "value": value }));
         }
         let input = self.light.running.get_mut(&fence).and_then(|r| {
             let run = r.3;
@@ -868,17 +927,51 @@ impl App {
             i.kind == "select" && i.options.iter().any(|o| o.value == value && !o.disabled)
         };
         let Some(input) = input.filter(|i| can(i)) else {
-            return tracing::info!(%fence, value, "plugin fence: the drop-down or its choice is not in the newest view, nothing is chosen");
+            tracing::info!(%fence, value, "plugin fence: the drop-down or its choice is not in the newest view, nothing is chosen");
+            return None;
         };
         let id = input.id.clone();
         input.value = value.clone();
         tracing::info!(%fence, ?id, value, "plugin fence: a choice of its drop-down");
         self.push_tool_view(self.state.host_of(fence));
-        self.plugin_event(
-            fence,
-            "change",
-            serde_json::json!({ "id": id, "value": value }),
-        );
+        Some(serde_json::json!({ "id": id, "value": value }))
+    }
+
+    /// A date's or a time's flyout closed with `value` (the empty text: no date) for the
+    /// input of kind `kind` at `target`: as HTML's, `change` is told when the value is
+    /// another one. A day outside the input's `min` and `max` of now takes nothing.
+    fn apply_picked(
+        &mut self,
+        fence: FenceId,
+        target: ScriptTarget,
+        kind: &str,
+        value: String,
+    ) -> Option<serde_json::Value> {
+        let input = self.light.running.get_mut(&fence).and_then(|r| {
+            let run = r.3;
+            let rows = r.0.as_mut()?;
+            let (row, _) = resolve_target(run, rows, &target)?;
+            rows.get_mut(row)?.input.as_mut()
+        });
+        let Some(input) = input.filter(|i| i.kind == kind) else {
+            tracing::info!(%fence, "plugin fence: the date or time input is not in the newest view, nothing is taken");
+            return None;
+        };
+        let day = host::view::date_of(&value)
+            .map(|[y, m, d]| f64::from(u32::from(y) * 10_000 + u32::from(m) * 100 + u32::from(d)));
+        let inside = day.is_none_or(|d| {
+            input.min.is_none_or(|min| d >= min) && input.greatest.is_none_or(|max| d <= max)
+        });
+        let same = input.value == value;
+        tracing::info!(%fence, id = ?input.id, inside, same, cleared = value.is_empty(), "plugin fence: a value of its date or time flyout (inside min and max, the same as before)");
+        if !inside || same {
+            return None;
+        }
+        let id = input.id.clone();
+        input.value = value.clone();
+        set_region(input);
+        self.push_tool_view(self.state.host_of(fence));
+        Some(serde_json::json!({ "id": id, "text": value, "value": value }))
     }
 
     /// A press on a row or cell of plugin fence `fence` ended on nothing: the view that came
@@ -975,7 +1068,35 @@ impl App {
                 value: line.value,
                 color: None,
                 list,
+                pick: None,
             });
+            return;
+        }
+        // A date or a time: PecoFence's flyout. With a screen reader or a high-contrast
+        // theme Windows' own picker opens over the field, as below.
+        if line.picked() && !pecofence_platform::datepick::windows_picker_wanted() {
+            let Some(rect) = w.script_row_screen_rect(index, target.cell) else {
+                return;
+            };
+            let size = self.state.fence(fence).map_or(1, super::text_size_index);
+            let pick = (w.flyout_look())
+                .and_then(|look| super::pick::PickFlyout::open(look, size, rect, &line));
+            tracing::info!(%fence, index, id = ?line.id, made = pick.is_some(), "plugin fence: its date or time field opens PecoFence's flyout");
+            if pick.is_some() {
+                self.held.popup = Some(PluginPopup {
+                    fence,
+                    target,
+                    owner: w.hwnd(),
+                    at: (rect.left, rect.bottom),
+                    width: rect.right - rect.left,
+                    text_px: 0,
+                    options: Vec::new(),
+                    value: line.kind,
+                    color: None,
+                    list: None,
+                    pick,
+                });
+            }
             return;
         }
         let Some(rect) = w.script_row_screen_rect(index, 0) else {
@@ -1181,7 +1302,8 @@ impl App {
     /// Whether plugin fence `fence` has an input open: its note in the editor, or its one-line
     /// box.
     fn plugin_input_open(&self, fence: FenceId) -> bool {
-        crate::note_edit::open_for() == Some(fence)
+        self.held.popup_open.as_ref().is_some_and(|p| p.0 == fence)
+            || crate::note_edit::open_for() == Some(fence)
             || matches!(crate::rename::active_target(), Some(crate::rename::RenameTarget::PluginLine(f, _)) if f == fence)
     }
 
@@ -1202,15 +1324,19 @@ impl App {
     /// first (its text kept, as when the user closes it), and a restart held for it is dropped.
     pub(super) fn close_plugin_input(&mut self, fence: FenceId) {
         let note = crate::note_edit::open_for() == Some(fence);
-        let line = self.plugin_input_open(fence) && !note;
+        let popup = self.held.popup_open.as_ref().is_some_and(|p| p.0 == fence);
+        let line = self.plugin_input_open(fence) && !note && !popup;
         if note {
             crate::note_edit::end_active(true);
+        } else if popup {
+            // Its loop ends and its value, if any, finds no input of this run any more.
+            pecofence_platform::flyout::close_active();
         } else if line {
             crate::rename::end_active(true);
         }
         let held = self.held.starts.remove(&fence).is_some();
-        if note || line || held {
-            tracing::info!(%fence, note, line, held, "plugin fence: its input closes, the plugin stops now");
+        if note || line || popup || held {
+            tracing::info!(%fence, note, line, popup, held, "plugin fence: its input closes, the plugin stops now");
         }
     }
 
