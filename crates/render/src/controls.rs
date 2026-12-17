@@ -244,6 +244,14 @@ pub(super) fn draw_plate_round(
 ) -> Result<()> {
     let (fill, ring, bottom) = plate_look(theme, plate, state);
     let radius = corner.unwrap_or(RADIUS);
+    // The plate covers whole pixels: a fill that ends between two pixels has a soft edge (a
+    // top-level row starts where the rows over it end, which is seldom a whole pixel).
+    let rect = Rect {
+        left: px.snap(rect.left),
+        top: px.snap(rect.top),
+        right: px.snap(rect.right),
+        bottom: px.snap(rect.bottom),
+    };
     let all = RoundedRect::uniform(rect, radius);
     if fill.a > 0.0 {
         brush.set_color(fill);

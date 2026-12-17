@@ -6548,7 +6548,8 @@ impl FenceChrome {
             // A box is as tall as a WinUI control, its text in the middle of it.
             let (field_h, box_y) = controls::field_size(tt.k, text_h, lines);
             let boxed = row.line.is_some() || row.check;
-            let text_y = y + if boxed { box_y } else { 0.0 };
+            // A box's text stands in its plate, which covers whole pixels.
+            let text_y = if boxed { px.snap(y) + box_y } else { y };
             let mut h = if boxed { field_h } else { text_h };
             if row.progress.is_some() {
                 h += bar_gap + bar_h;
