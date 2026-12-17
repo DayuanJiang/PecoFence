@@ -74,7 +74,7 @@ impl PluginPopup {
         for (i, (value, label, enabled)) in self.options.iter().enumerate() {
             menu.item(i as u32 + 1, label, *value == self.value, !enabled);
         }
-        menu.at_least_wide(self.width);
+        menu.drop_down(self.width);
         let chosen = menu.show_context(self.owner, self.at.0, self.at.1);
         let index = (chosen as usize).checked_sub(1)?;
         self.options.get(index).map(|o| o.0.clone())

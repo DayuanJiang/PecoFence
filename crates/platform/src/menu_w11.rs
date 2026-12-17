@@ -263,6 +263,11 @@ pub(crate) struct Look<'a> {
     pub arrow: H,
     /// The height of the work area the menu opens on, in pixels.
     pub max_height: i32,
+    /// A drop-down's list: the least width of the menu in pixels. Its rows are drawn as WinUI's
+    /// ComboBox draws its choices: no column of marks, the chosen one on the highlight's plate
+    /// with a short line in the accent colour at its left, the window's corners rounded as a
+    /// flyout's (OverlayCornerRadius).
+    pub list: Option<i32>,
 }
 
 #[derive(Clone, Copy)]
@@ -275,6 +280,9 @@ struct Style {
     check: H,
     dot: H,
     arrow: H,
+    list: Option<i32>,
+    /// The accent colour of the chosen row's line in a drop-down's list (a COLORREF).
+    accent: u32,
 }
 
 thread_local! {
@@ -391,6 +399,11 @@ pub(crate) fn begin(hmenu: H, look: &Look) -> Vec<H> {
     let mut menus = Vec::new();
     convert(hmenu, font, &mut menus);
     let row_h = row_height(&menus, scale, look.max_height);
+    // AccentFillColorDefault: the light shade in a dark menu, the dark one in a light menu.
+    let accent = crate::theme::accent_palette().map_or(0x00D4_7800, |p| {
+        let [r, g, b] = if look.dark { p.light2 } else { p.dark1 };
+        u32::from_le_bytes([r, g, b, 0])
+    });
     STYLE.with(|s| {
         s.set(Some(Style {
             scale,
@@ -401,6 +414,8 @@ pub(crate) fn begin(hmenu: H, look: &Look) -> Vec<H> {
             check: look.check,
             dot: look.dot,
             arrow: look.arrow,
+            list: look.list,
+            accent,
         }))
     });
     // SAFETY: a hook of this thread, removed in end().
@@ -756,7 +771,7 @@ unsafe extern "system" fn creation_hook(code: i32, wparam: usize, lparam: isize)
         if cwp.message == WM_CREATE
             && let Some(style) = STYLE.with(|s| s.get())
         {
-            shape_windows(style.dark, cwp.message);
+            shape_windows(style.dark, style.list.is_some(), cwp.message);
         }
     }
     // SAFETY: passes the call on, as a hook must.
@@ -783,7 +798,7 @@ pub fn owner_draw(msg: u32, lparam: isize) -> Option<isize> {
         return None;
     }
     let style = STYLE.with(|s| s.get())?;
-    shape_windows(style.dark, msg);
+    shape_windows(style.dark, style.list.is_some(), msg);
     let px = |v: f32| (v * style.scale).round() as i32;
     // SAFETY: Windows passes a valid structure of the message's kind in lParam.
     unsafe {
@@ -798,14 +813,20 @@ pub fn owner_draw(msg: u32, lparam: isize) -> Option<isize> {
                 if row.separator {
                     return Some((0, px(SEPARATOR_H)));
                 }
-                let mut w = px(if row.icons { TEXT_X_WITH_ICONS } else { TEXT_X }) + row.text_w;
+                let icons = row.icons && style.list.is_none();
+                let mut w = px(if icons { TEXT_X_WITH_ICONS } else { TEXT_X }) + row.text_w;
                 if row.shortcut_w > 0 {
                     w += px(SHORTCUT_GAP) + row.shortcut_w;
                 }
                 if row.arrows {
                     w += px(ARROW_COL);
                 }
-                Some((w + px(RIGHT_PAD), style.row_h))
+                // A drop-down's list is as wide as its field: Windows makes the menu's window
+                // 20 px wider than its rows at 100 % (the classic frame's 3 px at each side
+                // and the room of a check mark, measured on Windows 11).
+                let around = 6 + px(14.0);
+                let w = (w + px(RIGHT_PAD)).max(style.list.map_or(0, |least| least - around));
+                Some((w, style.row_h))
             })?;
             m.item_width = w as u32;
             m.item_height = h as u32;
@@ -879,8 +900,13 @@ const OUTLINE_DARK: u32 = 0x003E_3E3E;
 /// default) the rows are drawn into an off-screen picture first, and the DC of that
 /// `WM_DRAWITEM` is not the window's. The log says at which message a window got its shape and
 /// whether it was visible by then.
-fn shape_windows(dark: bool, window_message: u32) {
+fn shape_windows(dark: bool, flyout: bool, window_message: u32) {
     let outline = if dark { OUTLINE_DARK } else { OUTLINE_LIGHT };
+    // A drop-down's list has a flyout's corners (8 DIPs), a menu the small ones.
+    let radius = match flyout {
+        true => crate::dwm::CornerPreference::Round,
+        false => crate::dwm::CornerPreference::RoundSmall,
+    };
     // SAFETY: plain FFI calls; the class name is a static string.
     unsafe {
         let thread = GetCurrentThreadId();
@@ -902,8 +928,7 @@ fn shape_windows(dark: bool, window_message: u32) {
             }
             let visible = IsWindowVisible(hwnd) != 0;
             let window = crate::HWND(hwnd);
-            let corners =
-                crate::dwm::set_corner_preference(window, crate::dwm::CornerPreference::RoundSmall);
+            let corners = crate::dwm::set_corner_preference(window, radius);
             let border = crate::dwm::set_border_color(window, outline);
             // A window Windows would not shape yet is asked again at the next message, until it shows.
             if corners.is_ok() || visible {
@@ -944,7 +969,9 @@ unsafe fn draw(d: &DrawItem, row: &Row, style: &Style) {
             return;
         }
         let off = d.item_state & ODS_GRAYED != 0;
-        if d.item_state & ODS_SELECTED != 0 && !off {
+        // The chosen row of a drop-down's list stands on the highlight's plate.
+        let chosen = style.list.is_some() && d.item_state & ODS_CHECKED != 0;
+        if (d.item_state & ODS_SELECTED != 0 || chosen) && !off {
             let brush = CreateSolidBrush(c.hot);
             let old_brush = SelectObject(d.hdc, brush);
             let old_pen = SelectObject(d.hdc, GetStockObject(NULL_PEN));
@@ -965,7 +992,27 @@ unsafe fn draw(d: &DrawItem, row: &Row, style: &Style) {
         let mark_alpha = if off { GREYED_ALPHA } else { 255 };
         // The icon column: the row's mark when it is checked, its icon otherwise.
         let icon_x = rc.left + px(ICON_X) + px(ICON) / 2;
-        if d.item_state & ODS_CHECKED != 0 {
+        if chosen {
+            // ComboBoxItemPill: 3 by 16 DIPs in the accent colour, at the plate's left end.
+            let brush = CreateSolidBrush(style.accent);
+            let old_brush = SelectObject(d.hdc, brush);
+            let old_pen = SelectObject(d.hdc, GetStockObject(NULL_PEN));
+            let left = rc.left + px(HOT_INSET_X);
+            let _ = RoundRect(
+                d.hdc,
+                left,
+                middle - px(8.0),
+                left + px(3.0) + 1,
+                middle + px(8.0) + 1,
+                px(3.0),
+                px(3.0),
+            );
+            let _ = SelectObject(d.hdc, old_pen);
+            let _ = SelectObject(d.hdc, old_brush);
+            let _ = DeleteObject(brush);
+        } else if style.list.is_some() {
+            // No column of marks in a drop-down's list.
+        } else if d.item_state & ODS_CHECKED != 0 {
             let mark = if row.radio { style.dot } else { style.check };
             blend(d.hdc, mark, icon_x, middle, mark_alpha);
         } else {
@@ -975,8 +1022,9 @@ unsafe fn draw(d: &DrawItem, row: &Row, style: &Style) {
         let one = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_NOCLIP;
         let old = SelectObject(d.hdc, style.font);
         let _ = SetTextColor(d.hdc, if off { c.off } else { c.text });
+        let icons = row.icons && style.list.is_none();
         let mut text = Rect {
-            left: rc.left + px(if row.icons { TEXT_X_WITH_ICONS } else { TEXT_X }),
+            left: rc.left + px(if icons { TEXT_X_WITH_ICONS } else { TEXT_X }),
             top: rc.top,
             right: rc.right,
             bottom: rc.bottom,
