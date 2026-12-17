@@ -606,8 +606,9 @@ impl CalendarPlaces {
     }
 }
 
-/// How wide the disc of a month or a year is in the year and decade views.
-pub const YEAR_DISC: f32 = 56.0;
+/// How wide the disc of a month or a year is in the year and decade views (measured on
+/// Windows' own calendar: 96 px at 150 %).
+pub const YEAR_DISC: f32 = 64.0;
 
 /// A part of the time flyout: an item of a column (its place from the chosen one, which is
 /// 0), a column's arrow buttons, the tick and the cross.
