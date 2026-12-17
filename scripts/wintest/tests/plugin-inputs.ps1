@@ -73,6 +73,9 @@ function ClickEntry($menu, [int]$number, [int]$count) {
 
 Case 'setup'
 CloseWindows
+# The date cases type into Windows' picker by the parts of M/d/yyyy: a line that ran on the box
+# before may have left it at zh-CN (2026/12/17), where Right from the first part is the month.
+Set-Culture en-US
 PfPlacePlugin "$Assets\inputs" 'inputs'
 PfPlacePlugin "$Assets\controls" 'controls'
 PfPlacePlugin "$Assets\dates" 'dates'
