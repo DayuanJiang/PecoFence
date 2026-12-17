@@ -1023,7 +1023,9 @@ public static class W {
       if (r.R - r.L < 8 || r.B - r.T < 8) return true;
       string cls = Cls(h);
       if (cls == "PecoFence.Fence" || cls == "Progman" || cls == "WorkerW") return false;
-      sb.Append(ProcOf(h) + " | " + cls + " | " + Text(h).Replace("\n", " ") + " | " + r.L + "," + r.T + "," + r.R + "," + r.B + "\n");
+      // (The title as Windows keeps it: asking the window itself for its text waits for ever on a
+      // window whose thread does not answer, and a failed check then holds the whole job.)
+      sb.Append(ProcOf(h) + " | " + cls + " | " + Title(h).Replace("\n", " ") + " | " + r.L + "," + r.T + "," + r.R + "," + r.B + "\n");
       return true; }, IntPtr.Zero);
     return sb.ToString();
   }
