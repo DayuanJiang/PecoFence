@@ -1117,7 +1117,8 @@ impl App {
         // The box is typed in on the fence itself (the setting tools.ownEditor, off by
         // default). Today's popup opens where its edit control is what a tool of Windows
         // reads or marks: in a Peek (a fence has no keyboard of its own there), while a screen
-        // reader runs, and while Windows' text cursor indicator is on.
+        // reader runs, and while Windows' text cursor indicator is on; and for a date or a
+        // time that did not get PecoFence's flyout above (Windows' picker is a control).
         if self.state.config.settings.tools.own_editor {
             let why = [
                 (w.in_peek(), "a Peek"),
@@ -1129,6 +1130,7 @@ impl App {
                     pecofence_platform::sysparams::text_cursor_indicator(),
                     "the text cursor indicator is on",
                 ),
+                (line.picked(), "a date or a time"),
             ];
             let popup = why.iter().find(|(is, _)| *is).map(|(_, why)| *why);
             tracing::info!(%fence, index, popup = ?popup, "plugin fence: its text box is typed in on the fence itself, or the popup opens for the reason named");

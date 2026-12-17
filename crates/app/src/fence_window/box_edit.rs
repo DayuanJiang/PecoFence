@@ -219,6 +219,25 @@ impl FenceViewState {
 
     /// Whether the fence's input method is on: while a box is typed in (a number box has
     /// none), else where the plugin does not hear the keys (`keys`).
+    /// A part of the view that is painted over the box of `row` (a button in its corner)
+    /// lies at client point (x, y): a press there is that part's, as with today's popup,
+    /// whose window leaves such parts free.
+    fn box_covered(&self, row: usize, x: i32, y: i32) -> bool {
+        let scale = self.scale();
+        let (x, y) = (
+            (x - self.content_x) as f32 / scale,
+            (y - self.content_y) as f32 / scale,
+        );
+        let records = &self.script_painted;
+        let own = (records.items.iter()).position(|p| self.script_pair(p) == (row, 0));
+        own.is_some_and(|own| {
+            (own + 1..records.items.len())
+                .filter(|i| self.script_pair(&records.items[*i]).0 != row)
+                .filter_map(|i| records.shown(i))
+                .any(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+        })
+    }
+
     pub(super) fn box_ime(&self, keys: bool) -> bool {
         match &self.box_edit {
             Some(b) => b.number.is_none(),
@@ -1146,6 +1165,7 @@ fn on_pointer(
                 && x < v.content_x + px(r.right)
                 && y >= v.content_y + px(r.top)
                 && y < v.content_y + px(r.bottom)
+                && !v.box_covered(p.row, x, y)
         })
         .unwrap_or(false)
     };

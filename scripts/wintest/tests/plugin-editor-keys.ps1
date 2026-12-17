@@ -3,9 +3,11 @@
 # Home and End on a wrapped line, scrolling, the wheel, Ctrl+Enter and Esc), a number box (no
 # letters, the arrows' step, no input method), the clipboard and its limits, undo and redo,
 # word stops, whole characters (a mark on a letter, an emoji sequence), the pointer (double
-# click, a third press, Shift, a drag that scrolls, the I-beam, the menu), a view that moves
+# click, a third press, Shift, a drag that scrolls, the I-beam, the menu, a button that stands
+# in the box's corner), a view that moves
 # or drops the box's row, a press in a fence that takes no keyboard, and the cases that take
-# today's popup (a screen reader, the text cursor indicator, a Peek). With the kit's test
+# today's popup (a screen reader, the text cursor indicator, a date without an id, a Peek).
+# With the kit's test
 # plugin assets/plugin-editor/edit.
 #   run.sh --bin target/wintest-bin-debug tests/plugin-editor-keys.ps1
 $Assets = 'C:\pf\kit\assets\plugin-editor'
@@ -34,7 +36,7 @@ Pf settings set tools.enabled true | Out-Null
 Pf settings set theme light | Out-Null
 Pf settings set tools.ownEditor true | Out-Null
 ClearFences | Out-Null
-$script:F = PfPluginFence 'Edit' '60,20,460,420' 'edit'
+$script:F = PfPluginFence 'Edit' '60,20,460,520' 'edit'
 Check 'the test plugin runs and its view shows' (WaitEv 'event: - \| i=0 t=0 c=0 s=0 end' 15) (Ev $script:F)
 ParkMouse; Start-Sleep -Seconds 1
 
@@ -181,6 +183,13 @@ Check 'Shift+F10 opens it at the caret, and 复制 copies the selection' ($menu2
 Check 'the menu key opens it too, and Esc closes the menu alone' ($menu3 -ne [IntPtr]::Zero -and (Box) -ne 'closed') "menu $menu3; box '$(((Box) -split ' ')[0, 2])'"
 [G]::Press(0x1B); Start-Sleep -Milliseconds 400
 
+Case 'a button in the box''s corner'
+Reset
+ClickAt (Hit 6) 0.3; Keys 'cc'
+$t0 = [int](Field 't')
+ClickAt (Hit 7)
+Check 'a press on a button that stands in the open box''s corner is the button''s: the box closes with its text, then the button acts' ((WaitEv 'event: click clear \|') -and (Box) -eq 'closed' -and [int](Field 't') -eq $t0 + 1) "box '$(Box)'; text events $t0 -> $(Field 't'); $(Ev $script:F)"
+
 Case 'the view changes while a box is open'
 Reset
 ClickAt (Hit 1); $b0 = Box
@@ -217,8 +226,20 @@ Check 'while Windows'' text cursor indicator is on, the popup opens' ($pop2 -ne 
 ClickAt (Hit 1); $b3 = Box
 Check 'without them the box is typed in on the fence again' ($b3 -like '1 - 0..0 - *' -and (Popups) -eq 0) "box '$b3'; popups $(Popups)"
 [G]::Press(0x1B); Start-Sleep -Milliseconds 400
+# A date without an id gets no flyout of PecoFence's (the flyout needs the id): Windows' picker.
+ClickAt (Hit 4); $pop4 = WaitWin 'PecoFence.Rename' 4; $b4 = Box
+[G]::Press(0x1B); Start-Sleep -Milliseconds 500
+Check 'a date without an id opens Windows'' picker, and no box on the fence' ($pop4 -ne [IntPtr]::Zero -and $b4 -eq 'closed') "popup $pop4; box '$b4'"
+# In a Peek the dimmer has the keyboard: the popup.
+[G]::Click(950, 550); Start-Sleep -Milliseconds 600
+PeekKey; Start-Sleep -Milliseconds 1500
+$dimmer = [G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value)
+$peek = ($dimmer -ne [IntPtr]::Zero -and [G]::IsWindowVisible($dimmer))
+ClickAt (Hit 1); $pop5 = WaitWin 'PecoFence.Rename' 4; $b5 = Box
+[G]::Press(0x1B); Start-Sleep -Milliseconds 500; [G]::Press(0x1B); Start-Sleep -Milliseconds 1200
+Check 'in a Peek the popup opens' ($peek -and $pop5 -ne [IntPtr]::Zero -and $b5 -eq 'closed') "peek $peek; popup $pop5; box '$b5'"
 $reasons = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'or the popup opens for the reason named' -and $_ -match 'popup=Some' } | ForEach-Object { if ($_ -match 'popup=Some\("([^"]*)"\)') { $Matches[1] } })
-Check 'the log names the reason at each opening' (($reasons -join ' | ') -eq 'a screen reader runs | the text cursor indicator is on') ($reasons -join ' | ')
+Check 'the log names the reason at each opening' (($reasons -join ' | ') -eq 'a screen reader runs | the text cursor indicator is on | a date or a time | a Peek') ($reasons -join ' | ')
 
 Case 'the end'
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
