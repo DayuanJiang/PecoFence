@@ -164,6 +164,16 @@ struct ItemBox {
     /// Explorer's: the narrowest and the widest it may be in px, the widest being the name
     /// column. (0, 0): the box keeps the width it opened with.
     row_w: (i32, i32),
+    /// A plugin's box whose text stays further from its right edge than from its left (its
+    /// style's `paddingRight`: a button stands in its corner): how much further, in px.
+    more_right: i32,
+}
+
+impl ItemBox {
+    /// How wide the edit is in a box `w` px wide.
+    fn edit_w(&self, w: i32) -> i32 {
+        (w - 2 * self.edit_x - self.more_right).max(1)
+    }
 }
 
 /// A fence title or a tab's caption as it is drawn (`FenceWindow::title_text_place`): `x` px
@@ -236,6 +246,7 @@ fn title_box_place(r: RECT, dpi: u32, title: &TitlePlace) -> (RECT, ItemBox) {
         align,
         breaks: false,
         row_w: (0, 0),
+        more_right: 0,
     };
     (rect, item_box)
 }
@@ -352,6 +363,7 @@ pub fn begin_line_input(
     font_dip: f32,
     (live, number, pick): (bool, Option<(f64, f64, f64)>, Option<Pick>),
     glass: bool,
+    (more_right, over): (i32, Vec<RECT>),
 ) {
     let dpi = monitors::dpi_for_window(fence_hwnd).max(96);
     let px = |dip: f32| (dip * dpi as f32 / 96.0).round() as i32;
@@ -366,11 +378,13 @@ pub fn begin_line_input(
         0
     };
     // The field as it shows now: the box's frame, and its ground beside the text.
+    let light_text = 0.2126 * ink.r + 0.7152 * ink.g + 0.0722 * ink.b > 0.5;
+    let hover = pecofence_render::fence_chrome::field_hover_share(light_text, lines > 1);
     let ground = paint::ScreenCopy::take(rect).and_then(|copy| {
         let shown = copy.ground(side / 2)?;
         Some((
             copy,
-            focused_ground(shown),
+            focused_ground(shown, hover, light_text),
             if glass { 8.0 } else { 4.0 },
         ))
     });
@@ -384,6 +398,7 @@ pub fn begin_line_input(
         align: TitleAlign::Left,
         breaks: lines > 1,
         row_w: (0, 0),
+        more_right: (more_right - side).max(0),
     };
     let face = pecofence_platform::fonts::text_face();
     // The control breaks lines at "\r\n" only.
@@ -436,6 +451,46 @@ pub fn begin_line_input(
     });
     ACTIVE.with(|a| {
         if let Some(s) = a.borrow().as_ref() {
+            // A button that stands in the box (its corner) stays: the editor's window leaves
+            // it free, so that the fence shows it and takes its clicks.
+            let all = RECT {
+                left: 0,
+                top: 0,
+                right: rect.right - rect.left,
+                bottom: rect.bottom - rect.top,
+            };
+            let holes: Vec<RECT> = (over.iter())
+                .map(|r| RECT {
+                    left: (r.left - rect.left).max(0),
+                    top: (r.top - rect.top).max(0),
+                    right: (r.right - rect.left).min(all.right),
+                    bottom: (r.bottom - rect.top).min(all.bottom),
+                })
+                .filter(|r| r.right > r.left && r.bottom > r.top)
+                .collect();
+            let (edit_w, edit_h) = window::window_rect_size(s.edit.window());
+            let (lay, margins) = s.edit.format_rect();
+            tracing::info!(
+                box_w = all.right,
+                box_h = all.bottom,
+                side,
+                more_right,
+                edit_w,
+                edit_h,
+                text_left = lay.left,
+                text_right = lay.right,
+                ?margins,
+                "plugin fence: the box's editor and the edit in it (px)"
+            );
+            if !holes.is_empty() {
+                let parts = (holes.iter()).fold(vec![all], |parts, hole| without(parts, *hole));
+                tracing::info!(
+                    left_free = holes.len(),
+                    parts = parts.len(),
+                    "plugin fence: the box's editor leaves the parts over it free"
+                );
+                pecofence_platform::window::set_window_region(s.window.hwnd(), Some(&parts));
+            }
             s.edit.set_cue(&placeholder);
             s.edit.set_limit(max);
             if lines > 1 {
@@ -457,20 +512,74 @@ pub(crate) fn box_colors(ink: ColorF) -> (bool, u32) {
     (dark, ink_over(ink, edit::back_color(dark)))
 }
 
-/// The ground of a plugin's open box: the colour its field shows (`shown`, a COLORREF), a
-/// little lighter, so that the box that is typed in stands out without a flash: towards
-/// white until it is 3 L* (CIE) lighter, in every look and for one line as for several.
-fn focused_ground(shown: u32) -> u32 {
+/// The ground of a plugin's open box. `shown` (a COLORREF) is the colour its field shows
+/// when it opens: the field under the pointer, which has `hover` more white over it than at
+/// rest (`field_hover_share`). The ground is the field at rest: that white taken off again.
+/// Where the text is light it stays there (a lighter box lost the plate's tint and read as
+/// a flash); where the text is dark it is 2 L* lighter, so that the box that is typed in
+/// stands out (measured on the screen that comes to about 3, the pointer's part being an
+/// estimate).
+fn focused_ground(shown: u32, hover: f32, light_text: bool) -> u32 {
     let [r, g, b, _] = shown.to_le_bytes();
-    let from = [r, g, b].map(f32::from);
-    let at = |part: f32| from.map(|c| c + (255.0 - c) * part);
-    // (In steps of a 400th of the way: a dark field gains 4 L* within one 100th.)
-    let lighter = (1..=400u16)
-        .map(|step| at(f32::from(step) / 400.0))
-        .find(|c| lstar(*c) - lstar(from) >= 3.0)
-        .unwrap_or(at(1.0));
-    let [r, g, b] = lighter.map(|c| c.round() as u8);
+    let rest =
+        [r, g, b].map(|c| ((f32::from(c) - 255.0 * hover) / (1.0 - hover)).clamp(0.0, 255.0));
+    let at = |part: f32| rest.map(|c| c + (255.0 - c) * part);
+    let ground = match light_text {
+        true => rest,
+        // (In steps of a 400th of the way: fine enough near any colour.)
+        false => (1..=400u16)
+            .map(|step| at(f32::from(step) / 400.0))
+            .find(|c| lstar(*c) - lstar(rest) >= 2.0)
+            .unwrap_or(at(1.0)),
+    };
+    let [r, g, b] = ground.map(|c| c.round() as u8);
     u32::from_le_bytes([r, g, b, 0])
+}
+
+/// `parts` (rectangles that do not overlap) with `hole` cut out of them.
+fn without(parts: Vec<RECT>, hole: RECT) -> Vec<RECT> {
+    let mut out = Vec::with_capacity(parts.len() + 3);
+    for p in parts {
+        let cut = RECT {
+            left: hole.left.max(p.left),
+            top: hole.top.max(p.top),
+            right: hole.right.min(p.right),
+            bottom: hole.bottom.min(p.bottom),
+        };
+        if cut.right <= cut.left || cut.bottom <= cut.top {
+            out.push(p);
+            continue;
+        }
+        // Over the hole, under it, and at its left and right between those two.
+        let bands = [
+            RECT {
+                bottom: cut.top,
+                ..p
+            },
+            RECT {
+                top: cut.bottom,
+                ..p
+            },
+            RECT {
+                top: cut.top,
+                bottom: cut.bottom,
+                right: cut.left,
+                ..p
+            },
+            RECT {
+                top: cut.top,
+                bottom: cut.bottom,
+                left: cut.right,
+                ..p
+            },
+        ];
+        out.extend(
+            bands
+                .into_iter()
+                .filter(|r| r.right > r.left && r.bottom > r.top),
+        );
+    }
+    out
 }
 
 /// CIE L* (0 to 100) of an sRGB colour given in 0 to 255.
@@ -635,6 +744,7 @@ fn item_box_place(
                 align: TitleAlign::Center,
                 breaks: false,
                 row_w: (0, 0),
+                more_right: 0,
             }
         }
         None => {
@@ -655,6 +765,7 @@ fn item_box_place(
                 align: TitleAlign::Left,
                 breaks: false,
                 row_w: (min_w.min(r.right - r.left), r.right - r.left),
+                more_right: 0,
             }
         }
     };
@@ -708,7 +819,7 @@ fn fit_item_box(window: &Window, ctl: &edit::EditControl, b: &ItemBox) {
             "item rename box resized"
         );
         let _ = window.set_bounds(r.left, r.top, w, h);
-        ctl.set_bounds(b.edit_x, b.pad_top, w - 2 * b.edit_x, lines * b.line_h);
+        ctl.set_bounds(b.edit_x, b.pad_top, b.edit_w(w), lines * b.line_h);
         paint::invalidate(window.hwnd());
     }
     if count <= b.max_lines {
@@ -744,20 +855,28 @@ fn paint_item_box(hwnd: HWND, dark: bool, dpi: u32) {
         let s = a.as_ref()?;
         let (copy, color, radius) = s.ground.as_ref()?;
         p.copy(copy);
-        // One focus mark for every box of a plugin, of one line or of several: the accent
-        // as a hairline all round, with the field's corners.
-        p.round_rect(all, px(*radius), *color, accent);
-        Some(())
+        // The field keeps its frame as the screen shows it; inside it, the ground of the
+        // box that is typed in.
+        let d = px(2.0);
+        p.fill(
+            RECT {
+                left: d,
+                top: d,
+                right: w - d,
+                bottom: h - d,
+            },
+            *color,
+        );
+        Some(px(*radius / 2.0))
     });
     if field.is_none() {
         p.fill(all, back);
         p.round_rect(all, px(4.0), back, border);
     }
-    // The line of a focused name box along its bottom edge, inside the round corners.
-    if field.is_some() {
-        return;
-    }
-    let inset = px(3.0);
+    // One focus mark for every box, of one line or of several, as WinUI's text box and
+    // Fluent UI's Input and Textarea have it: the accent, 2 px, along the bottom edge inside
+    // the round corners.
+    let inset = field.unwrap_or(px(3.0));
     p.fill(
         RECT {
             left: inset,
@@ -924,7 +1043,7 @@ fn begin_rename_at(
         // A plugin's box of several lines: the note editor's control.
         Some(b) if b.breaks => edit::EditControl::create_multiline(
             window.hwnd(),
-            w - 2 * b.edit_x,
+            b.edit_w(w),
             h - b.pad_top - b.pad_bottom,
             dpi,
             font_dip,
@@ -936,7 +1055,7 @@ fn begin_rename_at(
         // An icon's name: wraps, sized to its lines below.
         Some(b) if b.max_lines > 1 => edit::EditControl::create_wrapping(
             window.hwnd(),
-            w - 2 * b.edit_x,
+            b.edit_w(w),
             h - b.pad_top - b.pad_bottom,
             dpi,
             font_dip,
@@ -991,13 +1110,18 @@ fn begin_rename_at(
         let _ = dwm::set_corner_preference(window.hwnd(), dwm::CornerPreference::RoundSmall);
         if b.breaks {
             let text_h = h - b.pad_top - b.pad_bottom;
-            ctl.set_bounds(b.edit_x, b.pad_top, w - 2 * b.edit_x, text_h);
+            // The control broke its lines when it was made, with the font it was made with,
+            // and breaks them again when its size or its text changes, not when its font
+            // does: a line near the box's width stood on two lines in the open box and on one
+            // at rest. So it gets another width first, then its own.
+            ctl.set_bounds(b.edit_x, b.pad_top, b.edit_w(w) + 1, text_h);
+            ctl.set_bounds(b.edit_x, b.pad_top, b.edit_w(w), text_h);
         } else if b.max_lines > 1 {
-            ctl.set_bounds(b.edit_x, b.pad_top, w - 2 * b.edit_x, b.line_h);
+            ctl.set_bounds(b.edit_x, b.pad_top, b.edit_w(w), b.line_h);
             fit_item_box(&window, &ctl, b);
         } else {
             // A row's name: one line, centred in the box, starting where the row's text does.
-            ctl.set_bounds(b.edit_x, (h - b.line_h) / 2, w - 2 * b.edit_x, b.line_h);
+            ctl.set_bounds(b.edit_x, (h - b.line_h) / 2, b.edit_w(w), b.line_h);
         }
     }
     window::show_normal(window.hwnd());
@@ -1337,25 +1461,68 @@ mod tests {
     use super::{
         ITEM_BOX_MAX_LINES, TitlePlace, box_colors, focused_ground, has_reserved_char,
         invalid_file_name, item_box_place, lstar, rename_hidden_suffix, rename_select_len,
-        title_box_place,
+        title_box_place, without,
     };
     use pecofence_core::TitleAlign;
+    use pecofence_platform::RECT;
 
     #[test]
-    fn a_plugins_open_box_is_a_little_lighter_than_its_field_and_never_a_flash() {
-        // Fields as they show over dark, middle and light plates (COLORREF: 0x00BBGGRR).
-        for shown in [0x0038_2A20u32, 0x0080_7868, 0x00C8_B4A0, 0x00F0_E6DC] {
-            let l = |c: u32| {
-                let [r, g, b, _] = c.to_le_bytes();
-                lstar([r, g, b].map(f32::from))
-            };
-            let lift = l(focused_ground(shown)) - l(shown);
-            assert!((2.0..=4.0).contains(&lift), "{shown:08X}: {lift} L*");
+    fn a_plugins_open_box_has_its_fields_ground_at_rest_and_is_never_a_flash() {
+        let l = |c: u32| {
+            let [r, g, b, _] = c.to_le_bytes();
+            lstar([r, g, b].map(f32::from))
+        };
+        // A field at rest with `hover` of white over it, as the screen shows it under the
+        // pointer (COLORREF: 0x00BBGGRR).
+        let hovered = |rest: u32, hover: f32| {
+            let [r, g, b, _] = rest.to_le_bytes();
+            let [r, g, b] =
+                [r, g, b].map(|c| (f32::from(c) + (255.0 - f32::from(c)) * hover).round() as u8);
+            u32::from_le_bytes([r, g, b, 0])
+        };
+        // Light text: the open box is the field at rest, with the plate's tint (not lighter;
+        // at most 1 L* off by the rounding to whole levels).
+        for rest in [0x0031_2622u32, 0x0048_3A30, 0x0070_5848] {
+            let ground = focused_ground(hovered(rest, 0.033), 0.033, true);
+            assert!(
+                (l(ground) - l(rest)).abs() <= 1.0,
+                "{rest:08X}: {ground:08X}"
+            );
+            let [r, _, b, _] = ground.to_le_bytes();
+            assert!(b > r, "the tint stays: {ground:08X}");
         }
-        // A white field stays white.
-        assert_eq!(focused_ground(0x00FF_FFFF), 0x00FF_FFFF);
+        // Dark text: about 2 L* lighter than at rest, never 3.
+        for rest in [0x00C8_B4A0u32, 0x00E6_D8CC, 0x00A0_9080] {
+            let lift = l(focused_ground(hovered(rest, 0.16), 0.16, false)) - l(rest);
+            assert!((1.0..3.0).contains(&lift), "{rest:08X}: {lift} L*");
+        }
     }
-    use pecofence_platform::RECT;
+
+    #[test]
+    fn the_editors_window_leaves_a_part_over_its_box_free() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let area = |parts: &[RECT]| -> i32 {
+            (parts.iter())
+                .map(|r| (r.right - r.left) * (r.bottom - r.top))
+                .sum()
+        };
+        // A button of 24 in the top right corner of a box of 260 by 126, 4 in.
+        let parts = without(vec![rect(0, 0, 260, 126)], rect(232, 4, 256, 28));
+        assert_eq!(area(&parts), 260 * 126 - 24 * 24);
+        assert!(
+            (parts.iter()).all(|p| p.right <= 232 || p.left >= 256 || p.bottom <= 4 || p.top >= 28)
+        );
+        // A part beside the box cuts nothing.
+        assert_eq!(
+            without(vec![rect(0, 0, 10, 10)], rect(20, 0, 30, 10)).len(),
+            1
+        );
+    }
     use pecofence_render::{Image, Theme};
 
     /// The name box follows the text it replaces: in dark mode over a light wallpaper the

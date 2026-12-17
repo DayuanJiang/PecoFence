@@ -32,7 +32,7 @@ mod chart;
 #[path = "controls.rs"]
 mod controls;
 pub(crate) use controls::texts_on_fills;
-pub use controls::{CONTROL_H, FIELD_PAD_X, FIELD_PAD_Y};
+pub use controls::{CONTROL_H, FIELD_PAD_X, FIELD_PAD_Y, field_hover_share};
 #[path = "flex.rs"]
 mod flex;
 
@@ -6533,7 +6533,16 @@ impl FenceChrome {
             // A one-line box: the text inside its frame.
             let inset = if row.line.is_some() { box_x } else { 0.0 };
             let chevron = if row.dropdown { glyph_w + box_x } else { 0.0 };
-            let text_w = (width - text_x - NOTE_PAD_X - arrow - 2.0 * inset - chevron).max(1.0);
+            // A box's `paddingRight` keeps its text that far from its frame's right edge (a
+            // button stands in its corner).
+            let more_right = match row.style.map(|s| s.padding[1]) {
+                Some(pecofence_plugin_host::view::Len::Px(v)) if row.line.is_some() => {
+                    (v - inset).max(0.0)
+                }
+                _ => 0.0,
+            };
+            let text_w =
+                (width - text_x - NOTE_PAD_X - arrow - 2.0 * inset - chevron - more_right).max(1.0);
             // A `fit` row: its text or its short form, at the size the fence gives it.
             let (text, fit_dip) = match row.fit {
                 Some(short) => {

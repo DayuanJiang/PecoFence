@@ -330,6 +330,11 @@ impl EditControl {
     /// draws in grey-scale (a plugin's box), so that opening it does not turn the text's
     /// edges to ClearType's colours.
     pub fn set_font_grey(&mut self, face: &str, font_dip: f32, dpi: u32, weight: i32) {
+        // (Measured 2026-12-17 on the same line at rest and open, as solid stroke pixels:
+        // grey-scale keeps 52 % of a Latin line and 85 % of a Chinese one over a light field,
+        // 106 % and 94 % over a dark one, without colour; ClearType, ClearType natural and
+        // proof quality are one and the same there: 99 % and 98 % light, 83 % and 78 % dark,
+        // with red and blue up to 153 levels apart at the strokes' edges.)
         const ANTIALIASED_QUALITY: u32 = 4;
         // SAFETY: plain GDI and message calls; the old font goes once the control has the new.
         unsafe {
@@ -345,6 +350,25 @@ impl EditControl {
             );
             let _ = DeleteObject(HGDIOBJ(self.font.0));
             self.font = font;
+        }
+    }
+
+    /// Where the control lays its text out: its formatting rectangle (px, in the control) and
+    /// its left and right margins. For the log.
+    pub fn format_rect(&self) -> (RECT, (u32, u32)) {
+        const EM_GETRECT: u32 = 0x00B2;
+        const EM_GETMARGINS: u32 = 0x00D4;
+        let mut r = RECT::default();
+        // SAFETY: plain messages to our control; `r` outlives the call.
+        unsafe {
+            SendMessageW(
+                self.hwnd,
+                EM_GETRECT,
+                WPARAM(0),
+                LPARAM(&mut r as *mut RECT as isize),
+            );
+            let m = SendMessageW(self.hwnd, EM_GETMARGINS, WPARAM(0), LPARAM(0)).0 as u32;
+            (r, (m & 0xFFFF, m >> 16))
         }
     }
 

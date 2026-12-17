@@ -453,6 +453,25 @@ impl App {
             tracing::info!(%fence, "plugin fence: 重新启动 clicked");
             return self.refresh_script(fence);
         }
+        // A click on the view while one of its text boxes is open (a button in the box's
+        // corner, which the editor leaves free): the box closes with its text first and the
+        // click comes again after it, so that the plugin has the text before it hears of
+        // the click.
+        use crate::rename::RenameTarget::PluginLine;
+        if !dragging
+            && matches!(crate::rename::active_target(), Some(PluginLine(f, _)) if f == fence)
+        {
+            tracing::info!(%fence, "plugin fence: a click on the view closes its open text box with its text first");
+            crate::rename::end_active(true);
+            self.queue.push(Command::ScriptRowClicked {
+                fence,
+                target,
+                fraction,
+                dragging,
+                double,
+            });
+            return;
+        }
         let running = self.light.running.get(&fence);
         let at = running.and_then(|r| resolve_target(r.3, r.0.as_deref()?, &target));
         let Some((index, cell)) = at else {
@@ -1003,6 +1022,7 @@ impl App {
             font_dip,
             (self.light_listens(fence, "input"), number, pick),
             self.ctx.theme.borrow().liquid_glass,
+            w.script_box_extras(index),
         );
         // A box inside a container: its editor closes when the box may stand elsewhere.
         let rows = self.light.running.get(&fence).and_then(|r| r.0.as_ref());

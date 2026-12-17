@@ -1357,7 +1357,7 @@ impl FenceViewState {
     /// 脚本栅栏: the row and cell a painted record stands for. A row behind its cells counts as
     /// the cell after its last one (a plain row as cell 0), a piece of its text that takes a
     /// click as one after that.
-    fn script_pair(&self, p: &pecofence_render::Painted) -> (usize, usize) {
+    pub(super) fn script_pair(&self, p: &pecofence_render::Painted) -> (usize, usize) {
         let rows = self.script.as_ref().map(|s| &s.rows);
         let cells = rows.and_then(|r| r.get(p.row)).map_or(0, |r| r.cells.len());
         match p.part {

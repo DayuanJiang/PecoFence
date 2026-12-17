@@ -67,6 +67,19 @@ pub(super) fn field_size(k: f32, text_h: f32, lines: usize) -> (f32, f32) {
     (h, (h - text_h) / 2.0)
 }
 
+/// How much white a field under the pointer has over it more than at rest (a share of the
+/// way to white), for light text or dark and for a box of several lines or of one: the
+/// editor that opens over a field takes it off the colour the screen shows.
+pub fn field_hover_share(light_text: bool, several: bool) -> f32 {
+    let (rest, hover): (f32, f32) = match (several, light_text) {
+        (false, false) => (0.38, 0.48),
+        (false, true) => (0.08, 0.11),
+        (true, false) => (0.26, 0.36),
+        (true, true) => (0.06, 0.09),
+    };
+    (hover - rest) / (1.0 - rest)
+}
+
 /// The text colour on a plate: the fence's text in every state (a held button does not fade
 /// its label); on the accent white, or a dark blue on the light shade.
 pub(super) fn plate_ink(theme: &Theme, plate: Plate) -> ColorF {

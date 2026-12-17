@@ -2152,6 +2152,53 @@ impl FenceWindow {
         })
     }
 
+    /// For the text box of row `row`: how far its style keeps its text from its frame's right
+    /// edge (`paddingRight` in px of the screen, 0: no more than a box's own), and the areas
+    /// of the other parts that are painted over the box (screen px): a button in its
+    /// corner, which the box's editor leaves free.
+    pub fn script_box_extras(&self, row: usize) -> (i32, Vec<RECT>) {
+        let guard = self.view.borrow();
+        let Some(v) = guard.as_ref() else {
+            return (0, Vec::new());
+        };
+        let scale = v.scale();
+        let px = |dip: f32| (dip * scale).round() as i32;
+        let style = (v.script.as_ref())
+            .and_then(|s| s.rows.get(row))
+            .and_then(|r| r.style.as_ref());
+        let pad = match style.map(|s| s.padding[1]) {
+            Some(host_view::Len::Px(dip)) => px(dip),
+            _ => 0,
+        };
+        let records = &v.script_painted;
+        let Some(own) = (records.items.iter()).position(|p| v.script_pair(p) == (row, 0)) else {
+            return (pad, Vec::new());
+        };
+        let Some(frame) = records.shown(own) else {
+            return (pad, Vec::new());
+        };
+        let win = window::window_rect(v.hwnd);
+        let (x, y) = (win.left + v.content_x, win.top + v.content_y);
+        // What is painted after the box and lies on it.
+        let over = (own + 1..records.items.len())
+            .filter(|i| v.script_pair(&records.items[*i]).0 != row)
+            .filter_map(|i| records.shown(i))
+            .filter(|r| {
+                r.left < frame.right
+                    && r.right > frame.left
+                    && r.top < frame.bottom
+                    && r.bottom > frame.top
+            })
+            .map(|r| RECT {
+                left: x + px(r.left),
+                top: y + px(r.top),
+                right: x + px(r.right),
+                bottom: y + px(r.bottom),
+            })
+            .collect();
+        (pad, over)
+    }
+
     /// The pictures of the list of a drop-down whose field stands at `field` (screen px), and
     /// where the list opens: its window's ground, and every row at rest and under the pointer,
     /// drawn with this fence's text (its face, its size `text_size`, its ink) and its accent.

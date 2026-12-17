@@ -829,8 +829,8 @@ impl FenceChrome {
             }
             let parent = up.and_then(|p| records[p]);
             if row.clickable || row.hover {
-                // A text box's area is its frame: its editor opens over it.
-                let own = if row.line.is_some() { inner } else { r };
+                // (A text box's area is its frame: its editor opens over it.)
+                let own = r;
                 let c = b.placed.clip;
                 let shows =
                     own[2].min(c[2]) > own[0].max(c[0]) && own[3].min(c[3]) > own[1].max(c[1]);
@@ -923,8 +923,11 @@ impl FenceChrome {
                 brush: &brush,
             };
             if let Some(line) = row.line {
+                // A box's frame is its whole box: its style's padding at the left and the
+                // right is inside the frame and keeps the text that far from it.
                 let state = (hot, row.dropdown && pressed == Some((i, 0)));
-                self.paint_input(&p, (i, row), line, content, state)?;
+                let sides = (inner[0] - r[0], r[2] - inner[2]);
+                self.paint_input(&p, (i, row), line, (rect, sides), state)?;
                 continue;
             }
             // The plate of a row a click does something on, under what is in it. A bare text
@@ -1126,10 +1129,13 @@ impl FenceChrome {
         p: &RowPaint<'_>,
         (i, row): (usize, &ScriptRowDraw<'_>),
         (value, hint, lines): (&str, &str, usize),
-        content: Rect,
+        (content, sides): (Rect, (f32, f32)),
         state: (f32, bool),
     ) -> Result<()> {
         let box_x = (controls::FIELD_PAD_X * p.tt.k).round();
+        // The text's distance from the frame at the left and the right: the box's own, or
+        // its style's padding where that is more.
+        let (box_l, box_r) = (box_x.max(sides.0), box_x.max(sides.1));
         // One line stands in the middle of its box, several lines under its top padding.
         let text_h = p.line_h * lines.max(1) as f32;
         let box_y = match lines {
@@ -1151,7 +1157,7 @@ impl FenceChrome {
         } else {
             0.0
         };
-        let text_w = (content.width() - 2.0 * box_x - chevron).max(1.0);
+        let text_w = (content.width() - box_l - box_r - chevron).max(1.0);
         let placeholder = value.is_empty();
         let text = if placeholder { hint } else { value };
         let one_line;
@@ -1166,7 +1172,7 @@ impl FenceChrome {
             true => self.layout_in(text, &format, text_w, f32::MAX)?,
             false => self.layout_typed(text, &format, text_w, p.px.scale)?,
         };
-        let spot = Vector2::new(content.left + box_x, content.top + box_y);
+        let spot = Vector2::new(content.left + box_l, content.top + box_y);
         let _clip = if lines > 1 {
             Some(pecofence_platform::d2d::push_axis_aligned_clip(
                 p.session.raw(),
