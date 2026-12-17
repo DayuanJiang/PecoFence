@@ -1214,6 +1214,8 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::LaunchItems { .. }
             | Command::EndItemSelection { .. }
             | Command::EndNoteEdit
+            | Command::EndPluginBox
+            | Command::PluginBoxMenu { .. }
             | Command::CardKeysBack
             | Command::ClearFenceSelection
             | Command::PeekDragStarted
