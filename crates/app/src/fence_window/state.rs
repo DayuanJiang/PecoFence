@@ -560,6 +560,9 @@ pub struct FenceViewState {
     /// How strong the backing of a script or plugin fence was when it was logged last (its
     /// alpha, negative for the light one): the log gets a line when it changes.
     pub(super) backing_logged: Cell<f32>,
+    /// A plugin fence made just now: when its first rows are drawn it asks for the height
+    /// they need (`Command::FirstRowsDrawn`), once.
+    pub(super) fit_first_rows: bool,
     /// Last contrast choice of a fully transparent fence for the bare wallpaper (its plate
     /// hidden); `glass_dark_text` keeps the one for its plate. Reset with it.
     pub(super) bare_dark_text: Cell<Option<bool>>,

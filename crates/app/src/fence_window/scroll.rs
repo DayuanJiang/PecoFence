@@ -301,6 +301,8 @@ pub(super) struct ScriptScrollState {
     pub(super) band_top: f32,
     pub(super) band_h: f32,
     pub(super) content_h: f32,
+    /// The lowest edge of the last row, were nothing scrolled (DIPs under the content's top).
+    pub(super) rows_end: f32,
     /// A wheel notch scrolls this many lines' worth: one line (DIPs).
     pub(super) row_step: f32,
     /// The `pane=` key of the rows last drawn: another key brings the band back to its top.

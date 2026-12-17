@@ -5457,6 +5457,9 @@ pub struct ScriptDrawn {
     pub tops: Vec<f32>,
     /// The regions of a plugin's view that scroll by themselves, as drawn.
     pub regions: Vec<RegionDrawn>,
+    /// The lowest edge of the last row in surface DIPs, were nothing scrolled: the height
+    /// that shows every row (0: no rows were laid out).
+    pub rows_end: f32,
 }
 
 /// A region of a plugin's view that scrolls by itself (a container with `overflowY` or
@@ -6166,6 +6169,7 @@ impl FenceChrome {
                 follow: None,
                 tops: Vec::new(),
                 regions: Vec::new(),
+                rows_end: 0.0,
             });
         }
         let px = Px::new(scale);
@@ -6276,6 +6280,7 @@ impl FenceChrome {
                         follow: None,
                         tops: Vec::new(),
                         regions: Vec::new(),
+                        rows_end: 0.0,
                     });
                 }
                 clip = painted.clip(area_clip(band_top, height, Some(surface)));
@@ -6684,6 +6689,8 @@ impl FenceChrome {
         if let Some(start) = follow_open.take() {
             follow = Some((start - SCRIPT_ROW_PAD_Y + offset - band_top, y - start));
         }
+        // The lowest edge of the last row, were nothing scrolled.
+        let rows_end = (y + offset - 2.0 * SCRIPT_ROW_PAD_Y).max(0.0);
         // Nothing after the pinned rows: an empty band under them.
         let content = if in_band {
             (y + offset - band_top).max(0.0)
@@ -6735,6 +6742,7 @@ impl FenceChrome {
             follow,
             tops,
             regions,
+            rows_end,
         })
     }
 

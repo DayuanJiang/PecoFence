@@ -1206,6 +1206,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::EndHoverFront(_)
             | Command::ZoomEnded(_)
             | Command::DropRoomResized(_)
+            | Command::FirstRowsDrawn(..)
             | Command::PortalPointerIn(_)
             | Command::PointerLeftFence(_)
             | Command::LaunchItems { .. }
@@ -4967,6 +4968,7 @@ impl App {
             }
             Command::ZoomEnded(fence) => self.apply_auto_height(fence),
             Command::DropRoomResized(fence) => self.follow_drop_room(fence),
+            Command::FirstRowsDrawn(fence, height) => self.fit_first_rows(fence, height),
             Command::EndHoverRaise(hwnd) => {
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
                     a.end_hover_raise(hwnd);

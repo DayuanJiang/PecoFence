@@ -2678,6 +2678,15 @@ impl FenceViewState {
         self.script_scroll.band_h = drawn.band.height;
         self.script_scroll.content_h = drawn.band.content;
         self.script_scroll.row_step = drawn.row_step;
+        self.script_scroll.rows_end = drawn.rows_end;
+        // A new plugin fence's first rows: the fence asks for the height that shows them all
+        // and 16 DIPs under the last of them.
+        if self.fit_first_rows && drawn.rows_end > 0.0 {
+            self.fit_first_rows = false;
+            let height = self.content_y + ((drawn.rows_end + 16.0) * self.scale()).ceil() as i32;
+            self.queue
+                .push(Command::FirstRowsDrawn(self.fence_id, height));
+        }
         // The wheel and a thumb let go rest on a line's top, as in a note.
         self.tool_line_tops = drawn.tops;
         Ok(Some((drawn.band, drawn.follow)))

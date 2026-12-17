@@ -1523,12 +1523,40 @@ impl App {
         }
     }
 
-    /// A fence of plugin `id` titled after it, placed near (`x`, `y`).
+    /// A fence of plugin `id` titled after it, placed near (`x`, `y`). It is made 280 by
+    /// 240 DIPs, before its plugin has shown anything; once its first rows are drawn it
+    /// becomes as tall as they are and 16 DIPs more ([`Self::fit_first_rows`]).
     fn plugin_fence_at(&mut self, id: &str, x: i32, y: i32) -> Option<FenceId> {
         let rect = self.place_new_tool(280.0, 240.0, x, y);
         let title = self.plugin_name(id);
         let tool = super::tools::NewTool::Script(format!("plugin:{id}"));
-        self.create_tool_fence(tool, Some(&title), Some(rect), x, y)
+        let made = self.create_tool_fence(tool, Some(&title), Some(rect), x, y);
+        if let Some(w) = made.and_then(|fence| self.fences.get(&fence)) {
+            w.fit_first_rows();
+        }
+        made
+    }
+
+    /// A new plugin fence drew its first rows (`FirstRowsDrawn`): it takes the height they
+    /// need, `height` px, at most down to its work area's bottom. Not when it was rolled up
+    /// meanwhile.
+    pub(super) fn fit_first_rows(&mut self, fence: FenceId, height: i32) {
+        let Some(w) = self.fences.get(&fence) else {
+            return;
+        };
+        let r = w.rect();
+        let work = (self.state.work_areas.iter())
+            .find(|a| r.left >= a.left && r.left < a.right && r.top >= a.top && r.top < a.bottom);
+        let to_h = work.map_or(height, |a| height.min(a.bottom - r.top));
+        let from_h = r.bottom - r.top;
+        let rolled = w.is_rolled();
+        tracing::info!(%fence, from_h, to_h, rolled, "plugins: a new fence takes the height of its first rows");
+        if rolled || to_h == from_h || to_h <= 0 {
+            return;
+        }
+        let rect = w.apply_height(to_h, !self.fits_at_once);
+        self.record_bounds(fence, rect, false, to_h, "first rows");
+        self.schedule_save();
     }
 
     /// 升级为插件 (`migrate.rs`): installs plugins `ids` without a fence or a notice, from the

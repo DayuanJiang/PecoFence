@@ -276,6 +276,7 @@ impl FenceWindow {
             glass_dark_text: Cell::new(None),
             plate_halo: Cell::new(false),
             backing_logged: Cell::new(0.0),
+            fit_first_rows: false,
             bare_dark_text: Cell::new(None),
             light_text: Cell::new(None),
             content_look: Cell::new(None),
@@ -663,7 +664,7 @@ impl FenceWindow {
             },
         );
         format!(
-            "title={:?} idle_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?} empty_text_visible={}",
+            "title={:?} idle_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?} empty_text_visible={} script_rows_end={:.1}",
             v.title,
             v.idle_layer.opacity(),
             v.title_count,
@@ -753,6 +754,8 @@ impl FenceWindow {
                 && !v.shows_tool()
                 && v.empty_text_draw(Instant::now())
                     .is_some_and(|(text, _)| !text.is_empty()),
+            // The lowest edge of the last row of a script or plugin fence (content DIPs).
+            v.script_scroll.rows_end,
         )
     }
 
@@ -2233,6 +2236,12 @@ impl FenceWindow {
         let v = guard.as_ref()?;
         let c = window::screen_to_client(v.hwnd, pecofence_platform::POINT { x, y });
         v.script_node_at(c.x, c.y)
+    }
+
+    /// A plugin fence made just now: it takes the height of its first rows once they are
+    /// drawn.
+    pub fn fit_first_rows(&self) {
+        self.with_view(|v| v.fit_first_rows = true);
     }
 
     /// A plugin's text box of row `row`, which stands inside a container, has its editor open
