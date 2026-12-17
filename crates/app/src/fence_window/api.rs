@@ -2187,21 +2187,25 @@ impl FenceWindow {
         };
         let rows: Vec<(&str, bool)> = options.iter().map(|o| (o.0.as_str(), o.1)).collect();
         let (w_dip, h_dip) = (width as f32 / scale, height as f32 / scale);
+        // Room round the list for its shadow.
+        let margin = (16.0 * scale).round() as i32;
         let frame = v
             .stack
-            .create_render_target(width as u32, height as u32)
+            .create_render_target((width + 2 * margin) as u32, (height + 2 * margin) as u32)
             .ok()?;
         (frame.draw(|s| {
             s.set_transform(&scaled(scale));
-            v.chrome.draw_list_frame(s, &theme, scale, (w_dip, h_dip))
+            let size = (w_dip, h_dip);
+            (v.chrome).draw_list_frame(s, &theme, scale, size, margin as f32 / scale)
         }))
         .ok()?;
         let all = rows.len() as u32 * row_h as u32;
-        let strip = |hover: bool| {
+        let strip = |state: (bool, bool)| {
             let target = v.stack.create_render_target(width as u32, all).ok()?;
             (target.draw(|s| {
                 s.set_transform(&scaled(row_h as f32 / row_dip));
-                (v.chrome).draw_list_rows(s, &theme, text_size, w_dip, &rows, chosen, hover)
+                (v.chrome)
+                    .draw_list_rows(s, &theme, scale, text_size, w_dip, &rows, chosen, state)
             }))
             .ok()?;
             target.read_pixels().ok()
@@ -2212,10 +2216,12 @@ impl FenceWindow {
                 width,
                 row_h,
                 pad,
+                margin,
                 visible,
                 frame: frame.read_pixels().ok()?,
-                rows: strip(false)?,
-                rows_hover: strip(true)?,
+                rows: strip((false, false))?,
+                rows_hover: strip((true, false))?,
+                rows_keys: strip((true, true))?,
             },
         ))
     }

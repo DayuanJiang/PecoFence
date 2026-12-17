@@ -13,23 +13,27 @@ use std::rc::Rc;
 /// The window class of the list (the desktop steps find the list by it).
 pub const LIST_CLASS: &str = "PecoFence.List";
 
-/// The list's pictures, premultiplied BGRA, top-down: `frame` is the whole window (`width`
-/// wide, `pad` rows over and under `visible` rows of `row_h`) with its ground and outline;
-/// `rows` and `rows_hover` hold every row of the list one under the other (`width` wide,
-/// `row_h` each) on a clear ground, as it is at rest and as it is under the pointer.
+/// The list's pictures, premultiplied BGRA, top-down: `frame` is the whole window, the list
+/// (`width` wide, `pad` rows over and under `visible` rows of `row_h`) with its ground and
+/// outline and `margin` pixels round it for its shadow; `rows`, `rows_hover` and `rows_keys`
+/// hold every row of the list one under the other (`width` wide, `row_h` each) on a clear
+/// ground, as it is at rest, under the pointer and as the row the keys stand on.
 pub struct ListPictures {
     pub width: i32,
     pub row_h: i32,
     pub pad: i32,
+    pub margin: i32,
     pub visible: usize,
     pub frame: Vec<u8>,
     pub rows: Vec<u8>,
     pub rows_hover: Vec<u8>,
+    pub rows_keys: Vec<u8>,
 }
 
 /// Where a list of `count` rows opens for the field `field` (screen px): its left top corner
-/// and how many rows show. Under the field when at least six rows (or all) fit the work area
-/// there, else over it; a list longer than the room scrolls.
+/// and how many rows show. Under the field when all its rows fit the work area there, else
+/// on the side with more room (over the field when the list would leave the work area at the
+/// bottom); a list longer than the room scrolls.
 pub fn place(field: RECT, row_h: i32, pad: i32, count: usize) -> ((i32, i32), usize) {
     let monitor =
         crate::monitors::query(crate::monitors::monitor_from_point(field.left, field.top));
@@ -45,8 +49,7 @@ pub fn place(field: RECT, row_h: i32, pad: i32, count: usize) -> ((i32, i32), us
     let gap = 2;
     let fits = |room: i32| ((room - 2 * pad - gap) / row_h.max(1)).max(1) as usize;
     let (below, above) = (fits(work.bottom - field.bottom), fits(field.top - work.top));
-    let enough = count.min(6);
-    if below >= enough || below >= above {
+    if below >= count || below >= above {
         ((field.left, field.bottom + gap), count.min(below))
     } else {
         let visible = count.min(above);
@@ -56,45 +59,50 @@ pub fn place(field: RECT, row_h: i32, pad: i32, count: usize) -> ((i32, i32), us
 }
 
 struct State {
-    /// The row under the pointer or the keys' row, the first row shown, and how it ended
-    /// (the row chosen, or none).
+    /// The row under the pointer or the keys' row (`keys`: the keys moved to it last), the
+    /// first row shown, and how it ended (the row chosen, or none).
     hover: Option<usize>,
+    keys: bool,
     first: usize,
     done: Option<Option<usize>>,
+    /// Where the pointer was seen last: only a pointer that moved takes the row from the
+    /// keys (Windows also sends a move when a window under the pointer changes).
+    point: Option<(i32, i32)>,
 }
 
 /// The picture of the window: the frame with the rows from `first` on over it, the row
-/// `hover` as it is under the pointer.
-fn compose(p: &ListPictures, first: usize, hover: Option<usize>) -> Vec<u8> {
+/// `hover` as it is under the pointer, or with `keys` as the keys' row.
+fn compose(p: &ListPictures, first: usize, hover: Option<usize>, keys: bool) -> Vec<u8> {
     let mut out = p.frame.clone();
-    let stride = (p.width * 4) as usize;
-    let block = stride * p.row_h as usize;
+    let line = (p.width * 4) as usize;
+    let stride = ((p.width + 2 * p.margin) * 4) as usize;
+    let (row_h, margin) = (p.row_h as usize, p.margin as usize);
     for v in 0..p.visible {
         let row = first + v;
-        let from = if hover == Some(row) {
-            &p.rows_hover
-        } else {
-            &p.rows
+        let from = match (hover == Some(row), keys) {
+            (true, true) => &p.rows_keys,
+            (true, false) => &p.rows_hover,
+            _ => &p.rows,
         };
-        let (Some(src), at) = (
-            from.get(row * block..(row + 1) * block),
-            (p.pad as usize + v * p.row_h as usize) * stride,
-        ) else {
-            continue;
-        };
-        let Some(dst) = out.get_mut(at..at + block) else {
-            continue;
-        };
-        // Premultiplied "over".
-        for (d, s) in dst
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(src.as_chunks::<4>().0)
-        {
-            let keep = 255 - u32::from(s[3]);
-            for i in 0..4 {
-                d[i] = (u32::from(s[i]) + (u32::from(d[i]) * keep + 127) / 255).min(255) as u8;
+        for y in 0..row_h {
+            let at = (margin + p.pad as usize + v * row_h + y) * stride + margin * 4;
+            let (Some(src), Some(dst)) = (
+                from.get((row * row_h + y) * line..(row * row_h + y + 1) * line),
+                out.get_mut(at..at + line),
+            ) else {
+                continue;
+            };
+            // Premultiplied "over".
+            for (d, s) in dst
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(src.as_chunks::<4>().0)
+            {
+                let keep = 255 - u32::from(s[3]);
+                for i in 0..4 {
+                    d[i] = (u32::from(s[i]) + (u32::from(d[i]) * keep + 127) / 255).min(255) as u8;
+                }
             }
         }
     }
@@ -129,11 +137,15 @@ pub fn run(
     });
     let state = Rc::new(RefCell::new(State {
         hover: chosen,
+        keys: false,
         first,
         done: None,
+        point: None,
     }));
     let can = |row: usize| enabled.get(row).copied().unwrap_or(false);
     let (row_h, pad, width) = (pictures.row_h, pictures.pad, pictures.width);
+    // The window is the list and its shadow's room round it.
+    let margin = pictures.margin;
     // The row at a point of the window, when the point is on one.
     let row_at = move |first: usize, x: i32, y: i32| {
         let inside = x >= 0 && x < width && y >= pad && y < pad + visible as i32 * row_h;
@@ -165,11 +177,18 @@ pub fn run(
                     }
                     from
                 };
-                let (x, y) = (crate::msg::lo_i16(lparam), crate::msg::hi_i16(lparam));
+                // (A point of the list, not of its shadow's room.)
+                let (x, y) = (
+                    crate::msg::lo_i16(lparam) - margin,
+                    crate::msg::hi_i16(lparam) - margin,
+                );
                 match message {
                     crate::msg::WM_MOUSEMOVE => {
-                        if let Some(row) = row_at(s.first, x, y).filter(|r| can(*r)) {
-                            s.hover = Some(row);
+                        let moved = s.point.replace((x, y)).is_some_and(|p| p != (x, y));
+                        if let (true, Some(row)) =
+                            (moved, row_at(s.first, x, y).filter(|r| can(*r)))
+                        {
+                            (s.hover, s.keys) = (Some(row), false);
                         }
                         Some(0)
                     }
@@ -198,6 +217,7 @@ pub fn run(
                     }
                     crate::msg::WM_KEYDOWN => {
                         // Up, down, Home, End, Enter, Esc and Tab.
+                        s.keys |= matches!(wparam, 0x26 | 0x28 | 0x24 | 0x23);
                         match wparam {
                             0x26 => s.hover = next(s.hover, false),
                             0x28 => s.hover = next(s.hover, true),
@@ -224,7 +244,7 @@ pub fn run(
                                 .map(|i| (from + i) % count)
                                 .find(|r| can(*r) && labels[*r].starts_with(&typed));
                             if let Some(row) = hit {
-                                s.hover = Some(row);
+                                (s.hover, s.keys) = (Some(row), true);
                                 s.first = s.first.min(row).max((row + 1).saturating_sub(visible));
                             }
                         }
@@ -256,7 +276,12 @@ pub fn run(
             .title("list")
             .style(style::POPUP)
             .ex_style(style::EX_TOOLWINDOW | style::EX_TOPMOST | style::EX_LAYERED)
-            .bounds(at.0, at.1, width, height)
+            .bounds(
+                at.0 - margin,
+                at.1 - margin,
+                width + 2 * margin,
+                height + 2 * margin,
+            )
             .create(handler)
             .ok()
     });
@@ -265,14 +290,15 @@ pub fn run(
         return None;
     };
     let hwnd = list.hwnd();
-    let present = |first: usize, hover: Option<usize>| {
-        let shown = LayeredImage::new(width, height, &compose(pictures, first, hover))
-            .and_then(|image| image.present(hwnd, at.0, at.1, 255));
+    let present = |first: usize, hover: Option<usize>, keys: bool| {
+        let (w, h) = (width + 2 * margin, height + 2 * margin);
+        let shown = LayeredImage::new(w, h, &compose(pictures, first, hover, keys))
+            .and_then(|image| image.present(hwnd, at.0 - margin, at.1 - margin, 255));
         if let Err(error) = shown {
             tracing::warn!(%error, "drop-down's list: its picture could not be shown");
         }
     };
-    present(first, chosen);
+    present(first, chosen, false);
     list.show_no_activate();
     // The keyboard and the pointer are the list's while it shows.
     let has_keyboard = window::claim_foreground(hwnd);
@@ -288,17 +314,17 @@ pub fn run(
     );
     windows_core::link!("user32.dll" "system" fn GetMessageW(msg: *mut MSG, hwnd: *mut core::ffi::c_void, min: u32, max: u32) -> i32);
     windows_core::link!("user32.dll" "system" fn TranslateMessage(msg: *const MSG) -> i32);
-    let mut drawn = (first, chosen);
+    let mut drawn = (first, chosen, false);
     let outcome = loop {
         let now = {
             let s = state.borrow();
             if let Some(done) = s.done {
                 break done;
             }
-            (s.first, s.hover)
+            (s.first, s.hover, s.keys)
         };
         if now != drawn {
-            present(now.0, now.1);
+            present(now.0, now.1, now.2);
             drawn = now;
         }
         let mut msg = MSG::default();
@@ -321,4 +347,39 @@ pub fn run(
         "drop-down's list: closed (the row chosen, or none)"
     );
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rows_go_into_the_frame_inside_its_shadows_room_and_the_keys_row_has_its_own_picture() {
+        // A list 2 px wide of two rows 1 px tall, 1 px of padding, 1 px of room round it.
+        let row = |v: u8| [[v, v, v, 255]; 2].concat();
+        let strip = |a: u8, b: u8| [row(a), row(b)].concat();
+        let p = ListPictures {
+            width: 2,
+            row_h: 1,
+            pad: 1,
+            margin: 1,
+            visible: 2,
+            frame: vec![0; 4 * 6 * 4],
+            rows: strip(10, 20),
+            rows_hover: strip(11, 21),
+            rows_keys: strip(12, 22),
+        };
+        // The value at pixel (x, y) of the window's picture.
+        let at = |picture: &[u8], x: usize, y: usize| picture[(y * 4 + x) * 4];
+        let rest = compose(&p, 0, None, false);
+        assert_eq!((at(&rest, 1, 2), at(&rest, 2, 2)), (10, 10));
+        assert_eq!((at(&rest, 1, 3), at(&rest, 2, 3)), (20, 20));
+        // Nothing in the room round the list or in its padding.
+        for (x, y) in [(0, 2), (3, 2), (1, 1), (1, 4), (1, 0), (1, 5)] {
+            assert_eq!(at(&rest, x, y), 0, "({x}, {y})");
+        }
+        assert_eq!(at(&compose(&p, 0, Some(1), false), 1, 3), 21);
+        assert_eq!(at(&compose(&p, 0, Some(1), true), 1, 3), 22);
+        assert_eq!(at(&compose(&p, 0, Some(1), true), 1, 2), 10);
+    }
 }

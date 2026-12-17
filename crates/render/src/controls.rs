@@ -77,17 +77,17 @@ pub(super) fn plate_ink(theme: &Theme, plate: Plate) -> ColorF {
     }
 }
 
-/// The ground of a drop-down's list (opaque: it stands over other windows) and its hairline,
-/// for dark text and for light text.
+/// The ground of a drop-down's list (opaque: it stands over other windows) and its border
+/// (black 14 %, white 18 %), for dark text and for light text.
 fn list_colors(theme: &Theme) -> (ColorF, ColorF) {
     match theme.text_primary.r > 0.5 {
         true => (
-            ColorF::from_rgba8(0x20, 0x26, 0x35, 0xFF),
-            ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x1F),
+            ColorF::from_rgba8(0x23, 0x2A, 0x38, 0xFF),
+            ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x2E),
         ),
         false => (
-            ColorF::from_rgba8(0xE8, 0xF0, 0xF6, 0xFF),
-            ColorF::from_rgba8(0, 0, 0, 0x14),
+            ColorF::from_rgba8(0xEE, 0xF3, 0xF8, 0xFF),
+            ColorF::from_rgba8(0, 0, 0, 0x24),
         ),
     }
 }
@@ -185,20 +185,33 @@ impl FenceChrome {
         (CONTROL_H * self.tool_text(text_size).k).round()
     }
 
-    /// The window of a drop-down's list, `width` by `height` DIPs: its ground with corners of
-    /// 8 and a hairline.
+    /// The window of a drop-down's list: the list, `width` by `height` DIPs, `margin` DIPs in
+    /// from the picture's edges, its ground with corners of 8 and a border, and under it a
+    /// soft shadow (4 down, 12 wide, black 18 % at its darkest), which the margin has room for.
     pub fn draw_list_frame(
         &self,
         session: &DrawingSession<'_>,
         theme: &Theme,
         scale: f32,
         (width, height): (f32, f32),
+        margin: f32,
     ) -> Result<()> {
         session.clear(ColorF::TRANSPARENT);
         let px = Px::new(scale);
         let (ground, line) = list_colors(theme);
-        let all = Rect::from_xywh(0.0, 0.0, width, height);
-        let brush = session.create_solid_brush(ground)?;
+        let all = Rect::from_xywh(margin, margin, width, height);
+        // Thirteen plates one over the other, each a DIP smaller: together black 18 %.
+        let brush = session.create_solid_brush(ColorF::new(0.0, 0.0, 0.0, 0.0152))?;
+        for grow in (0..=12u8).rev().map(f32::from).filter(|g| *g <= margin - 4.0) {
+            let plate = Rect::from_xywh(
+                all.left - grow,
+                all.top - grow + 4.0,
+                width + 2.0 * grow,
+                height + 2.0 * grow,
+            );
+            session.fill_rounded_rect(&RoundedRect::uniform(plate, 8.0 + grow), &brush);
+        }
+        brush.set_color(ground);
         session.fill_rounded_rect(&RoundedRect::uniform(all, 8.0), &brush);
         brush.set_color(line);
         session.draw_rounded_rect(&px.ring(all, 8.0), &brush, px.hair());
@@ -209,17 +222,19 @@ impl FenceChrome {
     /// wide: each row's text (and whether it can be chosen) in the fence's text format, where
     /// the field's text starts; the row `chosen` on a tint of the accent with a check mark at
     /// its right end; with `hover` every row as it is under the pointer (a faint plate, the
-    /// chosen one's tint a little stronger).
+    /// chosen one's tint a little stronger), and with `keys` as the row the keys stand on
+    /// (that plate with a hairline inside it).
     #[allow(clippy::too_many_arguments)]
     pub fn draw_list_rows(
         &self,
         session: &DrawingSession<'_>,
         theme: &Theme,
+        scale: f32,
         text_size: u8,
         width: f32,
         rows: &[(&str, bool)],
         chosen: Option<usize>,
-        hover: bool,
+        (hover, keys): (bool, bool),
     ) -> Result<()> {
         session.clear(ColorF::TRANSPARENT);
         let tt = self.tool_text(text_size);
@@ -241,6 +256,11 @@ impl FenceChrome {
                 brush.set_color(plate);
                 let on = Rect::from_xywh(4.0, top + 1.0, width - 8.0, row_h - 2.0);
                 session.fill_rounded_rect(&RoundedRect::uniform(on, 4.0), &brush);
+                if keys && *enabled {
+                    let px = Px::new(scale);
+                    brush.set_color(with_alpha(theme.text_primary, 0.6));
+                    session.draw_rounded_rect(&px.ring(on, 4.0), &brush, px.hair());
+                }
             }
             let room = (width - inset - check_room).max(1.0);
             let shown = self.fit_width(text, &tt.body, room);

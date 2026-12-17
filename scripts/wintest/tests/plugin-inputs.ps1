@@ -54,9 +54,14 @@ function OpenMenu($row) {
   [G]::Click($p[0], $p[1])
   return (WaitWin 'PecoFence.List' 5)
 }
+# The list in its window: the window has 16 DIPs round the list for its shadow.
+function ListRect($menu) {
+  $r = Rect $menu; $d = [int][math]::Round(16 * $K)
+  return [pscustomobject]@{ L = $r.L + $d; T = $r.T + $d; R = $r.R - $d; B = $r.B - $d }
+}
 # A click on entry number of count in the open menu (its entries are equally tall).
 function ClickEntry($menu, [int]$number, [int]$count) {
-  $r = Rect $menu
+  $r = ListRect $menu
   $x = [int](($r.L + $r.R) / 2); $y = [int]($r.T + ($r.B - $r.T) * ($number - 0.5) / $count)
   [G]::MoveTo($x, $y); Start-Sleep -Milliseconds 300
   [G]::Click($x, $y); Start-Sleep -Milliseconds 700
@@ -80,7 +85,7 @@ $r = (FenceGet $script:D).windowRect
 
 Case 'a drop-down: its menu, a choice, Esc'
 $menu = OpenMenu 1
-$field = Mid (Hit 1); $m = if ($menu -ne [IntPtr]::Zero) { Rect $menu } else { $null }
+$field = Mid (Hit 1); $m = if ($menu -ne [IntPtr]::Zero) { ListRect $menu } else { $null }
 Check 'a click on the field opens its choices as a menu under it' ($m -and $m.T -ge $field[1] -and $m.T -le $field[1] + [int](30 * $K) -and [math]::Abs($m.L - (Mid (Hit 1))[0]) -lt [int](230 * $K)) "menu $($m.L),$($m.T),$($m.R),$($m.B); the field's middle $($field[0]),$($field[1])"
 $fw = if (Hit 1) { [int](((Hit 1).r - (Hit 1).l) * $K) } else { 0 }
 Check 'the menu is at least as wide as its field, and at most 12 DIPs wider' ($m -and $fw -gt 0 -and ($m.R - $m.L) -ge $fw -and ($m.R - $m.L) -le $fw + [int](12 * $K)) "menu $($m.R - $m.L) px wide, the field $fw px"
@@ -127,7 +132,7 @@ Check 'Esc leaves the list without a choice' ((WaitGoneWin 'PecoFence.List' 3) -
 Case 'the menu in dark mode'
 Pf settings set theme dark | Out-Null; Start-Sleep -Seconds 2
 $menu = OpenMenu 1
-$m = if ($menu -ne [IntPtr]::Zero) { Rect $menu } else { $null }
+$m = if ($menu -ne [IntPtr]::Zero) { ListRect $menu } else { $null }
 $dark = $false
 if ($m) {
   $b = [Px]::Grab($m.L + 4, $m.T + 4, 6, 6); $c = $b.GetPixel(1, 1); $b.Dispose()
