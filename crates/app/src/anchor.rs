@@ -72,6 +72,9 @@ const MARQUEE_WATCH_MS: u32 = 16;
 const MARQUEE_REPORT_EVERY: Duration = Duration::from_millis(6);
 
 const RETRY_DELAYS_MS: [u32; 6] = [50, 150, 350, 750, 1500, 1200];
+/// The icons' window alone above our windows (`desktop_passes_over_us`) is Windows' own short
+/// raise for this long at most (2 to 7 ms measured); one that lasts is handled as any raise.
+const DESKTOP_PASS_LIMIT: Duration = Duration::from_millis(300);
 /// How long the checks look for Explorer's wallpaper layer after the icon view left Progman
 /// (`watch_wallpaper_layer`).
 const WALLPAPER_LAYER_WATCH: Duration = Duration::from_secs(10);
@@ -582,6 +585,8 @@ pub struct DesktopAnchor {
     placed_above: Option<isize>,
     /// The last window found covering the fences (`note_covered`), logged once.
     covered_by: Option<isize>,
+    /// Since when the icons' window alone stands above our windows (`desktop_passes_over_us`).
+    pass_seen: Option<Instant>,
     /// The window in front that a fence was found standing above (`note_fence_over_front`),
     /// since when, and whether the log has said so.
     over_front: Option<(isize, Instant, bool)>,
@@ -924,6 +929,7 @@ impl DesktopAnchor {
             band_logged: false,
             placed_above: None,
             covered_by: None,
+            pass_seen: None,
             over_front: None,
             raised_not_front: false,
             parked_over_raised: false,
@@ -1517,6 +1523,13 @@ impl DesktopAnchor {
             );
             self.host = resolved;
         }
+        let raised = Self::desktop_is_raised_over_us(self.host);
+        if !self.show_desktop_active && self.desktop_passes_over_us(self.host, raised, reason) {
+            // Placed now, the fences would go to the top of the ordinary windows: nothing
+            // stands above the desktop's window for these few ms. The retry places them.
+            self.retry_soon();
+            return;
+        }
         let started = Instant::now();
         let Some(host) = self.host else {
             self.clear_hover_front();
@@ -1714,6 +1727,45 @@ impl DesktopAnchor {
         desktop::is_below(h.host, SENTINEL_CLASS) || desktop::is_below(h.host, FENCE_CLASS)
     }
 
+    /// Windows 10 and Windows 11 up to 23H2, once the icon view has left Progman for a WorkerW:
+    /// when the desktop is activated (a click on it, the window in front minimized or closed)
+    /// Windows puts that WorkerW above every window and back again 2 to 7 ms later, while
+    /// Explorer's wallpaper layer stays where it is (builds 17763 and 20348, with and without
+    /// PecoFence running). Show desktop raises both at once. A check that ran in those
+    /// milliseconds took the raise for show desktop: the fences floated above the other
+    /// programs' windows until another window came to the front, also through a Peek opened
+    /// and closed meanwhile; and a placement that ran then (the end of a Peek) put the fences
+    /// at the top of the ordinary windows, since nothing stood above the desktop's window
+    /// (feedback #356). True while the icons' window alone stands above our windows: nothing
+    /// is decided or placed then and the checks look again a moment later. A raise that lasts
+    /// longer than `DESKTOP_PASS_LIMIT` is no pass and is handled as before.
+    /// `raised`: what `desktop_is_raised_over_us` says for `host`.
+    fn desktop_passes_over_us(
+        &mut self,
+        host: Option<IconHost>,
+        raised: bool,
+        reason: &'static str,
+    ) -> bool {
+        let over_us =
+            |w: HWND| desktop::is_below(w, SENTINEL_CLASS) || desktop::is_below(w, FENCE_CLASS);
+        let alone = raised
+            && host.is_some_and(|h| h.kind == desktop::HostKind::WorkerW)
+            && desktop::wallpaper_layer().is_some_and(|layer| !over_us(layer));
+        if !alone {
+            self.pass_seen = None;
+            return false;
+        }
+        let since = *self.pass_seen.get_or_insert_with(|| {
+            tracing::info!(
+                reason,
+                layers = %desktop::describe_desktop_windows(),
+                "the icons' window alone stands above the other windows, the wallpaper layer does not: Windows' own short raise when the desktop is activated, no show desktop; nothing is placed until it is back"
+            );
+            Instant::now()
+        });
+        since.elapsed() < DESKTOP_PASS_LIMIT
+    }
+
     /// Show desktop (Win+D): Explorer raises the desktop window over every other window, the
     /// fences included, and gives it the foreground; it is over once another window comes to
     /// the front. On 24H2+ Progman itself moves up, on older builds the WorkerW the icons were
@@ -1725,6 +1777,9 @@ impl DesktopAnchor {
         let foreground = desktop::foreground_window();
         if !self.show_desktop_active {
             let raised = Self::desktop_is_raised_over_us(host);
+            // Asked at every check, raised or not: "not raised" ends a pass that was seen.
+            let passing = self.desktop_passes_over_us(host, raised, reason);
+            let raised = raised && !passing;
             if !raised || self.is_desktop_window(foreground) {
                 self.raised_not_front = false;
             } else if reason == "periodic check" && !self.raised_not_front {
@@ -2478,6 +2533,13 @@ impl DesktopAnchor {
             self.end_show_desktop("icon host changed");
         }
         self.check_show_desktop(resolved, reason);
+        let passing = |since: Instant| since.elapsed() < DESKTOP_PASS_LIMIT;
+        if self.pass_seen.is_some_and(passing) && !self.show_desktop_active {
+            // Windows' own short raise of the icons' window: it is back in a few ms, with our
+            // windows where they were.
+            self.retry_soon();
+            return;
+        }
         if self.show_desktop_active {
             if resolved != self.host {
                 // Windows 10: the WorkerW the icons moved into is the raised desktop.
