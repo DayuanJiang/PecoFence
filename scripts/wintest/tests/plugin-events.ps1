@@ -130,19 +130,21 @@ function PiecePt($r, $fx = 0.5, $dx = 0) {
   $w = DumpOf 'Pieces' 5; $dx = [double]$dx
   return @([int]($w.l + [double](DumpVal $w 'content_x') + ($r.l + ($r.r - $r.l) * $fx + $dx) * $K), [int]($w.t + [double](DumpVal $w 'content_y') + ($r.t + $r.b) / 2 * $K))
 }
-# The picture of an area of the Pieces fence: its ink (the pixels far from its first pixel) as
+# The picture of an area of the Pieces fence: its ink (the pixels far from the first pixel of
+# their column: the area's first row is the plate over the text, and the plate changes along a
+# row where the fence stands over an edge in the wallpaper) as
 # a text of 0 and 1, the longest run of ink along one pixel row with that row's place (0 at
 # the top, 1 at the bottom), how many pixels are red, and its height in pixels.
 function Ink($r) {
   $w = DumpOf 'Pieces' 5
   $x = [int]($w.l + [double](DumpVal $w 'content_x') + $r.l * $K); $y = [int]($w.t + [double](DumpVal $w 'content_y') + $r.t * $K)
   $gw = [int](($r.r - $r.l) * $K); $gh = [int](($r.b - $r.t) * $K)
-  $g = [Px]::Grab($x, $y, $gw, $gh); $bg = $g.GetPixel(1, 1)
+  $g = [Px]::Grab($x, $y, $gw, $gh); $ground = @(0..($gw - 1) | ForEach-Object { $g.GetPixel($_, 0) })
   $best = 0; $at = 0.0; $red = 0; $sig = New-Object System.Text.StringBuilder
   for ($py = 0; $py -lt $gh; $py++) {
     $run = 0
     for ($px = 0; $px -lt $gw; $px++) {
-      $c = $g.GetPixel($px, $py)
+      $c = $g.GetPixel($px, $py); $bg = $ground[$px]
       $far = ([math]::Abs($c.R - $bg.R) + [math]::Abs($c.G - $bg.G) + [math]::Abs($c.B - $bg.B)) -gt 150
       if ($far) { $run++; if ($run -gt $best) { $best = $run; $at = $py / $gh } } else { $run = 0 }
       if ($c.R -gt 170 -and $c.G -lt 100 -and $c.B -lt 100) { $red++ }

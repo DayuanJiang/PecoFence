@@ -142,7 +142,9 @@ if ($Part -eq 'demo') {
   Case 'where the rows stand'
   $card = Hit 'Flex' 2; $tip = Hit 'Flex' 3; $btn = Hit 'Flex' 4; $box = Hit 'Flex' 5; $left = Hit 'Flex' 10; $right = Hit 'Flex' 11
   Check 'the card, the text with a tip, the button, the box and the line of two are drawn' ($card -and $tip -and $btn -and $box -and $left -and $right) (($(Hits 'Flex') | ForEach-Object { "$($_.i)=$($_.l),$($_.t),$($_.r),$($_.b)" }) -join ' ')
-  Check 'the card spans the fence''s rows (10 DIPs at each side) and holds its rows' ((Near $card.l 10) -and $tip.l -gt $card.l -and $tip.r -lt $card.r -and $box.b -lt $card.b -and $tip.t -gt $card.t) "card $($card.l),$($card.t),$($card.r),$($card.b); text $($tip.l),$($tip.t),$($tip.r),$($tip.b)"
+  # A top-level container starts at the text's left edge and ends as far from the right one
+  # (fence_chrome.rs: TEXT_LEFT, 16); the fence is 420 DIPs wide.
+  Check 'the card spans the fence''s rows (from the text''s left edge, 16 DIPs at each side) and holds its rows' ((Near $card.l 16) -and (Near $card.r (420 - 16)) -and $tip.l -gt $card.l -and $tip.r -lt $card.r -and $box.b -lt $card.b -and $tip.t -gt $card.t) "card $($card.l),$($card.t),$($card.r),$($card.b); text $($tip.l),$($tip.t),$($tip.r),$($tip.b)"
   Check 'the button is as wide as its text and its padding, not as the card' (($btn.r - $btn.l) -lt 140 -and ($btn.r - $btn.l) -gt 50) "button $($btn.l) to $($btn.r)"
   Check 'left and right stand side by side, 8 DIPs apart, equally wide' ((Near $left.t $right.t 0.1) -and (Near ($right.l - $left.r) 8 0.6) -and (Near ($left.r - $left.l) ($right.r - $right.l) 0.6)) "left $($left.l)-$($left.r) right $($right.l)-$($right.r)"
 

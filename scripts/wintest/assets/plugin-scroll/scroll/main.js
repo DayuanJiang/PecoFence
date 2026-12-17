@@ -30,7 +30,9 @@ function draw() {
     { style: { height: 30, flexDirection: "column" }, children: three("v") },
     { style: { height: 50 }, children: [] },
     { id: "outer", style: { height: 70, overflowY: "auto", flexDirection: "column" }, children: [
-      { id: "week", style: { overflowX: "auto", flexDirection: "row", flexShrink: 0 },
+      // (The sideways bar lies over the region's bottom 11 px: the padding keeps a row of one
+      // line clear of it, as the rule book tells plugin authors.)
+      { id: "week", style: { overflowX: "auto", flexDirection: "row", flexShrink: 0, paddingBottom: 12 },
         children: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ text: "day " + i, id: "d" + i, style: { width: 80, flexShrink: 0 } })) },
       ...[1, 2, 3, 4].map((i) => ({ text: "under " + i, id: "u" + i })),
     ] },

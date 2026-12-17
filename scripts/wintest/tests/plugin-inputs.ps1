@@ -3,7 +3,8 @@
 #   a drop-down (input type "select"): a click opens its choices as a menu under the field, the
 #   plugin's new views are shown while the menu is open, a choice goes to the plugin as
 #   change {id, value} and shows in the field, a choice that cannot be chosen takes nothing, Esc
-#   chooses nothing, a drop-down inside a container, the menu in dark mode;
+#   chooses nothing, a drop-down inside a container, the menu in dark mode (it goes with the
+#   fence's text);
 #   a box's text while the user types (the event "input"): typing faster than a handler of 30 ms
 #   does not stop the plugin and the last text arrives, the box stays open with its text over
 #   the plugin's new views, a paste, Enter right after a key (input, then text);
@@ -54,9 +55,10 @@ function OpenMenu($row) {
   [G]::Click($p[0], $p[1])
   return (WaitWin 'PecoFence.List' 5)
 }
-# The list in its window: the window has 16 DIPs round the list for its shadow.
+# The list in its window: the window has 24 DIPs round the list for its shadow, the key
+# shadow's way down and its blur (control_look.rs: SHADOW16_KEY_Y + SHADOW16_KEY_BLUR).
 function ListRect($menu) {
-  $r = Rect $menu; $d = [int][math]::Round(16 * $K)
+  $r = Rect $menu; $d = [int][math]::Round(24 * $K)
   return [pscustomobject]@{ L = $r.L + $d; T = $r.T + $d; R = $r.R - $d; B = $r.B - $d }
 }
 # A click on entry number of count in the open menu (its entries are equally tall).
@@ -130,17 +132,25 @@ ParkMouse; Start-Sleep -Milliseconds 400
 Check 'Esc leaves the list without a choice' ((WaitGoneWin 'PecoFence.List' 3) -and (Ev $script:D) -match 'to=fr ') (Ev $script:D)
 
 Case 'the menu in dark mode'
-Pf settings set theme dark | Out-Null; Start-Sleep -Seconds 2
-$menu = OpenMenu 1
-$m = if ($menu -ne [IntPtr]::Zero) { ListRect $menu } else { $null }
-$dark = $false
-if ($m) {
-  $b = [Px]::Grab($m.L + 4, $m.T + 4, 6, 6); $c = $b.GetPixel(1, 1); $b.Dispose()
-  $dark = ($c.R + $c.G + $c.B) -lt 300
-  Shot 'menu-dark'
+# The list is drawn with the fence's text, which is picked for the plate behind it whatever the
+# colour mode: its ground is colorNeutralBackground1 of the dark theme, #292929, beside light
+# text and of the light theme, white, beside dark text (control_look.rs:
+# COLOR_NEUTRAL_BACKGROUND1). 文字颜色 白色 and 黑色 give this fence the one text and the other.
+Pf settings set theme dark | Out-Null
+$grounds = @()
+foreach ($ink in 'white', 'black') {
+  Pf settings set labelColor $ink | Out-Null; Start-Sleep -Seconds 2
+  $menu = OpenMenu 1
+  $m = if ($menu -ne [IntPtr]::Zero) { ListRect $menu } else { $null }
+  if ($m) {
+    $b = [Px]::Grab($m.L + 4, $m.T + 4, 6, 6); $c = $b.GetPixel(1, 1); $b.Dispose()
+    $grounds += "$($c.R),$($c.G),$($c.B)"
+    Shot "menu-dark-$ink-text"
+  }
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 600
 }
-[G]::Press(0x1B); Start-Sleep -Milliseconds 600
-Check 'the menu is dark, as PecoFence''s menus' $dark "its corner pixel: $($c.R),$($c.G),$($c.B)"
+Check 'in dark mode the menu goes with the fence''s text: its ground is #292929 beside light text and white beside dark text' (($grounds -join ' ') -eq '41,41,41 255,255,255') "its corner pixel beside light text and beside dark text: $($grounds -join ' ')"
+Pf settings set labelColor auto | Out-Null
 Pf settings set theme light | Out-Null; Start-Sleep -Seconds 2
 
 Case 'a box''s text while the user types'

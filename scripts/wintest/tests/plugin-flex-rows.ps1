@@ -3,7 +3,10 @@
 # small and coloured, with an emoji, with a Fluent icon, a long Chinese text that wraps, an empty
 # one-line box, a filled one, a box of three lines, to-dos, a bar, pieces, a blurred text, three
 # rows of cells: buttons, a slider, a cell that fills the room) under one plain row: flexrows
-# as top-level rows, flexrows-boxed as the rows of one column container. One fence shows one
+# as top-level rows, flexrows-boxed as the rows of one column container. In a container the gap
+# is the only distance and a row's box is its content's, so the boxed plugin gives its rows the
+# distances of top-level rows (its main.js says them: 6 between two rows of text, 8 where one
+# of the two is a control, a to-do in a line as tall as a control). One fence shows one
 # after the other on a plain grey wallpaper; the two pictures are equal pixel for pixel, wide and
 # narrow, in Fluent and Liquid Glass, light and dark.
 # At a scale that is not whole (--var Scale=150 on a box whose session has that scale) the
@@ -102,14 +105,14 @@ foreach ($lk in 'fluent-light', 'fluent-dark', 'glass-light', 'glass-dark') {
     $top = Shown $fid 'flexrows' "$lk-$Scale-$w-top"
     $boxed = Shown $fid 'flexrows-boxed' "$lk-$Scale-$w-boxed"
     $again = Shown $fid 'flexrows' "$lk-$Scale-$w-top-again"
-    $same = ($top -eq $boxed); $how = 'pixel for pixel'; $note = ''
+    $same = ($top -eq $boxed); $how = 'pixel for pixel'
+    $d = [PxHash]::Diff("$PfShots\$lk-$Scale-$w-top.png", "$PfShots\$lk-$Scale-$w-boxed.png") -split ' '
+    $note = "; $($d[0]) pixels differ, by at most $($d[1]) of 255 levels"
     if ($Scale -ne '100') {
       $how = 'but for faint corner pixels of hairline frames'
-      $d = [PxHash]::Diff("$PfShots\$lk-$Scale-$w-top.png", "$PfShots\$lk-$Scale-$w-boxed.png") -split ' '
       $same = ([int]$d[0] -ge 0 -and [int]$d[0] -le 100 -and [int]$d[1] -le 12)
-      $note = "; $($d[0]) pixels differ, by at most $($d[1]) of 255 levels"
     }
-    Check "$lk, $w wide: the rows in a column container are the top-level rows, $how" ($same -and $top -eq $again -and $top) "top $($top.Substring(0, 12)) boxed $($boxed.Substring(0, 12)) top again $($again.Substring(0, 12))$note; out: $("$(FenceOut $fid)".Substring(0, 40))"
+    Check "$lk, $w wide: the rows in a column container, at the distances of top-level rows, are the top-level rows, $how" ($same -and $top -eq $again -and $top) "top $($top.Substring(0, 12)) boxed $($boxed.Substring(0, 12)) top again $($again.Substring(0, 12))$note; out: $("$(FenceOut $fid)".Substring(0, 40))"
     Pf fence delete $fid | Out-Null; Start-Sleep -Seconds 1
   }
 }

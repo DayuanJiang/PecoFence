@@ -53,9 +53,15 @@ ParkMouse; Start-Sleep -Seconds 1
 Case 'the wheel over a region'
 $list = Area 1; $first = Area 2; $status = Area 15
 Check 'the region shows its first lines; the twelfth is under its edge and has no area' ($list -and $first -and [math]::Abs($first.t - $list.t) -lt 3 -and -not (Area 14)) (DumpVal (DumpOf 'Scroll' 5) 'script_cells')
+# A notch is three rows of the fence, a top-level row of text: a line and the 6 DIPs between
+# two (fence_chrome.rs: twice SCRIPT_ROW_PAD_Y). In the region a line's box is its text's, so
+# the last line that shows now and the lines under it stand six such rows higher after two.
+$line = (Area 3).t - (Area 2).t; $cut = @(5..14 | Where-Object { Area $_ })[-1]; $was = (Area $cut).t
 WheelOver $list -2
 $buttons = Area 15
-Check 'two notches down: the first line is gone, the lines moved up, the fence did not scroll' (-not (Area 2) -and (Area 8) -and [math]::Abs($buttons.t - $status.t) -lt 0.6) (DumpVal (DumpOf 'Scroll' 5) 'script_cells')
+$now = @(5..14 | Where-Object { Area $_ })[0]
+$moved = $now -and [math]::Abs((Area $now).b - ($was + ($now - $cut + 1) * $line - 6 * ($line + 6))) -lt 1.5
+Check 'two notches down: the first line is gone, the lines moved up by six rows of the fence, the fence did not scroll' (-not (Area 2) -and $moved -and [math]::Abs($buttons.t - $status.t) -lt 0.6) "a line is $line tall; line $($cut - 2) stood at $was, line $($now - 2) ends at $((Area $now).b) now; $(DumpVal (DumpOf 'Scroll' 5) 'script_cells')"
 $seen = @(5..14 | ForEach-Object { $row = $_; $a = Area $row; if ($a -and ($a.b - $a.t) -gt 12) { [pscustomobject]@{ row = $row; a = $a } } }) | Select-Object -First 1
 ClickArea $seen.a
 Check 'a click goes to the line that stands there now' (WaitEv $script:Fence "event: click l$($seen.row - 2) ") (Ev $script:Fence)
@@ -83,7 +89,9 @@ WheelOver $list 20
 ClickArea (Area 4)
 $ed = WaitWin 'PecoFence.Rename' 5
 [G]::Type('ab'); Start-Sleep -Milliseconds 300
-WheelOver $list -1
+# The wheel over the line under the box: the region's middle is the open box, as tall as a
+# control (control_look.rs: TEXT_CONTROL_THEME_MIN_HEIGHT), and the wheel there is its editor's.
+WheelOver (Area 5) -1
 Check 'a box open in the region closes with its text when the region is scrolled' ($ed -ne [IntPtr]::Zero -and (WaitGoneWin 'PecoFence.Rename' 3) -and (WaitEv $script:Fence 'event: text box \|.* box=ab')) (Ev $script:Fence)
 
 Case 'a region that follows its end, and overflow hidden'
