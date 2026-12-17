@@ -223,6 +223,89 @@ impl Paint {
     }
 }
 
+windows_core::link!("user32.dll" "system" fn GetDC(hwnd: *mut core::ffi::c_void) -> HDC);
+windows_core::link!("user32.dll" "system" fn ReleaseDC(hwnd: *mut core::ffi::c_void, hdc: HDC) -> i32);
+windows_core::link!("gdi32.dll" "system" fn GetPixel(hdc: HDC, x: i32, y: i32) -> u32);
+
+/// A copy of a part of the screen as it shows now: the field of a plugin's text box, which
+/// its editor opens over and takes its ground from.
+pub struct ScreenCopy {
+    dc: HDC,
+    bitmap: HGDIOBJ,
+    w: i32,
+    h: i32,
+}
+
+impl ScreenCopy {
+    /// Copies `r` (screen px). None for an empty rectangle or without the memory for it.
+    pub fn take(r: RECT) -> Option<Self> {
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        // SAFETY: plain GDI calls; the memory DC and its bitmap are deleted in drop, the
+        // screen's DC is released here.
+        unsafe {
+            let screen = GetDC(core::ptr::null_mut());
+            let dc = CreateCompatibleDC(Some(screen));
+            let bitmap = HGDIOBJ(CreateCompatibleBitmap(screen, w, h));
+            let made = !dc.0.is_null() && !bitmap.0.is_null();
+            if made {
+                SelectObject(dc, bitmap);
+                let _ = BitBlt(dc, 0, 0, w, h, screen, r.left, r.top, SRCCOPY);
+            } else {
+                let _ = DeleteObject(bitmap);
+                let _ = DeleteDC(dc);
+            }
+            ReleaseDC(core::ptr::null_mut(), screen);
+            made.then_some(Self { dc, bitmap, w, h })
+        }
+    }
+
+    /// The mean colour (COLORREF) of the pixels `inset` px inside the left and the right
+    /// edge: a field's ground between its frame and its text. None for a copy too small.
+    pub fn ground(&self, inset: i32) -> Option<u32> {
+        let (mut sum, mut n) = ([0u32; 3], 0u32);
+        for x in [inset, self.w - 1 - inset] {
+            for y in (inset..self.h - inset).step_by(2) {
+                // SAFETY: a read of our memory DC.
+                let c = unsafe { GetPixel(self.dc, x, y) };
+                if c <= 0x00FF_FFFF {
+                    let [r, g, b, _] = c.to_le_bytes();
+                    sum = [
+                        sum[0] + u32::from(r),
+                        sum[1] + u32::from(g),
+                        sum[2] + u32::from(b),
+                    ];
+                    n += 1;
+                }
+            }
+        }
+        let mean = |s: u32| (s / n.max(1)) as u8;
+        (n > 0).then(|| u32::from_le_bytes([mean(sum[0]), mean(sum[1]), mean(sum[2]), 0]))
+    }
+}
+
+impl Drop for ScreenCopy {
+    fn drop(&mut self) {
+        // SAFETY: the memory DC and its bitmap are ours; deleting the DC frees the bitmap.
+        unsafe {
+            let _ = DeleteDC(self.dc);
+            let _ = DeleteObject(self.bitmap);
+        }
+    }
+}
+
+impl Paint {
+    /// Paints `copy` at the window's top left corner.
+    pub fn copy(&self, copy: &ScreenCopy) {
+        // SAFETY: plain GDI call between two DCs that live.
+        unsafe {
+            let _ = BitBlt(self.hdc, 0, 0, copy.w, copy.h, copy.dc, 0, 0, SRCCOPY);
+        }
+    }
+}
+
 impl Drop for Paint {
     fn drop(&mut self) {
         // SAFETY: ends the paint begun in `begin` with the same structure; a buffered paint

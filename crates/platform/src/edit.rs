@@ -501,6 +501,17 @@ impl EditControl {
         self.back_color
     }
 
+    /// Gives the box another ground (COLORREF) than `dark` chose: a plugin's box takes its
+    /// field's. Call it before the control is shown.
+    pub fn set_back_color(&mut self, color: u32) {
+        // SAFETY: the old brush is ours and no DC holds it before the control is shown.
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(self.brush.0));
+            self.brush = CreateSolidBrush(COLORREF(color));
+        }
+        self.back_color = color;
+    }
+
     /// Gives the text another colour (COLORREF) than `dark` chose: a box over text that is
     /// drawn in a colour of its own (an item's name). Call it before the control is shown.
     pub fn set_text_color(&mut self, color: u32) {

@@ -55,6 +55,9 @@ struct RenameSession {
     /// A plugin's date or time: Windows' picker stands over the box and holds the value
     /// (`true`: a time of day).
     picker: Option<(datepick::DatePicker, bool)>,
+    /// A plugin's box: the field as the fence showed it when the box opened, and its ground's
+    /// colour. The box is painted from them, so opening it changes only the line under it.
+    ground: Option<(paint::ScreenCopy, u32)>,
 }
 
 /// What the picker of a plugin's date or time opens with: a time of day or a day, the value
@@ -286,6 +289,7 @@ pub fn begin_inline_rename(
             )),
             queue,
             ink,
+            None,
         );
         return;
     }
@@ -324,6 +328,7 @@ pub fn begin_inline_rename(
         None,
         queue,
         ink,
+        None,
     );
 }
 
@@ -348,11 +353,24 @@ pub fn begin_line_input(
 ) {
     let dpi = monitors::dpi_for_window(fence_hwnd).max(96);
     let px = |dip: f32| (dip * dpi as f32 / 96.0).round() as i32;
-    // Several lines stand where the fence draws them, 4 DIPs under the frame's top.
-    let pad = if lines > 1 { px(4.0) } else { 0 };
+    // The text stands where the fence draws it: in from the field's sides, and several lines
+    // under its top padding (the fence's paddings at its text size).
+    use pecofence_render::fence_chrome::{FIELD_PAD_X, FIELD_PAD_Y, TOOL_TEXT_SIZES};
+    let k = font_dip / TOOL_TEXT_SIZES[1];
+    let side = px((FIELD_PAD_X * k).round());
+    let pad = if lines > 1 {
+        px((FIELD_PAD_Y * k).round())
+    } else {
+        0
+    };
+    // The field as it shows now: the box's frame, and its ground beside the text.
+    let ground = paint::ScreenCopy::take(rect).and_then(|copy| {
+        let shown = copy.ground(side / 2)?;
+        Some((copy, focused_ground(shown, ink)))
+    });
     let item_box = ItemBox {
-        pad_x: px(6.0),
-        edit_x: px(6.0),
+        pad_x: side,
+        edit_x: side,
         pad_top: pad,
         pad_bottom: pad,
         line_h: 0,
@@ -378,6 +396,7 @@ pub fn begin_line_input(
         Some((item_box, face, 400)),
         queue,
         ink,
+        ground,
     );
     // In a borrow of its own: the calls below send the box messages whose handlers read the
     // session.
@@ -429,15 +448,37 @@ pub fn begin_line_input(
 /// the text colour (a COLORREF, the ink's own alpha blended over the field).
 pub(crate) fn box_colors(ink: ColorF) -> (bool, u32) {
     let dark = 0.2126 * ink.r + 0.7152 * ink.g + 0.0722 * ink.b > 0.5;
-    let [r, g, b, _] = edit::back_color(dark).to_le_bytes();
+    (dark, ink_over(ink, edit::back_color(dark)))
+}
+
+/// The ground of a plugin's open box: the colour its field shows (`shown`, a COLORREF), taken
+/// part of the way to WinUI's fill of a focused text box (ControlFillColorInputActive: white
+/// under dark text, #1E1E1E under light text). A field under the pointer is more see-through
+/// than one at rest (ControlFillColorSecondary); this much brings it back to the resting look,
+/// so the open box stands among the fields beside it as one of them.
+fn focused_ground(shown: u32, ink: ColorF) -> u32 {
+    let light_text = 0.2126 * ink.r + 0.7152 * ink.g + 0.0722 * ink.b > 0.5;
+    let (to, part) = if light_text {
+        (30.0, 0.3)
+    } else {
+        (255.0, 0.4)
+    };
+    let [r, g, b, _] = shown.to_le_bytes();
+    let mix = |c: u8| (f32::from(c) + (to - f32::from(c)) * part).round() as u8;
+    u32::from_le_bytes([mix(r), mix(g), mix(b), 0])
+}
+
+/// The colour (COLORREF) `ink` shows as on the ground `field` (COLORREF): its own alpha
+/// blended over it.
+fn ink_over(ink: ColorF, field: u32) -> u32 {
+    let [r, g, b, _] = field.to_le_bytes();
     let over = |c: f32, field: u8| {
         let a = ink.a.clamp(0.0, 1.0);
         (c * 255.0 * a + field as f32 * (1.0 - a))
             .round()
             .clamp(0.0, 255.0) as u8
     };
-    let text = u32::from_le_bytes([over(ink.r, r), over(ink.g, g), over(ink.b, b), 0]);
-    (dark, text)
+    u32::from_le_bytes([over(ink.r, r), over(ink.g, g), over(ink.b, b), 0])
 }
 
 /// How much of an item's editing name the rename box selects (UTF-16 units): the stem only, so
@@ -534,6 +575,7 @@ pub fn begin_item_rename(
         Some((item_box, font_face, 400)),
         queue,
         ink,
+        None,
     );
 }
 
@@ -671,17 +713,40 @@ fn paint_item_box(hwnd: HWND, dark: bool, dpi: u32) {
         right: w,
         bottom: h,
     };
-    p.fill(all, back);
-    p.round_rect(all, px(4.0), back, border);
+    // A plugin's box: the field as the fence shows it (its frame and round corners), with its
+    // own ground flat where the text was. `try_borrow`: a paint can come while the session is
+    // being changed.
+    let field = ACTIVE.with(|a| {
+        let a = a.try_borrow().ok()?;
+        let (copy, color) = a.as_ref()?.ground.as_ref()?;
+        p.copy(copy);
+        let d = px(2.0);
+        p.fill(
+            RECT {
+                left: d,
+                top: d,
+                right: w - d,
+                bottom: h - d,
+            },
+            *color,
+        );
+        Some(())
+    });
+    if field.is_none() {
+        p.fill(all, back);
+        p.round_rect(all, px(4.0), back, border);
+    }
     let accent = pecofence_platform::theme::accent_palette().map_or(0x00B8_5F00, |c| {
         let rgb = if dark { c.light2 } else { c.dark1 };
         u32::from_le_bytes([rgb[0], rgb[1], rgb[2], 0])
     });
+    // The line of a focused text box along its bottom edge, inside the round corners.
+    let inset = if field.is_some() { px(2.0) } else { px(3.0) };
     p.fill(
         RECT {
-            left: px(3.0),
+            left: inset,
             top: h - px(2.0),
-            right: w - px(3.0),
+            right: w - inset,
             bottom: h,
         },
         accent,
@@ -700,6 +765,7 @@ fn begin_rename_at(
     item_box: Option<(ItemBox, &str, i32)>,
     queue: CommandQueue,
     ink: ColorF,
+    ground: Option<(paint::ScreenCopy, u32)>,
 ) {
     // An item's box edits its name in the names' own font (face, weight), a title's in the
     // title's.
@@ -713,11 +779,14 @@ fn begin_rename_at(
     });
     let (x, y, w, h) = (r.left, r.top, r.right - r.left, r.bottom - r.top);
     let (dark, text_color) = box_colors(ink);
+    // On a plugin field's own ground the text keeps the ink it has in the fence.
+    let text_color = ground.as_ref().map_or(text_color, |g| ink_over(ink, g.1));
     tracing::debug!(
         ?ink,
         dark_field = dark,
         text = format_args!("{text_color:06x}"),
-        "name box takes the colour of the text it replaces"
+        ground = ?ground.as_ref().map(|g| format!("{:06x}", g.1)),
+        "name box takes the colour of the text it replaces, a plugin's box also its field's ground"
     );
     let framed = item_box.is_some();
 
@@ -886,6 +955,9 @@ fn begin_rename_at(
         return;
     };
     ctl.set_text_color(text_color);
+    if let Some((_, color)) = &ground {
+        ctl.set_back_color(*color);
+    }
     if let Some((face, weight)) = font {
         ctl.set_font_weight(face, font_dip, dpi, weight);
         ctl.set_margins(0);
@@ -942,6 +1014,7 @@ fn begin_rename_at(
             live: false,
             number: None,
             picker: None,
+            ground,
         })
     });
     // Painted now and on screen before the caller takes the name off the icon or the title:
