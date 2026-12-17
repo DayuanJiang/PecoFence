@@ -169,7 +169,23 @@ pub fn note(lparam: isize) -> Option<Note> {
     }
 }
 
-/// `at` as Windows' region writes a short date, or (`time`) a time of day without seconds.
+/// A text of the user's region (`GetLocaleInfoEx`), empty when Windows has none.
+fn locale_text(what: u32) -> String {
+    let mut text = [0u16; 80];
+    let to = Some(PWSTR(text.as_mut_ptr()));
+    // SAFETY: the buffer is live and its length is passed.
+    let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), LCTYPE(what), to, text.len() as i32) };
+    String::from_utf16_lossy(&text[..(n - 1).max(0) as usize])
+}
+
+/// The region's short time pattern (`h:mm tt`, `H:mm`): the one source of a time field's
+/// text and of the time flyout's clock.
+pub fn short_time() -> String {
+    locale_text(LOCALE_SSHORTTIME as u32)
+}
+
+/// `at` as Windows' region writes a short date, or (`time`) a time of day by its short time
+/// pattern.
 pub fn region_text(at: Moment, time: bool) -> String {
     let st = system_time(at);
     let mut text = [0u16; 80];
@@ -178,14 +194,84 @@ pub fn region_text(at: Moment, time: bool) -> String {
         text.len() as i32,
         PCWSTR::null(),
     );
-    // SAFETY: the buffer is live and its length is passed; `st` is a valid SYSTEMTIME.
+    let form: Vec<u16> = short_time().encode_utf16().chain([0]).collect();
+    // SAFETY: the buffers are live and the length is passed; `st` is a valid SYSTEMTIME.
     let n = unsafe {
         match time {
-            true => GetTimeFormatEx(none, TIME_NOSECONDS as u32, Some(&st), none, to, room),
+            true => GetTimeFormatEx(none, 0, Some(&st), PCWSTR(form.as_ptr()), to, room),
             false => GetDateFormatEx(none, DATE_SHORTDATE as u32, Some(&st), none, to, room, none),
         }
     };
     String::from_utf16_lossy(&text[..(n - 1).max(0) as usize])
+}
+
+/// What a flyout shows of the user's region: the week's first day (0 is Monday), the seven
+/// shortest day names from Monday on, the twelve short month names, and AM and PM.
+pub struct Region {
+    pub first_day: u16,
+    pub day_names: [String; 7],
+    pub months: [String; 12],
+    pub am: String,
+    pub pm: String,
+}
+
+pub fn region() -> Region {
+    const LOCALE_IFIRSTDAYOFWEEK: u32 = 0x100C;
+    const LOCALE_SSHORTESTDAYNAME1: u32 = 0x60;
+    const LOCALE_SABBREVMONTHNAME1: u32 = 0x44;
+    const LOCALE_SAM: u32 = 0x28;
+    Region {
+        // (Windows' default where the text is no number: Sunday.)
+        first_day: locale_text(LOCALE_IFIRSTDAYOFWEEK).parse().unwrap_or(6),
+        day_names: core::array::from_fn(|i| locale_text(LOCALE_SSHORTESTDAYNAME1 + i as u32)),
+        months: core::array::from_fn(|i| locale_text(LOCALE_SABBREVMONTHNAME1 + i as u32)),
+        am: locale_text(LOCALE_SAM),
+        pm: locale_text(LOCALE_SAM + 1),
+    }
+}
+
+/// A month of a year as the region writes it ("December 2026", "2026年12月").
+pub fn year_month_text(year: u16, month: u16) -> String {
+    const DATE_YEARMONTH: u32 = 0x8;
+    let st = system_time([year, month, 1, 0, 0]);
+    let mut text = [0u16; 80];
+    let (to, none) = (Some(PWSTR(text.as_mut_ptr())), PCWSTR::null());
+    // SAFETY: the buffer is live and its length is passed; `st` is a valid SYSTEMTIME.
+    let n = unsafe {
+        GetDateFormatEx(
+            none,
+            DATE_YEARMONTH,
+            Some(&st),
+            none,
+            to,
+            text.len() as i32,
+            none,
+        )
+    };
+    String::from_utf16_lossy(&text[..(n - 1).max(0) as usize])
+}
+
+/// The local date and time of now.
+pub fn local_now() -> Moment {
+    windows_core::link!("kernel32.dll" "system" fn GetLocalTime(time: *mut SYSTEMTIME));
+    let mut st = SYSTEMTIME::default();
+    // SAFETY: `st` is a live out-struct.
+    unsafe { GetLocalTime(&mut st) };
+    [st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute]
+}
+
+/// Whether a date and a time open Windows' own picker and not PecoFence's flyout: a screen
+/// reader runs (it reads the picker's parts) or a high-contrast theme is on (the colours are
+/// Windows' to choose), as a drop-down shows Windows' menu then.
+pub fn windows_picker_wanted() -> bool {
+    const SPI_GETSCREENREADER: u32 = 0x0046;
+    let mut reader = windows_core::BOOL(0);
+    // SAFETY: out-pointer to a BOOL-sized local, as the parameter expects.
+    let read = unsafe {
+        let to = &mut reader as *mut windows_core::BOOL as *mut core::ffi::c_void;
+        SystemParametersInfoW(SPI_GETSCREENREADER, 0, to, 0).as_bool()
+    };
+    (read && reader.as_bool()) || crate::menu_w11::forced_classic() == Some("highContrast")
 }
 
 /// Enter, Esc and Tab go to the picker's handler first; while the calendar is dropped they are

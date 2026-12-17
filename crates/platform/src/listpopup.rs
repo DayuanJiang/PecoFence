@@ -303,6 +303,8 @@ pub fn run(
     // The keyboard and the pointer are the list's while it shows.
     let has_keyboard = window::claim_foreground(hwnd);
     window::set_capture(hwnd);
+    // The App can close the list while its loop runs (its plugin stops, its input is gone).
+    crate::flyout::set_active(Some(hwnd));
     tracing::info!(
         rows = count,
         visible,
@@ -339,6 +341,7 @@ pub fn run(
             DispatchMessageW(&msg);
         }
     };
+    crate::flyout::set_active(None);
     if window::get_capture() == hwnd {
         window::release_capture();
     }
