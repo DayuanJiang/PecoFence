@@ -167,7 +167,14 @@ impl FenceChrome {
         };
         let layout = self.layout_in(&title, &text.strong, f32::MAX, f32::MAX)?;
         let top = header.top + (header.height() - layout.metrics().height) / 2.0;
-        session.draw_text_layout_color(Vector2::new(header.left + look::CALENDAR_VIEW_HEADER_NAVIGATION_BUTTON_PADDING_LEFT * k, top), &layout, &brush);
+        session.draw_text_layout_color(
+            Vector2::new(
+                header.left + look::CALENDAR_VIEW_HEADER_NAVIGATION_BUTTON_PADDING_LEFT * k,
+                top,
+            ),
+            &layout,
+            &brush,
+        );
         for (forward, part, glyph) in [
             (false, Part::Prev, "\u{EDDB}"),
             (true, Part::Next, "\u{EDDC}"),
@@ -227,7 +234,14 @@ impl FenceChrome {
                         session.fill_ellipse(&disc(0.0), &brush);
                     }
                     if cell.chosen {
-                        brush.set_color(with_alpha(c.accent, if over { look::ACCENT_FILL_COLOR_SECONDARY_OPACITY } else { 1.0 }));
+                        brush.set_color(with_alpha(
+                            c.accent,
+                            if over {
+                                look::ACCENT_FILL_COLOR_SECONDARY_OPACITY
+                            } else {
+                                1.0
+                            },
+                        ));
                         session.draw_ellipse(&disc(px.hair() / 2.0), &brush, px.hair());
                     }
                     match (cell.chosen, held || cell.out) {
@@ -367,10 +381,19 @@ impl FenceChrome {
             if on_column {
                 let ends = [
                     (TimePart::Up(i), room.top, "\u{EDDB}"),
-                    (TimePart::Down(i), room.bottom - look::LOOPING_SELECTOR_UP_DOWN_BUTTON_HEIGHT * k, "\u{EDDC}"),
+                    (
+                        TimePart::Down(i),
+                        room.bottom - look::LOOPING_SELECTOR_UP_DOWN_BUTTON_HEIGHT * k,
+                        "\u{EDDC}",
+                    ),
                 ];
                 for (part, top, glyph) in ends {
-                    let r = Rect::from_xywh(room.left, top, room.width(), look::LOOPING_SELECTOR_UP_DOWN_BUTTON_HEIGHT * k);
+                    let r = Rect::from_xywh(
+                        room.left,
+                        top,
+                        room.width(),
+                        look::LOOPING_SELECTOR_UP_DOWN_BUTTON_HEIGHT * k,
+                    );
                     brush.set_color(c.ground);
                     session.fill_rect(&r, &brush);
                     brush.set_color(if hover == part { c.ink } else { c.second });
