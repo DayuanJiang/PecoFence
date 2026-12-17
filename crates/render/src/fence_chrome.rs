@@ -8665,10 +8665,43 @@ mod tests {
             boxed.line = Some((&long, "", lines));
             rows_drawn(320.0, &[boxed]).hits()[0].2.height()
         };
+        // One line is as tall as a WinUI control (32 DIPs); more lines stand in a frame of 6
+        // DIPs over and under them.
         let (one, two, four) = (field.height(), tall(2), tall(4));
+        let line = (four - two) / 2.0;
         assert!(
-            ((four - one) - 3.0 * (two - one)).abs() < 0.5 && two > one,
+            one == 32.0 && two > one && (two - 2.0 * line - 12.0).abs() < 0.5,
             "{one} {two} {four}"
+        );
+    }
+
+    /// HTML's button: its plate is its cell, as tall as a WinUI control, with the text 11 DIPs
+    /// in from its sides and starting where a text box's frame starts. A plain button's plate
+    /// reaches 7 DIPs past its text and is as tall as a row.
+    #[test]
+    fn a_button_is_a_plate_as_tall_as_a_control() {
+        let plain = [text_cell("Save", false, false)];
+        let button = [ScriptCellDraw {
+            button: Some(true),
+            tall: true,
+            align: 0.5,
+            ..text_cell("Save", false, false)
+        }];
+        let plate = |cells: &[ScriptCellDraw<'_>]| {
+            let row = ScriptRowDraw {
+                cells,
+                ..script_row("", false)
+            };
+            let drawn = rows_drawn(320.0, &[row]);
+            let cell = (drawn.painted.items.iter()).find(|p| p.part == Part::Cell(0));
+            cell.map(|p| p.rect).expect("the cell's record")
+        };
+        let (plain, button) = (plate(&plain), plate(&button));
+        assert_eq!((button.left, button.height()), (NOTE_PAD_X, 32.0));
+        let text = plain.width() - 14.0;
+        assert!(
+            (button.width() - text - 22.0).abs() < 0.01 && plain.height() < 32.0,
+            "{plain:?} {button:?}"
         );
     }
 

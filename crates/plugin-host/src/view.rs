@@ -2656,6 +2656,25 @@ mod tests {
         assert_eq!(shown.shown(), "12/24/2026");
     }
 
+    /// HTML's `button` and `submit` are inputs of their own: no field to type in, no cell
+    /// control with a state; the `value` is the text on the button.
+    #[test]
+    fn html_buttons_are_read_as_inputs() {
+        let (r, dropped) = rows(
+            r##"{"rows":[{"input":{"type":"button","id":"no","value":"Cancel"}},
+              {"input":{"type":"submit","id":"go","value":"Save"},"tip":"Saves it"}]}"##,
+        );
+        assert!(dropped.is_empty(), "{dropped:?}");
+        let input = |i: usize| r[i].input.as_ref().expect("an input");
+        for i in 0..2 {
+            assert!(input(i).is_button() && !input(i).is_field() && !input(i).is_control());
+        }
+        assert_eq!(
+            (input(1).kind.as_str(), input(1).value.as_str()),
+            ("submit", "Save")
+        );
+    }
+
     #[test]
     fn the_inputs_of_html_are_read_with_numbers_as_numbers_or_texts() {
         let (r, dropped) = rows(
@@ -2673,6 +2692,7 @@ mod tests {
         assert!(r[6].input.is_none() && r[6].text == "kept");
         let input = |i: usize| r[i].input.as_ref().expect("an input");
         assert!(input(0).checked && input(0).is_control() && !input(0).is_field());
+        assert!(!input(0).is_button() && !input(3).is_button());
         assert_eq!(
             (input(1).value.as_str(), input(1).span()),
             ("40", (0.0, 100.0, 5.0))
