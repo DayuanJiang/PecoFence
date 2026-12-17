@@ -557,6 +557,9 @@ pub struct FenceViewState {
     /// Fluent: whether the text had the halo when it was last picked (it keeps its state near
     /// its threshold, like the colour). Reset with `glass_dark_text`.
     pub(super) plate_halo: Cell<bool>,
+    /// How strong the backing of a script or plugin fence was when it was logged last (its
+    /// alpha, negative for the light one): the log gets a line when it changes.
+    pub(super) backing_logged: Cell<f32>,
     /// Last contrast choice of a fully transparent fence for the bare wallpaper (its plate
     /// hidden); `glass_dark_text` keeps the one for its plate. Reset with it.
     pub(super) bare_dark_text: Cell<Option<bool>>,

@@ -31,6 +31,7 @@ mod cells;
 mod chart;
 #[path = "controls.rs"]
 mod controls;
+pub(crate) use controls::texts_on_fills;
 pub use controls::{CONTROL_H, FIELD_PAD_X, FIELD_PAD_Y};
 #[path = "flex.rs"]
 mod flex;
@@ -1369,6 +1370,22 @@ fn draw_plate(
             let wash = session.create_solid_brush(tint)?;
             session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &wash);
         }
+    }
+
+    // A script or plugin fence's backing (`Theme::backing`): one tint over the whole plate
+    // inside its rim, the title row included, so that no edge shows under the title.
+    if theme.backing.a > 0.0 {
+        let mut c = theme.backing;
+        c.a *= plate_a;
+        let backing = session.create_solid_brush(c)?;
+        let inside = Rect::from_xywh(
+            shape.left + px.hair(),
+            shape.top + px.hair(),
+            (shape.width() - 2.0 * px.hair()).max(0.0),
+            (shape.height() - 2.0 * px.hair()).max(0.0),
+        );
+        let corner = (radius - px.hair()).max(0.0);
+        session.fill_rounded_rect(&RoundedRect::uniform(inside, corner), &backing);
     }
 
     // A quiet, directional reflection gives sampled materials depth without adding a
@@ -6079,25 +6096,6 @@ impl FenceChrome {
         let (hover, pressed) = pointer;
         let (hint, footer) = texts;
         session.clear(ColorF::TRANSPARENT);
-        // Behind light text over a plate with a bright part: a dark backing, as strong as the
-        // text needs there (`Theme::backing`); it comes in over 8 DIPs under the title row.
-        if theme.backing > 0.0 {
-            let [r, g, b] = crate::theme::BACKING;
-            let dark = |a: f32| ColorF { r, g, b, a };
-            let fade = height.min(8.0);
-            let stops = [
-                GradientStop::new(0.0, dark(0.0)),
-                GradientStop::new(1.0, dark(theme.backing)),
-            ];
-            let (from, to) = (Vector2::new(0.0, 0.0), Vector2::new(0.0, fade));
-            let top =
-                windows_canvas::Gradient::Linear(session.create_linear_gradient(from, to, &stops)?);
-            let all =
-                |top: f32, h: f32| RoundedRect::uniform(Rect::from_xywh(0.0, top, width, h), 0.0);
-            session.fill_rounded_rect(&all(0.0, fade), &top);
-            let rest = session.create_solid_brush(dark(theme.backing))?;
-            session.fill_rounded_rect(&all(fade, (height - fade).max(0.0)), &rest);
-        }
         let tt = self.tool_text(text_size);
         let primary = session.create_solid_brush(theme.text_primary)?;
         let secondary = session.create_solid_brush(theme.text_secondary)?;
@@ -6891,21 +6889,17 @@ impl TodoBrushes {
                 session.draw_ellipse(&ring, &self.ring, px.hair());
             }
             CellMark::Swatch(color) => {
-                // A round swatch 20 DIPs across: a hairline ring, 2 DIPs of the plate, the
-                // colour (as the tint circles of the Settings page).
-                let radius = (10.0 * tt.k).round();
-                let centre = Vector2::new(px.snap(at.0) + radius, px.snap(at.1 + line_h / 2.0));
-                let ring = if self.ink.r > 0.5 { 0.2 } else { 0.16 };
-                self.ring.set_color(with_alpha(self.ink, ring));
-                let hair = px.hair();
-                session.draw_ellipse(
-                    &Ellipse::circle(centre, radius - hair / 2.0),
-                    &self.ring,
-                    hair,
-                );
+                // A rounded square 18 DIPs wide in the colour, with a neutral hairline (a
+                // circle read as a chosen radio button).
+                let edge = (18.0 * tt.k).round();
+                let top = px.snap(at.1 + (line_h - edge) / 2.0);
+                let square = Rect::from_xywh(px.snap(at.0), top, edge, edge);
+                let corner = (4.0 * tt.k).round();
                 self.fill.set_color(color);
-                let inner = radius - hair - (2.0 * tt.k).round();
-                session.fill_ellipse(&Ellipse::circle(centre, inner), &self.fill);
+                session.fill_rounded_rect(&RoundedRect::uniform(square, corner), &self.fill);
+                let ring = if self.ink.r > 0.5 { 0.4 } else { 0.3 };
+                self.ring.set_color(with_alpha(self.ink, ring));
+                session.draw_rounded_rect(&px.ring(square, corner), &self.ring, px.hair());
             }
         }
     }

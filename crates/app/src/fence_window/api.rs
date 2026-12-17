@@ -275,6 +275,7 @@ impl FenceWindow {
             theme,
             glass_dark_text: Cell::new(None),
             plate_halo: Cell::new(false),
+            backing_logged: Cell::new(0.0),
             bare_dark_text: Cell::new(None),
             light_text: Cell::new(None),
             content_look: Cell::new(None),

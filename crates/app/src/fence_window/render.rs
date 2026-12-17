@@ -406,8 +406,44 @@ impl FenceViewState {
         self.plate_halo.set(false);
     }
 
-    /// Adapt content to the clear plate instead of darkening the whole wallpaper.
+    /// The text colours for the plate as it is now ([`Self::material_ink`]); a script or plugin
+    /// fence also gets the backing its weakest text needs over this part of the wallpaper.
     pub(super) fn material_foreground(&self) -> Theme {
+        let ink = self.material_ink();
+        if self.script.is_none() || self.bare() || self.behavior.floating.get() {
+            return ink;
+        }
+        let live = self.live_crop();
+        let Some(image) = live.as_ref().or(self.backdrop_crop.as_ref()) else {
+            return ink;
+        };
+        // The plate as each look draws it: a fully transparent one only while it shows.
+        let (opacity, tint) = match (self.is_clear(), self.theme.liquid_glass) {
+            (true, _) if !self.plate_visible_target() => return ink,
+            (true, _) => (1.0, self.style.tint),
+            (false, true) => (self.material_opacity(), self.style.tint),
+            (false, false) => (self.material_opacity(), self.plate_tint()),
+        };
+        let backed = ink.with_backing_over(&self.theme, image, opacity, tint);
+        // (Negative: the light backing behind dark text.)
+        let strength = match backed.backing.r > 0.5 {
+            true => -backed.backing.a,
+            false => backed.backing.a,
+        };
+        if self.backing_logged.replace(strength) != strength {
+            tracing::debug!(
+                fence = %self.title,
+                strength,
+                light_text = backed.text_primary.r > 0.5,
+                opacity,
+                "backing of a fence of rows picked for the plate's weakest part"
+            );
+        }
+        backed
+    }
+
+    /// Adapt content to the clear plate instead of darkening the whole wallpaper.
+    fn material_ink(&self) -> Theme {
         if self.theme.liquid_glass && self.gpu_glass.borrow().failed() {
             return self.theme;
         }

@@ -92,6 +92,93 @@ fn list_colors(theme: &Theme) -> (ColorF, ColorF) {
     }
 }
 
+/// The fill of a chosen segment (CSS `SelectedItem`) and of the groove its tray is where the
+/// text is light; where it is dark, a standard button's fill and a faint groove.
+pub(super) fn segment_fills(light_text: bool) -> (ColorF, ColorF) {
+    match light_text {
+        true => (
+            ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x2E),
+            ColorF::from_rgba8(0, 0, 0, 0x3D),
+        ),
+        false => (
+            ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x8C),
+            ColorF::from_rgba8(0, 0, 0, 0x14),
+        ),
+    }
+}
+
+/// The texts of a view that read worst, each with the fill of the control it stands on (a
+/// clear fill: on the plate itself): what the fence's backing is made strong enough for
+/// (`Theme::with_backing_over`). Light text loses on a fill that lightens the plate: the grey
+/// hint in a field (white 8 %) and the label of a chosen segment (white 18 %; a standard
+/// button's white 10 % is less). Dark text loses on one that darkens it: the grey label in a
+/// groove (black 8 %).
+pub(crate) fn texts_on_fills(theme: &Theme) -> [(ColorF, ColorF); 3] {
+    let light_text = theme.text_primary.r > 0.5;
+    let (chosen, groove) = segment_fills(light_text);
+    let grey = theme.text_secondary;
+    let field = ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x14);
+    match light_text {
+        true => [
+            (grey, ColorF::TRANSPARENT),
+            (grey, field),
+            (theme.text_primary, chosen),
+        ],
+        false => [
+            (grey, ColorF::TRANSPARENT),
+            (grey, groove),
+            (theme.text_primary, ColorF::TRANSPARENT),
+        ],
+    }
+}
+
+/// A slider's rail where it is empty: opaque, the plate's colour with as much of the text's
+/// (from 45 % up in steps of 5) as sets it off 3 : 1 from the plate. Where no plate colour is
+/// known, the text's colour at WinUI's share for a rail (ControlStrongFill: white 54 %,
+/// black 45 %).
+pub(super) fn rail_color(theme: &Theme) -> ColorF {
+    let ink = theme.text_primary;
+    let Some(plate) = theme.plate_under_text() else {
+        return with_alpha(ink, if ink.r > 0.5 { 0.54 } else { 0.45 });
+    };
+    let over = |a: f32| {
+        let mix = |c: f32, to: f32| c + (to - c) * a;
+        ColorF::new(mix(plate.r, ink.r), mix(plate.g, ink.g), mix(plate.b, ink.b), 1.0)
+    };
+    (0..=11u8)
+        .map(|s| over(0.45 + 0.05 * f32::from(s)))
+        .find(|c| crate::theme::contrast(*c, plate) >= 3.0)
+        .unwrap_or(over(1.0))
+}
+
+/// The fill of a tool button's tile: black over a light plate and white over a dark one, as
+/// much as sets the tile off from the plate by `ratio` : 1 (1.25 at rest, 1.40 under the
+/// pointer, 1.55 held), so that it reads the same in every look. Where no plate colour is
+/// known (a fence without a sampled material) the share `fixed` (percent).
+fn quiet_fill(theme: &Theme, ratio: f32, fixed: f32) -> ColorF {
+    let light_text = theme.text_primary.r > 0.5;
+    let v = if light_text { 1.0 } else { 0.0 };
+    let tile = |a: f32| ColorF::new(v, v, v, a);
+    let Some(plate) = theme.plate_under_text() else {
+        return tile(fixed / 100.0);
+    };
+    let over = |a: f32| {
+        let mix = |c: f32| c + (v - c) * a;
+        ColorF::new(mix(plate.r), mix(plate.g), mix(plate.b), 1.0)
+    };
+    // The contrast grows with the share: halving finds it.
+    let (mut low, mut high) = (0.0f32, 0.6f32);
+    for _ in 0..8 {
+        let mid = (low + high) / 2.0;
+        if crate::theme::contrast(over(mid), plate) < ratio {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    tile(high)
+}
+
 impl FenceChrome {
     /// How tall a row of a drop-down's list is at 文字大小 `text_size`: as its field.
     pub fn list_row_height(&self, text_size: u8) -> f32 {
@@ -272,8 +359,16 @@ pub(super) fn draw_plate_round(
             lerp(accent, black(100.0), 0.16),
         ],
         // (It reads as a button at rest, and held it is stronger than under the pointer.)
-        (Plate::Quiet, false) => [black(5.0), black(9.0), black(13.0)],
-        (Plate::Quiet, true) => [white(7.0), white(12.0), white(16.0)],
+        (Plate::Quiet, false) => [
+            quiet_fill(theme, 1.25, 5.0),
+            quiet_fill(theme, 1.40, 9.0),
+            quiet_fill(theme, 1.55, 13.0),
+        ],
+        (Plate::Quiet, true) => [
+            quiet_fill(theme, 1.25, 7.0),
+            quiet_fill(theme, 1.40, 12.0),
+            quiet_fill(theme, 1.55, 16.0),
+        ],
     };
     let fill = if down { held } else { lerp(rest, over, hot) };
     let glass = theme.liquid_glass;
@@ -320,4 +415,33 @@ pub(super) fn draw_plate_round(
         session.draw_rounded_rect(&ring, brush, hair);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{ThemeMode, contrast};
+
+    #[test]
+    fn a_tool_buttons_tile_and_a_sliders_rail_are_set_off_from_the_plate_by_their_ratios() {
+        for (mode, grey) in [(ThemeMode::Dark, 40), (ThemeMode::Light, 215)] {
+            let wallpaper = crate::Image::solid(32, 24, [grey; 3]);
+            let theme = Theme::for_mode(mode).over_acrylic(&wallpaper, 1.0, None, None);
+            let plate = theme.plate_under_text().expect("a sampled plate");
+            let over = |c: ColorF| {
+                let mix = |under: f32, top: f32| under + (top - under) * c.a;
+                ColorF::new(mix(plate.r, c.r), mix(plate.g, c.g), mix(plate.b, c.b), 1.0)
+            };
+            for (ratio, fixed) in [(1.25, 5.0), (1.40, 9.0), (1.55, 13.0)] {
+                let got = contrast(over(quiet_fill(&theme, ratio, fixed)), plate);
+                assert!((got - ratio).abs() < 0.03, "{mode:?}: {got} for {ratio}");
+            }
+            let rail = rail_color(&theme);
+            assert!(rail.a == 1.0 && contrast(rail, plate) >= 3.0, "{mode:?}: {rail:?}");
+        }
+        // No plate colour known: the fixed shares.
+        let plain = Theme::for_mode(ThemeMode::Dark);
+        assert!((quiet_fill(&plain, 1.25, 7.0).a - 0.07).abs() < 1e-6);
+        assert!(rail_color(&plain).a < 1.0);
+    }
 }

@@ -266,10 +266,9 @@ fn css_color(theme: &Theme, color: &str) -> Option<ColorF> {
         "buttonface" => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x2E)),
         "buttonborder" if dark => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x12)),
         "buttonborder" => Some(ColorF::from_rgba8(0, 0, 0, 0x0F)),
-        // The chosen one of several (a segment, a chip): a standard button's fill, with the
-        // fence's text on it.
-        "selecteditem" if dark => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x24)),
-        "selecteditem" => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x8C)),
+        // The chosen one of several (a segment, a chip), with the fence's text on it: white
+        // 18 % where the text is light, a standard button's fill where it is dark.
+        "selecteditem" => Some(controls::segment_fills(dark).0),
         "canvastext" | "selecteditemtext" => Some(theme.text_primary),
         "graytext" => Some(theme.text_secondary),
         "accentcolor" => Some(theme.accent),
