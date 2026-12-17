@@ -6071,15 +6071,24 @@ impl FenceChrome {
         let (hover, pressed) = pointer;
         let (hint, footer) = texts;
         session.clear(ColorF::TRANSPARENT);
-        // A variant to picture, not a default (the environment variable
-        // PECOFENCE_PLUGIN_BACKING): behind light text a dark backing, for a dark look over a
-        // bright wallpaper.
-        static BACKING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let backing =
-            *BACKING.get_or_init(|| std::env::var_os("PECOFENCE_PLUGIN_BACKING").is_some());
-        if backing && theme.text_primary.r > 0.5 {
-            let dark = session.create_solid_brush(ColorF::from_rgba8(0x10, 0x18, 0x26, 0x59))?;
-            session.fill_rect(&Rect::from_xywh(0.0, 0.0, width, height), &dark);
+        // Behind light text over a plate with a bright part: a dark backing, as strong as the
+        // text needs there (`Theme::backing`); it comes in over 8 DIPs under the title row.
+        if theme.backing > 0.0 {
+            let [r, g, b] = crate::theme::BACKING;
+            let dark = |a: f32| ColorF { r, g, b, a };
+            let fade = height.min(8.0);
+            let stops = [
+                GradientStop::new(0.0, dark(0.0)),
+                GradientStop::new(1.0, dark(theme.backing)),
+            ];
+            let (from, to) = (Vector2::new(0.0, 0.0), Vector2::new(0.0, fade));
+            let top =
+                windows_canvas::Gradient::Linear(session.create_linear_gradient(from, to, &stops)?);
+            let all =
+                |top: f32, h: f32| RoundedRect::uniform(Rect::from_xywh(0.0, top, width, h), 0.0);
+            session.fill_rounded_rect(&all(0.0, fade), &top);
+            let rest = session.create_solid_brush(dark(theme.backing))?;
+            session.fill_rounded_rect(&all(fade, (height - fade).max(0.0)), &rest);
         }
         let tt = self.tool_text(text_size);
         let primary = session.create_solid_brush(theme.text_primary)?;

@@ -20,7 +20,7 @@ pub(super) const BUTTON_PAD_X: f32 = 12.0;
 pub(super) const BUTTON_MIN_W: f32 = 64.0;
 /// Half of a slider's thumb, and of the dot in it.
 pub(super) const THUMB_R: f32 = 8.0;
-const THUMB_DOT_R: f32 = 5.0;
+const THUMB_DOT_R: f32 = 6.0;
 
 /// What a plate is drawn for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,15 +92,21 @@ pub(super) fn draw_thumb(
     let disc =
         |r: f32| RoundedRect::uniform(Rect::from_xywh(at.0 - r, at.1 - r, 2.0 * r, 2.0 * r), r);
     let (face, edge) = match dark {
-        true => (0x45, ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x24)),
-        false => (0xFF, ColorF::from_rgba8(0, 0, 0, 0x29)),
+        true => (
+            ColorF::from_rgba8(0x45, 0x45, 0x45, 0xFF),
+            ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x33),
+        ),
+        false => (
+            ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0xE6),
+            ColorF::from_rgba8(0, 0, 0, 0x29),
+        ),
     };
-    brush.set_color(ColorF::from_rgba8(face, face, face, 0xFF));
+    brush.set_color(face);
     session.fill_rounded_rect(&disc(THUMB_R), brush);
     brush.set_color(edge);
     let half = px.hair() / 2.0;
     session.draw_rounded_rect(&disc(THUMB_R - half), brush, px.hair());
-    session.fill_rounded_rect(&disc(THUMB_DOT_R + hot), dot);
+    session.fill_rounded_rect(&disc(THUMB_DOT_R + 0.5 * hot), dot);
 }
 
 /// The plate of a control in `rect`: its fill at rest, under the pointer (`hot`, 0 to 1:

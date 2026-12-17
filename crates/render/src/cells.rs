@@ -378,7 +378,7 @@ impl FenceChrome {
             let down = pressed == Some(at);
             let hot = if down { 1.0 } else { fade_of(hover, at) };
             if checked {
-                Some(with_alpha(theme.accent, 0.30 + 0.12 * hot))
+                Some(with_alpha(theme.accent_beside_text(), 0.30 + 0.12 * hot))
             } else if hot > 0.0 {
                 let strength = if down { 0.04 } else { 0.07 };
                 Some(with_alpha(theme.text_primary, strength * hot))
@@ -386,8 +386,12 @@ impl FenceChrome {
                 None
             }
         };
-        let track = session.create_solid_brush(with_alpha(theme.text_primary, 0.22))?;
-        let accent = session.create_solid_brush(theme.accent)?;
+        // A slider's track is one solid colour; its fill and dot are in the accent's shade
+        // that goes with the fence's text, as a check box's.
+        let dark_plate = theme.text_primary.r > 0.5;
+        let track_ink = if dark_plate { 0.24 } else { 0.18 };
+        let track = session.create_solid_brush(with_alpha(theme.text_primary, track_ink))?;
+        let accent = session.create_solid_brush(theme.accent_beside_text())?;
         let todo = TodoBrushes::new(session, theme)?;
         let pad = (SCRIPT_CELL_PAD_X * tt.k).round();
         let (slider_w, cell_h) = (laid.slider_w, laid.cell_h);
@@ -427,6 +431,14 @@ impl FenceChrome {
                     };
                     session.fill_rounded_rect(&bar(slider_w), &track);
                     session.fill_rounded_rect(&bar(thumb_x - x), own.as_ref().unwrap_or(&accent));
+                    // A fill that hardly differs from the plate: a hairline round the track.
+                    let fill = cell.color.unwrap_or(theme.accent_beside_text());
+                    if !theme.reads_on_plate(fill, 3.0) {
+                        let line = if dark_plate { 0.4 } else { 0.3 };
+                        plate.set_color(with_alpha(theme.text_primary, line));
+                        let ring = Rect::from_xywh(x, mid - half, slider_w, SCRIPT_SLIDER_TRACK_H);
+                        session.draw_rounded_rect(&px.ring(ring, half), &plate, px.hair());
+                    }
                     let dot = own.as_ref().unwrap_or(&accent);
                     controls::draw_thumb(session, theme, px, &plate, (thumb_x, mid), hot, dot);
                     if cell.clickable {
