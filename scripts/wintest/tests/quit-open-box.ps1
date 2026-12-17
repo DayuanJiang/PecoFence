@@ -1,14 +1,15 @@
 # PecoFence is asked to close while a box that takes typing is open, and ends: a fence title's
 # name box, an icon's name box (F2), a light plugin's one-line box, its box of several lines, its
-# number box, its date picker and its colour dialog, a note's editor and a fence's filter box.
+# number box, its calendar flyout, Windows' date picker (as a date opens while a screen reader
+# runs) and its colour dialog, a note's editor and a fence's filter box.
 # The request is the one Windows makes of a program at the end of the session and when an
 # installer or an update of the package wants it closed (WM_QUERYENDSESSION, WM_ENDSESSION), which
 # is also the kit's PfQuit; the tray's 退出 takes the keyboard from the box first, which closes it.
 # Before: with the filter box open (0.4.0 to 0.5.6), and in the builds of 0.5.7 with any name box
 # or plugin box, the process stayed for 90 s without a window and then ended with 0xC0000409.
-#   --var Kinds=title,item,line,lines,number,date,colour,note,filter   (default: all of them)
+#   --var Kinds=title,item,line,lines,number,date,picker,colour,note,filter   (default: all of them)
 #   --var How=session|logoff|tray   (default session; logoff: the session itself ends)
-if (-not $Kinds) { $Kinds = 'title,item,line,lines,number,date,colour,note,filter' }
+if (-not $Kinds) { $Kinds = 'title,item,line,lines,number,date,picker,colour,note,filter' }
 if (-not $How) { $How = 'session' }
 $Assets = 'C:\pf\kit\assets\plugin-inputs'
 function QCells($title) {
@@ -56,7 +57,13 @@ function QBox($kind) {
     'lines' { QPlugin 'Inputs' '60,20,420,420' 'inputs' 600; $o = QOpen 'PecoFence.Rename' 3; [G]::Type('abc'); Start-Sleep -Milliseconds 300; return $o }
     'number' { QPlugin 'Controls' '60,20,340,330' 'controls' 400; $o = QOpen 'PecoFence.Rename' 3; [G]::Type('37'); Start-Sleep -Milliseconds 300; return $o }
     'colour' { QPlugin 'Controls' '60,20,340,330' 'controls' 500; return (QOpen '#32770' 6) }
-    'date' { QPlugin 'Dates' '60,20,340,170' 'dates' 0; $o = QOpen 'PecoFence.Rename' 5; Start-Sleep -Milliseconds 500; return $o }
+    'date' { QPlugin 'Dates' '60,20,340,170' 'dates' 0; $o = QOpen 'PecoFence.Flyout' 5; Start-Sleep -Milliseconds 500; return $o }
+    'picker' {
+      # Windows' picker opens while a screen reader runs: the steps say that one does (the
+      # flag is taken back at the end of the case).
+      [G]::SystemParametersInfoW(0x47, 1, [NullString]::Value, 2) | Out-Null
+      QPlugin 'Dates' '60,20,340,170' 'dates' 0; $o = QOpen 'PecoFence.Rename' 5; Start-Sleep -Milliseconds 500; return $o
+    }
     'note' {
       Pf fence create --tool note --title Note --text 'first line' --rect '300,120,380,260' | Out-Null
       Start-Sleep -Seconds 2
@@ -106,6 +113,7 @@ foreach ($kind in ($Kinds -split ',')) {
   $code = if ($ended) { '0x{0:X8}' -f $proc.ExitCode } else { 'none: it still runs' }
   Check "$($kind): PecoFence ended within 5 s, with exit code 0" ($ended -and $proc.ExitCode -eq 0) "$(if ($ended) { 'ended' } else { 'still running' }) $ms ms after it was asked; exit code $code; threads left: $(if (-not $ended) { (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue).Threads.Count })"
   if (-not $ended) { PfQuit }
+  if ($kind -eq 'picker') { [G]::SystemParametersInfoW(0x47, 0, [NullString]::Value, 2) | Out-Null }
   [G]::Press(0x1B); Start-Sleep -Milliseconds 300
   Get-ChildItem -LiteralPath $PfDesk -Filter 'qb *' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 }
