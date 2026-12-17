@@ -5,6 +5,7 @@ let last = "-";
 let on = true;
 let level = 0.4;
 let query = "";
+let second = "";
 const done = { todo1: false, todo2: true };
 
 const nav = () => ({
@@ -81,6 +82,8 @@ const pages = {
   input: () => [
     { input: { id: "q", type: "line", value: query, placeholder: "Type here" } },
     { text: "typed: " + query },
+    // A second box: a click on it while the first is open hands the first one's text over.
+    { input: { id: "q2", type: "line", value: second, placeholder: "And here" } },
   ],
   list: () => {
     const rows = [{ text: "pinned header", bold: true }, { pane: "list", text: "Row 1", id: "r1" }];
@@ -116,5 +119,6 @@ pf.on("change", (e) => {
 pf.on("text", (e) => {
   last = "text " + e.id + " " + e.text;
   if (e.id === "q") query = e.text;
+  if (e.id === "q2") second = e.text;
   show();
 });

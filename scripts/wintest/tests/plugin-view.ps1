@@ -197,6 +197,18 @@ $p = HitPt 'View' 2
 [G]::Type('abc'); Start-Sleep -Milliseconds 300
 DeskClick; Start-Sleep -Milliseconds 900
 Check 'a click elsewhere sends the text too' (WaitOut $script:View 'event: text q abc') (Ev $script:View)
+# A click on another box of the fence hands the open box's text to the plugin, then opens that
+# box. (0.5.6 and earlier closed the open box without its text: begin_rename_at ended the
+# editor as Esc does.)
+$p = HitPt 'View' 2
+[G]::Click($p[0], $p[1]); WaitWin 'PecoFence.Rename' 5 | Out-Null
+[G]::Type('def'); Start-Sleep -Milliseconds 300
+$p2 = HitPt 'View' 4
+[G]::Click($p2[0], $p2[1]); Start-Sleep -Milliseconds 900
+$kept = WaitOut $script:View 'typed: def' 5
+$open2 = (WaitWin 'PecoFence.Rename' 3) -ne [IntPtr]::Zero
+Check 'a click on another box of the fence sends the open box''s text and opens that box' ($kept -and $open2) "typed row: $(@((FenceOut $script:View) -split "`n" | Where-Object { $_ -like 'typed:*' })[0]); the other box open: $open2"
+[G]::Press(0x1B); Start-Sleep -Milliseconds 700
 Shot 'input'
 
 Case 'list: the wheel under pinned rows'
