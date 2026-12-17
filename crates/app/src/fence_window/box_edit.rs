@@ -1,8 +1,8 @@
 //! A light plugin's text box that the fence itself types in (the setting tools.ownEditor):
 //! the fence has the keyboard, the text and its selection live in `TextEdit`, the row goes on
 //! being drawn by the fence with a caret, and the input method composes in the row's text.
-//! This first part holds a one-line box: characters, the basic keys, a press, the input
-//! method, and the one way a box closes with its text.
+//! A one-line box, a box of several lines and a number box: characters, the keys, the
+//! clipboard, undo, the pointer, the input method, and the one way a box closes with its text.
 //!
 //! After Microsoft's samples in microsoft/Windows-classic-samples (MIT): PadWrite
 //! (Samples/Win7Samples/multimedia/DirectWrite/PadWrite/TextEditor.cpp: WindowProc,
@@ -13,9 +13,11 @@
 
 use super::handler::HandlerCtx;
 use super::*;
-use pecofence_core::text_edit::{Kind, TextEdit};
-use pecofence_platform::ime;
-use pecofence_render::fence_chrome::{EditDraw, EditPlaced};
+use pecofence_core::text_edit::{Kind, TextEdit, combining};
+use pecofence_platform::{clipboard, ime};
+use pecofence_render::Vector2;
+use pecofence_render::fence_chrome::{EditDraw, EditPlaced, caret_rect};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const WM_SETFOCUS: u32 = 0x0007;
 const WM_INPUTLANGCHANGE: u32 = 0x0051;
@@ -46,6 +48,37 @@ const WM_BOX_PLACE: u32 = msg::WM_APP + 0x72;
 const WM_BOX_RESET: u32 = msg::WM_APP + 0x73;
 /// The caret's blink.
 const TIMER_BOX_CARET: usize = 0x7B01;
+/// A drag that selects holds the pointer past the box's edge: the text goes on scrolling.
+const TIMER_BOX_DRAG: usize = 0x7B02;
+const WM_CAPTURECHANGED: u32 = 0x0215;
+
+/// A box of some fence is typed in: Explorer's single-click setting takes no keyboard for
+/// the fence under a resting pointer then, and a press in a fence that takes no keyboard
+/// closes the box (as with the open note editor).
+static OPEN: AtomicBool = AtomicBool::new(false);
+
+pub(in crate::fence_window) fn any_open() -> bool {
+    OPEN.load(Ordering::Relaxed)
+}
+
+/// What the keys and the box's menu do with the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxDo {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    All,
+}
+
+/// Where a key moves the caret by the lines as they are drawn.
+#[derive(Clone, Copy)]
+enum Go {
+    Lines(i32),
+    Home,
+    End,
+}
 
 /// What the box's functions need of the fence: its view and the app's queue.
 pub(super) struct Ctx<'a> {
@@ -61,13 +94,23 @@ pub(super) struct BoxEdit {
     shown: String,
     /// The plugin hears `input`.
     live: bool,
+    /// A number box: its least and greatest value and its step, for the arrows.
+    number: Option<(f64, f64, f64)>,
     caret_on: bool,
     /// When the box last changed: the caret blinks for Windows' caret timeout after it, then
     /// stays (`blinks`: the blink's timer runs).
     changed: Instant,
     blinks: bool,
-    /// How far the line is moved to the left (DIPs).
-    scroll: f32,
+    /// How far the text is moved to the left and up (DIPs).
+    scroll: (f32, f32),
+    /// The caret stands at the end of the wrapped line before its place.
+    after: bool,
+    /// The x a run of Up and Down keeps (DIPs of the layout).
+    keep_x: Option<f32>,
+    /// A drag selects: the fence has the capture.
+    drag: bool,
+    /// The last double click, when and where: a press right after it takes the line.
+    twice: Option<(Instant, (i32, i32))>,
     /// Where the caret stood (client px) when the input method and the system caret were told
     /// last.
     told: Option<(i32, i32, i32)>,
@@ -83,6 +126,8 @@ struct Closing {
     backup: Vec<u16>,
     result: bool,
     ended: bool,
+    /// Ctrl+Enter in a box of several lines: the plugin hears `submit` after `change`.
+    submit: bool,
     /// A press that closed the box and acts when the box is closed.
     replay: Option<(u32, usize, isize)>,
 }
@@ -109,10 +154,20 @@ impl FenceViewState {
             .as_ref()
             .filter(|_| self.box_row() == Some(row))?;
         let s = b.text.shown();
+        // The clause that is being converted: the units with ATTR_TARGET_CONVERTED (1) or
+        // ATTR_TARGET_NOTCONVERTED (3).
+        let clause = b.text.composition().and_then(|c| {
+            let target = |a: &u8| matches!(*a, 1 | 3);
+            let first = c.attrs.iter().position(target)?;
+            let last = c.attrs.iter().rposition(target)?;
+            Some(((c.range.0 + first) as u32, (c.range.0 + last + 1) as u32))
+        });
         let marks = EditDraw {
             selection: (s.selection.0 as u32, s.selection.1 as u32),
             composition: s.composition.map(|c| (c.0 as u32, c.1 as u32)),
+            clause,
             caret: b.caret_on.then_some(s.caret as u32),
+            caret_after: b.after,
             scroll: b.scroll,
         };
         Some((b.shown.as_str(), marks))
@@ -128,9 +183,10 @@ impl FenceViewState {
         (dip * self.scale()).round() as i32
     }
 
-    /// Place `at` of what is shown, in client px: its left, its top, the line's height.
-    fn box_point(&self, placed: &EditPlaced, at: usize) -> (i32, i32, i32) {
-        let r = placed.layout.caret_bounds(at as u32, false);
+    /// Place `at` of what is shown, in client px: its left, its top, the line's height
+    /// (`after`: at the end of the wrapped line before it).
+    fn box_point(&self, placed: &EditPlaced, at: usize, after: bool) -> (i32, i32, i32) {
+        let r = caret_rect(&placed.layout, at as u32, after);
         (
             self.content_x + self.box_px(placed.origin.0 + r.left),
             self.content_y + self.box_px(placed.origin.1 + r.top),
@@ -148,16 +204,24 @@ impl FenceViewState {
         }
     }
 
-    /// The place in what is shown nearest to client point (`x`, `y`): the trailing half of a
-    /// character puts the caret after it (PadWrite SetSelectionFromPoint).
-    fn box_hit(&self, placed: &EditPlaced, x: i32, y: i32) -> usize {
+    /// The place in what is shown (`units`) nearest to client point (`x`, `y`), and whether
+    /// it is the end of a wrapped line.
+    fn box_hit(&self, placed: &EditPlaced, units: &[u16], x: i32, y: i32) -> (usize, bool) {
         let scale = self.scale();
-        let point = pecofence_render::Vector2::new(
+        let point = Vector2::new(
             (x - self.content_x) as f32 / scale - placed.origin.0,
             (y - self.content_y) as f32 / scale - placed.origin.1,
         );
-        let hit = placed.layout.hit_test_point(point);
-        hit.text_position as usize + usize::from(hit.is_trailing_hit)
+        box_at(placed, units, point)
+    }
+
+    /// Whether the fence's input method is on: while a box is typed in (a number box has
+    /// none), else where the plugin does not hear the keys (`keys`).
+    pub(super) fn box_ime(&self, keys: bool) -> bool {
+        match &self.box_edit {
+            Some(b) => b.number.is_none(),
+            None => !keys,
+        }
     }
 
     /// For the debug dump: the box that is typed in, as " box=<row> box_text=<code units>
@@ -173,12 +237,12 @@ impl FenceViewState {
             .composition
             .map_or("-".to_string(), |c| format!("{}..{}", c.0, c.1));
         let caret = self.box_placed().map_or("-".to_string(), |p| {
-            let at = self.box_point(&p, s.caret);
+            let at = self.box_point(&p, s.caret, b.after);
             let on = window::client_to_screen(hwnd, pecofence_platform::POINT { x: at.0, y: at.1 });
             format!("{},{},{}", on.x, on.y, at.2)
         });
         format!(
-            " box={row} box_text={} box_sel={}..{} box_comp={comp} box_caret={caret}",
+            " box={row} box_text={} box_sel={}..{} box_comp={comp} box_caret={caret} box_scroll={:.0},{:.0} box_steps={},{}",
             if units.is_empty() {
                 "-".to_string()
             } else {
@@ -186,6 +250,10 @@ impl FenceViewState {
             },
             s.selection.0,
             s.selection.1,
+            b.scroll.0,
+            b.scroll.1,
+            b.text.steps().0,
+            b.text.steps().1,
         )
     }
 
@@ -194,22 +262,22 @@ impl FenceViewState {
     /// the plugin moved the row), the fence posts itself a note to tell them again.
     pub(super) fn box_follow(&self) {
         if let (Some(b), Some(placed)) = (self.box_edit.as_ref(), self.box_placed()) {
-            let now = self.box_point(&placed, b.text.shown().caret);
+            let now = self.box_point(&placed, b.text.shown().caret, b.after);
             if b.told.is_some_and(|told| told != now) {
                 window::post_message(self.hwnd, WM_BOX_PLACE, 0, 0);
             }
         }
     }
 
-    /// The box is closed: the fence's input method is on again only where the plugin does
-    /// not hear the keys (`set_script` keeps it on while a box is open).
+    /// The input method of the fence as it belongs now: on while a box is typed in, else
+    /// where the plugin does not hear the keys.
     fn box_ime_back(&self) {
         let keys = self.script.as_ref().is_some_and(|s| s.keys);
-        ime::set_enabled(self.hwnd, !keys);
+        ime::set_enabled(self.hwnd, self.box_ime(keys));
     }
 
-    /// Draws the box again; when the caret then stands outside the text's room the line is
-    /// moved under it and drawn once more.
+    /// Draws the box again; when the caret then stands outside the text's room the text is
+    /// moved under it (a line sideways, several lines up or down) and drawn once more.
     fn box_redraw(&mut self) {
         let _ = self.redraw_content();
         let Some(placed) = self.box_placed() else {
@@ -218,21 +286,76 @@ impl FenceViewState {
         let Some(b) = self.box_edit.as_mut() else {
             return;
         };
-        let x = placed
-            .layout
-            .caret_bounds(b.text.shown().caret as u32, false)
-            .left;
-        let room = placed.room.width();
-        let scroll = if x - b.scroll < 0.0 {
-            x
-        } else if x - b.scroll > room - 1.0 {
-            x - room + 1.0
-        } else {
-            b.scroll
+        let r = caret_rect(&placed.layout, b.text.shown().caret as u32, b.after);
+        let (w, h) = (placed.room.width(), placed.room.height());
+        let m = placed.layout.metrics();
+        // Into view, and no further than the text's end.
+        let fit = |at: f32, lo: f32, hi: f32, room: f32, all: f32| {
+            let to = if lo - at < 0.0 {
+                lo
+            } else if hi - at > room {
+                hi - room
+            } else {
+                at
+            };
+            to.min((all - room).max(0.0)).max(0.0)
         };
-        if (scroll - b.scroll).abs() > 0.01 {
-            b.scroll = scroll.max(0.0);
+        let to = match b.text.kind() {
+            Kind::Lines => (0.0, fit(b.scroll.1, r.top, r.bottom, h, m.height)),
+            _ => {
+                let all = m.width_including_trailing_whitespace + 1.0;
+                (fit(b.scroll.0, r.left, r.left + 1.0, w, all), 0.0)
+            }
+        };
+        if (to.0 - b.scroll.0).abs() > 0.01 || (to.1 - b.scroll.1).abs() > 0.01 {
+            b.scroll = to;
             let _ = self.redraw_content();
+        }
+    }
+}
+
+/// The place of `units` nearest to `point` of the layout, and whether it is the end of a
+/// wrapped line: the trailing half of a character puts the caret after it (PadWrite
+/// SetSelectionFromPoint), but not after a line break, where the next line starts.
+fn box_at(placed: &EditPlaced, units: &[u16], point: Vector2) -> (usize, bool) {
+    let hit = placed.layout.hit_test_point(point);
+    let first = (hit.text_position as usize).min(units.len());
+    if !hit.is_trailing_hit {
+        return (first, false);
+    }
+    let at = (first + placed.layout.cluster_at(hit.text_position).1 as usize).min(units.len());
+    if at > 0 && units[at - 1] == 0x0A {
+        return (at - 1, false);
+    }
+    let wrapped =
+        at < units.len() && placed.layout.caret_bounds(at as u32, false).top > hit.bounds.top + 0.5;
+    (at, wrapped)
+}
+
+/// Where `go` puts the caret of box `b`: the place, whether it is a wrapped line's end, and
+/// the x a run of Up and Down keeps. None: a line up from the first line, down from the last.
+fn box_go(placed: &EditPlaced, b: &BoxEdit, go: Go) -> Option<(usize, bool, Option<f32>)> {
+    let s = b.text.shown();
+    let r = caret_rect(&placed.layout, s.caret as u32, b.after);
+    let mid = r.top + r.height() / 2.0;
+    let at = |x: f32, y: f32| box_at(placed, &s.units, Vector2::new(x, y));
+    match go {
+        Go::Home => Some((at(-1.0, mid).0, false, None)),
+        Go::End => {
+            let (to, after) = at(1.0e6, mid);
+            Some((to, after, None))
+        }
+        Go::Lines(n) => {
+            let x = b.keep_x.unwrap_or(r.left);
+            let all = placed.layout.metrics().height;
+            let y = mid + n as f32 * r.height();
+            // A page stops at the first and the last line.
+            let y = match n.abs() {
+                1 => Some(y).filter(|y| *y >= 0.0 && *y <= all)?,
+                _ => y.clamp(r.height() / 2.0, (all - r.height() / 2.0).max(0.0)),
+            };
+            let (to, after) = at(x, y);
+            Some((to, after, Some(x)))
         }
     }
 }
@@ -249,10 +372,13 @@ fn place(h: &Ctx<'_>, hwnd: HWND, lists: u32) {
         return;
     };
     let s = b.text.shown();
-    let caret = v.box_point(&placed, s.caret);
+    let caret = v.box_point(&placed, s.caret, b.after);
     // The rectangle the candidate list keeps free: the composition (ImmPad SetCandidateForm).
     let (from, to) = s.composition.unwrap_or((s.caret, s.caret));
-    let (a, z) = (v.box_point(&placed, from), v.box_point(&placed, to));
+    let (a, z) = (
+        v.box_point(&placed, from, false),
+        v.box_point(&placed, to, false),
+    );
     let free = RECT {
         left: a.0.min(z.0),
         top: a.1,
@@ -286,6 +412,7 @@ fn change(h: &Ctx<'_>, f: &dyn Fn(&mut BoxEdit)) {
     {
         let hwnd = v.hwnd;
         if let Some(b) = v.box_edit.as_mut() {
+            (b.after, b.keep_x) = (false, None);
             f(b);
             b.sync();
             if !b.blinks
@@ -324,12 +451,13 @@ fn closing(h: &Ctx<'_>) -> bool {
 /// The one way a box closes with its text. What is composed is kept: the input method is
 /// asked to finish, and the close waits for its result string, for the end of the
 /// composition or for one posted message, whichever is first; with no result by then the
-/// composition string as it stood is the text. `replay`: the press that closed the box,
-/// which acts when the box is closed.
+/// composition string as it stood is the text. `submit`: Ctrl+Enter in a box of several
+/// lines. `replay`: the press that closed the box, which acts when the box is closed.
 pub(super) fn close(
     h: &Ctx<'_>,
     hwnd: HWND,
     why: &'static str,
+    submit: bool,
     replay: Option<(u32, usize, isize)>,
 ) {
     let composing = {
@@ -350,6 +478,7 @@ pub(super) fn close(
             backup,
             result: false,
             ended: false,
+            submit,
             replay,
         });
         composing
@@ -407,8 +536,7 @@ fn finish(h: &Ctx<'_>, hwnd: HWND, how: &'static str) {
         (b, c, kept)
     };
     let (b, c, kept) = done;
-    window::kill_timer(hwnd, TIMER_BOX_CARET);
-    ime::drop_system_caret(hwnd);
+    ended(hwnd, &b);
     let text = b.text.text();
     tracing::info!(fence = %b.fence, why = c.why, how, kept_composition = kept, result = c.result, ended = c.ended, units = b.text.len(), "plugin box: closed with its text");
     if kept && b.live {
@@ -422,15 +550,27 @@ fn finish(h: &Ctx<'_>, hwnd: HWND, how: &'static str) {
         fence: b.fence,
         target: b.target,
         text: Some(text),
-        submit: false,
+        submit: c.submit,
     });
-    window::post_message(hwnd, WM_BOX_RESET, 0, 0);
     if let Some((message, wparam, lparam)) = c.replay {
         window::post_message(hwnd, message, wparam, lparam);
     }
 }
 
-/// Esc: the box closes and its row keeps the text it had.
+/// The box is gone from the view: its timers, the capture of a drag and the system caret
+/// go, and the input context is taken from the window and given back (WM_BOX_RESET).
+fn ended(hwnd: HWND, b: &BoxEdit) {
+    OPEN.store(false, Ordering::Relaxed);
+    window::kill_timer(hwnd, TIMER_BOX_CARET);
+    window::kill_timer(hwnd, TIMER_BOX_DRAG);
+    if b.drag {
+        window::release_capture();
+    }
+    ime::drop_system_caret(hwnd);
+    window::post_message(hwnd, WM_BOX_RESET, 0, 0);
+}
+
+/// Esc in a one-line box: the box closes and its row keeps the text it had.
 fn cancel(h: &Ctx<'_>, hwnd: HWND) {
     let gone = (h.view.try_borrow_mut().ok()).and_then(|mut g| {
         let v = g.as_mut()?;
@@ -440,9 +580,7 @@ fn cancel(h: &Ctx<'_>, hwnd: HWND) {
         Some(b)
     });
     if let Some(b) = gone {
-        window::kill_timer(hwnd, TIMER_BOX_CARET);
-        ime::drop_system_caret(hwnd);
-        window::post_message(hwnd, WM_BOX_RESET, 0, 0);
+        ended(hwnd, &b);
         tracing::info!(fence = %b.fence, "plugin box: closed by Esc, its row keeps the text it had");
         h.queue.push(Command::PluginLineClosed {
             fence: b.fence,
@@ -470,9 +608,7 @@ pub(super) fn on_message(
         .unwrap_or((false, false));
     if message == WM_BOX_RESET {
         ime::set_enabled(hwnd, false);
-        if open {
-            ime::set_enabled(hwnd, true);
-        } else if let Ok(g) = h.view.try_borrow()
+        if let Ok(g) = h.view.try_borrow()
             && let Some(v) = g.as_ref()
         {
             v.box_ime_back();
@@ -606,7 +742,7 @@ pub(super) fn on_message(
                 ime::IMR_QUERYCHARPOSITION => {
                     let asked = ime::asked_char(lparam)? as usize;
                     let (from, to) = s.composition.unwrap_or((s.caret, s.caret));
-                    let at = v.box_point(&placed, (from + asked).min(to));
+                    let at = v.box_point(&placed, (from + asked).min(to), false);
                     let room = v.box_room(&placed);
                     let (p, first) = (corner(at.0, at.1), corner(room.left, room.top));
                     let document = RECT {
@@ -666,7 +802,7 @@ pub(super) fn on_message(
         msg::WM_SYSKEYDOWN | WM_SYSKEYUP | WM_SYSCHAR => {
             // Alt+F4 closes the box with its text, as it closed the popup.
             if message == msg::WM_SYSKEYDOWN && wparam == 0x73 {
-                close(h, hwnd, "Alt+F4", None);
+                close(h, hwnd, "Alt+F4", false, None);
                 return Some(0);
             }
             Some(window::def_window_proc(hwnd, message, wparam, lparam))
@@ -675,12 +811,14 @@ pub(super) fn on_message(
             on_key(h, hwnd, wparam as u32);
             Some(0)
         }
+        // The menu key's message: the box's menu opened at the key.
+        msg::WM_CONTEXTMENU => Some(0),
         WM_SETFOCUS => {
             place(h, hwnd, 1);
             None
         }
         msg::WM_KILLFOCUS => {
-            close(h, hwnd, "the keyboard left the fence", None);
+            close(h, hwnd, "the keyboard left the fence", false, None);
             None
         }
         msg::WM_TIMER if wparam == TIMER_BOX_CARET => {
@@ -701,44 +839,161 @@ pub(super) fn on_message(
             }
             Some(0)
         }
-        msg::WM_LBUTTONDOWN | msg::WM_LBUTTONDBLCLK => on_press(h, hwnd, message, wparam, lparam),
-        _ => None,
+        msg::WM_TIMER if wparam == TIMER_BOX_DRAG => {
+            let at = window::screen_to_client(hwnd, window::cursor_pos());
+            drag_to(h, hwnd, at.x, at.y);
+            Some(0)
+        }
+        _ => on_pointer(h, hwnd, message, wparam, lparam),
     }
+}
+
+/// Reads the open box with where its text was drawn.
+fn read<T>(h: &Ctx<'_>, f: impl FnOnce(&FenceViewState, &BoxEdit, &EditPlaced) -> T) -> Option<T> {
+    let guard = h.view.try_borrow().ok()?;
+    let v = guard.as_ref()?;
+    Some(f(v, v.box_edit.as_ref()?, &v.box_placed()?))
 }
 
 /// A key of the open box (PadWrite OnKeyPress). A key the input method took (VK_PROCESSKEY)
 /// is the input method's.
 fn on_key(h: &Ctx<'_>, hwnd: HWND, vk: u32) {
-    const VK_TAB: u32 = 0x09;
     const VK_BACK: u32 = 0x08;
+    const VK_TAB: u32 = 0x09;
+    const VK_PRIOR: u32 = 0x21;
+    const VK_NEXT: u32 = 0x22;
     const VK_END: u32 = 0x23;
     const VK_HOME: u32 = 0x24;
     const VK_LEFT: u32 = 0x25;
+    const VK_UP: u32 = 0x26;
     const VK_RIGHT: u32 = 0x27;
-    const VK_A: u32 = 0x41;
+    const VK_DOWN: u32 = 0x28;
+    const VK_INSERT: u32 = 0x2D;
+    const VK_APPS: u32 = 0x5D;
+    const VK_F10: u32 = 0x79;
     let shift = window::key_down(msg::VK_SHIFT);
     let ctrl = window::key_down(msg::VK_CONTROL) && !window::key_down(msg::VK_MENU);
-    let changed = std::cell::Cell::new(false);
-    match vk {
-        ime::VK_PROCESSKEY => return,
-        k if k == msg::VK_RETURN => return close(h, hwnd, "Enter", None),
-        VK_TAB => return close(h, hwnd, "Tab", None),
-        k if k == msg::VK_ESCAPE => {
+    let Some(kind) = read(h, |_, b, _| b.text.kind()) else {
+        return;
+    };
+    let lines = kind == Kind::Lines;
+    let type_in = |unit: u16| {
+        let changed = std::cell::Cell::new(false);
+        change(h, &|b| changed.set(b.text.insert(&[unit])));
+        if changed.get() {
+            tell(h);
+        }
+    };
+    match (vk, ctrl) {
+        (ime::VK_PROCESSKEY, _) => return,
+        // A box of several lines takes a line break and a tab; Ctrl+Enter closes it.
+        (k, false) if k == msg::VK_RETURN && lines => type_in(0x0A),
+        (k, _) if k == msg::VK_RETURN => return close(h, hwnd, "Enter", lines, None),
+        (VK_TAB, _) if lines => type_in(0x09),
+        (VK_TAB, _) => return close(h, hwnd, "Tab", false, None),
+        (k, _) if k == msg::VK_ESCAPE => {
             // As a plain key while a word is composed: the word goes, the box stays.
             if ime::composing(hwnd) {
                 ime::end_composition(hwnd, false);
                 return;
             }
-            return cancel(h, hwnd);
+            // A box of several lines closes with its text, a line keeps the text it had.
+            return match lines {
+                true => close(h, hwnd, "Esc", false, None),
+                false => cancel(h, hwnd),
+            };
         }
-        VK_BACK => change(h, &|b| changed.set(b.text.delete(true))),
-        k if k == msg::VK_DELETE => change(h, &|b| changed.set(b.text.delete(false))),
-        VK_LEFT => change(h, &|b| b.text.step(false, shift)),
-        VK_RIGHT => change(h, &|b| b.text.step(true, shift)),
-        VK_HOME => change(h, &|b| b.text.move_to(0, shift)),
-        VK_END => change(h, &|b| b.text.move_to(usize::MAX, shift)),
-        VK_A if ctrl => change(h, &|b| b.text.select_all()),
+        (k, _) if k == msg::VK_DELETE && shift => return act(h, hwnd, BoxDo::Cut),
+        (VK_BACK, _) => erase(h, true, ctrl),
+        (k, _) if k == msg::VK_DELETE => erase(h, false, ctrl),
+        (VK_LEFT | VK_RIGHT, _) => arrow(h, vk == VK_RIGHT, ctrl, shift),
+        (VK_UP | VK_DOWN, _) => match kind {
+            Kind::Lines => go(h, Go::Lines(if vk == VK_UP { -1 } else { 1 }), shift),
+            Kind::Number => step(h, vk == VK_UP),
+            // As today's box: a character to the left, to the right.
+            Kind::Line => arrow(h, vk == VK_DOWN, false, shift),
+        },
+        (VK_PRIOR | VK_NEXT, _) if lines => {
+            let page = read(h, |_, b, p| {
+                let line = caret_rect(&p.layout, b.text.shown().caret as u32, b.after).height();
+                (p.room.height() / line.max(1.0)).floor().max(2.0) as i32
+            });
+            let page = page.unwrap_or(2);
+            go(
+                h,
+                Go::Lines(if vk == VK_PRIOR { -page } else { page }),
+                shift,
+            );
+        }
+        (VK_HOME | VK_END, true) => change(h, &|b| {
+            b.text
+                .move_to(if vk == VK_HOME { 0 } else { usize::MAX }, shift)
+        }),
+        (VK_HOME, false) => go(h, Go::Home, shift),
+        (VK_END, false) => go(h, Go::End, shift),
+        (0x41, true) => return act(h, hwnd, BoxDo::All),
+        (0x43 | VK_INSERT, true) => return act(h, hwnd, BoxDo::Copy),
+        (0x58, true) => return act(h, hwnd, BoxDo::Cut),
+        (0x56, true) => return act(h, hwnd, BoxDo::Paste),
+        (VK_INSERT, false) if shift => return act(h, hwnd, BoxDo::Paste),
+        (0x5A, true) if !shift => return act(h, hwnd, BoxDo::Undo),
+        (0x59 | 0x5A, true) => return act(h, hwnd, BoxDo::Redo),
+        // The menu key and Shift+F10: the box's menu at the caret.
+        (VK_APPS, _) | (VK_F10, _) if vk == VK_APPS || shift => {
+            let at = read(h, |v, b, p| {
+                let c = v.box_point(p, b.text.shown().caret, b.after);
+                let on = window::client_to_screen(
+                    hwnd,
+                    pecofence_platform::POINT {
+                        x: c.0,
+                        y: c.1 + c.2,
+                    },
+                );
+                (b.fence, (on.x, on.y))
+            });
+            if let Some((fence, at)) = at {
+                h.queue.push(Command::PluginBoxMenu { fence, at });
+            }
+            return;
+        }
         _ => return,
+    }
+    place(h, hwnd, 1);
+}
+
+/// Undo and redo, the clipboard and "select all", from the keys and from the box's menu.
+/// Nothing while a word is composed.
+fn act(h: &Ctx<'_>, hwnd: HWND, what: BoxDo) {
+    if ime::composing(hwnd) {
+        return;
+    }
+    let changed = std::cell::Cell::new(false);
+    match what {
+        BoxDo::Undo | BoxDo::Redo => {
+            change(h, &|b| changed.set(b.text.undo(what == BoxDo::Undo)));
+        }
+        BoxDo::All => change(h, &|b| b.text.select_all()),
+        BoxDo::Copy | BoxDo::Cut => {
+            // Nothing without a selection; a cut takes the text only when the copy
+            // succeeded.
+            let text = read(h, |_, b, _| b.text.selected()).unwrap_or_default();
+            let copied = !text.is_empty() && clipboard::set_text(hwnd, &text);
+            tracing::debug!(
+                units = text.encode_utf16().count(),
+                copied,
+                cut = what == BoxDo::Cut,
+                "plugin box: the selection goes to the clipboard"
+            );
+            if copied && what == BoxDo::Cut {
+                change(h, &|b| changed.set(b.text.insert(&[])));
+            }
+        }
+        BoxDo::Paste => {
+            let Some(units) = clipboard::text_units() else {
+                return;
+            };
+            change(h, &|b| changed.set(b.text.insert(&units)));
+        }
     }
     if changed.get() {
         tell(h);
@@ -746,56 +1001,292 @@ fn on_key(h: &Ctx<'_>, hwnd: HWND, vk: u32) {
     place(h, hwnd, 1);
 }
 
-/// A press in the fence while a box is open: in the box it places the caret (with Shift it
-/// selects up to there); anywhere else it closes the box with its text and then acts.
-fn on_press(h: &Ctx<'_>, hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
-    let (x, y) = (msg::lo_i16(lparam), msg::hi_i16(lparam));
-    let hit = {
-        let guard = h.view.try_borrow().ok()?;
-        let v = guard.as_ref()?;
-        let (b, placed) = (v.box_edit.as_ref()?, v.box_placed()?);
-        let room = v.box_room(&placed);
-        let inside = x >= room.left && x < room.right && y >= room.top && y < room.bottom;
-        inside.then(|| (v.box_hit(&placed, x, y), b.text.shown().composition))
-    };
-    let Some((at, composition)) = hit else {
-        close(
-            h,
-            hwnd,
-            "a press elsewhere in the fence",
-            Some((message, wparam, lparam)),
-        );
-        return Some(0);
-    };
-    if let Some((from, to)) = composition {
-        if at >= from && at <= to {
-            // Inside the word being composed: nothing changes.
-            return Some(0);
+/// Backspace (`back`) or Delete: the selection, or with a bare caret the cluster beside it
+/// (a flag, a family emoji as one; a mark on a letter is taken off alone), with Ctrl the
+/// word. Ctrl+Backspace in a box of several lines does nothing, as in today's box.
+fn erase(h: &Ctx<'_>, back: bool, word: bool) {
+    let range = read(h, |_, b, p| {
+        let s = b.text.shown();
+        let (at, len) = (s.caret, s.units.len());
+        if s.selection.0 != s.selection.1 || s.composition.is_some() {
+            return None;
         }
-        // Outside it: the word is completed where it stands, then the caret goes.
-        ime::end_composition(hwnd, true);
+        if word {
+            let stop = b.text.word_stop(!back);
+            return Some((at.min(stop), at.max(stop)));
+        }
+        if back && at > 0 {
+            let first = p.layout.cluster_at(at as u32 - 1).0 as usize;
+            let mark = at - 1 > first && combining(s.units[at - 1]);
+            return Some((if mark { at - 1 } else { first }, at));
+        }
+        (!back && at < len).then(|| {
+            let (first, n) = p.layout.cluster_at(at as u32);
+            (at, ((first + n) as usize).min(len))
+        })
+    });
+    let lines = read(h, |_, b, _| b.text.kind() == Kind::Lines).unwrap_or(false);
+    if word && back && lines {
+        return;
     }
-    let shift = window::key_down(msg::VK_SHIFT);
+    let changed = std::cell::Cell::new(false);
     change(h, &|b| {
-        // The place was measured in what was shown; the word that became text since was as
-        // long as it was shown, or the place is held to the text's end.
+        changed.set(match range.flatten() {
+            Some((from, to)) => b.text.remove(from, to),
+            None => b.text.delete(back),
+        });
+    });
+    if changed.get() {
+        tell(h);
+    }
+}
+
+/// Left and Right: a cluster (a letter with its marks, an emoji sequence), with Ctrl a
+/// word. Without Shift a selection collapses to its end on that side.
+fn arrow(h: &Ctx<'_>, forward: bool, word: bool, shift: bool) {
+    let stop = read(h, |_, b, p| {
+        let s = b.text.shown();
+        let (at, len) = (s.caret, s.units.len());
+        match (word, forward) {
+            (true, _) => b.text.word_stop(forward),
+            (false, true) if at < len => {
+                let (first, n) = p.layout.cluster_at(at as u32);
+                ((first + n) as usize).min(len)
+            }
+            (false, false) if at > 0 => p.layout.cluster_at(at as u32 - 1).0 as usize,
+            _ => at,
+        }
+    });
+    let Some(stop) = stop else { return };
+    change(h, &|b| {
+        let (from, to) = b.text.selection();
+        match !shift && !word && from != to {
+            true => b.text.move_to(if forward { to } else { from }, false),
+            false => b.text.move_to(stop, shift),
+        }
+    });
+}
+
+/// Up, Down, the page keys, Home and End by the lines as the fence draws them.
+fn go(h: &Ctx<'_>, to: Go, shift: bool) {
+    let Some(Some((at, after, x))) = read(h, |_, b, p| box_go(p, b, to)) else {
+        return;
+    };
+    change(h, &|b| {
         b.text.move_to(at, shift);
+        (b.after, b.keep_x) = (after, x);
+    });
+}
+
+/// The arrows of a number box: its value goes to the next step that way inside its least
+/// and greatest value, as a browser's arrows and today's box (`rename::step_number`).
+fn step(h: &Ctx<'_>, up: bool) {
+    let changed = std::cell::Cell::new(false);
+    change(h, &|b| {
+        let Some((min, max, step)) = b.number else {
+            return;
+        };
+        // An empty box, or one that holds no number, starts from 0 (inside the two ends).
+        let base = if min == f64::MIN { 0.0 } else { min };
+        let typed: Option<f64> = b.text.text().trim().parse().ok();
+        let now = (typed.filter(|n| n.is_finite()).unwrap_or(0.0)).clamp(min, max);
+        let steps = (now - base) / step;
+        let next = match up {
+            true => (steps + 1e-9).floor() + 1.0,
+            false => (steps - 1e-9).ceil() - 1.0,
+        };
+        let value = (base + next * step).clamp(min, max);
+        changed.set(b.text.set_all(&host_view::number_text(value)));
+        b.text.select_all();
+    });
+    if changed.get() {
+        tell(h);
+    }
+}
+
+/// While the button is held the selection's end follows the pointer; past the room's edge
+/// the text goes on scrolling by a timer, the faster the further out the pointer is.
+fn drag_to(h: &Ctx<'_>, hwnd: HWND, x: i32, y: i32) {
+    let hit = read(h, |v, b, p| {
+        let room = v.box_room(p);
+        let outside = x < room.left || x >= room.right || y < room.top || y >= room.bottom;
+        (v.box_hit(p, &b.text.shown().units, x, y), outside)
+    });
+    let Some(((at, after), outside)) = hit else {
+        return;
+    };
+    match outside {
+        true => window::set_timer(hwnd, TIMER_BOX_DRAG, 50),
+        false => window::kill_timer(hwnd, TIMER_BOX_DRAG),
+    }
+    change(h, &|b| {
+        b.text.move_to(at, true);
+        b.after = after;
     });
     place(h, hwnd, 1);
-    Some(0)
+}
+
+/// The pointer while a box is open. A press in the box places the caret (with Shift it
+/// selects up to there), a double click takes the word and a third press the line, a drag
+/// selects; a press anywhere else in the fence closes the box with its text and then acts.
+/// The right button opens the box's menu.
+fn on_pointer(
+    h: &Ctx<'_>,
+    hwnd: HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+) -> Option<isize> {
+    let (x, y) = (msg::lo_i16(lparam), msg::hi_i16(lparam));
+    let inside = |x: i32, y: i32, field: bool| {
+        read(h, |v, _, p| {
+            let scale = v.scale();
+            let px = |d: f32| (d * scale).round() as i32;
+            let r = if field { p.field } else { p.room };
+            x >= v.content_x + px(r.left)
+                && x < v.content_x + px(r.right)
+                && y >= v.content_y + px(r.top)
+                && y < v.content_y + px(r.bottom)
+        })
+        .unwrap_or(false)
+    };
+    match message {
+        msg::WM_LBUTTONDOWN | msg::WM_LBUTTONDBLCLK | msg::WM_RBUTTONDOWN => {
+            if !inside(x, y, true) {
+                close(
+                    h,
+                    hwnd,
+                    "a press elsewhere in the fence",
+                    false,
+                    Some((message, wparam, lparam)),
+                );
+                return Some(0);
+            }
+            if message == msg::WM_RBUTTONDOWN {
+                return Some(0);
+            }
+            let (at, after, composition) = read(h, |v, b, p| {
+                let s = b.text.shown();
+                let (at, after) = v.box_hit(p, &s.units, x, y);
+                (at, after, s.composition)
+            })?;
+            if let Some((from, to)) = composition {
+                if at >= from && at <= to {
+                    // Inside the word being composed: nothing changes.
+                    return Some(0);
+                }
+                // Outside it: the word is completed where it stands, then the caret goes.
+                ime::end_composition(hwnd, true);
+            }
+            let shift = window::key_down(msg::VK_SHIFT);
+            let twice = message == msg::WM_LBUTTONDBLCLK;
+            window::set_capture(hwnd);
+            change(h, &|b| {
+                // A press right after a double click, at its place: the line.
+                let slop = pecofence_platform::rawinput::double_click_slop_px();
+                let ms = u128::from(pecofence_platform::sysparams::double_click_time_ms());
+                let thrice = !twice
+                    && b.twice.take().is_some_and(|(when, p)| {
+                        when.elapsed().as_millis() <= ms
+                            && (p.0 - x).abs() <= slop.0
+                            && (p.1 - y).abs() <= slop.1
+                    });
+                b.twice = twice.then(|| (Instant::now(), (x, y)));
+                b.drag = !twice && !thrice;
+                if twice || thrice {
+                    let (from, to) = b.text.span_at(at, thrice);
+                    b.text.select(from, to);
+                } else {
+                    // (The place was measured in what was shown; a word that became text
+                    // since was as long as it was shown.)
+                    b.text.move_to(at, shift);
+                    b.after = after;
+                }
+            });
+            place(h, hwnd, 1);
+            Some(0)
+        }
+        msg::WM_RBUTTONUP if inside(x, y, true) => {
+            let on = window::client_to_screen(hwnd, pecofence_platform::POINT { x, y });
+            if let Some(fence) = read(h, |_, b, _| b.fence) {
+                h.queue.push(Command::PluginBoxMenu {
+                    fence,
+                    at: (on.x, on.y),
+                });
+            }
+            Some(0)
+        }
+        msg::WM_MOUSEMOVE if read(h, |_, b, _| b.drag) == Some(true) => {
+            drag_to(h, hwnd, x, y);
+            Some(0)
+        }
+        msg::WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            let was = std::cell::Cell::new(false);
+            if let Ok(mut g) = h.view.try_borrow_mut()
+                && let Some(b) = g.as_mut().and_then(|v| v.box_edit.as_mut())
+            {
+                was.set(std::mem::take(&mut b.drag));
+            }
+            if !was.get() {
+                return None;
+            }
+            window::kill_timer(hwnd, TIMER_BOX_DRAG);
+            if message == msg::WM_LBUTTONUP {
+                window::release_capture();
+            }
+            Some(0)
+        }
+        // The I-beam over the text of the open box.
+        msg::WM_SETCURSOR => {
+            let at = window::screen_to_client(hwnd, window::cursor_pos());
+            inside(at.x, at.y, false).then(|| {
+                window::set_standard_cursor(StandardCursor::IBeam);
+                1
+            })
+        }
+        // The wheel over a box of several lines that holds more than it shows scrolls it by
+        // Windows' lines a notch; anywhere else the fence scrolls.
+        msg::WM_MOUSEWHEEL => {
+            let at = window::screen_to_client(hwnd, pecofence_platform::POINT { x, y });
+            if !inside(at.x, at.y, true) {
+                return None;
+            }
+            let notches = msg::hi_i16(wparam as isize) as f32 / 120.0;
+            let lines = pecofence_platform::sysparams::wheel_scroll_lines().min(100) as f32;
+            let moved = (h.view.try_borrow_mut().ok()).and_then(|mut g| {
+                let v = g.as_mut()?;
+                let placed = v.box_placed()?;
+                let b = v
+                    .box_edit
+                    .as_mut()
+                    .filter(|b| b.text.kind() == Kind::Lines)?;
+                let line = caret_rect(&placed.layout, 0, false).height();
+                let most = (placed.layout.metrics().height - placed.room.height()).max(0.0);
+                let to = (b.scroll.1 - notches * lines * line).clamp(0.0, most);
+                let moved = most > 0.0;
+                b.scroll.1 = to;
+                let _ = v.redraw_content();
+                Some(moved)
+            });
+            moved.filter(|m| *m).map(|_| 0)
+        }
+        _ => None,
+    }
 }
 
 impl FenceWindow {
-    /// The box `target` of plugin fence `fence` is typed in on the fence itself from now, its
-    /// whole text selected, as the popup opens. False: the fence did not get the keyboard, and
-    /// the row stays as it is.
+    /// The box `target` of plugin fence `fence` is typed in on the fence itself from now: a
+    /// one-line or number box with its whole text selected, a box of several lines with the
+    /// caret at its end, as the popup opens. `number`: a number box's least and greatest
+    /// value and its step. False: the fence did not get the keyboard, and the row stays as
+    /// it is.
     pub fn box_open(
         &self,
         fence: FenceId,
         target: ScriptTarget,
-        text: &str,
-        max: usize,
+        (text, kind, max): (&str, Kind, usize),
         live: bool,
+        number: Option<(f64, f64, f64)>,
     ) -> bool {
         let hwnd = self.hwnd();
         handler::focus_session(&self.view, hwnd);
@@ -804,25 +1295,33 @@ impl FenceWindow {
         }
         window::set_focus(hwnd);
         let state = ime::focus_state(hwnd);
+        // The input method that is active, for a report's log: its text service's class id.
         let (profile, layout) = (ime::active_profile(), ime::layout_property());
-        tracing::info!(%fence, row = target.row, units = text.encode_utf16().count(), max, live, has_focus = state.0, in_front = state.1, profile = ?profile.map(|p| p.0), layout = layout.1 & 0xFFFF, property = layout.0, "plugin box: typed in on the fence itself, when the fence got the keyboard");
+        tracing::info!(%fence, row = target.row, ?kind, units = text.encode_utf16().count(), max, live, has_focus = state.0, in_front = state.1, profile = ?profile.map(|p| p.0), layout = layout.1 & 0xFFFF, property = layout.0, "plugin box: typed in on the fence itself, when the fence got the keyboard");
         if state != (true, true) {
             return false;
         }
-        let mut edit = TextEdit::new(text, Kind::Line, max);
-        edit.select_all();
+        let mut edit = TextEdit::new(text, kind, max);
+        if kind != Kind::Lines {
+            edit.select_all();
+        }
         self.with_view(|v| {
             v.box_swallow = false;
             let mut b = BoxEdit {
                 fence,
                 target,
-                text: edit.clone(),
+                text: edit,
                 shown: String::new(),
                 live,
+                number,
                 caret_on: true,
                 changed: Instant::now(),
                 blinks: false,
-                scroll: 0.0,
+                scroll: (0.0, 0.0),
+                after: false,
+                keep_x: None,
+                drag: false,
+                twice: None,
                 told: None,
                 half: None,
                 closing: None,
@@ -830,9 +1329,11 @@ impl FenceWindow {
             b.sync();
             v.box_edit = Some(b);
             v.box_redraw();
+            // The fence's input method is on while a box is open, also where the plugin hears
+            // keys; a number box has none.
+            v.box_ime_back();
         });
-        // The fence's input method is on while a box is open, also where the plugin hears keys.
-        ime::set_enabled(hwnd, true);
+        OPEN.store(true, Ordering::Relaxed);
         if let Some(ms) = pecofence_platform::edit::caret_blink_ms() {
             window::set_timer(hwnd, TIMER_BOX_CARET, ms);
             self.with_view(|v| {
@@ -841,43 +1342,38 @@ impl FenceWindow {
                 }
             });
         }
-        if let Some(queue) = self
-            .view
-            .try_borrow()
-            .ok()
-            .and_then(|g| g.as_ref().map(|v| v.queue.clone()))
-        {
-            place(
-                &Ctx {
-                    view: &self.view,
-                    queue: &queue,
-                },
-                hwnd,
-                1,
-            );
-        }
+        self.box_with(|h| place(h, hwnd, 1));
         true
+    }
+
+    /// `f` with what the box's functions need of this fence.
+    fn box_with(&self, f: impl FnOnce(&Ctx<'_>)) {
+        let queue = (self.view.try_borrow().ok()).and_then(|g| g.as_ref().map(|v| v.queue.clone()));
+        if let Some(queue) = queue {
+            f(&Ctx {
+                view: &self.view,
+                queue: &queue,
+            });
+        }
+    }
+
+    /// The box's menu chose `what`.
+    pub fn box_do(&self, what: BoxDo) {
+        self.box_with(|h| act(h, self.hwnd(), what));
+    }
+
+    /// For the box's menu: whether there is a step to undo, and a selection.
+    pub fn box_can(&self) -> Option<(bool, bool)> {
+        let guard = self.view.try_borrow().ok()?;
+        let b = guard.as_ref()?.box_edit.as_ref()?;
+        let (from, to) = b.text.selection();
+        Some((b.text.steps().0 > 0, from != to))
     }
 
     /// The box of this fence that is typed in closes with its text (the plugin is stopped, the
     /// fence is hidden, its row is gone): the one closing function, with no wait at a quit.
     pub fn box_close(&self, why: &'static str) {
-        let queue = self
-            .view
-            .try_borrow()
-            .ok()
-            .and_then(|g| g.as_ref().map(|v| v.queue.clone()));
-        if let Some(queue) = queue {
-            close(
-                &Ctx {
-                    view: &self.view,
-                    queue: &queue,
-                },
-                self.hwnd(),
-                why,
-                None,
-            );
-        }
+        self.box_with(|h| close(h, self.hwnd(), why, false, None));
     }
 
     /// The fence floats in a Peek: the dimmer has the keyboard there, and a box opens as the

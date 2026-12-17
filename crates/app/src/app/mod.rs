@@ -4935,6 +4935,12 @@ impl App {
             } => self.plugin_line_closed(fence, target, text, submit),
             Command::PluginHover { fence, row } => self.plugin_hover(fence, row),
             Command::PluginLineMoved { fence, row } => self.plugin_line_moved(fence, row),
+            Command::PluginBoxMenu { fence, at } => self.plugin_box_menu(fence, at),
+            Command::EndPluginBox => {
+                for w in self.fences.values() {
+                    w.box_close("a press in another fence");
+                }
+            }
             Command::PluginWheel {
                 fence,
                 target,

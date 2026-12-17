@@ -2409,10 +2409,7 @@ impl FenceWindow {
                 if keys(&v.script) != keys(&script) {
                     tracing::info!(fence = %v.active, keys = keys(&script), "plugin fence: its plugin hears the keys, or no more");
                     // (A box that is typed in on the fence keeps the input method on.)
-                    pecofence_platform::ime::set_enabled(
-                        v.hwnd,
-                        !keys(&script) || v.box_edit.is_some(),
-                    );
+                    pecofence_platform::ime::set_enabled(v.hwnd, v.box_ime(keys(&script)));
                 }
                 v.script = script;
                 // The backing is drawn with the plate: where the view gained or lost its

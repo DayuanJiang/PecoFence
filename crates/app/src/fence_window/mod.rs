@@ -140,6 +140,7 @@ mod window_drag;
 mod zoom;
 
 pub use api::FenceWindow;
+pub use box_edit::BoxDo;
 pub use dnd::{filter_folder_paths, shell_drop_landed};
 pub use frame::FrameHandle;
 pub use state::{DesktopArea, PluginDrops, WindowsIconPlaces};

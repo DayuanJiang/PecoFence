@@ -109,10 +109,48 @@ pub fn caret_timeout_ms() -> u32 {
     read_u32(SPI_GETCARETTIMEOUT, 5000)
 }
 
-/// `SPI_GETSCREENREADER`: a screen reader says that it runs.
+/// A screen reader runs: one that says so (`SPI_GETSCREENREADER`; NVDA and JAWS set it), or
+/// Narrator, which does not say so and is found by the mutex it holds while it runs
+/// (`NarratorRunning`, measured on Windows Server 2025; not in Microsoft's documentation).
 pub fn screen_reader() -> bool {
+    windows_core::link!("kernel32.dll" "system" fn OpenMutexW(access: u32, inherit: BOOL, name: windows_core::PCWSTR) -> HANDLE);
     const SPI_GETSCREENREADER: u32 = 0x0046;
-    read_bool(SPI_GETSCREENREADER as _, false)
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    let name = crate::wide::to_wide("NarratorRunning");
+    // SAFETY: plain FFI calls; the handle is closed again.
+    let narrator = unsafe {
+        let mutex = OpenMutexW(SYNCHRONIZE, BOOL(0), windows_core::PCWSTR(name.as_ptr()));
+        !mutex.0.is_null() && CloseHandle(mutex).as_bool()
+    };
+    narrator || read_bool(SPI_GETSCREENREADER as _, false)
+}
+
+/// Windows' text cursor indicator is on (Settings, Accessibility, Text cursor): the coloured
+/// marks at the caret of the control that has the keyboard. They show at an edit control's
+/// caret and not at a caret PecoFence draws itself (measured), so a box of a plugin opens
+/// as the edit control while they are on.
+pub fn text_cursor_indicator() -> bool {
+    let key =
+        crate::wide::to_wide("Software\\Microsoft\\Windows NT\\CurrentVersion\\Accessibility");
+    let value = crate::wide::to_wide("Configuration");
+    const RRF_RT_REG_SZ: u32 = 0x2;
+    let mut data = [0u16; 256];
+    let mut size = (data.len() * 2) as u32;
+    // SAFETY: out-pointers reference locals; `size` bounds the buffer and RRF_RT_REG_SZ
+    // constrains the type (the text comes back with its terminating zero).
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows_core::PCWSTR(key.as_ptr()),
+            windows_core::PCWSTR(value.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    let text = String::from_utf16_lossy(&data[..(size as usize / 2).min(data.len())]);
+    status.0 == 0 && text.to_ascii_lowercase().contains("cursorindicator")
 }
 
 /// `SPI_GETWHEELSCROLLLINES`: rows per wheel notch (default 3; `WHEEL_PAGESCROLL` = a page).

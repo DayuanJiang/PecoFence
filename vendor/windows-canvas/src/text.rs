@@ -298,6 +298,20 @@ impl TextLayout {
         Rect::from_xywh(x, y, 0.0, m.height)
     }
 
+    /// The cluster (a letter with its marks, an emoji sequence) that holds the UTF-16 unit
+    /// `position`: its first unit and its length (PecoFence: the metrics of
+    /// IDWriteTextLayout::HitTestTextPosition).
+    pub fn cluster_at(&self, position: u32) -> (u32, u32) {
+        let (mut x, mut y) = (0.0f32, 0.0f32);
+        let mut m = DWRITE_HIT_TEST_METRICS::default();
+        unsafe {
+            _ = self
+                .raw
+                .HitTestTextPosition(position, false, &mut x, &mut y, &mut m);
+        }
+        (m.textPosition, m.length.max(1))
+    }
+
     /// The narrowest width the text can be wrapped to: its widest piece that cannot break
     /// (PecoFence: IDWriteTextLayout::DetermineMinWidth).
     pub fn min_width(&self) -> f32 {

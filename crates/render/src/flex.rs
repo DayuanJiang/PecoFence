@@ -1214,7 +1214,7 @@ impl FenceChrome {
         let text = if placeholder { hint } else { value };
         let one_line;
         // A box that is typed in shows its whole line, moved under the caret, not cut.
-        let typed = row.edit.as_ref().filter(|_| lines == 1 && !row.dropdown);
+        let typed = row.edit.as_ref().filter(|_| !row.dropdown);
         let text = if lines == 1 && typed.is_none() {
             one_line = self.fit_width(text, &format, text_w);
             one_line.as_str()
@@ -1223,9 +1223,11 @@ impl FenceChrome {
         };
         let text = if text.is_empty() { " " } else { text };
         let layout = match (typed, row.dropdown || row.read_only) {
-            (Some(_), _) => self.layout_typed(text, &format, box_edit::ONE_LINE, p.px.scale)?,
+            (Some(_), _) if lines == 1 => {
+                self.layout_typed(text, &format, box_edit::ONE_LINE, p.px.scale)?
+            }
             (None, true) => self.layout_in(text, &format, text_w, f32::MAX)?,
-            (None, false) => self.layout_typed(text, &format, text_w, p.px.scale)?,
+            _ => self.layout_typed(text, &format, text_w, p.px.scale)?,
         };
         let spot = match row.dropdown || row.read_only {
             true => Vector2::new(content.left + box_l, content.top + box_y),
@@ -1253,8 +1255,13 @@ impl FenceChrome {
             return Ok(());
         }
         if let Some(edit) = typed {
-            let room = Rect::from_xywh(spot.x, content.top, text_w, content.height());
-            return self.paint_edit(p.session, p.theme, (i, edit), &layout, spot, room, color);
+            // One line shows in the box's whole height, several lines in theirs.
+            let room = match lines {
+                1 => Rect::from_xywh(spot.x, content.top, text_w, content.height()),
+                _ => Rect::from_xywh(spot.x, spot.y, text_w, text_h),
+            };
+            let rooms = (room, content);
+            return self.paint_edit(p.session, p.theme, (i, edit), &layout, spot, rooms, color);
         }
         if let (Some((halo, down)), None) = (p.halo, row.color) {
             p.session

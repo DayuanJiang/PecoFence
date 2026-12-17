@@ -1115,14 +1115,32 @@ impl App {
         let max = line.max.unwrap_or(host::view::MAX_LINE);
         tracing::info!(%fence, index, id = ?line.id, chars = line.value.chars().count(), lines, max, font_dip, "plugin fence: its text box opens");
         // The box is typed in on the fence itself (the setting tools.ownEditor, off by
-        // default): a one-line box, outside a Peek (a fence has no keyboard of its own there)
-        // and while no screen reader runs (the popup's control is what it can read).
-        if line.kind == "line" && self.state.config.settings.tools.own_editor {
-            let (peek, reader) = (w.in_peek(), pecofence_platform::sysparams::screen_reader());
-            tracing::info!(%fence, index, peek, reader, "plugin fence: its text box is typed in on the fence itself; in a Peek or with a screen reader the popup opens as before");
-            if !peek && !reader {
+        // default). Today's popup opens where its edit control is what a tool of Windows
+        // reads or marks: in a Peek (a fence has no keyboard of its own there), while a screen
+        // reader runs, and while Windows' text cursor indicator is on.
+        if self.state.config.settings.tools.own_editor {
+            let why = [
+                (w.in_peek(), "a Peek"),
+                (
+                    pecofence_platform::sysparams::screen_reader(),
+                    "a screen reader runs",
+                ),
+                (
+                    pecofence_platform::sysparams::text_cursor_indicator(),
+                    "the text cursor indicator is on",
+                ),
+            ];
+            let popup = why.iter().find(|(is, _)| *is).map(|(_, why)| *why);
+            tracing::info!(%fence, index, popup = ?popup, "plugin fence: its text box is typed in on the fence itself, or the popup opens for the reason named");
+            if popup.is_none() {
+                let kind = match line.kind.as_str() {
+                    "text" => pecofence_core::text_edit::Kind::Lines,
+                    "number" => pecofence_core::text_edit::Kind::Number,
+                    _ => pecofence_core::text_edit::Kind::Line,
+                };
                 let live = self.light_listens(fence, "input");
-                if w.box_open(fence, target, &line.value, max, live) {
+                let number = (line.kind == "number").then(|| line.span());
+                if w.box_open(fence, target, (&line.value, kind, max), live, number) {
                     self.held
                         .lines
                         .insert((fence, target), (line.id.clone(), many, max));
@@ -1175,6 +1193,39 @@ impl App {
             w.note_line_opened(index);
         }
         self.held.lines.insert((fence, target), (id, many, max));
+    }
+
+    /// The menu of the box of `fence` that is typed in on the fence, at screen point `at`:
+    /// 撤销, 剪切, 复制, 粘贴 and 全选, grey where they cannot act. The box keeps the keyboard.
+    pub(super) fn plugin_box_menu(&mut self, fence: FenceId, at: (i32, i32)) {
+        use crate::fence_window::BoxDo;
+        use pecofence_core::i18n::text;
+        let Some(w) = self.window_for(fence) else {
+            return;
+        };
+        let Some((undo, selected)) = w.box_can() else {
+            return;
+        };
+        let paste = pecofence_platform::clipboard::text_units().is_some_and(|t| !t.is_empty());
+        let rows = [
+            (BoxDo::Undo, text("撤销"), undo),
+            (BoxDo::Cut, text("剪切"), selected),
+            (BoxDo::Copy, text("复制"), selected),
+            (BoxDo::Paste, text("粘贴"), paste),
+            (BoxDo::All, text("全选"), true),
+        ];
+        let menu = pecofence_platform::tray::PopupMenu::new();
+        for (i, (what, label, can)) in rows.iter().enumerate() {
+            if matches!(what, BoxDo::Cut | BoxDo::All) {
+                menu.separator();
+            }
+            menu.item(i as u32 + 1, label, false, !can);
+        }
+        let chosen = menu.show_context(w.hwnd(), at.0, at.1);
+        tracing::info!(%fence, undo, selected, paste, chosen, "plugin fence: the menu of its text box");
+        if let Some((what, ..)) = rows.get((chosen as usize).wrapping_sub(1)) {
+            w.box_do(*what);
+        }
     }
 
     /// The open editor of the text box of row `row` of `fence`, a box inside a container,
@@ -1325,7 +1376,9 @@ impl App {
     /// box.
     fn plugin_input_open(&self, fence: FenceId) -> bool {
         self.held.popup_open.as_ref().is_some_and(|p| p.0 == fence)
-            || self.window_for(fence).is_some_and(|w| w.box_target().is_some())
+            || self
+                .window_for(fence)
+                .is_some_and(|w| w.box_target().is_some())
             || crate::note_edit::open_for() == Some(fence)
             || matches!(crate::rename::active_target(), Some(crate::rename::RenameTarget::PluginLine(f, _)) if f == fence)
     }

@@ -345,6 +345,23 @@ pub fn read_text(max: usize) -> Option<(String, bool)> {
     Some((text[..cut].to_string(), true))
 }
 
+/// The clipboard's text as UTF-16 units, for a paste into a text box PecoFence types in
+/// itself. Content marked private (a password manager's) is read too, as an edit control
+/// pastes it: the mark keeps it out of histories, and [`read_text`] keeps it from plugins.
+pub fn text_units() -> Option<Vec<u16>> {
+    // SAFETY: plain FFI calls; the clipboard is closed again on this thread.
+    let bytes = unsafe {
+        if !OpenClipboard(None).as_bool() {
+            return None;
+        }
+        let bytes = data(CF_UNICODETEXT as u32);
+        let _ = CloseClipboard();
+        bytes?
+    };
+    let units = (bytes.as_chunks::<2>().0.iter()).map(|c| u16::from_le_bytes(*c));
+    Some(units.take_while(|u| *u != 0).collect())
+}
+
 /// The files on the clipboard (`CF_HDROP`), without OLE: any thread.
 pub fn read_files() -> Option<Vec<PathBuf>> {
     read(|| {

@@ -426,6 +426,13 @@ impl FenceWindow {
                         tracing::debug!(?hwnd, message, "a press in a fence ends the note editor");
                         h.queue.push(Command::EndNoteEdit);
                     }
+                    // The same for a plugin's box that another fence types in.
+                    if super::box_edit::any_open()
+                        && (h.view.try_borrow().ok())
+                            .is_some_and(|g| g.as_ref().is_some_and(|v| v.box_edit.is_none()))
+                    {
+                        h.queue.push(Command::EndPluginBox);
+                    }
                     // A press in the fence ends the wait of an earlier Delete for its icons
                     // to go (`UserDelete`): what leaves the fence later moves no focus.
                     if let Ok(mut guard) = h.view.try_borrow_mut()

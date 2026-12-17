@@ -40,8 +40,8 @@ pub use controls::{CONTROL_H, FIELD_PAD_X, FIELD_PAD_Y};
 mod flex;
 #[path = "pickers.rs"]
 mod pickers;
+pub use box_edit::{EditDraw, EditPlaced, caret_rect};
 pub use pickers::{CalendarWords, PickerLook, PickerText};
-pub use box_edit::{EditDraw, EditPlaced};
 
 /// Icon-label font: the system icon-title font (`SPI_GETICONTITLELOGFONT`, which carries
 /// Settings › Accessibility › Text size, see `sysparams::icon_title_font`) with its
@@ -6566,10 +6566,7 @@ impl FenceChrome {
             let one_line;
             let lines = row.line.map_or(1, |l| l.2);
             // A box that is typed in shows its whole line, moved under the caret, not cut.
-            let typed = row
-                .edit
-                .as_ref()
-                .filter(|_| row.line.is_some() && lines == 1);
+            let typed = row.edit.as_ref().filter(|_| row.line.is_some());
             let text = if row.line.is_some() && lines == 1 && typed.is_none() {
                 one_line = self.fit_width(text, &format, text_w);
                 one_line.as_str()
@@ -6581,9 +6578,11 @@ impl FenceChrome {
             // not move when today's editor opens over it); the fence's own editor keeps them.
             let gdi = row.line.is_some() && !row.dropdown && !row.read_only;
             let layout = match (typed, gdi) {
-                (Some(_), _) => self.layout_typed(text, &format, box_edit::ONE_LINE, scale)?,
-                (None, true) => self.layout_typed(text, &format, text_w, scale)?,
-                (None, false) => self.layout_in(text, &format, text_w, f32::MAX)?,
+                (Some(_), _) if lines == 1 => {
+                    self.layout_typed(text, &format, box_edit::ONE_LINE, scale)?
+                }
+                (_, true) => self.layout_typed(text, &format, text_w, scale)?,
+                (_, false) => self.layout_in(text, &format, text_w, f32::MAX)?,
             };
             // A box of several lines is as tall as they are; more text is cut off at its bottom.
             let text_h = match lines {
@@ -6744,8 +6743,12 @@ impl FenceChrome {
             } else if row.blur {
                 self.draw_text_blurred(session, &layout, text, &format, at, color, reveal)?;
             } else if let Some(edit) = typed {
-                let room = Rect::from_xywh(at.x, field.top, text_w, field.height());
-                self.paint_edit(session, theme, (i, edit), &layout, at, room, color)?;
+                // One line shows in the box's whole height, several lines in theirs.
+                let room = match lines {
+                    1 => Rect::from_xywh(at.x, field.top, text_w, field.height()),
+                    _ => Rect::from_xywh(at.x, at.y, text_w, text_h),
+                };
+                self.paint_edit(session, theme, (i, edit), &layout, at, (room, field), color)?;
             } else {
                 // A row in a colour of its own keeps it bare: the halo is the fence text's.
                 if let (Some((halo, down)), None) = (&halo, &own) {

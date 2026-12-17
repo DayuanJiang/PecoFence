@@ -643,6 +643,15 @@ pub enum Command {
         fence: FenceId,
         row: usize,
     },
+    /// A plugin fence's box that is typed in on the fence: its menu (撤销, 剪切, 复制, 粘贴,
+    /// 全选) opens at screen point `at`.
+    PluginBoxMenu {
+        fence: FenceId,
+        at: (i32, i32),
+    },
+    /// A press in a fence while a box of another fence is typed in: that box closes with its
+    /// text (a clock or a script fence takes no keyboard, so the box's fence hears nothing).
+    EndPluginBox,
     /// A plugin fence: the pointer went onto row `row`, which tells its plugin (`hover:
     /// "event"`), or (None) off such a row. The row as the window had it: the app looks it up
     /// in its newest rows, as a click's.

@@ -19,10 +19,23 @@ pub struct EditDraw {
     pub selection: (u32, u32),
     /// The word the input method is composing: underlined.
     pub composition: Option<(u32, u32)>,
+    /// The clause of it that is being converted: a thicker line (ImmPad's attributes).
+    pub clause: Option<(u32, u32)>,
     /// None while the caret is blinked off.
     pub caret: Option<u32>,
-    /// How far a one-line text is moved to the left (DIPs).
-    pub scroll: f32,
+    /// The caret stands at the end of the line before its place: End on a wrapped line.
+    pub caret_after: bool,
+    /// How far the text is moved to the left and up (DIPs).
+    pub scroll: (f32, f32),
+}
+
+/// The caret's rectangle (no width) at place `at` of `layout`; with `after` at the trailing
+/// edge of the character before it (PadWrite GetCaretRect).
+pub fn caret_rect(layout: &TextLayout, at: u32, after: bool) -> Rect {
+    match (after, at.checked_sub(1)) {
+        (true, Some(before)) => layout.caret_bounds(before, true),
+        _ => layout.caret_bounds(at, false),
+    }
 }
 
 /// Where the text of the box that is typed in was drawn: the row, the text's layout, the
@@ -33,6 +46,8 @@ pub struct EditPlaced {
     pub layout: TextLayout,
     pub origin: (f32, f32),
     pub room: Rect,
+    /// The whole box: a press in it is a press in the box.
+    pub field: Rect,
 }
 
 impl FenceChrome {
@@ -50,16 +65,17 @@ impl FenceChrome {
         (row, edit): (usize, &EditDraw),
         layout: &TextLayout,
         at: Vector2,
-        room: Rect,
+        (room, field): (Rect, Rect),
         color: ColorF,
     ) -> Result<()> {
-        let origin = Vector2::new(at.x - edit.scroll, at.y);
+        let origin = Vector2::new(at.x - edit.scroll.0, at.y - edit.scroll.1);
         if let Ok(mut placed) = self.edit_placed.try_borrow_mut() {
             *placed = Some(EditPlaced {
                 row,
                 layout: layout.clone(),
                 origin: (origin.x, origin.y),
                 room,
+                field,
             });
         }
         let _clip = pecofence_platform::d2d::push_axis_aligned_clip(
@@ -80,17 +96,22 @@ impl FenceChrome {
         }
         brush.set_color(color);
         session.draw_text_layout_color(origin, layout, &brush);
-        if let Some((from, to)) = edit.composition.filter(|c| c.1 > c.0) {
+        // A thin line under the word being composed, a thicker one under the clause that is
+        // being converted.
+        for ((from, to), thick) in [(edit.composition, 1.0), (edit.clause, 2.0)]
+            .into_iter()
+            .filter_map(|(range, thick)| Some((range.filter(|c| c.1 > c.0)?, thick)))
+        {
             for r in layout.range_rects(from, to - from) {
                 let r = moved(r);
                 session.fill_rect(
-                    &Rect::from_xywh(r.left, r.bottom - 1.0, r.width(), 1.0),
+                    &Rect::from_xywh(r.left, r.bottom - thick, r.width(), thick),
                     &brush,
                 );
             }
         }
         if let Some(caret) = edit.caret {
-            let r = moved(layout.caret_bounds(caret, false));
+            let r = moved(caret_rect(layout, caret, edit.caret_after));
             session.fill_rect(
                 &Rect::from_xywh(r.left - 0.5, r.top, 1.0, r.height()),
                 &brush,

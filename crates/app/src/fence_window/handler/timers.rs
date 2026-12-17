@@ -546,7 +546,8 @@ pub(super) fn on_timer_hover_select(
         let (can_select, elsewhere) = hover_select_mode(
             floating,
             is_foreground,
-            crate::note_edit::is_open(),
+            // (A plugin's box that a fence types in counts as the open note editor.)
+            crate::note_edit::is_open() || crate::fence_window::box_edit::any_open(),
             desktop_has_keyboard,
         );
         if let Some(i) = v.hover
