@@ -6071,6 +6071,16 @@ impl FenceChrome {
         let (hover, pressed) = pointer;
         let (hint, footer) = texts;
         session.clear(ColorF::TRANSPARENT);
+        // A variant to picture, not a default (the environment variable
+        // PECOFENCE_PLUGIN_BACKING): behind light text a dark backing, for a dark look over a
+        // bright wallpaper.
+        static BACKING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let backing =
+            *BACKING.get_or_init(|| std::env::var_os("PECOFENCE_PLUGIN_BACKING").is_some());
+        if backing && theme.text_primary.r > 0.5 {
+            let dark = session.create_solid_brush(ColorF::from_rgba8(0x10, 0x18, 0x26, 0x59))?;
+            session.fill_rect(&Rect::from_xywh(0.0, 0.0, width, height), &dark);
+        }
         let tt = self.tool_text(text_size);
         let primary = session.create_solid_brush(theme.text_primary)?;
         let secondary = session.create_solid_brush(theme.text_secondary)?;
