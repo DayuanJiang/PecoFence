@@ -2457,6 +2457,22 @@ impl FenceChrome {
         }
     }
 
+    /// [`Self::layout_in`] for the text of a box that is typed in: with GDI's advances at
+    /// `scale` pixels per DIP, so that each glyph stands where the editor that opens over the
+    /// box (a Win32 EDIT control) draws it, and the text does not move when the box opens.
+    fn layout_typed(
+        &self,
+        text: &str,
+        format: &TextFormat,
+        width: f32,
+        scale: f32,
+    ) -> Result<TextLayout> {
+        match self.text_layouts.try_borrow_mut() {
+            Ok(mut layouts) => layouts.get_gdi(text, format, width, f32::MAX, scale),
+            Err(_) => TextLayout::new_gdi(text, format, width, f32::MAX, scale),
+        }
+    }
+
     /// A theme's soft shadow under `text` (laid out as `layout` in `rect`), from its mask.
     fn draw_text_shadow(
         &self,
@@ -6454,7 +6470,11 @@ impl FenceChrome {
                 text
             };
             let text = if text.is_empty() { " " } else { text };
-            let layout = self.layout_in(text, &format, text_w, f32::MAX)?;
+            let typed = row.line.is_some() && !row.dropdown && !row.read_only;
+            let layout = match typed {
+                true => self.layout_typed(text, &format, text_w, scale)?,
+                false => self.layout_in(text, &format, text_w, f32::MAX)?,
+            };
             // A box of several lines is as tall as they are; more text is cut off at its bottom.
             let text_h = match lines {
                 1 => layout.metrics().height.max(line_h),

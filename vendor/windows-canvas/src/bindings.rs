@@ -2177,6 +2177,36 @@ impl IDWriteFactory {
             .and_then(|| windows_core::imp::Type::from_abi(result__))
         }
     }
+    // PecoFence addition (written by hand as the generated `CreateTextLayout` above): no
+    // transform, GDI's classic widths.
+    pub(crate) unsafe fn CreateGdiCompatibleTextLayout<P2>(
+        &self,
+        string: &[u16],
+        textformat: P2,
+        layoutwidth: f32,
+        layoutheight: f32,
+        pixelsperdip: f32,
+    ) -> windows_core::Result<IDWriteTextLayout>
+    where
+        P2: windows_core::Param<IDWriteTextFormat>,
+    {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).CreateGdiCompatibleTextLayout)(
+                windows_core::Interface::as_raw(self),
+                string.as_ptr(),
+                string.len().try_into().unwrap(),
+                textformat.param().abi(),
+                layoutwidth,
+                layoutheight,
+                pixelsperdip,
+                core::ptr::null(),
+                windows_core::BOOL(0),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        }
+    }
 }
 #[repr(C)]
 pub struct IDWriteFactory_Vtbl {
@@ -2215,7 +2245,18 @@ pub struct IDWriteFactory_Vtbl {
         f32,
         *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
-    CreateGdiCompatibleTextLayout: usize,
+    pub CreateGdiCompatibleTextLayout: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *const u16,
+        u32,
+        *mut core::ffi::c_void,
+        f32,
+        f32,
+        f32,
+        *const core::ffi::c_void,
+        windows_core::BOOL,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     CreateEllipsisTrimmingSign: usize,
     CreateTextAnalyzer: usize,
     CreateNumberSubstitution: usize,

@@ -1154,7 +1154,10 @@ impl FenceChrome {
             text
         };
         let text = if text.is_empty() { " " } else { text };
-        let layout = self.layout_in(text, &format, text_w, f32::MAX)?;
+        let layout = match row.dropdown || row.read_only {
+            true => self.layout_in(text, &format, text_w, f32::MAX)?,
+            false => self.layout_typed(text, &format, text_w, p.px.scale)?,
+        };
         let spot = Vector2::new(content.left + box_x, content.top + box_y);
         let _clip = if lines > 1 {
             Some(pecofence_platform::d2d::push_axis_aligned_clip(

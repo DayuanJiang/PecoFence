@@ -207,6 +207,30 @@ impl TextLayout {
         Ok(Self { raw })
     }
 
+    /// [`Self::new`] with the advances of GDI's text (`CreateGdiCompatibleTextLayout`, GDI's
+    /// classic widths) at `pixels_per_dip`: a text laid out so stands glyph for glyph where a
+    /// Win32 EDIT control with the same font draws it. PecoFence addition.
+    pub fn new_gdi(
+        text: &str,
+        format: &TextFormat,
+        max_width: f32,
+        max_height: f32,
+        pixels_per_dip: f32,
+    ) -> Result<Self> {
+        let factory = dwrite_factory()?;
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let raw = unsafe {
+            factory.CreateGdiCompatibleTextLayout(
+                &wide,
+                format.raw(),
+                max_width,
+                max_height,
+                pixels_per_dip,
+            )?
+        };
+        Ok(Self { raw })
+    }
+
     /// How far the first line's baseline is under the layout's top. PecoFence addition.
     pub fn baseline(&self) -> f32 {
         let mut lines = [DWRITE_LINE_METRICS::default(); 8];

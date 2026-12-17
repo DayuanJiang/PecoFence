@@ -34,8 +34,9 @@ struct Shaped {
     text: String,
     /// Holds the format, so its address stays its name while the layout lives.
     format: TextFormat,
-    /// Layout box width and height, as bits.
-    size: [u32; 2],
+    /// Layout box width and height and the pixels per DIP of a layout with GDI's advances
+    /// (0: DirectWrite's own), as bits.
+    size: [u32; 3],
     layout: TextLayout,
     used: u64,
 }
@@ -50,7 +51,20 @@ impl TextLayouts {
         width: f32,
         height: f32,
     ) -> windows_core::Result<TextLayout> {
-        let size = [width.to_bits(), height.to_bits()];
+        self.get_gdi(text, format, width, height, 0.0)
+    }
+
+    /// [`Self::get`] with GDI's advances at `pixels_per_dip` (`TextLayout::new_gdi`; 0:
+    /// DirectWrite's own): the text of a box that a Win32 EDIT control opens over.
+    pub fn get_gdi(
+        &mut self,
+        text: &str,
+        format: &TextFormat,
+        width: f32,
+        height: f32,
+        pixels_per_dip: f32,
+    ) -> windows_core::Result<TextLayout> {
+        let size = [width.to_bits(), height.to_bits(), pixels_per_dip.to_bits()];
         let id = format.raw().as_raw() as usize;
         let mut hasher = DefaultHasher::new();
         (text, id, size).hash(&mut hasher);
@@ -64,7 +78,10 @@ impl TextLayouts {
             s.used = self.clock;
             return Ok(s.layout.clone());
         }
-        let layout = TextLayout::new(text, format, width, height)?;
+        let layout = match pixels_per_dip > 0.0 {
+            true => TextLayout::new_gdi(text, format, width, height, pixels_per_dip)?,
+            false => TextLayout::new(text, format, width, height)?,
+        };
         if self.map.len() >= MAX_LAYOUTS {
             let mut used: Vec<u64> = self.map.values().map(|s| s.used).collect();
             used.sort_unstable();
