@@ -497,5 +497,13 @@ fn main() -> Result<()> {
     if shell_host::end_at_quit() {
         log_file::written(EXIT_WAIT);
     }
-    std::process::exit(code);
+    // The process ends here, and nothing of the program runs after this line.
+    // `std::process::exit` goes through Windows' ExitProcess, which ends every other thread
+    // first and then runs the destructors of this thread's values: a name box or a filter box
+    // that was still open was destroyed there, its window procedure ran once more and
+    // panicked (the box's own value was already going), and the panic's line waited 90 s for
+    // the log's thread, which was gone. PecoFence stayed for those 90 s without a window and
+    // then ended as a crash (0xC0000409), which the watchdog answers with a new start.
+    // Everything that has to happen at the end is done above; Windows frees the rest.
+    pecofence_platform::process::end_now(code as u32)
 }
