@@ -4,6 +4,7 @@
 
 use crate::backdrop::Image;
 use crate::bitmaps::BitmapCache;
+use crate::control_look as look;
 use crate::gpu_bindings as b;
 use crate::name_pictures::{Drawn, NamePictures, NameText, halo_ways};
 use crate::painted::{PaintClip, Part, Records};
@@ -32,7 +33,7 @@ mod chart;
 #[path = "controls.rs"]
 mod controls;
 pub(crate) use controls::texts_on_fills;
-pub use controls::{CONTROL_H, FIELD_PAD_X, FIELD_PAD_Y, field_hover_share, solid_controls};
+pub use controls::{CONTROL_H, FIELD_PAD_X, FIELD_PAD_Y};
 #[path = "flex.rs"]
 mod flex;
 
@@ -149,9 +150,6 @@ pub struct FenceChrome {
     /// The icon face in the sizes buttons ask for (a glyph of its own size), by 64ths of a
     /// DIP, the latest first.
     glyph_fonts: RefCell<Vec<(u32, TextFormat)>>,
-    /// The plate under the script or plugin fence that is being drawn: its colours by cell
-    /// and where the content stands in the crop they are of (`ScriptScroll::plate`).
-    plate_now: RefCell<Option<(crate::theme::PlateGrid, [f32; 4])>>,
     /// Labels and row names shaped for an earlier frame, shared by all fences.
     text_layouts: RefCell<TextLayouts>,
     /// The rows of the note laid out last, with the key of what they were laid out from
@@ -2658,7 +2656,6 @@ impl FenceChrome {
             text_shadows: RefCell::default(),
             name_pictures: RefCell::default(),
             glyph_fonts: RefCell::default(),
-            plate_now: RefCell::default(),
             text_layouts: RefCell::default(),
             note_rows_cache: RefCell::default(),
             flex: RefCell::default(),
@@ -5238,12 +5235,11 @@ const OPEN_GLYPH: &str = "\u{E8A7}";
 const SCRIPT_ROW_PAD_X: f32 = 6.0;
 const SCRIPT_ROW_PAD_Y: f32 = 3.0;
 /// Two top-level rows of which at least one is a control (a box, one of HTML's inputs, a
-/// button, a container) stand 8 DIPs apart: this much more than rows of text, which keep
-/// their 6 (a list keeps its pitch, a fence sized to its rows does not start to scroll).
-const SCRIPT_CONTROL_GAP: f32 = 2.0;
-/// Between two rows that are each a ticked or unticked line (a plugin's to-do rows, rows of
-/// check boxes): 28 high and this far apart, a list's pitch of 32.
-const SCRIPT_CHECK_GAP: f32 = 4.0;
+/// button, a container) stand the default spacing apart: this much more than rows of text,
+/// which keep their 6 (a list keeps its pitch, a fence sized to its rows does not start to
+/// scroll). Two rows that are each a ticked or unticked line (a plugin's to-do rows, rows of
+/// check boxes) touch: each is as tall as a control, a list's pitch of 32.
+const SCRIPT_CONTROL_GAP: f32 = look::SPACING_DEFAULT - 2.0 * SCRIPT_ROW_PAD_Y;
 /// Height a `---` separator takes, its line in the middle (at the normal text size).
 const SCRIPT_SEPARATOR_H: f32 = 11.0;
 /// Room for the arrow of a row that opens something (at the normal text size).
@@ -5257,7 +5253,7 @@ const SCRIPT_SLIDER_MIN_W: f32 = 48.0;
 /// A slider's thumb is `2 * SCRIPT_SLIDER_INSET` DIPs wide; its position 0 and 1 are this far
 /// from the ends of the slider's area, which is where a click turns into a position.
 pub const SCRIPT_SLIDER_INSET: f32 = controls::THUMB_R;
-const SCRIPT_SLIDER_TRACK_H: f32 = 4.0;
+const SCRIPT_SLIDER_TRACK_H: f32 = look::SLIDER_TRACK_THEME_HEIGHT;
 /// 时钟与日期 in a new clock (240 × 140 DIPs, so 104 DIPs under its title row): the time and
 /// date sizes in DIPs. A clock of another size scales them (`FenceChrome::clock_text_sizes`).
 const CLOCK_TIME_DIP: f32 = 40.0;
@@ -5446,10 +5442,6 @@ pub struct ScriptScroll<'a> {
     /// The scrollbar to draw over the band, None when there is none (the rows fit, or the bar
     /// is faded out).
     pub bar: &'a dyn Fn(ScriptBand) -> Option<ScrollbarDraw>,
-    /// The plate's colours under the fence by cell of its wallpaper crop, and where the
-    /// content stands in that crop: its left and top and the crop's width and height, in
-    /// DIPs. A control is set off against the plate at its own place. None: no sampled plate.
-    pub plate: Option<(&'a crate::theme::PlateGrid, [f32; 4])>,
 }
 
 /// What [`FenceChrome::draw_script`] drew.
@@ -6105,55 +6097,12 @@ impl FenceChrome {
                 scroll,
             )
         };
-        // (A copy of the grid: 256 colours.)
-        *self.plate_now.borrow_mut() = scroll.plate.map(|(grid, place)| (grid.clone(), place));
-        let drawn = draw(scroll.pinned_rows).and_then(|drawn| {
+        draw(scroll.pinned_rows).and_then(|drawn| {
             let short = scroll.pinned_rows > 0
                 && drawn.band.top > 0.0
                 && drawn.band.height < SCRIPT_PIN_MIN_BAND;
             if short { draw(0) } else { Ok(drawn) }
-        });
-        *self.plate_now.borrow_mut() = None;
-        drawn
-    }
-
-    /// The part of the wallpaper crop that `rect` of the content being drawn lies on, each
-    /// edge as a share of the crop (None: no plate is known for this drawing).
-    fn crop_part(
-        &self,
-        rect: Rect,
-    ) -> Option<([f32; 4], std::cell::Ref<'_, crate::theme::PlateGrid>)> {
-        let now = self.plate_now.try_borrow().ok()?;
-        let [x, y, w, h] = now.as_ref()?.1;
-        if w <= 0.0 || h <= 0.0 {
-            return None;
-        }
-        let part = [
-            (x + rect.left) / w,
-            (y + rect.top) / h,
-            (x + rect.right) / w,
-            (y + rect.bottom) / h,
-        ];
-        Some((
-            part,
-            std::cell::Ref::map(now, |n| &n.as_ref().expect("checked").0),
-        ))
-    }
-
-    /// The plate's mean colour under `rect` of the content being drawn; where no grid is
-    /// known, the fence's mean plate (None without a sampled material).
-    fn plate_under(&self, theme: &Theme, rect: Rect) -> Option<ColorF> {
-        self.crop_part(rect)
-            .and_then(|(part, grid)| grid.mean(part))
-            .or(theme.plate_under_text())
-    }
-
-    /// The least contrast `color` has against the plate anywhere under `rect` of the content
-    /// being drawn (against the fence's mean plate where no grid is known).
-    fn least_contrast_under(&self, theme: &Theme, rect: Rect, color: ColorF) -> Option<f32> {
-        self.crop_part(rect)
-            .and_then(|(part, grid)| grid.least_contrast(part, color))
-            .or_else(|| Some(crate::theme::contrast(color, theme.plate_under_text()?)))
+        })
     }
 
     /// The icon face `dip` DIPs tall, centred in its box, on one line: made once and kept,
@@ -6282,6 +6231,7 @@ impl FenceChrome {
             (height - NOTE_PAD_TOP - others as f32 * row_step).max(CLOCK_BASE_H * CLOCK_SCALE_MIN);
         // A one-line box's text stands this far in from its frame; a bar under a row's text.
         let box_x = (controls::FIELD_PAD_X * tt.k).round();
+        let select_x = (controls::SELECT_PAD_X * tt.k).round();
         let (bar_gap, bar_h) = ((3.0 * tt.k).round(), (3.0 * tt.k).round().max(2.0));
         // The rows before `pinned` stay in place; from there on, the band scrolls: `y` is where
         // the next row goes on the surface (the offset already taken off), `band_top` where the
@@ -6336,7 +6286,7 @@ impl FenceChrome {
                     || row.container
                     || row.cells.iter().any(|c| c.line > 0.0);
                 match before {
-                    Some((_, true)) if ticks => y += SCRIPT_CHECK_GAP - 2.0 * SCRIPT_ROW_PAD_Y,
+                    Some((_, true)) if ticks => y -= 2.0 * SCRIPT_ROW_PAD_Y,
                     Some((last, _)) if last || control => y += SCRIPT_CONTROL_GAP,
                     _ => {}
                 }
@@ -6531,8 +6481,16 @@ impl FenceChrome {
             });
             let arrow = if row.opens { arrow_w } else { 0.0 };
             // A one-line box: the text inside its frame.
-            let inset = if row.line.is_some() { box_x } else { 0.0 };
-            let chevron = if row.dropdown { glyph_w + box_x } else { 0.0 };
+            let inset = match row.line {
+                _ if row.dropdown => select_x,
+                Some(_) => box_x,
+                None => 0.0,
+            };
+            // A drop-down's text ends before the column of its glyph.
+            let chevron = match row.dropdown {
+                true => ((look::COMBO_BOX_DROP_DOWN_COLUMN_WIDTH * tt.k).round() - inset).max(0.0),
+                false => 0.0,
+            };
             // A box's `paddingRight` keeps its text that far from its frame's right edge (a
             // button stands in its corner).
             let more_right = match row.style.map(|s| s.padding[1]) {
@@ -6632,9 +6590,9 @@ impl FenceChrome {
             };
             // The first row's plate starts at the content's top edge, a DIP under where the
             // others' would: its round corners stay whole.
-            // (A to-do row of a plugin: its plate ends half way to the next such row.)
+            // (A to-do row of a plugin: its plate is the row, which the next such row touches.)
             let plate_pad = match row.check {
-                true => SCRIPT_CHECK_GAP / 2.0,
+                true => 0.0,
                 false => SCRIPT_ROW_PAD_Y,
             };
             let plate_top = (y - plate_pad).max(if in_band { band_top - offset } else { 0.0 });
@@ -6658,10 +6616,9 @@ impl FenceChrome {
                 // until its editor opens over it).
                 let state = (hot, row.dropdown && pressed == Some((i, 0)));
                 let kind = controls::field_plate(row);
-                let under = self.plate_under(theme, field);
-                controls::draw_plate(session, theme, px, &plate, field, kind, state, under)?;
+                controls::draw_plate(session, theme, px, &plate, field, kind, state)?;
                 if row.dropdown {
-                    self.draw_dropdown_chevron(session, tt, field, box_x, &secondary)?;
+                    self.draw_dropdown_chevron(session, tt, field, &secondary)?;
                 }
             } else if hot > 0.0 {
                 // Held: the pressed fill, lighter than the hover's (as a WinUI list row).
@@ -6835,22 +6792,20 @@ impl FenceChrome {
         })
     }
 
-    /// The chevron of a drop-down at the right end of its `field`, `pad` DIPs in.
+    /// The chevron of a drop-down at the right end of its `field`: the combo box's glyph in
+    /// its size, its margin in from the right.
     fn draw_dropdown_chevron(
         &self,
         session: &DrawingSession<'_>,
         tt: &ToolText,
         field: Rect,
-        pad: f32,
         brush: &Brush,
     ) -> Result<()> {
-        let glyph = self.layout_in("\u{E70D}", &tt.icon, f32::MAX, f32::MAX)?;
-        let m = glyph.metrics();
-        let at = Vector2::new(
-            field.right - pad - m.width_including_trailing_whitespace,
-            field.top + (field.height() - m.height) / 2.0,
-        );
-        session.draw_text_layout_color(at, &glyph, brush);
+        let size = look::COMBO_BOX_DROP_DOWN_GLYPH_FONT_SIZE * tt.k;
+        let format = self.glyph_format(size)?;
+        let right = field.right - (look::COMBO_BOX_DROP_DOWN_GLYPH_MARGIN_RIGHT * tt.k).round();
+        let on = Rect::from_xywh(right - size, field.top, size, field.height());
+        session.draw_text("\u{E70D}", &format, &on, brush);
         Ok(())
     }
 
@@ -7025,16 +6980,16 @@ impl TodoBrushes {
                 session.draw_ellipse(&ring, &self.ring, px.hair());
             }
             CellMark::Swatch(color) => {
-                // A swatch 32 DIPs wide and 18 tall in the colour, with a neutral hairline (a
-                // square beside a check box read as a check box without its tick).
-                let (wide, tall) = ((32.0 * tt.k).round(), (18.0 * tt.k).round());
-                let top = px.snap(at.1 + (line_h - tall) / 2.0);
-                let square = Rect::from_xywh(px.snap(at.0), top, wide, tall);
-                let corner = (4.0 * tt.k).round();
+                // A swatch in the colour, a square with round corners, in a neutral hairline
+                // (a white one shows on a white plate).
+                let wide = (look::COLOR_SWATCH_SIZE * tt.k).round();
+                let top = px.snap(at.1 + (line_h - wide) / 2.0);
+                let square = Rect::from_xywh(px.snap(at.0), top, wide, wide);
+                let corner = (look::BORDER_RADIUS_MEDIUM * tt.k).round();
                 self.fill.set_color(color);
                 session.fill_rounded_rect(&RoundedRect::uniform(square, corner), &self.fill);
-                let ring = if self.ink.r > 0.5 { 0.3 } else { 0.2 };
-                self.ring.set_color(with_alpha(self.ink, ring));
+                self.ring
+                    .set_color(look::COLOR_NEUTRAL_STROKE1.of(self.ink.r > 0.5));
                 session.draw_rounded_rect(&px.ring(square, corner), &self.ring, px.hair());
             }
         }
@@ -7665,7 +7620,6 @@ mod tests {
             offset,
             follow_row,
             bar: &bar,
-            plate: None,
         };
         let mut drawn = None;
         target
@@ -7754,7 +7708,6 @@ mod tests {
                         offset: 0.0,
                         follow_row: None,
                         bar: &bar,
-                        plate: None,
                     };
                     target
                         .draw(|s| {
@@ -8534,7 +8487,8 @@ mod tests {
     }
 
     #[test]
-    fn a_plugins_to_do_rows_are_28_tall_and_4_apart_and_a_script_fences_keep_their_distances() {
+    fn a_plugins_to_do_rows_are_as_tall_as_a_control_and_touch_and_a_script_fences_keep_their_distances()
+     {
         let todo = |text: &'static str, check: bool| ScriptRowDraw {
             todo: Some(false),
             check,
@@ -8551,13 +8505,10 @@ mod tests {
         let (plugin, _) = drawn_scrolled(300.0, 400.0, &rows(true), 0, 0.0, None);
         let (script, _) = drawn_scrolled(300.0, 400.0, &rows(false), 0, 0.0, None);
         let near = |x: f32, y: f32| (x - y).abs() < 0.01;
-        // A to-do row's area ends half way to the next one: 2 over and under its 28.
+        // A to-do row's area is the row, as tall as a control, and the next one touches it.
         for i in 1..=3 {
             let row = area(&plugin, i);
-            assert!(
-                near(row.bottom - row.top, CONTROL_H + SCRIPT_CHECK_GAP),
-                "{row:?}"
-            );
+            assert!(near(row.bottom - row.top, CONTROL_H), "{row:?}");
         }
         for i in 2..=3 {
             let (above, row) = (area(&plugin, i - 1), area(&plugin, i));
@@ -8567,10 +8518,7 @@ mod tests {
         let (text, first) = (area(&plugin, 0), area(&plugin, 1));
         let gap = 2.0 * SCRIPT_ROW_PAD_Y + SCRIPT_CONTROL_GAP;
         assert!(
-            near(
-                first.top + SCRIPT_CHECK_GAP / 2.0,
-                text.bottom - SCRIPT_ROW_PAD_Y + gap
-            ),
+            near(first.top, text.bottom - SCRIPT_ROW_PAD_Y + gap),
             "{text:?}, {first:?}"
         );
         // A script fence's to-do rows are text rows: one after the other, as tall as a row
@@ -8735,7 +8683,6 @@ mod tests {
                 offset,
                 follow_row: None,
                 bar: &bar,
-                plate: None,
             };
             target
                 .draw(|s| {
@@ -8920,20 +8867,20 @@ mod tests {
             boxed.line = Some((&long, "", lines));
             rows_drawn(320.0, &[boxed]).hits()[0].2.height()
         };
-        // One line is as tall as a control (28 DIPs); more lines stand in a frame of 6 DIPs
-        // over and under them.
+        // One line is as tall as a control; more lines stand in a frame of 6 DIPs over
+        // them and 7 under them.
         let (one, two, four) = (field.height(), tall(2), tall(4));
         let line = (four - two) / 2.0;
         assert!(
-            one == 28.0 && two > one && (two - 2.0 * line - 12.0).abs() < 0.5,
+            one == CONTROL_H && two > one && (two - 2.0 * line - 13.0).abs() < 0.5,
             "{one} {two} {four}"
         );
     }
 
     /// HTML's button: its plate is its cell, as tall as a control, with the text 12 DIPs in
-    /// from its sides (and never narrower than 64), starting where a text box's frame starts.
-    /// A plain button's plate reaches 7 DIPs past its text and is as tall as a row. A quiet
-    /// button with an icon alone is a square.
+    /// from its sides, starting where a text box's frame starts. A plain button's plate
+    /// reaches 7 DIPs past its text and is as tall as a row. A button with an icon alone is
+    /// a square.
     #[test]
     fn a_button_is_a_plate_as_tall_as_a_control() {
         let button = [ScriptCellDraw {
@@ -8963,14 +8910,18 @@ mod tests {
             cell.map(|p| p.rect).expect("the cell's record")
         };
         let (plain, button) = (plate(&plain), plate(&button));
-        assert_eq!((button.left, button.height()), (NOTE_PAD_X, 28.0));
+        assert_eq!((button.left, button.height()), (NOTE_PAD_X, CONTROL_H));
         let text = plain.width() - 14.0;
         assert!(
-            (button.width() - text - 24.0).abs() < 0.01 && plain.height() < 28.0,
+            (button.width() - text - 24.0).abs() < 0.01 && plain.height() < CONTROL_H,
             "{plain:?} {button:?}"
         );
+        // A short label makes a short button: its text and the padding, no least width.
         let (short, tool) = (plate(&short), plate(&tool));
-        assert_eq!((short.width(), short.height()), (64.0, 28.0));
+        assert!(
+            short.height() == CONTROL_H && short.width() > 24.0 && short.width() < 64.0,
+            "{short:?}"
+        );
         assert_eq!((tool.width(), tool.height()), (32.0, 32.0));
     }
 

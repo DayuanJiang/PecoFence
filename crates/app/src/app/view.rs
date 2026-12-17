@@ -1021,7 +1021,6 @@ impl App {
             w.label_ink(self.theme_mode),
             font_dip,
             (self.light_listens(fence, "input"), number, pick),
-            self.ctx.theme.borrow().liquid_glass,
             w.script_box_extras(index),
         );
         // A box inside a container: its editor closes when the box may stand elsewhere.

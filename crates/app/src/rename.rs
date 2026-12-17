@@ -362,7 +362,6 @@ pub fn begin_line_input(
     ink: ColorF,
     font_dip: f32,
     (live, number, pick): (bool, Option<(f64, f64, f64)>, Option<Pick>),
-    glass: bool,
     (more_right, over): (i32, Vec<RECT>),
 ) {
     let dpi = monitors::dpi_for_window(fence_hwnd).max(96);
@@ -377,16 +376,13 @@ pub fn begin_line_input(
     } else {
         0
     };
-    // The field as it shows now: the box's frame, and its ground beside the text.
-    let light_text = 0.2126 * ink.r + 0.7152 * ink.g + 0.0722 * ink.b > 0.5;
-    let hover = pecofence_render::fence_chrome::field_hover_share(light_text, lines > 1);
+    // The field as it shows now: the box's frame, and its ground beside the text. A box
+    // that is typed in keeps its field's fill (its ring and its focus line change), so the
+    // open box's ground is the colour the screen shows.
+    let corner = pecofence_render::control_look::CONTROL_CORNER_RADIUS;
     let ground = paint::ScreenCopy::take(rect).and_then(|copy| {
         let shown = copy.ground(side / 2)?;
-        Some((
-            copy,
-            focused_ground(shown, hover, light_text),
-            if glass { 8.0 } else { 4.0 },
-        ))
+        Some((copy, shown, corner))
     });
     let item_box = ItemBox {
         pad_x: side,
@@ -512,30 +508,6 @@ pub(crate) fn box_colors(ink: ColorF) -> (bool, u32) {
     (dark, ink_over(ink, edit::back_color(dark)))
 }
 
-/// The ground of a plugin's open box. `shown` (a COLORREF) is the colour its field shows
-/// when it opens: the field under the pointer, which has `hover` more white over it than at
-/// rest (`field_hover_share`). The ground is the field at rest: that white taken off again.
-/// Where the text is light it stays there (a lighter box lost the plate's tint and read as
-/// a flash); where the text is dark it is 2 L* lighter, so that the box that is typed in
-/// stands out (measured on the screen that comes to about 3, the pointer's part being an
-/// estimate).
-fn focused_ground(shown: u32, hover: f32, light_text: bool) -> u32 {
-    let [r, g, b, _] = shown.to_le_bytes();
-    let rest =
-        [r, g, b].map(|c| ((f32::from(c) - 255.0 * hover) / (1.0 - hover)).clamp(0.0, 255.0));
-    let at = |part: f32| rest.map(|c| c + (255.0 - c) * part);
-    let ground = match light_text {
-        true => rest,
-        // (In steps of a 400th of the way: fine enough near any colour.)
-        false => (1..=400u16)
-            .map(|step| at(f32::from(step) / 400.0))
-            .find(|c| lstar(*c) - lstar(rest) >= 2.0)
-            .unwrap_or(at(1.0)),
-    };
-    let [r, g, b] = ground.map(|c| c.round() as u8);
-    u32::from_le_bytes([r, g, b, 0])
-}
-
 /// `parts` (rectangles that do not overlap) with `hole` cut out of them.
 fn without(parts: Vec<RECT>, hole: RECT) -> Vec<RECT> {
     let mut out = Vec::with_capacity(parts.len() + 3);
@@ -580,20 +552,6 @@ fn without(parts: Vec<RECT>, hole: RECT) -> Vec<RECT> {
         );
     }
     out
-}
-
-/// CIE L* (0 to 100) of an sRGB colour given in 0 to 255.
-fn lstar(rgb: [f32; 3]) -> f32 {
-    let linear = |c: f32| match c / 255.0 {
-        c if c <= 0.04045 => c / 12.92,
-        c => ((c + 0.055) / 1.055).powf(2.4),
-    };
-    let y = 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2]);
-    if y > 0.008856 {
-        116.0 * y.cbrt() - 16.0
-    } else {
-        903.3 * y
-    }
 }
 
 /// The colour (COLORREF) `ink` shows as on the ground `field` (COLORREF): its own alpha
@@ -1459,44 +1417,11 @@ pub fn end_active(commit: bool) {
 #[cfg(test)]
 mod tests {
     use super::{
-        ITEM_BOX_MAX_LINES, TitlePlace, box_colors, focused_ground, has_reserved_char,
-        invalid_file_name, item_box_place, lstar, rename_hidden_suffix, rename_select_len,
-        title_box_place, without,
+        ITEM_BOX_MAX_LINES, TitlePlace, box_colors, has_reserved_char, invalid_file_name,
+        item_box_place, rename_hidden_suffix, rename_select_len, title_box_place, without,
     };
     use pecofence_core::TitleAlign;
     use pecofence_platform::RECT;
-
-    #[test]
-    fn a_plugins_open_box_has_its_fields_ground_at_rest_and_is_never_a_flash() {
-        let l = |c: u32| {
-            let [r, g, b, _] = c.to_le_bytes();
-            lstar([r, g, b].map(f32::from))
-        };
-        // A field at rest with `hover` of white over it, as the screen shows it under the
-        // pointer (COLORREF: 0x00BBGGRR).
-        let hovered = |rest: u32, hover: f32| {
-            let [r, g, b, _] = rest.to_le_bytes();
-            let [r, g, b] =
-                [r, g, b].map(|c| (f32::from(c) + (255.0 - f32::from(c)) * hover).round() as u8);
-            u32::from_le_bytes([r, g, b, 0])
-        };
-        // Light text: the open box is the field at rest, with the plate's tint (not lighter;
-        // at most 1 L* off by the rounding to whole levels).
-        for rest in [0x0031_2622u32, 0x0048_3A30, 0x0070_5848] {
-            let ground = focused_ground(hovered(rest, 0.033), 0.033, true);
-            assert!(
-                (l(ground) - l(rest)).abs() <= 1.0,
-                "{rest:08X}: {ground:08X}"
-            );
-            let [r, _, b, _] = ground.to_le_bytes();
-            assert!(b > r, "the tint stays: {ground:08X}");
-        }
-        // Dark text: about 2 L* lighter than at rest, never 3.
-        for rest in [0x00C8_B4A0u32, 0x00E6_D8CC, 0x00A0_9080] {
-            let lift = l(focused_ground(hovered(rest, 0.16), 0.16, false)) - l(rest);
-            assert!((1.0..3.0).contains(&lift), "{rest:08X}: {lift} L*");
-        }
-    }
 
     #[test]
     fn the_editors_window_leaves_a_part_over_its_box_free() {

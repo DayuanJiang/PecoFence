@@ -19,6 +19,7 @@ pub mod comp;
 
 pub mod backdrop;
 pub mod bitmaps;
+pub mod control_look;
 pub mod custom_theme;
 pub mod fence_chrome;
 #[allow(

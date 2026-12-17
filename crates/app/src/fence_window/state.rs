@@ -170,13 +170,11 @@ pub(super) struct LockPress {
 }
 
 /// What [`FenceViewState::material_foreground`] keeps for a script or plugin fence: the text
-/// colours with the backing and the plate's colours by cell, with what they were worked out
-/// for (the crop's number, the theme of the plate, the text colours picked, the plate's
-/// opacity and tint).
+/// colours with the backing, with what they were worked out for (the crop's number, the
+/// theme of the plate, the text colours picked, the plate's opacity and tint).
 pub(super) struct PlateKept {
     pub(super) key: (u64, Theme, Theme, u32, Option<[u32; 4]>),
     pub(super) backed: Theme,
-    pub(super) grid: Rc<pecofence_render::theme::PlateGrid>,
 }
 
 pub struct FenceViewState {

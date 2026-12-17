@@ -437,8 +437,8 @@ impl FenceViewState {
         {
             return self.faded(ink.with_backing(kept.backed.backing));
         }
-        // This runs several times a frame: the backing and the plate's colours by cell are
-        // kept for the crop, the plate and the text colour they were worked out for. (Not
+        // This runs several times a frame: the backing is kept for the crop, the plate and
+        // the text colour it was worked out for. (Not
         // over a live wallpaper, whose picture is another one at every frame.)
         let key = (
             self.crop_serial,
@@ -453,13 +453,8 @@ impl FenceViewState {
             return self.faded(kept.backed);
         }
         let backed = ink.with_backing_over(&self.theme, image, opacity, tint);
-        let grid = backed.plate_grid(&self.theme, image, opacity, tint);
         self.plate_kept
-            .replace(live.is_none().then(|| super::PlateKept {
-                key,
-                backed,
-                grid: Rc::new(grid),
-            }));
+            .replace(live.is_none().then_some(super::PlateKept { key, backed }));
         // (Negative: the light backing behind dark text.)
         let strength = match backed.backing.r > 0.5 {
             true => -backed.backing.a,
@@ -2467,25 +2462,11 @@ impl FenceViewState {
             })
         };
         let scale = self.scale();
-        // The plate under the content by cell (kept by `material_foreground`, which the
-        // theme of this drawing comes from), and where the content stands in the crop.
-        let _ = self.material_foreground();
-        let grid = self.plate_kept.borrow().as_ref().map(|k| k.grid.clone());
-        let crop = self.backdrop_rect.map_or((0.0, 0.0), |(_, _, w, h)| {
-            (w as f32 / scale, h as f32 / scale)
-        });
-        let place = [
-            self.content_x as f32 / scale,
-            self.content_y as f32 / scale,
-            crop.0,
-            crop.1,
-        ];
         let scroll = ScriptScroll {
             pinned_rows,
             offset: self.scroll_y,
             follow_row,
             bar: &bar,
-            plate: grid.as_deref().map(|g| (g, place)),
         };
         // The pictures first: decoding changes `self`, and the rows then borrow what it decoded.
         // A blurred one is sharp while the pointer is on it.

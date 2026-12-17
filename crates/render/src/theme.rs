@@ -105,52 +105,6 @@ pub struct Theme {
     pub backing: ColorF,
 }
 
-/// The plate's colours under a fence by a grid of at most 16 x 16 cells over its wallpaper
-/// crop ([`Theme::plate_grid`]).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PlateGrid {
-    cols: u32,
-    rows: u32,
-    colors: Vec<[f32; 3]>,
-}
-
-impl PlateGrid {
-    /// The cells that the part `[left, top, right, bottom]` of the crop lies on (each edge
-    /// as a share of the crop's width or height, 0 to 1).
-    fn cells(&self, part: [f32; 4]) -> impl Iterator<Item = [f32; 3]> + '_ {
-        let span = |from: f32, to: f32, n: u32| {
-            let n = n.max(1) as f32;
-            let first = (from.clamp(0.0, 1.0) * n).floor().min(n - 1.0) as u32;
-            let last = ((to.clamp(0.0, 1.0) * n).ceil() - 1.0).clamp(first as f32, n - 1.0) as u32;
-            first..=last
-        };
-        let (xs, ys) = (
-            span(part[0], part[2], self.cols),
-            span(part[1], part[3], self.rows),
-        );
-        ys.flat_map(move |y| xs.clone().map(move |x| (y * self.cols + x) as usize))
-            .filter_map(|i| self.colors.get(i).copied())
-    }
-
-    /// The mean colour of the plate under `part` (None: the grid is empty).
-    pub fn mean(&self, part: [f32; 4]) -> Option<ColorF> {
-        let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
-        for c in self.cells(part) {
-            sum = [0, 1, 2].map(|i| sum[i] + c[i]);
-            n += 1.0;
-        }
-        (n > 0.0).then(|| ColorF::new(sum[0] / n, sum[1] / n, sum[2] / n, 1.0))
-    }
-
-    /// The least contrast `color` has against the plate anywhere under `part` (None: the
-    /// grid is empty).
-    pub fn least_contrast(&self, part: [f32; 4], color: ColorF) -> Option<f32> {
-        self.cells(part)
-            .map(|c| contrast(color, ColorF::new(c[0], c[1], c[2], 1.0)))
-            .reduce(f32::min)
-    }
-}
-
 /// The colours of the backing: behind light text (#101826) and behind dark text (#F3F6FA).
 pub const BACKING: [f32; 3] = [16.0 / 255.0, 24.0 / 255.0, 38.0 / 255.0];
 pub const BACKING_LIGHT: [f32; 3] = [243.0 / 255.0, 246.0 / 255.0, 250.0 / 255.0];
@@ -869,9 +823,8 @@ impl Theme {
     /// the contrast alone every fence over Windows' light wallpaper got the light backing:
     /// grey text in a groove has under 4.5 : 1 on a plate of L* 68.)
     ///
-    /// The weakest text is the grey text on the plate and each text on the fill of the
-    /// control it stands on (`controls::texts_on_fills`): the grey hint in a field, the label
-    /// of a chosen segment, the grey label in a groove.
+    /// The weakest text is the grey text on the plate and on the fill of the chosen one of
+    /// several (`controls::texts_on_fills`).
     pub fn with_backing_over(
         mut self,
         plate: &Theme,
@@ -926,35 +879,6 @@ impl Theme {
             ));
         }
         self
-    }
-
-    /// The plate's colours under a fence, cell by cell of the grid of samples of its
-    /// wallpaper crop `image`, with this theme's backing over them: what a control is set off
-    /// against at its own place (`plate` is the theme the plate is drawn by).
-    pub fn plate_grid(
-        &self,
-        plate: &Theme,
-        image: &crate::Image,
-        opacity: f32,
-        tint: Option<ColorF>,
-    ) -> PlateGrid {
-        let (cols, rows) = (image.width.min(16), image.height.min(16));
-        let backing = self.backing;
-        let to = [backing.r, backing.g, backing.b];
-        let colors = sample_grid(image)
-            .map(|p| {
-                let crop = [p[2], p[1], p[0]].map(|c| f32::from(c) / 255.0);
-                let under = plate.plate_over(crop, opacity, tint);
-                [0, 1, 2].map(|i| under[i] + (to[i] - under[i]) * backing.a)
-            })
-            .collect();
-        PlateGrid { cols, rows, colors }
-    }
-
-    /// The colour of the plate under the text where it is known (a sampled material): the
-    /// mean plate with the backing over it.
-    pub(crate) fn plate_under_text(&self) -> Option<ColorF> {
-        self.plate
     }
 
     /// Whether `color` has `bar` : 1 against the plate the text was picked for (true where
@@ -1375,33 +1299,6 @@ mod tests {
             *p = [band[2], band[1], band[0], 255];
         }
         image
-    }
-
-    #[test]
-    fn the_plates_colours_by_cell_give_the_mean_and_the_weakest_place_under_a_part() {
-        // A dark wallpaper whose top fifth is bright, under a dark Fluent plate.
-        let dark = Theme::for_mode(ThemeMode::Dark);
-        let image = banded([18, 28, 60], [120, 170, 235]);
-        let ink = dark.over_acrylic(&image, 1.0, None, None);
-        let backed = ink.with_backing_over(&dark, &image, 1.0, None);
-        let grid = backed.plate_grid(&dark, &image, 1.0, None);
-        let luma = |c: ColorF| relative_luminance([c.r, c.g, c.b]);
-        let (top, low) = ([0.0, 0.0, 1.0, 0.1], [0.0, 0.5, 1.0, 1.0]);
-        let (bright, dim) = (grid.mean(top).unwrap(), grid.mean(low).unwrap());
-        assert!(luma(bright) > 2.0 * luma(dim), "{bright:?}, {dim:?}");
-        // The backing is over every cell: the bright part is darker than the bare plate there.
-        let bare = ink.plate_grid(&dark, &image, 1.0, None).mean(top).unwrap();
-        assert!(backed.backing.a > 0.0 && luma(bright) < luma(bare));
-        // White reads worst where the part reaches the band, and a part on one cell is that cell.
-        let white = ColorF::new(1.0, 1.0, 1.0, 1.0);
-        let whole = grid.least_contrast([0.0, 0.0, 1.0, 1.0], white).unwrap();
-        assert!((whole - grid.least_contrast(top, white).unwrap()).abs() < 1e-4);
-        assert!(grid.least_contrast(low, white).unwrap() > whole);
-        let cell = [0.51, 0.51, 0.52, 0.52];
-        let alone = contrast(white, grid.mean(cell).unwrap());
-        assert!((grid.least_contrast(cell, white).unwrap() - alone).abs() < 1e-4);
-        // No samples: nothing to say.
-        assert!(PlateGrid::default().mean(top).is_none());
     }
 
     #[test]

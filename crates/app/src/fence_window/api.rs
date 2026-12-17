@@ -2221,7 +2221,7 @@ impl FenceWindow {
         let row_dip = v.chrome.list_row_height(text_size);
         let (row_h, pad) = (
             (row_dip * scale).round() as i32,
-            (4.0 * scale).round() as i32,
+            (v.chrome.list_pad() * scale).round() as i32,
         );
         let width = field.right - field.left;
         if width <= 0 || options.is_empty() {
@@ -2241,7 +2241,7 @@ impl FenceWindow {
         let rows: Vec<(&str, bool)> = options.iter().map(|o| (o.0.as_str(), o.1)).collect();
         let (w_dip, h_dip) = (width as f32 / scale, height as f32 / scale);
         // Room round the list for its shadow.
-        let margin = (16.0 * scale).round() as i32;
+        let margin = (v.chrome.list_shadow_room() * scale).round() as i32;
         let frame = v
             .stack
             .create_render_target((width + 2 * margin) as u32, (height + 2 * margin) as u32)

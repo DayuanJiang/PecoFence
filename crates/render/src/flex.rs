@@ -260,29 +260,12 @@ pub(super) fn gradient_brush(
 fn css_color(theme: &Theme, color: &str) -> Option<ColorF> {
     let dark = theme.text_primary.r > 0.5;
     match color.trim().to_ascii_lowercase().as_str() {
-        // (The solid set: a card is the library's second neutral, its edge the second stroke.)
-        "buttonface" if controls::solid_controls() => Some(match dark {
-            true => ColorF::from_rgba8(0x1F, 0x1F, 0x1F, 0xFF),
-            false => ColorF::from_rgba8(0xFA, 0xFA, 0xFA, 0xFF),
-        }),
-        "buttonborder" if controls::solid_controls() => Some(match dark {
-            true => ColorF::from_rgba8(0x52, 0x52, 0x52, 0xFF),
-            false => ColorF::from_rgba8(0xE0, 0xE0, 0xE0, 0xFF),
-        }),
-        // A card or a group: a little lighter than the fence's plate (the lowest of the
-        // three tiers of fill: a card, a field, a button), in a faint hairline.
-        "buttonface" if dark => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x0A)),
-        "buttonface" => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x2E)),
-        // (Liquid Glass light: the bright hairline its fields have, so that a card's edge
-        // shows on the glass.)
-        "buttonborder" if theme.liquid_glass && !dark => {
-            Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x66))
-        }
-        "buttonborder" if dark => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x12)),
-        "buttonborder" => Some(ColorF::from_rgba8(0, 0, 0, 0x0F)),
-        // The chosen one of several (a segment, a chip), with the fence's text on it: white
-        // 18 % where the text is light, a standard button's fill where it is dark.
-        "selecteditem" => Some(controls::segment_fills(dark).0),
+        // A control's face and its border, as a standard button has them (a card or a group
+        // drawn with them stands a step off the fence's plate).
+        "buttonface" => Some(look::COLOR_NEUTRAL_BACKGROUND_ALPHA2.of(dark)),
+        "buttonborder" => Some(look::COLOR_NEUTRAL_STROKE1.of(dark)),
+        // The chosen one of several (a segment, a chip), with the fence's text on it.
+        "selecteditem" => Some(controls::selected_fill(theme)),
         "canvastext" | "selecteditemtext" => Some(theme.text_primary),
         "graytext" => Some(theme.text_secondary),
         "accentcolor" => Some(theme.accent),
@@ -1165,7 +1148,10 @@ impl FenceChrome {
         (content, sides): (Rect, (f32, f32)),
         state: (f32, bool),
     ) -> Result<()> {
-        let box_x = (controls::FIELD_PAD_X * p.tt.k).round();
+        let box_x = match row.dropdown {
+            true => (controls::SELECT_PAD_X * p.tt.k).round(),
+            false => (controls::FIELD_PAD_X * p.tt.k).round(),
+        };
         // The text's distance from the frame at the left and the right: the box's own, or
         // its style's padding where that is more.
         let (box_l, box_r) = (box_x.max(sides.0), box_x.max(sides.1));
@@ -1176,19 +1162,16 @@ impl FenceChrome {
             _ => controls::field_size(p.tt.k, text_h, lines).1,
         };
         let field = controls::field_plate(row);
-        let under = self.plate_under(p.theme, content);
-        controls::draw_plate(
-            p.session, p.theme, p.px, p.brush, content, field, state, under,
-        )?;
+        controls::draw_plate(p.session, p.theme, p.px, p.brush, content, field, state)?;
         if row.dropdown {
             p.brush.set_color(p.theme.text_secondary);
-            self.draw_dropdown_chevron(p.session, p.tt, content, box_x, p.brush)?;
+            self.draw_dropdown_chevron(p.session, p.tt, content, p.brush)?;
         }
         let (format, _) = self.flex_format(p.tt, row)?;
-        let chevron = if row.dropdown {
-            (14.0 * p.tt.k).round() + box_x
-        } else {
-            0.0
+        // A drop-down's text ends before the column of its glyph.
+        let chevron = match row.dropdown {
+            true => ((look::COMBO_BOX_DROP_DOWN_COLUMN_WIDTH * p.tt.k).round() - box_r).max(0.0),
+            false => 0.0,
         };
         let text_w = (content.width() - box_l - box_r - chevron).max(1.0);
         let placeholder = value.is_empty();

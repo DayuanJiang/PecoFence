@@ -1,0 +1,224 @@
+//! The look of the controls a light plugin's view is drawn with: every value under the name
+//! it has at its source, for the source's light theme and for its dark one.
+//!
+//! - Sizes, structure and states: WinUI 3's theme resources (microsoft/microsoft-ui-xaml).
+//! - The fills and edges of the controls that stand on a fence's see-through plate (a box
+//!   to type in, a drop-down, a button, a tool button): Fluent UI React's tokens
+//!   (microsoft/fluentui). WinUI's own fills are made for a page that is nearly opaque.
+//! - The drop-down's list: Fluent UI React's Listbox and Option, whole. WinUI marks the
+//!   chosen row with a pill at its left edge, which the owner's rule on stripes rules out.
+//! - Default spacing: Adaptive Cards' HostConfig (microsoft/AdaptiveCards).
+//!
+//! Ours alone are each view's layout and the backing that keeps a fence's text legible
+//! (theme.rs). A fence's text sizes are the user's 文字大小 and a plugin's own sizes and
+//! weights are CSS's, so no default of a control's type is left to set here.
+//!
+//! A fence's text is picked for the plate behind it, whatever the colour mode: dark text
+//! takes the light theme's values, light text the dark theme's ([Shade::of]).
+//!
+//! Not in this table: the check box and the radio button. They are the note fences' own
+//! (16 across, released in 0.3.0), drawn by one painter for notes and plugins.
+
+use windows_canvas::ColorF;
+
+/// A colour of a source's light theme and of its dark theme, each 0xAARRGGBB.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shade(pub u32, pub u32);
+
+impl Shade {
+    /// The colour that goes with a fence's text: the dark theme's beside light text.
+    pub fn of(self, light_text: bool) -> ColorF {
+        let c = if light_text { self.1 } else { self.0 };
+        ColorF::from_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// WinUI 3: microsoft/microsoft-ui-xaml
+// ---------------------------------------------------------------------------------------
+
+// dxaml/xcp/dxaml/themes/generic.xaml
+
+/// TextControlThemeMinHeight: a box of one line. A button's padding and one line of text
+/// come to the same, and ComboBoxMinHeight, SliderHorizontalHeight and CheckBoxHeight are
+/// the same number: the height of every control's line.
+pub const TEXT_CONTROL_THEME_MIN_HEIGHT: f32 = 32.0;
+/// ControlContentThemeFontSize: the text size these sizes go with. A fence's 文字大小
+/// scales them with its text.
+pub const CONTROL_CONTENT_THEME_FONT_SIZE: f32 = 14.0;
+
+// controls/dev/CommonStyles/Common_themeresources.xaml
+
+/// TextControlThemePadding: left, top, right, bottom, inside the border.
+pub const TEXT_CONTROL_THEME_PADDING: [f32; 4] = [10.0, 5.0, 6.0, 6.0];
+/// TextControlBorderThemeThickness.
+pub const TEXT_CONTROL_BORDER_THEME_THICKNESS: f32 = 1.0;
+/// TextControlBorderThemeThicknessFocused, its bottom side: the focus line.
+pub const TEXT_CONTROL_BORDER_THEME_THICKNESS_FOCUSED: f32 = 2.0;
+
+// controls/dev/CommonStyles/Button_themeresources.xaml
+
+/// ButtonPadding: left, top, right, bottom, inside the border.
+pub const BUTTON_PADDING: [f32; 4] = [11.0, 5.0, 11.0, 6.0];
+/// ButtonBorderThemeThickness.
+pub const BUTTON_BORDER_THEME_THICKNESS: f32 = 1.0;
+
+// controls/dev/ComboBox/ComboBox_themeresources.xaml
+
+/// ComboBoxPadding, its left side: where a drop-down's text starts.
+pub const COMBO_BOX_PADDING_LEFT: f32 = 12.0;
+/// The template's DropDownGlyph (E70D): its FontSize, the right side of its Margin, and the
+/// width of the column it stands in, which the text ends before.
+pub const COMBO_BOX_DROP_DOWN_GLYPH_FONT_SIZE: f32 = 12.0;
+pub const COMBO_BOX_DROP_DOWN_GLYPH_MARGIN_RIGHT: f32 = 14.0;
+pub const COMBO_BOX_DROP_DOWN_COLUMN_WIDTH: f32 = 38.0;
+
+// controls/dev/CommonStyles/CornerRadius_themeresources.xaml
+
+/// ControlCornerRadius.
+pub const CONTROL_CORNER_RADIUS: f32 = 4.0;
+
+// microsoft/WinUI-Gallery, WinUIGallery/Samples/Spacing/SpacingPage.xaml
+
+/// "8epx: Spacing between UI controls, control + label": a button's glyph to its label.
+pub const SPACING_CONTROL_LABEL: f32 = 8.0;
+
+// controls/dev/CommonStyles/Slider_themeresources.xaml
+
+/// SliderTrackThemeHeight and SliderTrackCornerRadius.
+pub const SLIDER_TRACK_THEME_HEIGHT: f32 = 4.0;
+pub const SLIDER_TRACK_CORNER_RADIUS: f32 = 2.0;
+/// SliderHorizontalThumbWidth and SliderInnerThumbWidth.
+pub const SLIDER_HORIZONTAL_THUMB_WIDTH: f32 = 18.0;
+pub const SLIDER_INNER_THUMB_WIDTH: f32 = 12.0;
+/// The template's scale of SliderInnerThumb at rest, under the pointer and pressed.
+pub const SLIDER_INNER_THUMB_SCALE: [f32; 3] = [0.86, 1.167, 0.71];
+
+// controls/dev/CommonStyles/Common_themeresources_any.xaml
+
+/// TextOnAccentFillColorPrimary and Secondary: the accent button's label, and pressed.
+pub const TEXT_ON_ACCENT_FILL_COLOR_PRIMARY: Shade = Shade(0xFFFF_FFFF, 0xFF00_0000);
+pub const TEXT_ON_ACCENT_FILL_COLOR_SECONDARY: Shade = Shade(0xB3FF_FFFF, 0x8000_0000);
+/// AccentFillColorSecondaryBrush and AccentFillColorTertiaryBrush: AccentFillColorDefault
+/// at these opacities (under the pointer, pressed). AccentFillColorDefault itself is the
+/// system's accent, SystemAccentColorDark1 in light and SystemAccentColorLight2 in dark:
+/// Theme::accent_beside_text.
+pub const ACCENT_FILL_COLOR_SECONDARY_OPACITY: f32 = 0.9;
+pub const ACCENT_FILL_COLOR_TERTIARY_OPACITY: f32 = 0.8;
+/// ControlStrokeColorOnAccentDefault and Secondary: AccentControlElevationBorderBrush, the
+/// ring of an accent button and its bottom edge.
+pub const CONTROL_STROKE_COLOR_ON_ACCENT_DEFAULT: Shade = Shade(0x14FF_FFFF, 0x14FF_FFFF);
+pub const CONTROL_STROKE_COLOR_ON_ACCENT_SECONDARY: Shade = Shade(0x6600_0000, 0x2300_0000);
+/// ControlStrongFillColorDefault: SliderTrackFill, the empty part of a slider's rail.
+pub const CONTROL_STRONG_FILL_COLOR_DEFAULT: Shade = Shade(0x7200_0000, 0x8BFF_FFFF);
+/// ControlSolidFillColorDefault: SliderOuterThumbBackground.
+pub const CONTROL_SOLID_FILL_COLOR_DEFAULT: Shade = Shade(0xFFFF_FFFF, 0xFF45_4545);
+/// ControlStrokeColorSecondary: the stronger stop of ControlElevationBorderBrush, the ring
+/// of a slider's thumb (SliderThumbBorderBrush).
+pub const CONTROL_STROKE_COLOR_SECONDARY: Shade = Shade(0x2900_0000, 0x18FF_FFFF);
+/// SubtleFillColorSecondary: ListViewItemBackgroundSelected, the chosen one of several
+/// (CSS SelectedItem).
+pub const SUBTLE_FILL_COLOR_SECONDARY: Shade = Shade(0x0900_0000, 0x0FFF_FFFF);
+
+// ---------------------------------------------------------------------------------------
+// Fluent UI React v9: microsoft/fluentui
+// ---------------------------------------------------------------------------------------
+
+// packages/tokens/src/alias/lightColor.ts and darkColor.ts (webLightTheme, webDarkTheme)
+
+/// colorNeutralBackgroundAlpha: a box to type in, a drop-down, a box that cannot be typed
+/// in, in every state.
+pub const COLOR_NEUTRAL_BACKGROUND_ALPHA: Shade = Shade(0x80FF_FFFF, 0x801A_1A1A);
+/// colorNeutralBackgroundAlpha2: a standard button at rest (CSS ButtonFace).
+pub const COLOR_NEUTRAL_BACKGROUND_ALPHA2: Shade = Shade(0xCCFF_FFFF, 0xB31F_1F1F);
+/// colorSubtleBackgroundLightAlphaHover and Pressed: a standard button and a tool button
+/// under the pointer and pressed, in light.
+pub const COLOR_SUBTLE_BACKGROUND_LIGHT_ALPHA_HOVER: Shade = Shade(0xB3FF_FFFF, 0xCC24_2424);
+pub const COLOR_SUBTLE_BACKGROUND_LIGHT_ALPHA_PRESSED: Shade = Shade(0x80FF_FFFF, 0x8024_2424);
+/// colorNeutralBackground1 with Hover and Pressed: the list's ground and a row of it under
+/// the pointer and pressed; in dark also a standard button under the pointer and pressed.
+pub const COLOR_NEUTRAL_BACKGROUND1: Shade = Shade(0xFFFF_FFFF, 0xFF29_2929);
+pub const COLOR_NEUTRAL_BACKGROUND1_HOVER: Shade = Shade(0xFFF5_F5F5, 0xFF3D_3D3D);
+pub const COLOR_NEUTRAL_BACKGROUND1_PRESSED: Shade = Shade(0xFFE0_E0E0, 0xFF1F_1F1F);
+/// colorSubtleBackgroundHover and Pressed: a tool button under the pointer and pressed, in
+/// dark.
+pub const COLOR_SUBTLE_BACKGROUND_HOVER: Shade = Shade(0xFFF5_F5F5, 0xFF38_3838);
+pub const COLOR_SUBTLE_BACKGROUND_PRESSED: Shade = Shade(0xFFE0_E0E0, 0xFF2E_2E2E);
+/// colorNeutralStroke1 with Hover and Pressed: the ring of a box, a drop-down and a
+/// standard button (CSS ButtonBorder); Pressed is also the ring of a box that is typed in.
+pub const COLOR_NEUTRAL_STROKE1: Shade = Shade(0xFFD1_D1D1, 0xFF66_6666);
+pub const COLOR_NEUTRAL_STROKE1_HOVER: Shade = Shade(0xFFC7_C7C7, 0xFF75_7575);
+pub const COLOR_NEUTRAL_STROKE1_PRESSED: Shade = Shade(0xFFB3_B3B3, 0xFF6B_6B6B);
+/// colorNeutralStrokeAccessible with Hover and Pressed: the bottom edge of a box and of a
+/// drop-down.
+pub const COLOR_NEUTRAL_STROKE_ACCESSIBLE: Shade = Shade(0xFF61_6161, 0xFFAD_ADAD);
+pub const COLOR_NEUTRAL_STROKE_ACCESSIBLE_HOVER: Shade = Shade(0xFF57_5757, 0xFFBD_BDBD);
+pub const COLOR_NEUTRAL_STROKE_ACCESSIBLE_PRESSED: Shade = Shade(0xFF4D_4D4D, 0xFFB3_B3B3);
+/// colorStrokeFocus2: the ring of the list's row the keys stand on.
+pub const COLOR_STROKE_FOCUS2: Shade = Shade(0xFF00_0000, 0xFFFF_FFFF);
+/// colorNeutralForegroundDisabled: a row of the list that cannot be chosen.
+pub const COLOR_NEUTRAL_FOREGROUND_DISABLED: Shade = Shade(0xFFBD_BDBD, 0xFF5C_5C5C);
+/// colorNeutralShadowAmbient and colorNeutralShadowKey: black 12 % and 14 %, in dark 24 %
+/// and 28 %.
+pub const COLOR_NEUTRAL_SHADOW_AMBIENT: Shade = Shade(0x1F00_0000, 0x3D00_0000);
+pub const COLOR_NEUTRAL_SHADOW_KEY: Shade = Shade(0x2400_0000, 0x4700_0000);
+
+// packages/tokens/src/utils/shadows.ts
+
+/// shadow16, the list's: "0 0 2px ambient, 0 8px 16px key". The ambient shadow's blur, and
+/// the key shadow's way down and its blur.
+pub const SHADOW16_AMBIENT_BLUR: f32 = 2.0;
+pub const SHADOW16_KEY_Y: f32 = 8.0;
+pub const SHADOW16_KEY_BLUR: f32 = 16.0;
+
+// packages/tokens/src/global/spacings.ts and borderRadius.ts
+
+/// spacingHorizontalXXS: between two rows of the list (Listbox rowGap).
+pub const SPACING_HORIZONTAL_XXS: f32 = 2.0;
+/// spacingHorizontalXS: the list's padding (Listbox), and between a row's check mark and
+/// its text (Option columnGap).
+pub const SPACING_HORIZONTAL_XS: f32 = 4.0;
+/// spacingHorizontalS: a row's text from the row's sides (Option padding).
+pub const SPACING_HORIZONTAL_S: f32 = 8.0;
+/// borderRadiusMedium: the list and a row of it.
+pub const BORDER_RADIUS_MEDIUM: f32 = 4.0;
+
+// packages/react-components/react-combobox/library/src/components/Option/useOptionStyles.styles.ts
+
+/// The check mark's box before a row's text (checkIcon: width and height), and the ring of
+/// the row the keys stand on (its focus border, "2px solid").
+pub const OPTION_CHECK_ICON_SIZE: f32 = 16.0;
+pub const OPTION_FOCUS_BORDER_WIDTH: f32 = 2.0;
+
+// packages/react-components/react-button/library/src/components/Button/useButtonStyles.styles.ts
+
+/// A button with an icon alone is a square: iconOnly minWidth and maxWidth, medium.
+pub const BUTTON_ICON_ONLY_WIDTH: f32 = 32.0;
+
+// packages/react-components/react-swatch-picker/library/src/components/ColorSwatch/useColorSwatchStyles.styles.ts
+
+/// A colour's swatch: width and height at size medium, a square with borderRadiusMedium.
+pub const COLOR_SWATCH_SIZE: f32 = 28.0;
+
+// ---------------------------------------------------------------------------------------
+// Adaptive Cards: microsoft/AdaptiveCards
+// ---------------------------------------------------------------------------------------
+
+// source/shared/cpp/ObjectModel/HostConfig.h
+
+/// SpacingConfig.defaultSpacing: between two rows of which one is a control.
+pub const SPACING_DEFAULT: f32 = 8.0;
+/// ActionsConfig.iconSize: the room of a button's glyph before its label.
+pub const ACTIONS_ICON_SIZE: f32 = 16.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shade_gives_the_light_themes_colour_beside_dark_text_and_the_dark_themes_beside_light() {
+        let alpha = COLOR_NEUTRAL_BACKGROUND_ALPHA;
+        assert_eq!(alpha.of(false), ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x80));
+        assert_eq!(alpha.of(true), ColorF::from_rgba8(0x1A, 0x1A, 0x1A, 0x80));
+    }
+}

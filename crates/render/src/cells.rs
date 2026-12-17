@@ -122,26 +122,13 @@ impl FenceChrome {
             let own = cell.width.map(|w| (w * tt.k).round());
             let scaled = |dip: f32| (dip * tt.k).round();
             natural.push(match cell.button {
-                // A button's plate is its cell: as wide as the plugin says; a tool button
-                // with an icon alone is a square; else the text with its side padding, and
-                // never narrower than a button.
-                Some(kind) => own.unwrap_or_else(|| {
-                    let padded = match Self::glyph_label(cell) {
-                        // A glyph, 8 from the text, both 8 in from the button's sides.
-                        Some(_) => Self::mark_room(tt, cell) + text_w + scaled(8.0),
-                        None => text_w + 2.0 * scaled(controls::BUTTON_PAD_X),
-                    };
-                    match kind {
-                        ButtonKind::Quiet if is_icon_text(text) => {
-                            scaled(cell.line.max(controls::CONTROL_H))
-                        }
-                        // (A tool button's text stands 8 DIPs in.)
-                        ButtonKind::Quiet if Self::glyph_label(cell).is_none() => {
-                            text_w + 2.0 * scaled(8.0)
-                        }
-                        ButtonKind::Quiet => padded,
-                        _ => padded.max(scaled(controls::BUTTON_MIN_W)),
-                    }
+                // A button's plate is its cell: as wide as the plugin says; a button with an
+                // icon alone is a square; else the text with the button's side padding (and
+                // a glyph before the text in the same padding).
+                Some(_) => own.unwrap_or_else(|| match Self::glyph_label(cell) {
+                    _ if is_icon_text(text) => scaled(cell.line.max(look::BUTTON_ICON_ONLY_WIDTH)),
+                    Some(_) => Self::mark_room(tt, cell) + text_w + scaled(controls::BUTTON_PAD_X),
+                    None => text_w + 2.0 * scaled(controls::BUTTON_PAD_X),
                 }),
                 None => Self::mark_room(tt, cell) + own.unwrap_or(text_w),
             });
@@ -402,11 +389,11 @@ impl FenceChrome {
                 None
             }
         };
-        // A slider's rail: its filled part and dot in the accent's shade that goes with the
-        // fence's text, as a check box's, 4 high; its empty part thin and light, 2 high
-        // (`controls::rail_colors`).
+        // A slider's rail, 4 high: its whole length in the track's fill, and over it the
+        // filled part, as the dot, in the accent's shade that goes with the fence's text.
         let dark_plate = theme.text_primary.r > 0.5;
-        let track = session.create_solid_brush(theme.text_primary)?;
+        let track =
+            session.create_solid_brush(look::CONTROL_STRONG_FILL_COLOR_DEFAULT.of(dark_plate))?;
         let accent = session.create_solid_brush(theme.accent_beside_text())?;
         let todo = TodoBrushes::new(session, theme)?;
         let pad = (SCRIPT_CELL_PAD_X * tt.k).round();
@@ -439,27 +426,30 @@ impl FenceChrome {
                     let mid = y + cell_h / 2.0;
                     let thumb_x = x + SCRIPT_SLIDER_INSET + span * value;
                     let half = SCRIPT_SLIDER_TRACK_H / 2.0;
-                    // The filled part, 4 high, and the empty part, 2 high, each against the
-                    // plate under its own length.
+                    let corner = look::SLIDER_TRACK_CORNER_RADIUS;
+                    let rail = Rect::from_xywh(x, mid - half, slider_w, 2.0 * half);
                     let filled_on = Rect::from_xywh(x, mid - half, thumb_x - x, 2.0 * half);
-                    let empty_on = Rect::from_xywh(thumb_x, mid - 1.0, x + slider_w - thumb_x, 2.0);
-                    let (empty, filled, hairline) = controls::rail_colors(
+                    session.fill_rounded_rect(&RoundedRect::uniform(rail, corner), &track);
+                    // The filled part and the dot: the accent (or the plugin's own colour),
+                    // at 90 % under the pointer and at 80 % while the thumb is held.
+                    let down = pressed == Some((row, c));
+                    let strength = match down {
+                        true => look::ACCENT_FILL_COLOR_TERTIARY_OPACITY,
+                        false => 1.0 - (1.0 - look::ACCENT_FILL_COLOR_SECONDARY_OPACITY) * hot,
+                    };
+                    let filled = cell.color.unwrap_or(theme.accent_beside_text());
+                    accent.set_color(with_alpha(filled, strength));
+                    session.fill_rounded_rect(&RoundedRect::uniform(filled_on, corner), &accent);
+                    let state = (hot, down);
+                    controls::draw_thumb(
+                        session,
                         theme,
-                        self.plate_under(theme, empty_on),
-                        cell.color.unwrap_or(theme.accent_beside_text()),
-                        cell.color.is_some(),
-                        |color| self.least_contrast_under(theme, filled_on, color),
+                        px,
+                        &plate,
+                        (thumb_x, mid),
+                        state,
+                        &accent,
                     );
-                    track.set_color(empty);
-                    session.fill_rounded_rect(&RoundedRect::uniform(empty_on, 1.0), &track);
-                    accent.set_color(filled);
-                    session.fill_rounded_rect(&RoundedRect::uniform(filled_on, half), &accent);
-                    if hairline {
-                        let line = if dark_plate { 0.4 } else { 0.3 };
-                        plate.set_color(with_alpha(theme.text_primary, line));
-                        session.draw_rounded_rect(&px.ring(filled_on, half), &plate, px.hair());
-                    }
-                    controls::draw_thumb(session, theme, px, &plate, (thumb_x, mid), hot, &accent);
                     accent.set_color(theme.accent_beside_text());
                     if cell.clickable {
                         painted.push(row, Part::Cell(c), hit, clip, parent);
@@ -532,12 +522,11 @@ impl FenceChrome {
                             kind,
                             state,
                             cell.radius,
-                            self.plate_under(theme, on),
                         )?;
                         if cell.clickable {
                             painted.push(row, Part::Cell(c), on, clip, parent);
                         }
-                        let ink = cell.color.unwrap_or(controls::plate_ink(theme, kind));
+                        let ink = cell.color.unwrap_or(controls::plate_ink(theme, kind, down));
                         plate.set_color(ink);
                         let icon = is_icon_text(cell.text);
                         if icon && cell.glyph > 0.0 {
@@ -549,7 +538,8 @@ impl FenceChrome {
                         if let Some((glyph, _)) = Self::glyph_label(cell) {
                             let mark = self.layout_in(glyph, &tt.icon, f32::MAX, f32::MAX)?;
                             let top = on.top + (cell_h - mark.metrics().height) / 2.0;
-                            let at = Vector2::new(cx + (8.0 * tt.k).round(), top);
+                            let at =
+                                Vector2::new(cx + (controls::BUTTON_PAD_X * tt.k).round(), top);
                             session.draw_text_layout_color(at, &mark, &plate);
                         }
                         let top = ty + (line_h - layout.metrics().height) / 2.0;
@@ -628,13 +618,18 @@ impl FenceChrome {
     /// The room the box before a cell's text takes: a check box's or a radio button's, and a
     /// colour's swatch, which is 4 DIPs wider.
     fn mark_room(tt: &ToolText, cell: &ScriptCellDraw<'_>) -> f32 {
-        // A button's glyph: 8 in, 16 wide, 8 before the text.
+        // A button's glyph: the button's side padding in, an icon wide, and its distance to
+        // the label.
         if Self::glyph_label(cell).is_some() {
-            return (32.0 * tt.k).round();
+            let room =
+                controls::BUTTON_PAD_X + look::ACTIONS_ICON_SIZE + look::SPACING_CONTROL_LABEL;
+            return (room * tt.k).round();
         }
         match (cell.checkbox, cell.mark) {
             (None, _) => 0.0,
-            (Some(_), CellMark::Swatch(_)) => ((32.0 + NOTE_BOX_GAP) * tt.k).round(),
+            (Some(_), CellMark::Swatch(_)) => {
+                ((look::COLOR_SWATCH_SIZE + NOTE_BOX_GAP) * tt.k).round()
+            }
             (Some(_), _) => tt.todo_room(),
         }
     }
