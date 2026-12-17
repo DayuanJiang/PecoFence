@@ -740,6 +740,16 @@ impl FenceChrome {
             let up = |k: usize| rows[first + k].parent.filter(|_| k > 0).map(|p| p - first);
             std::iter::successors(up(k), |p| up(*p)).any(|p| p == c)
         };
+        // A top-level container that holds one row and has no look of its own: what the view
+        // reader makes of a top-level row with a style or with rich text. Its one row is a
+        // top-level row to the eye and to the pointer.
+        let plain = |s: &pecofence_plugin_host::view::Style| {
+            let none = |l: &Len| matches!(l, Len::Auto) || matches!(l, Len::Px(v) if *v == 0.0);
+            s.background.is_none() && s.border == 0.0 && s.padding.iter().all(none)
+        };
+        let lone = boxes.nodes.len() == 2
+            && rows[first].parent.is_none()
+            && rows[first].style.is_none_or(plain);
         for (k, b) in boxes.order.iter().map(|k| (*k, &boxes.nodes[*k])) {
             if !b.placed.shown {
                 continue;
@@ -828,9 +838,28 @@ impl FenceChrome {
                 up = rows[first + p].parent.filter(|_| p > 0).map(|p| p - first);
             }
             let parent = up.and_then(|p| records[p]);
+            // A bare text (no background, border or padding of its own) wears its plate round
+            // it as a top-level row does, 6 past its box at the sides and 3 over and under it.
+            // For a top-level row (`lone`) that plate is its area for the pointer, whatever
+            // its text is drawn with (a row of rich text is laid out here: it had its text's
+            // box, and two such rows had 6 between them where a click did nothing). Among
+            // other rows in a container a row's area stays its box: its neighbours' boxes
+            // touch it.
+            let bare = !row.container
+                && row.line.is_none()
+                && row.cells.is_empty()
+                && row.style.is_none_or(plain);
             if row.clickable || row.hover {
                 // (A text box's area is its frame: its editor opens over it.)
-                let own = r;
+                let own = match bare && lone && k > 0 {
+                    true => [
+                        r[0] - SCRIPT_ROW_PAD_X,
+                        r[1] - SCRIPT_ROW_PAD_Y,
+                        r[2] + SCRIPT_ROW_PAD_X,
+                        r[3] + SCRIPT_ROW_PAD_Y,
+                    ],
+                    false => r,
+                };
                 let c = b.placed.clip;
                 let shows =
                     own[2].min(c[2]) > own[0].max(c[0]) && own[3].min(c[3]) > own[1].max(c[1]);
@@ -937,11 +966,6 @@ impl FenceChrome {
                 let strength = if pressed == Some((i, 0)) { 0.04 } else { 0.07 };
                 brush.set_color(with_alpha(theme.text_primary, strength * hot));
                 let r = if radius > 0.0 { radius } else { 4.0 };
-                let none = |l: &Len| matches!(l, Len::Auto) || matches!(l, Len::Px(v) if *v == 0.0);
-                let bare = !row.container
-                    && css.is_none_or(|s| {
-                        s.background.is_none() && s.border == 0.0 && s.padding.iter().all(none)
-                    });
                 let plate = match bare {
                     true => Rect {
                         left: rect.left - SCRIPT_ROW_PAD_X,
