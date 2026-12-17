@@ -564,7 +564,17 @@ function PfQuit() {
   for ($i = 0; $i -lt 50 -and (Get-Process pecofence -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }
   $left = [bool](Get-Process pecofence -ErrorAction SilentlyContinue)
   Log "quit; still running: $left"
-  if ($left) { Get-Process pecofence, pecofence-watchdog, pecofence-shell -ErrorAction SilentlyContinue | Stop-Process -Force }
+  if ($left) {
+    # The watchdog first: it starts PecoFence again after an end that looks like a crash. Then
+    # PecoFence by TerminateProcess: Stop-Process passes over a process whose exit code is
+    # already set, which is one that stands inside its own exit (it stayed, and the next
+    # start or the next job met it: plugin-events lost 62 checks that way on 2026-12-17).
+    Get-Process pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force
+    foreach ($p in @(Get-Process pecofence -ErrorAction SilentlyContinue)) { [Th]::Terminate($p.Id, 1) | Out-Null }
+    Get-Process pecofence-shell -ErrorAction SilentlyContinue | Stop-Process -Force
+    for ($i = 0; $i -lt 25 -and (Get-Process pecofence -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }
+    Log "quit: ended by force; still running: $([bool](Get-Process pecofence -ErrorAction SilentlyContinue))"
+  }
 }
 function Quit() { PfQuit }
 
