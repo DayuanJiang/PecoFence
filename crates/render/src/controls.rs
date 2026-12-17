@@ -67,10 +67,66 @@ pub(super) fn field_size(k: f32, text_h: f32, lines: usize) -> (f32, f32) {
     (h, (h - text_h) / 2.0)
 }
 
+/// The other set of defaults, for the pictures of the sixth sample: with
+/// `PECOFENCE_PLUGIN_LOOK=solid` in the environment fields, drop-downs, standard buttons,
+/// boxes that cannot be typed in, cards and the drop-down's list are opaque, in Fluent UI
+/// React's neutral colours as measured on its page; everything else is as without it. Not
+/// a setting of the user's.
+pub fn solid_controls() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        pecofence_core::brand::var_os("PECOFENCE_PLUGIN_LOOK").is_some_and(|v| v == "solid")
+    })
+}
+
+/// A control of the solid set (`solid_controls`): its fill, the hairline round it, and the
+/// stronger bottom edge of a field and a drop-down. `light_text`: the dark colours (the
+/// library's dark theme), else its light ones. Tokens: colorNeutralBackground1 with Hover
+/// and Pressed, colorNeutralStroke1 with Hover and Pressed, colorNeutralStrokeAccessible
+/// with Hover and Pressed; a box that cannot be typed in is colorNeutralBackground3 in
+/// colorNeutralStroke2. None for the accent and the tool button, which are the same in
+/// both sets.
+fn solid_look(
+    plate: Plate,
+    light_text: bool,
+    (hot, down): (f32, bool),
+) -> Option<(ColorF, ColorF, Option<ColorF>)> {
+    let grey = |v: u8| ColorF::from_rgba8(v, v, v, 0xFF);
+    // At rest, under the pointer, held (a field that is held is one that is typed in).
+    let three = |c: [u8; 3]| match down {
+        true => grey(c[2]),
+        false => lerp(grey(c[0]), grey(c[1]), hot),
+    };
+    // (The library's own steps under the pointer, #D1D1D1 to #C7C7C7 and #666666 to
+    // #757575, are lost on a fence: a field's hairline goes to the stroke the library has
+    // for a pressed one, #B3B3B3, and to #8A8A8A on the dark colours.)
+    let (ring, bottom) = match light_text {
+        true => ([0x66, 0x8A, 0x6B], [0xAD, 0xC7, 0xB3]),
+        false => ([0xD1, 0xB3, 0xB3], [0x61, 0x4D, 0x4D]),
+    };
+    let ground = if light_text { 0x29 } else { 0xFF };
+    match (plate, light_text) {
+        (Plate::Field | Plate::Box | Plate::Select, _) => {
+            Some((grey(ground), three(ring), Some(three(bottom))))
+        }
+        (Plate::Button, true) => Some((three([0x29, 0x3D, 0x1F]), three(ring), None)),
+        // (Under the pointer #EBEBEB, the library's "selected" neutral: its #F5F5F5 is 3.5
+        // L* from white and was lost.)
+        (Plate::Button, false) => Some((three([0xFF, 0xEB, 0xE0]), three(ring), None)),
+        (Plate::ReadOnly, true) => Some((grey(0x14), grey(0x52), None)),
+        (Plate::ReadOnly, false) => Some((grey(0xF5), grey(0xE0), None)),
+        (Plate::Accent | Plate::Quiet, _) => None,
+    }
+}
+
 /// How much white a field under the pointer has over it more than at rest (a share of the
 /// way to white), for light text or dark and for a box of several lines or of one: the
 /// editor that opens over a field takes it off the colour the screen shows.
 pub fn field_hover_share(light_text: bool, several: bool) -> f32 {
+    // (A solid field keeps its fill under the pointer.)
+    if solid_controls() {
+        return 0.0;
+    }
     let (rest, hover): (f32, f32) = match (several, light_text) {
         (false, false) => (0.38, 0.48),
         (false, true) => (0.08, 0.11),
@@ -93,7 +149,11 @@ pub(super) fn plate_ink(theme: &Theme, plate: Plate) -> ColorF {
 /// The ground of a drop-down's list (opaque: it stands over other windows) and its border
 /// (black 14 %, white 18 %), for dark text and for light text.
 fn list_colors(theme: &Theme) -> (ColorF, ColorF) {
+    let grey = |v: u8| ColorF::from_rgba8(v, v, v, 0xFF);
     match theme.text_primary.r > 0.5 {
+        // (The solid set: a field's ground and hairline.)
+        true if solid_controls() => (grey(0x29), grey(0x66)),
+        false if solid_controls() => (grey(0xFF), grey(0xD1)),
         true => (
             ColorF::from_rgba8(0x23, 0x2A, 0x38, 0xFF),
             ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x2E),
@@ -130,7 +190,11 @@ pub(crate) fn texts_on_fills(theme: &Theme) -> [(ColorF, ColorF); 3] {
     let light_text = theme.text_primary.r > 0.5;
     let (chosen, groove) = segment_fills(light_text);
     let grey = theme.text_secondary;
-    let field = ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x14);
+    // (A solid field's hint stands on the field alone, whatever the plate is.)
+    let field = match solid_controls() {
+        true => ColorF::TRANSPARENT,
+        false => ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x14),
+    };
     match light_text {
         true => [
             (grey, ColorF::TRANSPARENT),
@@ -540,6 +604,12 @@ pub(super) fn draw_plate_round(
         (Plate::Select, true) | (Plate::Button, true) => Some((white(9.0), false)),
         _ => None,
     };
+    // The solid set has its own fill and edges for the controls it covers.
+    let solid = solid_look(plate, dark, (hot, down)).filter(|_| solid_controls());
+    let (fill, stroke, edge, step) = match solid {
+        Some((fill, ring, bottom)) => (fill, Some(ring), bottom.map(|c| (c, true)), None),
+        None => (fill, stroke, edge, step),
+    };
     let radius = corner.unwrap_or(radius(theme));
     if fill.a > 0.0 {
         brush.set_color(fill);
@@ -614,6 +684,39 @@ mod tests {
         // No plate colour known: fixed shares, no steps.
         assert_eq!(quiet_fills(None, true)[1].a, 0.09);
         assert!(button_steps(None, grey(1.0), true).is_none());
+    }
+
+    #[test]
+    fn the_solid_set_has_opaque_fields_and_buttons_and_leaves_the_accent_and_tool_buttons() {
+        let hex = |c: ColorF| [c.r, c.g, c.b, c.a].map(|v| (v * 255.0).round() as u8);
+        // Dark text: a white field with the library's hairline and a stronger bottom edge;
+        // under the pointer only its edges change.
+        let (fill, ring, bottom) = solid_look(Plate::Field, false, (0.0, false)).unwrap();
+        assert_eq!(hex(fill), [0xFF; 4]);
+        assert_eq!((hex(ring)[0], hex(bottom.unwrap())[0]), (0xD1, 0x61));
+        let (hot_fill, hot_ring, _) = solid_look(Plate::Field, false, (1.0, false)).unwrap();
+        assert_eq!((hex(hot_fill)[0], hex(hot_ring)[0]), (0xFF, 0xB3));
+        // A standard button steps by its fill, and has no stronger edge.
+        let fills = [(0.0, false), (1.0, false), (0.0, true)]
+            .map(|state| hex(solid_look(Plate::Button, false, state).unwrap().0)[0]);
+        assert_eq!(fills, [0xFF, 0xEB, 0xE0]);
+        assert!(
+            solid_look(Plate::Button, false, (0.0, false))
+                .unwrap()
+                .2
+                .is_none()
+        );
+        // Light text: the dark colours.
+        let fills = [(0.0, false), (1.0, false), (0.0, true)]
+            .map(|state| hex(solid_look(Plate::Button, true, state).unwrap().0)[0]);
+        assert_eq!(fills, [0x29, 0x3D, 0x1F]);
+        assert_eq!(
+            hex(solid_look(Plate::Select, true, (0.0, false)).unwrap().0)[0],
+            0x29
+        );
+        // The accent button and the tool button are the same in both sets.
+        assert!(solid_look(Plate::Accent, false, (0.0, false)).is_none());
+        assert!(solid_look(Plate::Quiet, true, (1.0, false)).is_none());
     }
 
     #[test]

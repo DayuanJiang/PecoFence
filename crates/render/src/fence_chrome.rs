@@ -32,7 +32,7 @@ mod chart;
 #[path = "controls.rs"]
 mod controls;
 pub(crate) use controls::texts_on_fills;
-pub use controls::{CONTROL_H, FIELD_PAD_X, FIELD_PAD_Y, field_hover_share};
+pub use controls::{CONTROL_H, FIELD_PAD_X, FIELD_PAD_Y, field_hover_share, solid_controls};
 #[path = "flex.rs"]
 mod flex;
 

@@ -260,6 +260,15 @@ pub(super) fn gradient_brush(
 fn css_color(theme: &Theme, color: &str) -> Option<ColorF> {
     let dark = theme.text_primary.r > 0.5;
     match color.trim().to_ascii_lowercase().as_str() {
+        // (The solid set: a card is the library's second neutral, its edge the second stroke.)
+        "buttonface" if controls::solid_controls() => Some(match dark {
+            true => ColorF::from_rgba8(0x1F, 0x1F, 0x1F, 0xFF),
+            false => ColorF::from_rgba8(0xFA, 0xFA, 0xFA, 0xFF),
+        }),
+        "buttonborder" if controls::solid_controls() => Some(match dark {
+            true => ColorF::from_rgba8(0x52, 0x52, 0x52, 0xFF),
+            false => ColorF::from_rgba8(0xE0, 0xE0, 0xE0, 0xFF),
+        }),
         // A card or a group: a little lighter than the fence's plate (the lowest of the
         // three tiers of fill: a card, a field, a button), in a faint hairline.
         "buttonface" if dark => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x0A)),
