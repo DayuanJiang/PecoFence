@@ -565,19 +565,18 @@ impl FenceChrome {
                 node.fixed = true;
                 fixed(0.0, canvas.height)
             } else if !row.cells.is_empty() {
-                // As a text, its plate round it: the cells stand where a top-level row's do.
-                node.inset = (SCRIPT_ROW_PAD_X, SCRIPT_ROW_PAD_Y);
+                // Its box is its cells': the container's `gap` is the only distance to the
+                // rows beside it.
                 let (natural, narrowest) = self.cells_widths(tt, line_h, row.cells)?;
                 Kind::Cells { natural, narrowest }
             } else if let Some((.., lines)) = row.line {
-                // A text box: its frame is its content, its plate round it.
-                node.inset = (SCRIPT_ROW_PAD_X, SCRIPT_ROW_PAD_Y);
+                // A text box: its frame is its box.
                 Self::measure_input(tt, line_h, lines)
             } else {
                 let (kind, f, dip, head) =
                     self.measure_text(&mut cache.leaves, tt, row, line_h, scale)?;
                 heads[k] = head;
-                (node.em, node.inset) = (dip, (SCRIPT_ROW_PAD_X, SCRIPT_ROW_PAD_Y));
+                node.em = dip;
                 format = Some(f);
                 kind
             };
@@ -919,12 +918,28 @@ impl FenceChrome {
                 self.paint_input(&p, (i, row), line, content, state)?;
                 continue;
             }
-            // The plate of a row a click does something on, under what is in it.
+            // The plate of a row a click does something on, under what is in it. A bare text
+            // (no background, border or padding of its own) has its plate round it as a
+            // top-level row has: it reaches out of the text's box.
             if hot > 0.0 {
                 let strength = if pressed == Some((i, 0)) { 0.04 } else { 0.07 };
                 brush.set_color(with_alpha(theme.text_primary, strength * hot));
                 let r = if radius > 0.0 { radius } else { 4.0 };
-                session.fill_rounded_rect(&RoundedRect::uniform(rect, r), &brush);
+                let none = |l: &Len| matches!(l, Len::Auto) || matches!(l, Len::Px(v) if *v == 0.0);
+                let bare = !row.container
+                    && css.is_none_or(|s| {
+                        s.background.is_none() && s.border == 0.0 && s.padding.iter().all(none)
+                    });
+                let plate = match bare {
+                    true => Rect {
+                        left: rect.left - SCRIPT_ROW_PAD_X,
+                        top: rect.top - SCRIPT_ROW_PAD_Y,
+                        right: rect.right + SCRIPT_ROW_PAD_X,
+                        bottom: rect.bottom + SCRIPT_ROW_PAD_Y,
+                    },
+                    false => rect,
+                };
+                session.fill_rounded_rect(&RoundedRect::uniform(plate, r), &brush);
             }
             if row.container {
                 // A container that cuts what overflows it: its rows are painted inside its

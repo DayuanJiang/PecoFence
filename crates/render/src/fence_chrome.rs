@@ -5195,7 +5195,7 @@ const CHECK_GLYPH: &str = "\u{E73E}";
 const OPEN_GLYPH: &str = "\u{E8A7}";
 /// A script row's hover plate reaches this far past its text.
 const SCRIPT_ROW_PAD_X: f32 = 6.0;
-const SCRIPT_ROW_PAD_Y: f32 = 3.0;
+const SCRIPT_ROW_PAD_Y: f32 = 4.0;
 /// Height a `---` separator takes, its line in the middle (at the normal text size).
 const SCRIPT_SEPARATOR_H: f32 = 11.0;
 /// Room for the arrow of a row that opens something (at the normal text size).
@@ -6240,9 +6240,9 @@ impl FenceChrome {
                 continue;
             }
             if row.container {
-                // Where a row's plate stands: from 10 DIPs to the width less 10, and not above
-                // the content's top edge (as the first row's plate).
-                let top = (y - SCRIPT_ROW_PAD_Y).max(if in_band { band_top - offset } else { 0.0 });
+                // Its box is the content's: from the text's left edge to its right one, as a
+                // text box's frame (its border is in line with the fence's title).
+                let top = y;
                 let from = tops.len();
                 let h = self.draw_container(
                     session,
@@ -6251,8 +6251,8 @@ impl FenceChrome {
                     px,
                     rows,
                     i,
-                    (NOTE_PAD_X - SCRIPT_ROW_PAD_X, top),
-                    (w + 2.0 * SCRIPT_ROW_PAD_X, line_h),
+                    (NOTE_PAD_X, top),
+                    (w, line_h),
                     (if in_band { band_top } else { 0.0 }, height),
                     (hover, pressed),
                     (halo.as_ref(), bitmaps),
