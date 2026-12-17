@@ -1213,16 +1213,19 @@ impl FenceChrome {
         let placeholder = value.is_empty();
         let text = if placeholder { hint } else { value };
         let one_line;
-        let text = if lines == 1 {
+        // A box that is typed in shows its whole line, moved under the caret, not cut.
+        let typed = row.edit.as_ref().filter(|_| lines == 1 && !row.dropdown);
+        let text = if lines == 1 && typed.is_none() {
             one_line = self.fit_width(text, &format, text_w);
             one_line.as_str()
         } else {
             text
         };
         let text = if text.is_empty() { " " } else { text };
-        let layout = match row.dropdown || row.read_only {
-            true => self.layout_in(text, &format, text_w, f32::MAX)?,
-            false => self.layout_typed(text, &format, text_w, p.px.scale)?,
+        let layout = match (typed, row.dropdown || row.read_only) {
+            (Some(_), _) => self.layout_typed(text, &format, box_edit::ONE_LINE, p.px.scale)?,
+            (None, true) => self.layout_in(text, &format, text_w, f32::MAX)?,
+            (None, false) => self.layout_typed(text, &format, text_w, p.px.scale)?,
         };
         let spot = match row.dropdown || row.read_only {
             true => Vector2::new(content.left + box_l, content.top + box_y),
@@ -1248,6 +1251,10 @@ impl FenceChrome {
             let reveal = fade_of(p.hover, (i, 0));
             self.draw_text_blurred(p.session, &layout, text, &format, spot, color, reveal)?;
             return Ok(());
+        }
+        if let Some(edit) = typed {
+            let room = Rect::from_xywh(spot.x, content.top, text_w, content.height());
+            return self.paint_edit(p.session, p.theme, (i, edit), &layout, spot, room, color);
         }
         if let (Some((halo, down)), None) = (p.halo, row.color) {
             p.session

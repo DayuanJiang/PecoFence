@@ -115,6 +115,7 @@ fn own_file_op_running() -> bool {
 }
 
 mod api;
+mod box_edit;
 mod consts;
 mod desktop_layout;
 mod dnd;

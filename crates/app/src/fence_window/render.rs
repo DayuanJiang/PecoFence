@@ -2604,6 +2604,11 @@ impl FenceViewState {
                     .collect()
             })
             .collect();
+        // The box that is typed in: its row, the editor's text and its marks.
+        let typed = (self.box_row()).and_then(|row| {
+            self.box_draw(row)
+                .map(|(text, marks)| (row, text.to_string(), marks))
+        });
         let rows: Vec<ScriptRowDraw<'_>> = script
             .rows
             .iter()
@@ -2620,11 +2625,14 @@ impl FenceViewState {
                 canvas: r.canvas.as_deref().map(|c| (c, &pictures[..])),
                 line: r.input.as_ref().filter(|i| i.is_field()).map(|l| {
                     let lines = if l.kind == "text" { l.lines } else { 1 };
-                    (l.shown(), l.placeholder.as_str(), lines)
+                    // A box that is typed in shows the editor's text.
+                    let shown = (typed.as_ref().filter(|t| t.0 == i)).map_or(l.shown(), |t| &t.1);
+                    (shown, l.placeholder.as_str(), lines)
                 }),
                 dropdown: r.input.as_ref().is_some_and(|i| i.kind == "select"),
                 calendar: r.input.as_ref().is_some_and(|i| i.kind == "date"),
                 read_only: r.input.as_ref().is_some_and(|i| i.read_only),
+                edit: typed.as_ref().filter(|t| t.0 == i).map(|t| t.2),
                 insert: (self.reorder.and_then(|r| r.0))
                     .filter(|gap| gap.row == i)
                     .map(|gap| gap.below),
@@ -2756,6 +2764,7 @@ impl FenceViewState {
             return Ok(None);
         };
         self.script_painted = drawn.painted;
+        self.box_follow();
         // The regions that scroll by themselves keep their place by their id: where each
         // stands now (held to its content) and whether that is its end.
         let rows = self.script.as_ref().map_or(&[][..], |s| &s.rows[..]);

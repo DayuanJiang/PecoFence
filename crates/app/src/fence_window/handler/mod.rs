@@ -440,6 +440,11 @@ impl FenceWindow {
                 if let Some(done) = super::web::on_mouse(h, hwnd, message, wparam, lparam) {
                     return Some(done);
                 }
+                // A box that is typed in on the fence takes the keys, the input method's
+                // messages and the presses first.
+                if let Some(done) = super::box_edit::on_message(h, hwnd, message, wparam, lparam) {
+                    return Some(done);
+                }
                 match message {
                     msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
                     // Alt+F4 / SC_CLOSE while the fence is the active window: fences are

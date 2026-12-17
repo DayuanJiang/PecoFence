@@ -401,6 +401,10 @@ pub struct FenceViewState {
     pub(super) note: Option<String>,
     /// The note is being edited: what its editor holds, drawn in place of `note`.
     pub(super) note_edit: Option<NoteEditView>,
+    /// A plugin's box that is typed in on the fence itself (`box_edit`).
+    pub(super) box_edit: Option<super::box_edit::BoxEdit>,
+    /// Such a box closed while a word was composed: what still comes of the word is dropped.
+    pub(super) box_swallow: bool,
     /// A press in the edited note's text is held: moving the pointer selects.
     pub(super) note_drag: bool,
     /// The press held on a to-do of a note that is not being edited: a click on its

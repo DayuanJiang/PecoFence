@@ -24,6 +24,8 @@ use windows_canvas::{
 };
 use windows_core::{Interface, Result};
 
+#[path = "box_edit.rs"]
+mod box_edit;
 #[path = "canvas.rs"]
 mod canvas;
 #[path = "cells.rs"]
@@ -39,6 +41,7 @@ mod flex;
 #[path = "pickers.rs"]
 mod pickers;
 pub use pickers::{CalendarWords, PickerLook, PickerText};
+pub use box_edit::{EditDraw, EditPlaced};
 
 /// Icon-label font: the system icon-title font (`SPI_GETICONTITLELOGFONT`, which carries
 /// Settings › Accessibility › Text size, see `sysparams::icon_title_font`) with its
@@ -155,6 +158,8 @@ pub struct FenceChrome {
     glyph_fonts: RefCell<Vec<(u32, TextFormat)>>,
     /// Labels and row names shaped for an earlier frame, shared by all fences.
     text_layouts: RefCell<TextLayouts>,
+    /// Where the text of the box that is typed in was drawn last (`edit_placed`).
+    edit_placed: RefCell<Option<EditPlaced>>,
     /// The rows of the note laid out last, with the key of what they were laid out from
     /// (`note_rows`). A redraw asks for a note's rows twice (its height, then the drawing) and
     /// the caret of a note that is being edited redraws it twice a second: a note of 300
@@ -2670,6 +2675,7 @@ impl FenceChrome {
             name_pictures: RefCell::default(),
             glyph_fonts: RefCell::default(),
             text_layouts: RefCell::default(),
+            edit_placed: RefCell::default(),
             note_rows_cache: RefCell::default(),
             flex: RefCell::default(),
             canvas: RefCell::default(),
@@ -5321,6 +5327,8 @@ pub struct ScriptRowDraw<'a> {
     pub calendar: bool,
     /// The box (`line`) cannot be typed in (HTML's `readOnly`): a fainter plate.
     pub read_only: bool,
+    /// The box (`line`) is typed in on the fence itself: its selection, composition and caret.
+    pub edit: Option<EditDraw>,
     /// A row that is dragged among its siblings would go here: a line at this row's top
     /// (false) or bottom (true).
     pub insert: Option<bool>,
@@ -6110,6 +6118,7 @@ impl FenceChrome {
         footer: &str,
         scroll: &ScriptScroll<'_>,
     ) -> Result<ScriptDrawn> {
+        self.edit_placed.replace(None);
         let draw = |pinned_rows: usize| {
             self.draw_script_pass(
                 session,
@@ -6556,17 +6565,25 @@ impl FenceChrome {
             };
             let one_line;
             let lines = row.line.map_or(1, |l| l.2);
-            let text = if row.line.is_some() && lines == 1 {
+            // A box that is typed in shows its whole line, moved under the caret, not cut.
+            let typed = row
+                .edit
+                .as_ref()
+                .filter(|_| row.line.is_some() && lines == 1);
+            let text = if row.line.is_some() && lines == 1 && typed.is_none() {
                 one_line = self.fit_width(text, &format, text_w);
                 one_line.as_str()
             } else {
                 text
             };
             let text = if text.is_empty() { " " } else { text };
-            let typed = row.line.is_some() && !row.dropdown && !row.read_only;
-            let layout = match typed {
-                true => self.layout_typed(text, &format, text_w, scale)?,
-                false => self.layout_in(text, &format, text_w, f32::MAX)?,
+            // The text of a box that can be typed in is laid out with GDI's advances (it does
+            // not move when today's editor opens over it); the fence's own editor keeps them.
+            let gdi = row.line.is_some() && !row.dropdown && !row.read_only;
+            let layout = match (typed, gdi) {
+                (Some(_), _) => self.layout_typed(text, &format, box_edit::ONE_LINE, scale)?,
+                (None, true) => self.layout_typed(text, &format, text_w, scale)?,
+                (None, false) => self.layout_in(text, &format, text_w, f32::MAX)?,
             };
             // A box of several lines is as tall as they are; more text is cut off at its bottom.
             let text_h = match lines {
@@ -6683,7 +6700,7 @@ impl FenceChrome {
             };
             // A text with GDI's advances starts on a whole pixel, as each of its glyphs
             // stands on one (`typed_origin`).
-            let at = match typed {
+            let at = match gdi {
                 true => typed_origin(px, text_x + inset, text_y),
                 false => Vector2::new(text_x + inset, text_y),
             };
@@ -6726,6 +6743,9 @@ impl FenceChrome {
                 }
             } else if row.blur {
                 self.draw_text_blurred(session, &layout, text, &format, at, color, reveal)?;
+            } else if let Some(edit) = typed {
+                let room = Rect::from_xywh(at.x, field.top, text_w, field.height());
+                self.paint_edit(session, theme, (i, edit), &layout, at, room, color)?;
             } else {
                 // A row in a colour of its own keeps it bare: the halo is the fence text's.
                 if let (Some((halo, down)), None) = (&halo, &own) {
@@ -7606,6 +7626,7 @@ mod tests {
             dropdown: false,
             calendar: false,
             read_only: false,
+            edit: None,
             insert: None,
             scroll: None,
             hover: false,

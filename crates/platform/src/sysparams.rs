@@ -102,6 +102,19 @@ pub fn client_area_animation() -> bool {
     read_bool(SPI_GETCLIENTAREAANIMATION, true)
 }
 
+/// `SPI_GETCARETTIMEOUT`: after this long without a change a caret stops blinking, in ms
+/// (default 5000).
+pub fn caret_timeout_ms() -> u32 {
+    const SPI_GETCARETTIMEOUT: i32 = 0x2022;
+    read_u32(SPI_GETCARETTIMEOUT, 5000)
+}
+
+/// `SPI_GETSCREENREADER`: a screen reader says that it runs.
+pub fn screen_reader() -> bool {
+    const SPI_GETSCREENREADER: u32 = 0x0046;
+    read_bool(SPI_GETSCREENREADER as _, false)
+}
+
 /// `SPI_GETWHEELSCROLLLINES`: rows per wheel notch (default 3; `WHEEL_PAGESCROLL` = a page).
 pub fn wheel_scroll_lines() -> u32 {
     read_u32(SPI_GETWHEELSCROLLLINES, 3)

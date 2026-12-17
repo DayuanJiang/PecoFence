@@ -1,0 +1,101 @@
+//! A box that is typed in (a light plugin's text box that the fence itself types in): the
+//! selection under its text, the composition's underline and the caret, and where the text
+//! was drawn, which the window's hit tests and the input method's place go by.
+//!
+//! After Microsoft's PadWrite sample (microsoft/Windows-classic-samples, MIT:
+//! Samples/Win7Samples/multimedia/DirectWrite/PadWrite/TextEditor.cpp, DrawPage and
+//! GetCaretRect): the selection's rectangles from the layout behind the text, the caret a
+//! filled rectangle.
+
+use super::*;
+
+/// The width a one-line text of a box that is typed in is laid out in: it never wraps.
+pub(super) const ONE_LINE: f32 = 100_000.0;
+
+/// What a box that is typed in shows over its text. Places are UTF-16 units of the row's
+/// text as it is drawn (the composition included).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EditDraw {
+    pub selection: (u32, u32),
+    /// The word the input method is composing: underlined.
+    pub composition: Option<(u32, u32)>,
+    /// None while the caret is blinked off.
+    pub caret: Option<u32>,
+    /// How far a one-line text is moved to the left (DIPs).
+    pub scroll: f32,
+}
+
+/// Where the text of the box that is typed in was drawn: the row, the text's layout, the
+/// layout's origin and the room the text shows in (surface DIPs, as the painted records).
+#[derive(Clone)]
+pub struct EditPlaced {
+    pub row: usize,
+    pub layout: TextLayout,
+    pub origin: (f32, f32),
+    pub room: Rect,
+}
+
+impl FenceChrome {
+    /// Where the open box's text was drawn by the last [`Self::draw_script`], if it drew one.
+    pub fn edit_placed(&self) -> Option<EditPlaced> {
+        self.edit_placed.try_borrow().ok()?.clone()
+    }
+
+    /// Draws the text of a box that is typed in: `layout` (its whole text on one line, or
+    /// wrapped at the room's width) from `at`, cut at `room`, in `color`.
+    pub(super) fn paint_edit(
+        &self,
+        session: &DrawingSession<'_>,
+        theme: &Theme,
+        (row, edit): (usize, &EditDraw),
+        layout: &TextLayout,
+        at: Vector2,
+        room: Rect,
+        color: ColorF,
+    ) -> Result<()> {
+        let origin = Vector2::new(at.x - edit.scroll, at.y);
+        if let Ok(mut placed) = self.edit_placed.try_borrow_mut() {
+            *placed = Some(EditPlaced {
+                row,
+                layout: layout.clone(),
+                origin: (origin.x, origin.y),
+                room,
+            });
+        }
+        let _clip = pecofence_platform::d2d::push_axis_aligned_clip(
+            session.raw(),
+            room.left,
+            room.top,
+            room.right,
+            room.bottom,
+        )?;
+        let brush = session.create_solid_brush(with_alpha(theme.accent, 0.4))?;
+        let moved =
+            |r: Rect| Rect::from_xywh(origin.x + r.left, origin.y + r.top, r.width(), r.height());
+        let (from, to) = edit.selection;
+        if to > from {
+            for r in layout.range_rects(from, to - from) {
+                session.fill_rect(&moved(r), &brush);
+            }
+        }
+        brush.set_color(color);
+        session.draw_text_layout_color(origin, layout, &brush);
+        if let Some((from, to)) = edit.composition.filter(|c| c.1 > c.0) {
+            for r in layout.range_rects(from, to - from) {
+                let r = moved(r);
+                session.fill_rect(
+                    &Rect::from_xywh(r.left, r.bottom - 1.0, r.width(), 1.0),
+                    &brush,
+                );
+            }
+        }
+        if let Some(caret) = edit.caret {
+            let r = moved(layout.caret_bounds(caret, false));
+            session.fill_rect(
+                &Rect::from_xywh(r.left - 0.5, r.top, 1.0, r.height()),
+                &brush,
+            );
+        }
+        Ok(())
+    }
+}

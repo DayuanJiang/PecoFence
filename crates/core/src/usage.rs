@@ -282,6 +282,7 @@ const REPORTED_SETTINGS: &[&str] = &[
     "tools.dialogJump",
     "tools.allowSystem",
     "tools.everything",
+    "tools.ownEditor",
     "rules.keepUpdated",
     "rules.unmatched",
 ];

@@ -21,6 +21,7 @@ pub mod script_output;
 pub mod second_start;
 pub mod signin_task;
 pub mod smart;
+pub mod text_edit;
 pub mod type_filter;
 pub mod updates;
 pub mod usage;

@@ -1114,6 +1114,24 @@ impl App {
         let lines = if many { line.lines } else { 1 };
         let max = line.max.unwrap_or(host::view::MAX_LINE);
         tracing::info!(%fence, index, id = ?line.id, chars = line.value.chars().count(), lines, max, font_dip, "plugin fence: its text box opens");
+        // The box is typed in on the fence itself (the setting tools.ownEditor, off by
+        // default): a one-line box, outside a Peek (a fence has no keyboard of its own there)
+        // and while no screen reader runs (the popup's control is what it can read).
+        if line.kind == "line" && self.state.config.settings.tools.own_editor {
+            let (peek, reader) = (w.in_peek(), pecofence_platform::sysparams::screen_reader());
+            tracing::info!(%fence, index, peek, reader, "plugin fence: its text box is typed in on the fence itself; in a Peek or with a screen reader the popup opens as before");
+            if !peek && !reader {
+                let live = self.light_listens(fence, "input");
+                if w.box_open(fence, target, &line.value, max, live) {
+                    self.held
+                        .lines
+                        .insert((fence, target), (line.id.clone(), many, max));
+                } else {
+                    tracing::info!(%fence, index, "plugin fence: the fence did not get the keyboard: no box opens, the row stays as it is, the next press tries again");
+                }
+                return;
+            }
+        }
         let id = line.id.clone();
         let number = (line.kind == "number").then(|| line.span());
         // A date or a time: Windows' picker over the field, with the value and, for a date,
@@ -1307,6 +1325,7 @@ impl App {
     /// box.
     fn plugin_input_open(&self, fence: FenceId) -> bool {
         self.held.popup_open.as_ref().is_some_and(|p| p.0 == fence)
+            || self.window_for(fence).is_some_and(|w| w.box_target().is_some())
             || crate::note_edit::open_for() == Some(fence)
             || matches!(crate::rename::active_target(), Some(crate::rename::RenameTarget::PluginLine(f, _)) if f == fence)
     }
@@ -1337,6 +1356,9 @@ impl App {
             pecofence_platform::flyout::close_active();
         } else if line {
             crate::rename::end_active(true);
+            if let Some(w) = self.window_for(fence) {
+                w.box_close("the plugin stops");
+            }
         }
         let held = self.held.starts.remove(&fence).is_some();
         if note || line || popup || held {

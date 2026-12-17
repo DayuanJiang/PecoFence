@@ -208,6 +208,8 @@ impl FenceWindow {
             note: None,
             web: None,
             note_edit: None,
+            box_edit: None,
+            box_swallow: false,
             note_drag: false,
             todo_drag: None,
             note_slide: Vec::new(),
@@ -669,7 +671,7 @@ impl FenceWindow {
                 y: r.top,
             },
         );
-        format!(
+        let state = format!(
             "title={:?} idle_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?} empty_text_visible={} script_rows_end={:.1}",
             v.title,
             v.idle_layer.opacity(),
@@ -762,7 +764,9 @@ impl FenceWindow {
                     .is_some_and(|(text, _)| !text.is_empty()),
             // The lowest edge of the last row of a script or plugin fence (content DIPs).
             v.script_scroll.rows_end,
-        )
+        );
+        // A box that is typed in on the fence: its row, text, selection, composition, caret.
+        state + &v.box_dump(self.hwnd())
     }
 
     /// Debug-only: this window's next draw found its GPU device gone (what a failed surface
@@ -2404,7 +2408,11 @@ impl FenceWindow {
                 let keys = |s: &Option<ScriptView>| s.as_ref().is_some_and(|s| s.keys);
                 if keys(&v.script) != keys(&script) {
                     tracing::info!(fence = %v.active, keys = keys(&script), "plugin fence: its plugin hears the keys, or no more");
-                    pecofence_platform::ime::set_enabled(v.hwnd, !keys(&script));
+                    // (A box that is typed in on the fence keeps the input method on.)
+                    pecofence_platform::ime::set_enabled(
+                        v.hwnd,
+                        !keys(&script) || v.box_edit.is_some(),
+                    );
                 }
                 v.script = script;
                 // The backing is drawn with the plate: where the view gained or lost its
@@ -2453,6 +2461,13 @@ impl FenceWindow {
                 }
             }
         });
+        // The box that is typed in has no row in the new view: it closes with its text.
+        let gone = (self.view.try_borrow().ok()).is_some_and(|g| {
+            (g.as_ref()).is_some_and(|v| v.box_edit.is_some() && v.box_row().is_none())
+        });
+        if gone {
+            self.box_close("its row is gone from the view");
+        }
     }
 
     /// 脚本栅栏: before new rows of fence `fence` are shown, their bigger pictures go to a
