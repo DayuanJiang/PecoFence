@@ -169,6 +169,16 @@ pub(super) struct LockPress {
     pub(super) leave_only: bool,
 }
 
+/// What [`FenceViewState::material_foreground`] keeps for a script or plugin fence: the text
+/// colours with the backing and the plate's colours by cell, with what they were worked out
+/// for (the crop's number, the theme of the plate, the text colours picked, the plate's
+/// opacity and tint).
+pub(super) struct PlateKept {
+    pub(super) key: (u64, Theme, Theme, u32, Option<[u32; 4]>),
+    pub(super) backed: Theme,
+    pub(super) grid: Rc<pecofence_render::theme::PlateGrid>,
+}
+
 pub struct FenceViewState {
     pub fence_id: FenceId,
     pub title: String,
@@ -575,6 +585,11 @@ pub struct FenceViewState {
     pub(super) content_look: Cell<Option<(ColorF, bool, ColorF)>>,
     pub(super) backdrops: Rc<BackdropSets>,
     pub(super) backdrop_crop: Option<Image>,
+    /// Counts the crops: what was worked out for one crop is kept until the next.
+    pub(super) crop_serial: u64,
+    /// A script or plugin fence's text colours with its backing and the plate's colours by
+    /// cell, as worked out last (`material_foreground`).
+    pub(super) plate_kept: RefCell<Option<PlateKept>>,
     /// Screen rect (left, top, width, height) `backdrop_crop` was cut for. While the height
     /// animates the crop covers the taller end, so the per-frame chrome draws reuse it.
     pub(super) backdrop_rect: Option<(i32, i32, i32, i32)>,

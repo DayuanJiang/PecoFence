@@ -146,6 +146,12 @@ pub struct FenceChrome {
     text_shadows: RefCell<TextShadows>,
     /// The names of the icons as pictures (`name_pictures`), for all fences together.
     name_pictures: RefCell<NamePictures>,
+    /// The icon face in the sizes buttons ask for (a glyph of its own size), by 64ths of a
+    /// DIP, the latest first.
+    glyph_fonts: RefCell<Vec<(u32, TextFormat)>>,
+    /// The plate under the script or plugin fence that is being drawn: its colours by cell
+    /// and where the content stands in the crop they are of (`ScriptScroll::plate`).
+    plate_now: RefCell<Option<(crate::theme::PlateGrid, [f32; 4])>>,
     /// Labels and row names shaped for an earlier frame, shared by all fences.
     text_layouts: RefCell<TextLayouts>,
     /// The rows of the note laid out last, with the key of what they were laid out from
@@ -2651,6 +2657,8 @@ impl FenceChrome {
             row_fonts: RefCell::default(),
             text_shadows: RefCell::default(),
             name_pictures: RefCell::default(),
+            glyph_fonts: RefCell::default(),
+            plate_now: RefCell::default(),
             text_layouts: RefCell::default(),
             note_rows_cache: RefCell::default(),
             flex: RefCell::default(),
@@ -5438,6 +5446,10 @@ pub struct ScriptScroll<'a> {
     /// The scrollbar to draw over the band, None when there is none (the rows fit, or the bar
     /// is faded out).
     pub bar: &'a dyn Fn(ScriptBand) -> Option<ScrollbarDraw>,
+    /// The plate's colours under the fence by cell of its wallpaper crop, and where the
+    /// content stands in that crop: its left and top and the crop's width and height, in
+    /// DIPs. A control is set off against the plate at its own place. None: no sampled plate.
+    pub plate: Option<(&'a crate::theme::PlateGrid, [f32; 4])>,
 }
 
 /// What [`FenceChrome::draw_script`] drew.
@@ -6093,12 +6105,79 @@ impl FenceChrome {
                 scroll,
             )
         };
-        let drawn = draw(scroll.pinned_rows)?;
-        if scroll.pinned_rows > 0 && drawn.band.top > 0.0 && drawn.band.height < SCRIPT_PIN_MIN_BAND
-        {
-            return draw(0);
+        // (A copy of the grid: 256 colours.)
+        *self.plate_now.borrow_mut() = scroll.plate.map(|(grid, place)| (grid.clone(), place));
+        let drawn = draw(scroll.pinned_rows).and_then(|drawn| {
+            let short = scroll.pinned_rows > 0
+                && drawn.band.top > 0.0
+                && drawn.band.height < SCRIPT_PIN_MIN_BAND;
+            if short { draw(0) } else { Ok(drawn) }
+        });
+        *self.plate_now.borrow_mut() = None;
+        drawn
+    }
+
+    /// The part of the wallpaper crop that `rect` of the content being drawn lies on, each
+    /// edge as a share of the crop (None: no plate is known for this drawing).
+    fn crop_part(
+        &self,
+        rect: Rect,
+    ) -> Option<([f32; 4], std::cell::Ref<'_, crate::theme::PlateGrid>)> {
+        let now = self.plate_now.try_borrow().ok()?;
+        let [x, y, w, h] = now.as_ref()?.1;
+        if w <= 0.0 || h <= 0.0 {
+            return None;
         }
-        Ok(drawn)
+        let part = [
+            (x + rect.left) / w,
+            (y + rect.top) / h,
+            (x + rect.right) / w,
+            (y + rect.bottom) / h,
+        ];
+        Some((
+            part,
+            std::cell::Ref::map(now, |n| &n.as_ref().expect("checked").0),
+        ))
+    }
+
+    /// The plate's mean colour under `rect` of the content being drawn; where no grid is
+    /// known, the fence's mean plate (None without a sampled material).
+    fn plate_under(&self, theme: &Theme, rect: Rect) -> Option<ColorF> {
+        self.crop_part(rect)
+            .and_then(|(part, grid)| grid.mean(part))
+            .or(theme.plate_under_text())
+    }
+
+    /// The least contrast `color` has against the plate anywhere under `rect` of the content
+    /// being drawn (against the fence's mean plate where no grid is known).
+    fn least_contrast_under(&self, theme: &Theme, rect: Rect, color: ColorF) -> Option<f32> {
+        self.crop_part(rect)
+            .and_then(|(part, grid)| grid.least_contrast(part, color))
+            .or_else(|| Some(crate::theme::contrast(color, theme.plate_under_text()?)))
+    }
+
+    /// The icon face `dip` DIPs tall, centred in its box, on one line: made once and kept,
+    /// the 8 used last (a button with a glyph of its own size made it at every frame).
+    fn glyph_format(&self, dip: f32) -> Result<TextFormat> {
+        let key = (dip * 64.0).round().max(64.0) as u32;
+        let mut fonts = self.glyph_fonts.borrow_mut();
+        if let Some(i) = fonts.iter().position(|(k, _)| *k == key) {
+            let kept = fonts.remove(i);
+            fonts.insert(0, kept);
+            return Ok(fonts[0].1.clone());
+        }
+        let format = TextFormat::with_locale(
+            crate::theme::font_icons(),
+            key as f32 / 64.0,
+            FontWeight::NORMAL,
+            text_locale(),
+        )?
+        .with_alignment(TextAlignment::Center)
+        .with_paragraph_alignment(ParagraphAlignment::Center)
+        .with_word_wrapping(WordWrapping::NoWrap);
+        fonts.insert(0, (key, format.clone()));
+        fonts.truncate(8);
+        Ok(format)
     }
 
     /// One drawing of [`Self::draw_script`] with `pinned_rows` rows held in place.
@@ -6570,7 +6649,8 @@ impl FenceChrome {
                 // until its editor opens over it).
                 let state = (hot, row.dropdown && pressed == Some((i, 0)));
                 let kind = controls::field_plate(row);
-                controls::draw_plate(session, theme, px, &plate, field, kind, state)?;
+                let under = self.plate_under(theme, field);
+                controls::draw_plate(session, theme, px, &plate, field, kind, state, under)?;
                 if row.dropdown {
                     self.draw_dropdown_chevron(session, tt, field, box_x, &secondary)?;
                 }
@@ -6936,15 +7016,15 @@ impl TodoBrushes {
                 session.draw_ellipse(&ring, &self.ring, px.hair());
             }
             CellMark::Swatch(color) => {
-                // A rounded square 18 DIPs wide in the colour, with a neutral hairline (a
-                // circle read as a chosen radio button).
-                let edge = (18.0 * tt.k).round();
-                let top = px.snap(at.1 + (line_h - edge) / 2.0);
-                let square = Rect::from_xywh(px.snap(at.0), top, edge, edge);
+                // A swatch 32 DIPs wide and 18 tall in the colour, with a neutral hairline (a
+                // square beside a check box read as a check box without its tick).
+                let (wide, tall) = ((32.0 * tt.k).round(), (18.0 * tt.k).round());
+                let top = px.snap(at.1 + (line_h - tall) / 2.0);
+                let square = Rect::from_xywh(px.snap(at.0), top, wide, tall);
                 let corner = (4.0 * tt.k).round();
                 self.fill.set_color(color);
                 session.fill_rounded_rect(&RoundedRect::uniform(square, corner), &self.fill);
-                let ring = if self.ink.r > 0.5 { 0.4 } else { 0.3 };
+                let ring = if self.ink.r > 0.5 { 0.3 } else { 0.2 };
                 self.ring.set_color(with_alpha(self.ink, ring));
                 session.draw_rounded_rect(&px.ring(square, corner), &self.ring, px.hair());
             }
@@ -7576,6 +7656,7 @@ mod tests {
             offset,
             follow_row,
             bar: &bar,
+            plate: None,
         };
         let mut drawn = None;
         target
@@ -7664,6 +7745,7 @@ mod tests {
                         offset: 0.0,
                         follow_row: None,
                         bar: &bar,
+                        plate: None,
                     };
                     target
                         .draw(|s| {
@@ -8463,7 +8545,10 @@ mod tests {
         // A to-do row's area ends half way to the next one: 2 over and under its 28.
         for i in 1..=3 {
             let row = area(&plugin, i);
-            assert!(near(row.bottom - row.top, CONTROL_H + SCRIPT_CHECK_GAP), "{row:?}");
+            assert!(
+                near(row.bottom - row.top, CONTROL_H + SCRIPT_CHECK_GAP),
+                "{row:?}"
+            );
         }
         for i in 2..=3 {
             let (above, row) = (area(&plugin, i - 1), area(&plugin, i));
@@ -8641,6 +8726,7 @@ mod tests {
                 offset,
                 follow_row: None,
                 bar: &bar,
+                plate: None,
             };
             target
                 .draw(|s| {

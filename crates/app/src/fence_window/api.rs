@@ -276,6 +276,8 @@ impl FenceWindow {
             glass_dark_text: Cell::new(None),
             plate_halo: Cell::new(false),
             backing_logged: Cell::new(0.0),
+            crop_serial: 0,
+            plate_kept: RefCell::new(None),
             fit_first_rows: false,
             bare_dark_text: Cell::new(None),
             light_text: Cell::new(None),
@@ -2207,8 +2209,7 @@ impl FenceWindow {
             let target = v.stack.create_render_target(width as u32, all).ok()?;
             (target.draw(|s| {
                 s.set_transform(&scaled(row_h as f32 / row_dip));
-                (v.chrome)
-                    .draw_list_rows(s, &theme, scale, text_size, w_dip, &rows, chosen, state)
+                (v.chrome).draw_list_rows(s, &theme, scale, text_size, w_dip, &rows, chosen, state)
             }))
             .ok()?;
             target.read_pixels().ok()

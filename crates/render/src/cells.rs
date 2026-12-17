@@ -402,12 +402,11 @@ impl FenceChrome {
                 None
             }
         };
-        // A slider's rail is opaque (the wallpaper and the plate's grain do not show through
-        // it, so it does not fade where the wallpaper gets as light as it is): its empty part
-        // the plate's colour with as much of the text's as sets it off 3 : 1, its fill and dot
-        // in the accent's shade that goes with the fence's text, as a check box's.
+        // A slider's rail: its filled part and dot in the accent's shade that goes with the
+        // fence's text, as a check box's, 4 high; its empty part thin and light, 2 high
+        // (`controls::rail_colors`).
         let dark_plate = theme.text_primary.r > 0.5;
-        let track = session.create_solid_brush(controls::rail_color(theme))?;
+        let track = session.create_solid_brush(theme.text_primary)?;
         let accent = session.create_solid_brush(theme.accent_beside_text())?;
         let todo = TodoBrushes::new(session, theme)?;
         let pad = (SCRIPT_CELL_PAD_X * tt.k).round();
@@ -440,26 +439,28 @@ impl FenceChrome {
                     let mid = y + cell_h / 2.0;
                     let thumb_x = x + SCRIPT_SLIDER_INSET + span * value;
                     let half = SCRIPT_SLIDER_TRACK_H / 2.0;
-                    let bar = |w: f32| {
-                        RoundedRect::uniform(
-                            Rect::from_xywh(x, mid - half, w, SCRIPT_SLIDER_TRACK_H),
-                            half,
-                        )
-                    };
-                    session.fill_rounded_rect(&bar(slider_w), &track);
-                    session.fill_rounded_rect(&bar(thumb_x - x), own.as_ref().unwrap_or(&accent));
-                    // A fill that hardly differs from the plate: a hairline round the filled
-                    // part (the empty part is set off by its own colour).
-                    let fill = cell.color.unwrap_or(theme.accent_beside_text());
-                    if !theme.reads_on_plate(fill, 3.0) {
+                    // The filled part, 4 high, and the empty part, 2 high, each against the
+                    // plate under its own length.
+                    let filled_on = Rect::from_xywh(x, mid - half, thumb_x - x, 2.0 * half);
+                    let empty_on = Rect::from_xywh(thumb_x, mid - 1.0, x + slider_w - thumb_x, 2.0);
+                    let (empty, filled, hairline) = controls::rail_colors(
+                        theme,
+                        self.plate_under(theme, empty_on),
+                        cell.color.unwrap_or(theme.accent_beside_text()),
+                        cell.color.is_some(),
+                        |color| self.least_contrast_under(theme, filled_on, color),
+                    );
+                    track.set_color(empty);
+                    session.fill_rounded_rect(&RoundedRect::uniform(empty_on, 1.0), &track);
+                    accent.set_color(filled);
+                    session.fill_rounded_rect(&RoundedRect::uniform(filled_on, half), &accent);
+                    if hairline {
                         let line = if dark_plate { 0.4 } else { 0.3 };
                         plate.set_color(with_alpha(theme.text_primary, line));
-                        let ring =
-                            Rect::from_xywh(x, mid - half, thumb_x - x, SCRIPT_SLIDER_TRACK_H);
-                        session.draw_rounded_rect(&px.ring(ring, half), &plate, px.hair());
+                        session.draw_rounded_rect(&px.ring(filled_on, half), &plate, px.hair());
                     }
-                    let dot = own.as_ref().unwrap_or(&accent);
-                    controls::draw_thumb(session, theme, px, &plate, (thumb_x, mid), hot, dot);
+                    controls::draw_thumb(session, theme, px, &plate, (thumb_x, mid), hot, &accent);
+                    accent.set_color(theme.accent_beside_text());
                     if cell.clickable {
                         painted.push(row, Part::Cell(c), hit, clip, parent);
                     }
@@ -531,6 +532,7 @@ impl FenceChrome {
                             kind,
                             state,
                             cell.radius,
+                            self.plate_under(theme, on),
                         )?;
                         if cell.clickable {
                             painted.push(row, Part::Cell(c), on, clip, parent);
@@ -540,15 +542,7 @@ impl FenceChrome {
                         let icon = is_icon_text(cell.text);
                         if icon && cell.glyph > 0.0 {
                             // An icon in a size of its own, in the middle of the button.
-                            let format = TextFormat::with_locale(
-                                crate::theme::font_icons(),
-                                cell.glyph * tt.k,
-                                FontWeight::NORMAL,
-                                text_locale(),
-                            )?
-                            .with_alignment(TextAlignment::Center)
-                            .with_paragraph_alignment(ParagraphAlignment::Center)
-                            .with_word_wrapping(WordWrapping::NoWrap);
+                            let format = self.glyph_format(cell.glyph * tt.k)?;
                             session.draw_text(cell.text, &format, &on, &plate);
                             continue;
                         }
@@ -640,7 +634,7 @@ impl FenceChrome {
         }
         match (cell.checkbox, cell.mark) {
             (None, _) => 0.0,
-            (Some(_), CellMark::Swatch(_)) => tt.todo_room() + (2.0 * tt.k).round(),
+            (Some(_), CellMark::Swatch(_)) => ((32.0 + NOTE_BOX_GAP) * tt.k).round(),
             (Some(_), _) => tt.todo_room(),
         }
     }

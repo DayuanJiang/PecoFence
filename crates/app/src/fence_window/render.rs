@@ -410,21 +410,44 @@ impl FenceViewState {
     /// fence also gets the backing its weakest text needs over this part of the wallpaper.
     pub(super) fn material_foreground(&self) -> Theme {
         let ink = self.material_ink();
-        if self.script.is_none() || self.bare() || self.behavior.floating.get() {
-            return ink;
-        }
-        let live = self.live_crop();
-        let Some(image) = live.as_ref().or(self.backdrop_crop.as_ref()) else {
-            return ink;
-        };
         // The plate as each look draws it: a fully transparent one only while it shows.
-        let (opacity, tint) = match (self.is_clear(), self.theme.liquid_glass) {
-            (true, _) if !self.plate_visible_target() => return ink,
-            (true, _) => (1.0, self.style.tint),
-            (false, true) => (self.material_opacity(), self.style.tint),
-            (false, false) => (self.material_opacity(), self.plate_tint()),
+        let plate = match (self.is_clear(), self.theme.liquid_glass) {
+            _ if self.script.is_none() || self.bare() || self.behavior.floating.get() => None,
+            (true, _) if !self.plate_visible_target() => None,
+            (true, _) => Some((1.0, self.style.tint)),
+            (false, true) => Some((self.material_opacity(), self.style.tint)),
+            (false, false) => Some((self.material_opacity(), self.plate_tint())),
         };
+        let live = self.live_crop();
+        let (Some((opacity, tint)), Some(image)) =
+            (plate, live.as_ref().or(self.backdrop_crop.as_ref()))
+        else {
+            self.plate_kept.replace(None);
+            return ink;
+        };
+        // This runs several times a frame: the backing and the plate's colours by cell are
+        // kept for the crop, the plate and the text colour they were worked out for. (Not
+        // over a live wallpaper, whose picture is another one at every frame.)
+        let key = (
+            self.crop_serial,
+            self.theme,
+            ink,
+            opacity.to_bits(),
+            tint.map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits)),
+        );
+        if live.is_none()
+            && let Some(kept) = self.plate_kept.borrow().as_ref().filter(|k| k.key == key)
+        {
+            return kept.backed;
+        }
         let backed = ink.with_backing_over(&self.theme, image, opacity, tint);
+        let grid = backed.plate_grid(&self.theme, image, opacity, tint);
+        self.plate_kept
+            .replace(live.is_none().then(|| super::PlateKept {
+                key,
+                backed,
+                grid: Rc::new(grid),
+            }));
         // (Negative: the light backing behind dark text.)
         let strength = match backed.backing.r > 0.5 {
             true => -backed.backing.a,
@@ -1401,6 +1424,7 @@ impl FenceViewState {
             return false;
         }
         self.backdrop_origin = origin;
+        self.crop_serial += 1;
         self.backdrop_crop = if self.theme.liquid_glass && !set.is_empty() {
             Some(pecofence_render::liquid_glass::foreground_sample(
                 set,
@@ -2380,13 +2404,27 @@ impl FenceViewState {
                 arrow_pressed,
             })
         };
+        let scale = self.scale();
+        // The plate under the content by cell (kept by `material_foreground`, which the
+        // theme of this drawing comes from), and where the content stands in the crop.
+        let _ = self.material_foreground();
+        let grid = self.plate_kept.borrow().as_ref().map(|k| k.grid.clone());
+        let crop = self.backdrop_rect.map_or((0.0, 0.0), |(_, _, w, h)| {
+            (w as f32 / scale, h as f32 / scale)
+        });
+        let place = [
+            self.content_x as f32 / scale,
+            self.content_y as f32 / scale,
+            crop.0,
+            crop.1,
+        ];
         let scroll = ScriptScroll {
             pinned_rows,
             offset: self.scroll_y,
             follow_row,
             bar: &bar,
+            plate: grid.as_deref().map(|g| (g, place)),
         };
-        let scale = self.scale();
         // The pictures first: decoding changes `self`, and the rows then borrow what it decoded.
         // A blurred one is sharp while the pointer is on it.
         let hovered = self.script_hover;

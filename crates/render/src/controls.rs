@@ -18,8 +18,8 @@ pub const FIELD_PAD_Y: f32 = 6.0;
 /// A button's text stands this far in from its sides, and a button is at least this wide.
 pub(super) const BUTTON_PAD_X: f32 = 12.0;
 pub(super) const BUTTON_MIN_W: f32 = 64.0;
-/// Half of a slider's thumb, and of the dot in it.
-pub(super) const THUMB_R: f32 = 8.0;
+/// Half of a slider's thumb (18 across, as WinUI's), and of the dot in it.
+pub(super) const THUMB_R: f32 = 9.0;
 const THUMB_DOT_R: f32 = 6.0;
 
 /// What a plate is drawn for.
@@ -132,51 +132,155 @@ pub(crate) fn texts_on_fills(theme: &Theme) -> [(ColorF, ColorF); 3] {
     }
 }
 
-/// A slider's rail where it is empty: opaque, the plate's colour with as much of the text's
-/// (from 45 % up in steps of 5) as sets it off 3 : 1 from the plate. Where no plate colour is
-/// known, the text's colour at WinUI's share for a rail (ControlStrongFill: white 54 %,
-/// black 45 %).
-pub(super) fn rail_color(theme: &Theme) -> ColorF {
-    let ink = theme.text_primary;
-    let Some(plate) = theme.plate_under_text() else {
-        return with_alpha(ink, if ink.r > 0.5 { 0.54 } else { 0.45 });
-    };
-    let over = |a: f32| {
-        let mix = |c: f32, to: f32| c + (to - c) * a;
-        ColorF::new(mix(plate.r, ink.r), mix(plate.g, ink.g), mix(plate.b, ink.b), 1.0)
-    };
-    (0..=11u8)
-        .map(|s| over(0.45 + 0.05 * f32::from(s)))
-        .find(|c| crate::theme::contrast(*c, plate) >= 3.0)
-        .unwrap_or(over(1.0))
+/// `top` drawn over `under` at its alpha.
+fn over(under: ColorF, top: ColorF) -> ColorF {
+    let mix = |u: f32, t: f32| u + (t - u) * top.a;
+    ColorF::new(
+        mix(under.r, top.r),
+        mix(under.g, top.g),
+        mix(under.b, top.b),
+        1.0,
+    )
 }
 
-/// The fill of a tool button's tile: black over a light plate and white over a dark one, as
-/// much as sets the tile off from the plate by `ratio` : 1 (1.25 at rest, 1.40 under the
-/// pointer, 1.55 held), so that it reads the same in every look. Where no plate colour is
-/// known (a fence without a sampled material) the share `fixed` (percent).
-fn quiet_fill(theme: &Theme, ratio: f32, fixed: f32) -> ColorF {
-    let light_text = theme.text_primary.r > 0.5;
-    let v = if light_text { 1.0 } else { 0.0 };
+/// CIE L* of an opaque colour.
+fn lstar(c: ColorF) -> f32 {
+    crate::theme::lstar([c.r, c.g, c.b])
+}
+
+/// White, or black where `target` is darker than `under`, at the share that brings
+/// `under` to the lightness `target` (CIE L*).
+fn toward_lstar(under: ColorF, target: f32) -> ColorF {
+    let v = if target >= lstar(under) { 1.0 } else { 0.0 };
     let tile = |a: f32| ColorF::new(v, v, v, a);
-    let Some(plate) = theme.plate_under_text() else {
-        return tile(fixed / 100.0);
-    };
-    let over = |a: f32| {
-        let mix = |c: f32| c + (v - c) * a;
-        ColorF::new(mix(plate.r), mix(plate.g), mix(plate.b), 1.0)
-    };
-    // The contrast grows with the share: halving finds it.
-    let (mut low, mut high) = (0.0f32, 0.6f32);
-    for _ in 0..8 {
+    let gap = |a: f32| (lstar(over(under, tile(a))) - lstar(under)).abs();
+    let want = (target - lstar(under)).abs();
+    // The lightness moves one way with the share: halving finds it.
+    let (mut low, mut high) = (0.0f32, 1.0f32);
+    for _ in 0..10 {
         let mid = (low + high) / 2.0;
-        if crate::theme::contrast(over(mid), plate) < ratio {
+        if gap(mid) < want {
             low = mid;
         } else {
             high = mid;
         }
     }
     tile(high)
+}
+
+/// White at the share that sets a tile off from `under` by `ratio` : 1 (all white where
+/// the plate is too light for that).
+fn lighter_by(under: ColorF, ratio: f32) -> ColorF {
+    let tile = |a: f32| ColorF::new(1.0, 1.0, 1.0, a);
+    let (mut low, mut high) = (0.0f32, 1.0f32);
+    for _ in 0..10 {
+        let mid = (low + high) / 2.0;
+        if crate::theme::contrast(over(under, tile(mid)), under) < ratio {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    tile(high)
+}
+
+/// The fills of a tool button's tile at rest, under the pointer and held, on the plate
+/// `under` it. As WinUI's subtle buttons and Fluent UI's: nothing at rest; under the pointer
+/// a tile that is darker than the plate where the text is dark and lighter where it is
+/// light, set off by 1.15 : 1, and held by 1.25 : 1 (WinUI's own shares, black 3.5 % and
+/// white 6 %, are for a nearly opaque ground and are lost on the glass). Where the plate
+/// under it is not known, fixed shares.
+fn quiet_fills(under: Option<ColorF>, light_text: bool) -> [ColorF; 3] {
+    let v = if light_text { 1.0 } else { 0.0 };
+    let tile = |a: f32| ColorF::new(v, v, v, a);
+    let Some(under) = under else {
+        return match light_text {
+            true => [tile(0.0), tile(0.09), tile(0.14)],
+            false => [tile(0.0), tile(0.06), tile(0.10)],
+        };
+    };
+    // The share of black or white that sets the tile off by `ratio`: halving finds it.
+    let by = |ratio: f32| {
+        let (mut low, mut high) = (0.0f32, 0.6f32);
+        for _ in 0..10 {
+            let mid = (low + high) / 2.0;
+            if crate::theme::contrast(over(under, tile(mid)), under) < ratio {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        tile(high)
+    };
+    [tile(0.0), by(1.15), by(1.25)]
+}
+
+/// What is drawn over a standard button's fill under the pointer and held, on the plate
+/// `under` it. The directions are WinUI's and Fluent UI's: where the text is light the
+/// button gets lighter under the pointer and darker held; where it is dark it gets darker
+/// under the pointer and darker still held. The steps are 5 L* each way for light text, 4
+/// and 8 for dark text (the steps of its own fill were 2 to 3 L*, lost in the glass's own
+/// variation).
+fn button_steps(under: Option<ColorF>, rest: ColorF, light_text: bool) -> Option<[ColorF; 2]> {
+    let on = over(under?, rest);
+    let (hot, held) = if light_text {
+        (5.0, -5.0)
+    } else {
+        (-4.0, -8.0)
+    };
+    Some([
+        toward_lstar(on, lstar(on) + hot),
+        toward_lstar(on, lstar(on) + held),
+    ])
+}
+
+/// The fill of a box that cannot be typed in: half a field's, and at least as much white
+/// as sets it off from the plate `under` it by 1.08 : 1.
+fn read_only_fill(under: Option<ColorF>, light_text: bool) -> ColorF {
+    let half: f32 = if light_text { 0.04 } else { 0.19 };
+    let least = under.map_or(0.0, |u| lighter_by(u, 1.08).a);
+    ColorF::new(1.0, 1.0, 1.0, half.max(least))
+}
+
+/// A slider's rail on the plate: the colour of its empty part, of its filled part, and
+/// whether the filled part needs a hairline round it.
+///
+/// The empty part is thin and light: the text's colour at 30 % (white at 32 % where the
+/// text is light); where that is less than 15 L* from the filled part (a plate of middle
+/// lightness), white at 55 %. The filled part is `fill` (the accent that goes with the
+/// text, or the plugin's own colour); the accent is moved towards the text's colour, at
+/// most 60 % of the way, until it has 3 : 1 at the weakest place along its length
+/// (`least` gives a colour's least contrast there), and gets the hairline when it still has
+/// not, as a colour of the plugin's own does.
+pub(super) fn rail_colors(
+    theme: &Theme,
+    under: Option<ColorF>,
+    fill: ColorF,
+    own: bool,
+    least: impl Fn(ColorF) -> Option<f32>,
+) -> (ColorF, ColorF, bool) {
+    let ink = theme.text_primary;
+    let reads = |c: ColorF| least(c).is_none_or(|ratio| ratio >= 3.0);
+    let towards = |step: u8| lerp(fill, ColorF { a: 1.0, ..ink }, 0.05 * f32::from(step));
+    let filled = match own {
+        true => fill,
+        false => (0..=12u8)
+            .map(towards)
+            .find(|c| reads(*c))
+            .unwrap_or(towards(12)),
+    };
+    let light_text = ink.r > 0.5;
+    let thin = ColorF {
+        a: if light_text { 0.32 } else { 0.30 },
+        ..ink
+    };
+    let apart =
+        |empty: ColorF| under.is_none_or(|u| (lstar(over(u, empty)) - lstar(filled)).abs() >= 15.0);
+    let empty = match apart(thin) {
+        true => thin,
+        false => ColorF::new(1.0, 1.0, 1.0, 0.55),
+    };
+    (empty, filled, !reads(filled))
 }
 
 impl FenceChrome {
@@ -202,7 +306,11 @@ impl FenceChrome {
         let all = Rect::from_xywh(margin, margin, width, height);
         // Thirteen plates one over the other, each a DIP smaller: together black 18 %.
         let brush = session.create_solid_brush(ColorF::new(0.0, 0.0, 0.0, 0.0152))?;
-        for grow in (0..=12u8).rev().map(f32::from).filter(|g| *g <= margin - 4.0) {
+        for grow in (0..=12u8)
+            .rev()
+            .map(f32::from)
+            .filter(|g| *g <= margin - 4.0)
+        {
             let plate = Rect::from_xywh(
                 all.left - grow,
                 all.top - grow + 4.0,
@@ -287,9 +395,9 @@ impl FenceChrome {
     }
 }
 
-/// A slider's thumb round `at`: a disc 16 DIPs across whose ring of 2 DIPs stands out from the
-/// plate (white on a light plate, a dark grey on a dark one), and in it a dot drawn with
-/// `dot`.
+/// A slider's thumb round `at`: a disc 18 DIPs across (WinUI's) whose ring of 3 DIPs stands
+/// out from the plate (white on a light plate, a dark grey on a dark one), and in it a dot
+/// of 12 drawn with `dot`.
 pub(super) fn draw_thumb(
     session: &DrawingSession<'_>,
     theme: &Theme,
@@ -324,6 +432,7 @@ pub(super) fn draw_thumb(
 /// always brighter than at rest) and held (`down`), a hairline round it, and for some one
 /// edge drawn stronger (the bottom edge of a field to type in and of a button on a light
 /// plate, the top edge of a drop-down on a dark one). In Liquid Glass no edge is stronger.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_plate(
     session: &DrawingSession<'_>,
     theme: &Theme,
@@ -332,12 +441,14 @@ pub(super) fn draw_plate(
     rect: Rect,
     plate: Plate,
     state: (f32, bool),
+    under: Option<ColorF>,
 ) -> Result<()> {
-    draw_plate_round(session, theme, px, brush, rect, plate, state, None)
+    draw_plate_round(session, theme, px, brush, rect, plate, state, None, under)
 }
 
 /// [`draw_plate`] with corners of the control's own (`corner`: a round button), else the
-/// look's.
+/// look's. `under`: the plate's colour under the control where it is known; a tool button,
+/// a standard button's steps and a box that cannot be typed in are set off against it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_plate_round(
     session: &DrawingSession<'_>,
@@ -348,6 +459,7 @@ pub(super) fn draw_plate_round(
     plate: Plate,
     (hot, down): (f32, bool),
     corner: Option<f32>,
+    under: Option<ColorF>,
 ) -> Result<()> {
     let dark = theme.text_primary.r > 0.5;
     let grey = |v: f32, percent: f32| ColorF {
@@ -369,8 +481,7 @@ pub(super) fn draw_plate_round(
         (Plate::Box, true) => [white(6.0), white(9.0), white(9.0)],
         (Plate::Select, false) => [white(38.0), white(48.0), white(30.0)],
         (Plate::Select, true) => [white(8.0), white(11.0), white(6.0)],
-        (Plate::ReadOnly, false) => [white(14.0); 3],
-        (Plate::ReadOnly, true) => [white(4.0); 3],
+        (Plate::ReadOnly, _) => [read_only_fill(under, dark); 3],
         (Plate::Button, false) => [white(55.0), white(66.0), white(45.0)],
         (Plate::Button, true) => [white(10.0), white(13.0), white(7.0)],
         (Plate::Accent, _) => [
@@ -379,20 +490,26 @@ pub(super) fn draw_plate_round(
             lerp(accent, black(100.0), 0.16),
         ],
         // (It reads as a button at rest, and held it is stronger than under the pointer.)
-        (Plate::Quiet, false) => [
-            quiet_fill(theme, 1.25, 5.0),
-            quiet_fill(theme, 1.40, 9.0),
-            quiet_fill(theme, 1.55, 13.0),
-        ],
-        (Plate::Quiet, true) => [
-            quiet_fill(theme, 1.25, 7.0),
-            quiet_fill(theme, 1.40, 12.0),
-            quiet_fill(theme, 1.55, 16.0),
-        ],
+        (Plate::Quiet, _) => quiet_fills(under, dark),
     };
-    let fill = if down { held } else { lerp(rest, over, hot) };
+    // A standard button on a known plate keeps its fill and gets its step over it.
+    let step = match plate {
+        Plate::Button => button_steps(under, rest, dark).map(|[over, held]| match down {
+            true => held,
+            // (`with_alpha` multiplies the alpha.)
+            false => with_alpha(over, hot),
+        }),
+        _ => None,
+    };
+    let fill = match (step, down) {
+        (Some(_), _) => rest,
+        (None, true) => held,
+        (None, false) => lerp(rest, over, hot),
+    };
     let glass = theme.liquid_glass;
     let stroke = match (plate, dark) {
+        // (A held tool button has an edge, so that it differs from the one under the pointer.)
+        (Plate::Quiet, _) if down => Some(with_alpha(theme.text_primary, 0.3)),
         (Plate::Accent | Plate::Quiet, _) => None,
         (_, false) if glass => Some(white(40.0)),
         (Plate::Button, false) => Some(black(8.0)),
@@ -406,12 +523,17 @@ pub(super) fn draw_plate_round(
         (Plate::Field, false) => Some((black(20.0), true)),
         (Plate::Field, true) => Some((white(24.0), true)),
         (Plate::Select, false) | (Plate::Button, false) => Some((black(16.0), true)),
-        (Plate::Select, true) => Some((white(9.0), false)),
+        // (Light text: WinUI lights the top edge of a button and of a drop-down.)
+        (Plate::Select, true) | (Plate::Button, true) => Some((white(9.0), false)),
         _ => None,
     };
     let radius = corner.unwrap_or(radius(theme));
     if fill.a > 0.0 {
         brush.set_color(fill);
+        session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), brush);
+    }
+    if let Some(step) = step.filter(|s| s.a > 0.0) {
+        brush.set_color(step);
         session.fill_rounded_rect(&RoundedRect::uniform(rect, radius), brush);
     }
     let (ring, hair) = (px.ring(rect, radius), px.hair());
@@ -443,25 +565,68 @@ mod tests {
     use crate::theme::{ThemeMode, contrast};
 
     #[test]
-    fn a_tool_buttons_tile_and_a_sliders_rail_are_set_off_from_the_plate_by_their_ratios() {
-        for (mode, grey) in [(ThemeMode::Dark, 40), (ThemeMode::Light, 215)] {
-            let wallpaper = crate::Image::solid(32, 24, [grey; 3]);
-            let theme = Theme::for_mode(mode).over_acrylic(&wallpaper, 1.0, None, None);
-            let plate = theme.plate_under_text().expect("a sampled plate");
-            let over = |c: ColorF| {
-                let mix = |under: f32, top: f32| under + (top - under) * c.a;
-                ColorF::new(mix(plate.r, c.r), mix(plate.g, c.g), mix(plate.b, c.b), 1.0)
+    fn a_tool_buttons_tile_a_buttons_steps_and_a_read_only_box_are_set_off_from_the_plate() {
+        let grey = |v: f32| ColorF::new(v, v, v, 1.0);
+        for (under, light_text) in [(grey(0.16), true), (grey(0.45), true), (grey(0.78), false)] {
+            let [rest, hot, held] = quiet_fills(Some(under), light_text);
+            let on = |fill: ColorF| over(under, fill);
+            // Nothing at rest; a tile 1.15 : 1 under the pointer and 1.25 : 1 held, lighter
+            // than the plate for light text and darker for dark text.
+            assert_eq!(rest.a, 0.0);
+            assert!((contrast(on(hot), under) - 1.15).abs() < 0.02, "{under:?}");
+            assert!((contrast(on(held), under) - 1.25).abs() < 0.02, "{under:?}");
+            assert_eq!(lstar(on(hot)) > lstar(under), light_text, "{under:?}");
+            // A standard button: its steps under the pointer and held.
+            let fill = ColorF::new(1.0, 1.0, 1.0, if light_text { 0.10 } else { 0.55 });
+            let [up, down] = button_steps(Some(under), fill, light_text).expect("a known plate");
+            let button = on(fill);
+            let (hot, held) = if light_text {
+                (5.0, -5.0)
+            } else {
+                (-4.0, -8.0)
             };
-            for (ratio, fixed) in [(1.25, 5.0), (1.40, 9.0), (1.55, 13.0)] {
-                let got = contrast(over(quiet_fill(&theme, ratio, fixed)), plate);
-                assert!((got - ratio).abs() < 0.03, "{mode:?}: {got} for {ratio}");
-            }
-            let rail = rail_color(&theme);
-            assert!(rail.a == 1.0 && contrast(rail, plate) >= 3.0, "{mode:?}: {rail:?}");
+            assert!(
+                (lstar(over(button, up)) - lstar(button) - hot).abs() < 0.3,
+                "{under:?}"
+            );
+            assert!(
+                (lstar(over(button, down)) - lstar(button) - held).abs() < 0.3,
+                "{under:?}"
+            );
+            // A box that cannot be typed in: at least 1.08 : 1, at least half a field's fill.
+            let quiet = read_only_fill(Some(under), light_text);
+            assert!(contrast(on(quiet), under) >= 1.079, "{under:?}");
+            assert!(quiet.a >= if light_text { 0.04 } else { 0.19 });
         }
-        // No plate colour known: the fixed shares.
-        let plain = Theme::for_mode(ThemeMode::Dark);
-        assert!((quiet_fill(&plain, 1.25, 7.0).a - 0.07).abs() < 1e-6);
-        assert!(rail_color(&plain).a < 1.0);
+        // No plate colour known: fixed shares, no steps.
+        assert_eq!(quiet_fills(None, true)[1].a, 0.09);
+        assert!(button_steps(None, grey(1.0), true).is_none());
+    }
+
+    #[test]
+    fn a_sliders_filled_part_reads_at_its_weakest_place_and_the_empty_part_is_thin_and_light() {
+        let grey = |v: f32| ColorF::new(v, v, v, 1.0);
+        let accent = ColorF::from_rgba8(0x00, 0x5F, 0xB8, 0xFF);
+        // Dark text on a light plate with a place of middle lightness under the rail.
+        let theme = Theme::for_mode(ThemeMode::Light);
+        let weak = grey(0.55);
+        let least = |c: ColorF| Some(contrast(c, weak).min(contrast(c, grey(0.8))));
+        let (empty, filled, hairline) = rail_colors(&theme, Some(grey(0.8)), accent, false, least);
+        assert!(contrast(filled, weak) >= 3.0 && !hairline, "{filled:?}");
+        // Moved towards the text's colour: darker than the accent, and still blue.
+        assert!(lstar(filled) < lstar(accent) && filled.b > filled.r);
+        assert_eq!((empty.r, empty.a), (0.0, 0.30));
+        // A colour of the plugin's own is left as it is and gets the hairline.
+        let own = ColorF::from_rgba8(0xE8, 0x59, 0x0C, 0xFF);
+        let (_, kept, hairline) = rail_colors(&theme, Some(grey(0.8)), own, true, least);
+        assert!(kept == own && hairline);
+        // A plate of middle lightness: the thin dark line is too near the filled part.
+        let (empty, filled, _) = rail_colors(&theme, Some(grey(0.42)), accent, false, |_| None);
+        assert!(filled == accent && empty == ColorF::new(1.0, 1.0, 1.0, 0.55));
+        // Light text (the accent's light shade goes with it): white at 32 %.
+        let dark = Theme::for_mode(ThemeMode::Dark);
+        let light_accent = ColorF::from_rgba8(0x4C, 0xC2, 0xFF, 0xFF);
+        let (empty, ..) = rail_colors(&dark, Some(grey(0.1)), light_accent, false, |_| None);
+        assert_eq!((empty.r, empty.a), (1.0, 0.32));
     }
 }

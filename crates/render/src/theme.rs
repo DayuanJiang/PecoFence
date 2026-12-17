@@ -105,6 +105,52 @@ pub struct Theme {
     pub backing: ColorF,
 }
 
+/// The plate's colours under a fence by a grid of at most 16 x 16 cells over its wallpaper
+/// crop ([`Theme::plate_grid`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlateGrid {
+    cols: u32,
+    rows: u32,
+    colors: Vec<[f32; 3]>,
+}
+
+impl PlateGrid {
+    /// The cells that the part `[left, top, right, bottom]` of the crop lies on (each edge
+    /// as a share of the crop's width or height, 0 to 1).
+    fn cells(&self, part: [f32; 4]) -> impl Iterator<Item = [f32; 3]> + '_ {
+        let span = |from: f32, to: f32, n: u32| {
+            let n = n.max(1) as f32;
+            let first = (from.clamp(0.0, 1.0) * n).floor().min(n - 1.0) as u32;
+            let last = ((to.clamp(0.0, 1.0) * n).ceil() - 1.0).clamp(first as f32, n - 1.0) as u32;
+            first..=last
+        };
+        let (xs, ys) = (
+            span(part[0], part[2], self.cols),
+            span(part[1], part[3], self.rows),
+        );
+        ys.flat_map(move |y| xs.clone().map(move |x| (y * self.cols + x) as usize))
+            .filter_map(|i| self.colors.get(i).copied())
+    }
+
+    /// The mean colour of the plate under `part` (None: the grid is empty).
+    pub fn mean(&self, part: [f32; 4]) -> Option<ColorF> {
+        let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+        for c in self.cells(part) {
+            sum = [0, 1, 2].map(|i| sum[i] + c[i]);
+            n += 1.0;
+        }
+        (n > 0.0).then(|| ColorF::new(sum[0] / n, sum[1] / n, sum[2] / n, 1.0))
+    }
+
+    /// The least contrast `color` has against the plate anywhere under `part` (None: the
+    /// grid is empty).
+    pub fn least_contrast(&self, part: [f32; 4], color: ColorF) -> Option<f32> {
+        self.cells(part)
+            .map(|c| contrast(color, ColorF::new(c[0], c[1], c[2], 1.0)))
+            .reduce(f32::min)
+    }
+}
+
 /// The colours of the backing: behind light text (#101826) and behind dark text (#F3F6FA).
 pub const BACKING: [f32; 3] = [16.0 / 255.0, 24.0 / 255.0, 38.0 / 255.0];
 pub const BACKING_LIGHT: [f32; 3] = [243.0 / 255.0, 246.0 / 255.0, 250.0 / 255.0];
@@ -289,7 +335,7 @@ fn contrast_over(ink: ColorF, plate: [f32; 3]) -> f32 {
 }
 
 /// CIE L* (0 to 100) of an sRGB colour.
-fn lstar(color: [f32; 3]) -> f32 {
+pub(crate) fn lstar(color: [f32; 3]) -> f32 {
     let y = relative_luminance(color);
     if y > 0.008856 {
         116.0 * y.cbrt() - 16.0
@@ -775,7 +821,7 @@ impl Theme {
     }
 
     /// The plate's brightest part over `image` (`brightest`), or its darkest: the plate where
-    /// the crop has the mean colour of its sixteen brightest (darkest) samples of the 256 of
+    /// the crop has the mean colour of its `most` brightest (darkest) samples of the 256 of
     /// the grid. Light text is weakest on the brightest part, dark text on the darkest (a
     /// wallpaper's bright ridge under one row of text is a few samples, which a mean of more
     /// hides). Every step of the plate's recipe is a straight blend, so the plate of the mean
@@ -786,6 +832,7 @@ impl Theme {
         opacity: f32,
         tint: Option<ColorF>,
         brightest: bool,
+        most: usize,
     ) -> [f32; 3] {
         let mut cells = [(0u32, [0u8; 3]); 256];
         let mut count = 0;
@@ -795,7 +842,7 @@ impl Theme {
             count += 1;
         }
         let cells = &mut cells[..count];
-        let most = count.min(16);
+        let most = count.min(most);
         if most == 0 {
             return [0.0; 3];
         }
@@ -837,7 +884,11 @@ impl Theme {
             return self;
         }
         let light_text = self.text_primary.r > 0.5;
-        let worst = plate.extreme_part(image, opacity, tint, light_text);
+        // Light text: the patch behind a few glyphs (4 of the 256 samples; the mean of 16
+        // left the first character of a row at 4.2 : 1 over a bright arc). Dark text: 16,
+        // which the L* 60 condition is set for.
+        let most = if light_text { 4 } else { 16 };
+        let worst = plate.extreme_part(image, opacity, tint, light_text, most);
         let (to, first) = match light_text {
             true => (BACKING, 0.30),
             false if lstar(worst) < BACKING_LIGHT_UNDER => (BACKING_LIGHT, 0.20),
@@ -850,7 +901,8 @@ impl Theme {
         };
         let reads = |a: &f32| {
             let under = [0, 1, 2].map(|i| worst[i] + (to[i] - worst[i]) * a);
-            (texts.iter()).all(|(ink, fill)| contrast_over(*ink, over(under, *fill)) >= SECONDARY_BAR)
+            (texts.iter())
+                .all(|(ink, fill)| contrast_over(*ink, over(under, *fill)) >= SECONDARY_BAR)
         };
         let mut steps = std::iter::once(0.0).chain((0..=13u8).map(|s| first + 0.05 * f32::from(s)));
         let a = steps.find(reads).unwrap_or(0.85).min(0.85);
@@ -862,6 +914,29 @@ impl Theme {
             }
         }
         self
+    }
+
+    /// The plate's colours under a fence, cell by cell of the grid of samples of its
+    /// wallpaper crop `image`, with this theme's backing over them: what a control is set off
+    /// against at its own place (`plate` is the theme the plate is drawn by).
+    pub fn plate_grid(
+        &self,
+        plate: &Theme,
+        image: &crate::Image,
+        opacity: f32,
+        tint: Option<ColorF>,
+    ) -> PlateGrid {
+        let (cols, rows) = (image.width.min(16), image.height.min(16));
+        let backing = self.backing;
+        let to = [backing.r, backing.g, backing.b];
+        let colors = sample_grid(image)
+            .map(|p| {
+                let crop = [p[2], p[1], p[0]].map(|c| f32::from(c) / 255.0);
+                let under = plate.plate_over(crop, opacity, tint);
+                [0, 1, 2].map(|i| under[i] + (to[i] - under[i]) * backing.a)
+            })
+            .collect();
+        PlateGrid { cols, rows, colors }
     }
 
     /// The colour of the plate under the text where it is known (a sampled material): the
@@ -1291,6 +1366,33 @@ mod tests {
     }
 
     #[test]
+    fn the_plates_colours_by_cell_give_the_mean_and_the_weakest_place_under_a_part() {
+        // A dark wallpaper whose top fifth is bright, under a dark Fluent plate.
+        let dark = Theme::for_mode(ThemeMode::Dark);
+        let image = banded([18, 28, 60], [120, 170, 235]);
+        let ink = dark.over_acrylic(&image, 1.0, None, None);
+        let backed = ink.with_backing_over(&dark, &image, 1.0, None);
+        let grid = backed.plate_grid(&dark, &image, 1.0, None);
+        let luma = |c: ColorF| relative_luminance([c.r, c.g, c.b]);
+        let (top, low) = ([0.0, 0.0, 1.0, 0.1], [0.0, 0.5, 1.0, 1.0]);
+        let (bright, dim) = (grid.mean(top).unwrap(), grid.mean(low).unwrap());
+        assert!(luma(bright) > 2.0 * luma(dim), "{bright:?}, {dim:?}");
+        // The backing is over every cell: the bright part is darker than the bare plate there.
+        let bare = ink.plate_grid(&dark, &image, 1.0, None).mean(top).unwrap();
+        assert!(backed.backing.a > 0.0 && luma(bright) < luma(bare));
+        // White reads worst where the part reaches the band, and a part on one cell is that cell.
+        let white = ColorF::new(1.0, 1.0, 1.0, 1.0);
+        let whole = grid.least_contrast([0.0, 0.0, 1.0, 1.0], white).unwrap();
+        assert!((whole - grid.least_contrast(top, white).unwrap()).abs() < 1e-4);
+        assert!(grid.least_contrast(low, white).unwrap() > whole);
+        let cell = [0.51, 0.51, 0.52, 0.52];
+        let alone = contrast(white, grid.mean(cell).unwrap());
+        assert!((grid.least_contrast(cell, white).unwrap() - alone).abs() < 1e-4);
+        // No samples: nothing to say.
+        assert!(PlateGrid::default().mean(top).is_none());
+    }
+
+    #[test]
     fn a_fence_of_rows_gets_the_backing_its_weakest_text_needs_and_no_more() {
         let weakest = |theme: &Theme, under: [f32; 3]| {
             (crate::fence_chrome::texts_on_fills(theme).iter())
@@ -1312,29 +1414,48 @@ mod tests {
         let ink = dark.over_acrylic(&image, 1.0, None, None);
         assert!(ink.text_primary.r > 0.5 && ink.backing.a == 0.0);
         let backed = ink.with_backing_over(&dark, &image, 1.0, None);
-        let (a, worst) = (backed.backing.a, dark.extreme_part(&image, 1.0, None, true));
-        assert!(a >= 0.30 && a < 0.85 && backed.backing.r < 0.1, "{:?}", backed.backing);
+        let (a, worst) = (
+            backed.backing.a,
+            dark.extreme_part(&image, 1.0, None, true, 4),
+        );
+        assert!(
+            a >= 0.30 && a < 0.85 && backed.backing.r < 0.1,
+            "{:?}",
+            backed.backing
+        );
         assert!(((a - 0.30) / 0.05 - ((a - 0.30) / 0.05).round()).abs() < 1e-3);
         assert!(weakest(&backed, under(worst, backed.backing)) >= SECONDARY_BAR);
-        let less = ColorF { a: a - 0.05, ..backed.backing };
+        let less = ColorF {
+            a: a - 0.05,
+            ..backed.backing
+        };
         assert!(a == 0.30 || weakest(&backed, under(worst, less)) < SECONDARY_BAR);
         // The same wallpaper without the band: every text reads, no backing.
         let flat = crate::Image::solid(32, 30, [18, 28, 60]);
         let plain = dark.over_acrylic(&flat, 1.0, None, None);
-        assert_eq!(plain.with_backing_over(&dark, &flat, 1.0, None).backing.a, 0.0);
+        assert_eq!(
+            plain.with_backing_over(&dark, &flat, 1.0, None).backing.a,
+            0.0
+        );
         // Dark text over a light wallpaper with a dark band: the light backing, from 20 %.
         let light = Theme::for_mode(ThemeMode::Light);
         let image = banded([225, 232, 244], [40, 60, 120]);
         let ink = light.over_acrylic(&image, 1.0, None, None);
         assert!(ink.text_primary.r < 0.5);
         let backed = ink.with_backing_over(&light, &image, 1.0, None);
-        let (a, worst) = (backed.backing.a, light.extreme_part(&image, 1.0, None, false));
+        let (a, worst) = (
+            backed.backing.a,
+            light.extreme_part(&image, 1.0, None, false, 16),
+        );
         assert!(a >= 0.20 && backed.backing.r > 0.9, "{:?}", backed.backing);
         assert!(a >= 0.85 || weakest(&backed, under(worst, backed.backing)) >= SECONDARY_BAR);
         // A band that is not darker than L* 60 leaves the plate as it is.
         let image = banded([225, 232, 244], [150, 165, 200]);
         let ink = light.over_acrylic(&image, 1.0, None, None);
-        assert_eq!(ink.with_backing_over(&light, &image, 1.0, None).backing.a, 0.0);
+        assert_eq!(
+            ink.with_backing_over(&light, &image, 1.0, None).backing.a,
+            0.0
+        );
     }
 
     /// Midnight uses white text even in light mode. A notice draws it on the solid card

@@ -264,6 +264,11 @@ fn css_color(theme: &Theme, color: &str) -> Option<ColorF> {
         // three tiers of fill: a card, a field, a button), in a faint hairline.
         "buttonface" if dark => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x0A)),
         "buttonface" => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x2E)),
+        // (Liquid Glass light: the bright hairline its fields have, so that a card's edge
+        // shows on the glass.)
+        "buttonborder" if theme.liquid_glass && !dark => {
+            Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x66))
+        }
         "buttonborder" if dark => Some(ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x12)),
         "buttonborder" => Some(ColorF::from_rgba8(0, 0, 0, 0x0F)),
         // The chosen one of several (a segment, a chip), with the fence's text on it: white
@@ -1132,7 +1137,10 @@ impl FenceChrome {
             _ => controls::field_size(p.tt.k, text_h, lines).1,
         };
         let field = controls::field_plate(row);
-        controls::draw_plate(p.session, p.theme, p.px, p.brush, content, field, state)?;
+        let under = self.plate_under(p.theme, content);
+        controls::draw_plate(
+            p.session, p.theme, p.px, p.brush, content, field, state, under,
+        )?;
         if row.dropdown {
             p.brush.set_color(p.theme.text_secondary);
             self.draw_dropdown_chevron(p.session, p.tt, content, box_x, p.brush)?;
