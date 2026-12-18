@@ -554,13 +554,44 @@ impl FenceChrome {
                             w + 2.0 * pad,
                             line_h + 2.0 * SCRIPT_ROW_PAD_Y,
                         );
-                        // A check box, a radio button and a colour answer the pointer
-                        // themselves, as WinUI's do: no plate behind them.
-                        let marked = cell.checkbox.is_some();
-                        if let Some(color) = fill((row, c), cell.checked).filter(|_| !marked) {
-                            plate.set_color(color);
-                            session
-                                .fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
+                        let state = (hot, pressed == Some((row, c)));
+                        match cell.shape {
+                            // A check box, a radio button and a colour answer the pointer
+                            // themselves, as WinUI's do: no plate behind them.
+                            _ if cell.checkbox.is_some() => {}
+                            // A command: a quiet button inside the cell's bounds, a DIP in
+                            // from the rows over and under it (two such rows do not touch).
+                            CellShape::Command if !cell.checked => {
+                                let on = Rect {
+                                    top: plate_rect.top + 1.0,
+                                    bottom: plate_rect.bottom - 1.0,
+                                    ..plate_rect
+                                };
+                                controls::draw_quiet(session, theme, px, &plate, on, true, state);
+                            }
+                            // One glyph or sign: a square round it under the pointer and
+                            // held, no larger than the cell's bounds.
+                            CellShape::Glyph if !cell.checked => {
+                                let side = (look::QUIET_GLYPH_PLATE * tt.k).round();
+                                let (pw, ph) =
+                                    (side.min(plate_rect.width()), side.min(plate_rect.height()));
+                                let mid = text_x + layout.metrics().width / 2.0;
+                                let on = Rect::from_xywh(
+                                    mid - pw / 2.0,
+                                    ty + (line_h - ph) / 2.0,
+                                    pw,
+                                    ph,
+                                );
+                                controls::draw_quiet(session, theme, px, &plate, on, false, state);
+                            }
+                            // (A cell that is on keeps its accent plate.)
+                            _ => {
+                                if let Some(color) = fill((row, c), cell.checked) {
+                                    plate.set_color(color);
+                                    let round = RoundedRect::uniform(plate_rect, 4.0);
+                                    session.fill_rounded_rect(&round, &plate);
+                                }
+                            }
                         }
                         painted.push(row, Part::Cell(c), plate_rect, clip, parent);
                     } else if cell.blur || cell.hover {
@@ -596,8 +627,12 @@ impl FenceChrome {
                         self.draw_text_blurred(session, layout, text, format, at, color, reveal)?;
                         continue;
                     }
-                    // Text in the fence's own colour gets its halo, as a plain row's does.
-                    if let (Some((halo, down)), None, false) = (halo, &own, icon) {
+                    // Text in the fence's own colour gets its halo, as a plain row's does (a
+                    // command's label stands on its plate and has none).
+                    let plated = cell.clickable && cell.shape == CellShape::Command;
+                    if let (Some((halo, down)), None, false) =
+                        (halo.filter(|_| !plated), &own, icon)
+                    {
                         session.draw_text_layout(Vector2::new(at.x, at.y + down), layout, halo);
                     }
                     session.draw_text_layout_color(at, layout, own.as_ref().unwrap_or(&primary));

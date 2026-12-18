@@ -12,8 +12,13 @@ trap { PfTrap $_; continue }
 # Written to heights.tsv in the run's shots folder: plugin, content height in px, whether the
 # content reaches the fence's bottom (then it scrolls and the number says nothing), and the
 # build's own number (script_rows_end of the dump, 0.5.7 on). With heights-before.tsv: a check
-# for each plugin that it is no taller (1 px for a line's rounding). github and recipes show what
-# the network gives at that moment, which differs from run to run: they are listed, not checked.
+# for each plugin that it is no taller. 4 px are allowed: the content's end is read from the
+# pixels, and the quiet plate of a command cell in the last row (the tree to-do's 全部, the
+# translator's Switch engine) reaches 2 px under its text, inside the cell's bounds, where the
+# plate under the pointer always reached 3; the rows themselves end where they did (the build's
+# own number is the same). A box or a to-do row that grew would be 5 px or more. github and
+# recipes show what the network gives at that moment, which differs from run to run: they are
+# listed, not checked.
 # Measured 2026-12-18, 0.5.6 against this build: calculator 148 and 148, daily-log 162 and 162,
 # tally 114 and 113, todo 126 and 126, translator 332 and 332, tree-todo 251 and 251 (the build
 # before the rule: 156, 171, 121, 162, 350, 260); ten others the same on all three.
@@ -219,7 +224,7 @@ if (Test-Path $beforeFile) {
     $c = $line -split [char]9; $b = $before[$c[0]]
     if (-not $b) { Info "$($c[0]): not in the file of the version before" ''; continue }
     if ('github', 'recipes' -contains $c[0] -or $c[2] -eq '1' -or $b[2] -eq '1') { Info "$($c[0]): listed, not compared" "before $($b[1]) px, now $($c[1]) px$(if ($c[2] -eq '1' -or $b[2] -eq '1') { ' (the content reaches the fence''s bottom)' })"; continue }
-    Check "$($c[0]) is no taller than on the version before" ([int]$c[1] -le [int]$b[1] + 1) "before $($b[1]) px, now $($c[1]) px"
+    Check "$($c[0]) is no taller than on the version before" ([int]$c[1] -le [int]$b[1] + 4) "before $($b[1]) px, now $($c[1]) px"
   }
 } else { Info 'no heights-before.tsv in the extra folder: nothing compared' '' }
 Check 'errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')

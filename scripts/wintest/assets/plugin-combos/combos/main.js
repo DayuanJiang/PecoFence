@@ -7,7 +7,8 @@
 //   4 a one-line box                  5 "gone": the wheel over it takes it out of the view
 //   6 "back": puts "gone" back        7 "slow": 30 ms for every turn of the wheel over it
 //   8, 9, 10 a text in opaque red, in half opaque red, in the fence's own colour
-//   11 three cells in the same three colours
+//   11 three cells in the same three colours (the third, which has no colour of its own, says
+//      appearance: "none": a command cell's plate would lie under its text alone)
 //   12 a drawing: a red square, a half opaque red one, one with a fill that is not read
 // The wheel over "go", "a" and the box turns the view over (one hidden row more, or one fewer).
 // A timer takes 20 ms every second.
@@ -29,7 +30,7 @@ function draw() {
     { text: "MMMMMMMM", id: "c1", color: red },
     { text: "MMMMMMMM", id: "c2", color: half },
     { text: "MMMMMMMM", id: "c3" },
-    { cells: [{ text: "MMMMMMMM", id: "d1", color: red }, { text: "MMMMMMMM", id: "d2", color: "rgb(255 0 0 / 50%)" }, { text: "MMMMMMMM", id: "d3" }] },
+    { cells: [{ text: "MMMMMMMM", id: "d1", color: red }, { text: "MMMMMMMM", id: "d2", color: "rgb(255 0 0 / 50%)" }, { text: "MMMMMMMM", id: "d3", appearance: "none" }] },
     { tip: "three squares", canvas: { height: 30, draw: [
       { rect: [10, 5, 20, 20], fill: red }, { rect: [50, 5, 20, 20], fill: half }, { rect: [90, 5, 20, 20], fill: "#f00" },
     ] } },

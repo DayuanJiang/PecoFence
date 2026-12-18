@@ -5,7 +5,7 @@
 //!   a standard button: WinUI 3's theme resources (microsoft/microsoft-ui-xaml). Its fills
 //!   and edges are veils of white or black, so a control is the same thing on a light plate
 //!   and on a dark one: a veil, a faint ring and, under a box, the strong line.
-//! - The tool button, the drop-down's list and a colour's swatch: Fluent UI React's tokens
+//! - The drop-down's list and a colour's swatch: Fluent UI React's tokens
 //!   (microsoft/fluentui). WinUI marks the list's chosen row with a pill at its left edge,
 //!   which the owner's rule on stripes rules out.
 //! - Default spacing: Adaptive Cards' HostConfig (microsoft/AdaptiveCards).
@@ -189,18 +189,10 @@ pub const TIME_PICKER_FLYOUT_COMMAND_FONT_SIZE: f32 = 16.0;
 
 // packages/tokens/src/alias/lightColor.ts and darkColor.ts (webLightTheme, webDarkTheme)
 
-/// colorSubtleBackgroundLightAlphaHover and Pressed: a tool button under the pointer and
-/// pressed, in light.
-pub const COLOR_SUBTLE_BACKGROUND_LIGHT_ALPHA_HOVER: Shade = Shade(0xB3FF_FFFF, 0xCC24_2424);
-pub const COLOR_SUBTLE_BACKGROUND_LIGHT_ALPHA_PRESSED: Shade = Shade(0x80FF_FFFF, 0x8024_2424);
 /// colorNeutralBackground1 and its Hover: the list's ground and a row of it under the
 /// pointer.
 pub const COLOR_NEUTRAL_BACKGROUND1: Shade = Shade(0xFFFF_FFFF, 0xFF29_2929);
 pub const COLOR_NEUTRAL_BACKGROUND1_HOVER: Shade = Shade(0xFFF5_F5F5, 0xFF3D_3D3D);
-/// colorSubtleBackgroundHover and Pressed: a tool button under the pointer and pressed, in
-/// dark.
-pub const COLOR_SUBTLE_BACKGROUND_HOVER: Shade = Shade(0xFFF5_F5F5, 0xFF38_3838);
-pub const COLOR_SUBTLE_BACKGROUND_PRESSED: Shade = Shade(0xFFE0_E0E0, 0xFF2E_2E2E);
 /// colorNeutralStroke1: the hairline round a colour's swatch (a white one shows on a white
 /// plate).
 pub const COLOR_NEUTRAL_STROKE1: Shade = Shade(0xFFD1_D1D1, 0xFF66_6666);
@@ -258,6 +250,27 @@ pub const COLOR_SWATCH_SIZE: f32 = 28.0;
 pub const STROKE_WIDTH_THICK: f32 = 2.0;
 pub const STROKE_WIDTH_THICKER: f32 = 3.0;
 pub const STROKE_WIDTH_THICKEST: f32 = 4.0;
+
+// ---------------------------------------------------------------------------------------
+// PecoFence's own: the quiet shape of a command
+// ---------------------------------------------------------------------------------------
+
+// A cell of a plugin that is a command standing for itself (暂停, Copy, 全部删除) is a bare
+// word in a plugin made for 0.5.6; it gets a quiet button's shape inside its own bounds, so
+// no row grows. No library has a button that small on a see-through plate: the values are
+// the medians of five reviews of the store's plugins (2026-12-18), and a tool button and a
+// cell that is one glyph take the same fills under the pointer and held, with nothing at rest.
+
+/// The fill at rest, under the pointer and held.
+pub const QUIET_FILL: Shade = Shade(0x52FF_FFFF, 0x0FFF_FFFF);
+pub const QUIET_FILL_HOVER: Shade = Shade(0x8CFF_FFFF, 0x1AFF_FFFF);
+pub const QUIET_FILL_PRESSED: Shade = Shade(0x38FF_FFFF, 0x0AFF_FFFF);
+/// The edge, a hairline, and held.
+pub const QUIET_STROKE: Shade = Shade(0x1400_0000, 0x14FF_FFFF);
+pub const QUIET_STROKE_PRESSED: Shade = Shade(0x1F00_0000, 0x14FF_FFFF);
+/// The plate of a cell that is one glyph or sign, under the pointer: a square this wide, or
+/// the cell's bounds where they are smaller.
+pub const QUIET_GLYPH_PLATE: f32 = 28.0;
 
 // ---------------------------------------------------------------------------------------
 // Adaptive Cards: microsoft/AdaptiveCards

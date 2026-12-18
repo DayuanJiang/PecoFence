@@ -908,6 +908,9 @@ pub struct Cell {
     pub blur: bool,
     pub hover: Option<Hover>,
     pub wheel: bool,
+    /// CSS's `appearance`: `"none"` keeps PecoFence's own shape off a cell with an `id` (the
+    /// quiet button of a command, the square of a glyph under the pointer). PecoFence 0.5.7.
+    pub appearance: Option<String>,
 }
 
 /// `blur` may hide a password: anything but `false` (`1`, `"yes"`, `null`) blurs.

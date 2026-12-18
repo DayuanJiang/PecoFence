@@ -110,6 +110,40 @@ impl std::fmt::Debug for OldSpans<'_> {
     }
 }
 
+/// A row's cells by the fields they had before containers (`appearance` came later), as their
+/// `Debug` text was then.
+struct OldCells<'a>(&'a [view::Cell]);
+
+impl std::fmt::Debug for OldCells<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let old = |c: &view::Cell| {
+            format!(
+                "Cell {{ id: {:?}, text: {:?}, icon: {:?}, tip: {:?}, color: {:?}, bold: {:?}, check: {:?}, checked: {:?}, slider: {:?}, image: {:?}, height: {:?}, width: {:?}, align: {:?}, fill: {:?}, under: {:?}, blur: {:?}, hover: {:?}, wheel: {:?} }}",
+                c.id,
+                c.text,
+                c.icon,
+                c.tip,
+                c.color,
+                c.bold,
+                c.check,
+                c.checked,
+                c.slider,
+                c.image,
+                c.height,
+                c.width,
+                c.align,
+                c.fill,
+                c.under,
+                c.blur,
+                c.hover,
+                c.wheel
+            )
+        };
+        let all: Vec<String> = self.0.iter().map(old).collect();
+        write!(f, "[{}]", all.join(", "))
+    }
+}
+
 /// Every field a row had before containers, as text.
 fn row(r: &Row) -> String {
     let a = (
@@ -127,7 +161,7 @@ fn row(r: &Row) -> String {
         r.separator,
     );
     let b = (
-        &r.cells,
+        OldCells(&r.cells),
         &r.image,
         r.height,
         r.progress,

@@ -5343,10 +5343,10 @@ pub struct ScriptRowDraw<'a> {
     pub container: bool,
     pub key: u64,
     pub style: Option<&'a pecofence_plugin_host::view::Style>,
-    /// A to-do row of a plugin: its box answers the pointer as a check box (no plate behind
-    /// the row), and with today's sizes it is as tall as a control, its box and text in the
-    /// middle, and touches the next such row (a script fence's to-do rows keep their plate
-    /// and their distances).
+    /// A to-do row of a plugin: with today's sizes it is as tall as a control, its box and
+    /// text in the middle, and touches the next such row (a script fence's to-do rows keep
+    /// their distances). Every to-do row answers the pointer with its box, as a check box,
+    /// and has no plate behind it.
     pub check: bool,
 }
 
@@ -5414,6 +5414,8 @@ pub struct ScriptCellDraw<'a> {
     /// size of the icon of a button that is an icon alone (its style's `fontSize`; 0: 16).
     pub radius: Option<f32>,
     pub glyph: f32,
+    /// What a cell that takes a click looks like when nothing else shapes it.
+    pub shape: CellShape,
 }
 
 /// What a button looks like: the standard one, the accent one (HTML's `submit`, a view's one
@@ -5424,6 +5426,21 @@ pub enum ButtonKind {
     Standard,
     Accent,
     Quiet,
+}
+
+/// The shape of a cell that takes a click and has no look of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CellShape {
+    /// Nothing at rest, the row's plate under the pointer: a list's entry, a cell in a
+    /// clickable row, a cell with a colour of its own, every cell of a script fence.
+    #[default]
+    Plain,
+    /// A plugin's command that stands for itself (暂停, Copy): a quiet button's plate at
+    /// rest, inside the cell's bounds.
+    Command,
+    /// A plugin's cell of one glyph or sign: nothing at rest, a small square under the
+    /// pointer and held.
+    Glyph,
 }
 
 /// The box before a cell's text: a check box, a radio button (round, a dot when it is chosen)
@@ -6689,18 +6706,15 @@ impl FenceChrome {
                 } else if row.calendar {
                     self.draw_calendar_glyph(session, tt, field, &secondary)?;
                 }
-            } else if hot > 0.0 && !row.check {
-                // (A plugin's to-do row answers the pointer with its box, as a check box.)
+            } else if hot > 0.0 && row.todo.is_none() {
+                // (A to-do row answers the pointer with its box, as a check box.)
                 // Held: the pressed fill, lighter than the hover's (as a WinUI list row).
                 let strength = if pressed == Some((i, 0)) { 0.04 } else { 0.07 };
                 plate.set_color(with_alpha(theme.text_primary, strength * hot));
                 session.fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
             }
             if let Some(done) = row.todo {
-                let state = match row.check {
-                    true => TodoBoxState::of(hot, pressed == Some((i, 0))),
-                    false => TodoBoxState::Rest,
-                };
+                let state = TodoBoxState::of(hot, pressed == Some((i, 0)));
                 todo.draw(tt, session, px, (NOTE_PAD_X, text_y), line_h, done, state);
             }
             if let Some(icon) = &icon {
@@ -8750,10 +8764,10 @@ mod tests {
         );
     }
 
-    /// A plugin's to-do row under the pointer: its box answers (it fills), as a check box,
-    /// and no plate lies behind the row. A script fence's to-do row keeps its plate.
+    /// A to-do row under the pointer: its box answers (it fills), as a check box, and no
+    /// plate lies behind the row, in a plugin's view and in a script fence's.
     #[test]
-    fn a_plugins_to_do_row_answers_the_pointer_with_its_box_alone() {
+    fn a_to_do_row_answers_the_pointer_with_its_box_alone() {
         let (w, h) = (200usize, 60usize);
         let changed = |check: bool| {
             let rows = [ScriptRowDraw {
@@ -8773,14 +8787,14 @@ mod tests {
             columns.collect::<Vec<usize>>()
         };
         // The box is 16 across and starts at the content's left edge.
-        let plugin = changed(true);
-        let (first, last) = (plugin[0] as f32, plugin[plugin.len() - 1] as f32);
-        assert!(
-            first >= NOTE_PAD_X - 1.0 && last <= NOTE_PAD_X + 17.0,
-            "{plugin:?}"
-        );
-        let script = changed(false);
-        assert!(script.len() > 150, "{script:?}");
+        for check in [true, false] {
+            let columns = changed(check);
+            let (first, last) = (columns[0] as f32, columns[columns.len() - 1] as f32);
+            assert!(
+                first >= NOTE_PAD_X - 1.0 && last <= NOTE_PAD_X + 17.0,
+                "{check} {columns:?}"
+            );
+        }
     }
 
     /// A view with 0.5.6's sizes (a plugin that declares less than 0.5.7): a box is its text
@@ -9103,7 +9117,72 @@ mod tests {
             line: 0.0,
             radius: None,
             glyph: 0.0,
+            shape: CellShape::Plain,
         }
+    }
+
+    /// A command cell wears its quiet plate at rest, inside the cell's own area; a cell of one
+    /// glyph has nothing at rest and a square of at most 28 round it under the pointer.
+    #[test]
+    fn a_command_cell_has_its_plate_at_rest_and_a_glyph_its_square_under_the_pointer() {
+        let (w, h) = (200usize, 60usize);
+        let picture = |shape: CellShape, text: &'static str, over: bool| {
+            let cells = [
+                ScriptCellDraw {
+                    shape,
+                    ..text_cell(text, false, false)
+                },
+                ScriptCellDraw {
+                    clickable: false,
+                    ..text_cell("beside", false, false)
+                },
+            ];
+            let rows = [ScriptRowDraw {
+                cells: &cells,
+                ..script_row("", false)
+            }];
+            HOVER.set(over.then_some((0, 0)));
+            let (drawn, _, pixels) = drawn_pixels(w as f32, h as f32, &rows, 0, 0.0, None);
+            HOVER.set(None);
+            let area = drawn.hits().iter().find(|h| h.1 == 0).unwrap().2;
+            (area, pixels)
+        };
+        // The box round the pixels in which two pictures differ.
+        let differ = |a: &[u8], b: &[u8]| {
+            let at = |x: usize, y: usize| (y * w + x) * 4;
+            let cells = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
+            let other: Vec<(usize, usize)> = cells
+                .filter(|(x, y)| a[at(*x, *y)..at(*x, *y) + 4] != b[at(*x, *y)..at(*x, *y) + 4])
+                .collect();
+            let xs = other.iter().map(|p| p.0 as f32);
+            let ys = other.iter().map(|p| p.1 as f32);
+            (!other.is_empty()).then(|| Rect {
+                left: xs.clone().fold(f32::MAX, f32::min),
+                top: ys.clone().fold(f32::MAX, f32::min),
+                right: xs.fold(0.0, f32::max) + 1.0,
+                bottom: ys.fold(0.0, f32::max) + 1.0,
+            })
+        };
+        let (area, plain) = picture(CellShape::Plain, "Copy", false);
+        let (_, command) = picture(CellShape::Command, "Copy", false);
+        let plate = differ(&plain, &command).expect("a command has a plate at rest");
+        assert!(
+            plate.left >= area.left - 0.5
+                && plate.right <= area.right + 0.5
+                && plate.top >= area.top
+                && plate.bottom <= area.bottom
+                && plate.width() > area.width() - 2.0,
+            "{plate:?} in {area:?}"
+        );
+        let (_, plain) = picture(CellShape::Plain, "+", false);
+        let (_, rest) = picture(CellShape::Glyph, "+", false);
+        let (_, over) = picture(CellShape::Glyph, "+", true);
+        assert!(differ(&plain, &rest).is_none());
+        let square = differ(&rest, &over).expect("a glyph has a square under the pointer");
+        assert!(
+            square.width() <= 28.0 && square.height() <= 28.0 && square.width() > 12.0,
+            "{square:?}"
+        );
     }
 
     /// A row of cells inside a column container stands where the same row stands at top level:

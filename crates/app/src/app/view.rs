@@ -18,6 +18,7 @@ use crate::fence_window::{
     resolve_target,
 };
 use pecofence_plugin_host as host;
+use pecofence_render::fence_chrome::CellShape;
 
 /// The restarts and stops held while a plugin fence's input is open: for each fence, the
 /// plugin to start (its id and main.js) once it closes, or None to stop it. And the id of each
@@ -151,6 +152,33 @@ fn choose_radio(rows: &mut [ScriptRowView], name: &Option<String>, at: (usize, u
 /// What a click means for a plugin: the event, the id of what was clicked and its new value.
 type Clicked = (&'static str, String, Option<serde_json::Value>);
 
+/// The shape of a plugin's cell that takes a click and has no look of its own. One glyph or
+/// sign gets a small square under the pointer. A command that stands for itself gets a quiet
+/// button's plate at rest: one line of at most 8 Han characters or 16 letters, without a
+/// colour of its own, that does not fill its row, in a row that is not clickable itself and
+/// holds another cell. A list's entry, a cell of a clickable row, a styled cell and a cell
+/// that says `appearance: "none"` (CSS's name for it) stay as they were.
+fn cell_shape(c: &host::view::Cell, row_clicks: bool, cells: usize) -> CellShape {
+    let text = c.icon.as_deref().unwrap_or(&c.text).trim();
+    let own = c.check.is_some() || c.slider.is_some() || c.image.is_some();
+    let own = own || c.blur || c.hover.is_some() || c.appearance.as_deref() == Some("none");
+    if c.id.is_none() || own || text.is_empty() {
+        return CellShape::Plain;
+    }
+    // (An emoji may carry a variation selector.)
+    let signs = text.chars().filter(|ch| *ch != '\u{FE0F}').count();
+    if signs == 1 {
+        return CellShape::Glyph;
+    }
+    let han = |ch: char| matches!(ch, '\u{2E80}'..='\u{9FFF}' | '\u{AC00}'..='\u{D7AF}' | '\u{F900}'..='\u{FAFF}');
+    let short = signs <= if text.chars().any(han) { 8 } else { 16 };
+    let stands = !row_clicks && cells > 1 && !c.fill && c.color.is_none();
+    match short && stands && !text.contains('\n') {
+        true => CellShape::Command,
+        false => CellShape::Plain,
+    }
+}
+
 impl App {
     /// The rows fence `fence`'s plugin `view` turns into. A picture is a file in the plugin's
     /// data folder; a note makes the fence a note.
@@ -246,7 +274,9 @@ impl App {
                     }
                     Rc::new(c)
                 });
+                let (row_clicks, count) = (r.id.is_some(), r.cells.len());
                 let cells = r.cells.into_iter().map(|c| ScriptCellView {
+                    shape: cell_shape(&c, row_clicks, count),
                     text: c.icon.unwrap_or(c.text),
                     color: c.color,
                     tip: c.tip,
@@ -1586,6 +1616,51 @@ mod tests {
             ..ScriptRowView::default()
         };
         view.rows.into_iter().map(row).collect()
+    }
+
+    /// The rule of the quiet shape over rows as the store's plugins show them: the commands
+    /// that stand for themselves get the plate, a glyph its square, and a list's entry, a
+    /// cell of a clickable row, a coloured word, a cell that fills its row and a row's only
+    /// cell stay as they were.
+    #[test]
+    fn a_plugins_commands_get_the_quiet_shape_and_entries_and_styled_cells_stay() {
+        use super::{CellShape, cell_shape};
+        use CellShape::{Command, Glyph, Plain};
+        let shapes = |row: &str| -> Vec<CellShape> {
+            let view = host::view::parse(&format!(r#"{{"rows":[{row}]}}"#)).unwrap();
+            let (clicks, n) = (view.rows[0].id.is_some(), view.rows[0].cells.len());
+            (view.rows[0].cells.iter())
+                .map(|c| cell_shape(c, clicks, n))
+                .collect()
+        };
+        // The pomodoro's three commands (the first one is on: its plate stays the accent's).
+        let row = r#"{"cells":[{"id":"toggle","text":"暂停","checked":true},{"id":"skip","text":"跳过"},{"id":"reset","text":"重置"}]}"#;
+        assert_eq!(shapes(row), [Command, Command, Command]);
+        // Clipboard history: a check box and a command; an entry beside its two glyphs.
+        let row = r#"{"cells":[{"id":"show","check":true,"text":"显示条目"},{"id":"clear","text":"全部删除"}]}"#;
+        assert_eq!(shapes(row), [Plain, Command]);
+        let row = r#"{"cells":[{"id":"e1","text":"hello","fill":true},{"id":"pin","icon":"▲"},{"id":"del","icon":"✕","under":true}]}"#;
+        assert_eq!(shapes(row), [Plain, Glyph, Glyph]);
+        // The tally's signs and the launcher's name stand in a row that is clickable itself.
+        let row = r#"{"id":"c1","cells":[{"text":"喝水","fill":true},{"id":"m","text":"−","width":28},{"text":"0","width":64},{"id":"p","text":"+","width":28}]}"#;
+        assert_eq!(shapes(row), [Plain, Glyph, Plain, Glyph]);
+        let row = r#"{"id":"1","cells":[{"id":"1","icon":"▣"},{"id":"1","text":"notes.txt","fill":true}]}"#;
+        assert_eq!(shapes(row), [Glyph, Plain]);
+        // The translator: the command that fills its row stays, Copy and Clear get the plate.
+        let row = r#"{"cells":[{"id":"go","text":"Translate","bold":true,"fill":true},{"id":"copy","text":"Copy"},{"id":"clear","text":"Clear"}]}"#;
+        assert_eq!(shapes(row), [Plain, Command, Command]);
+        let row = r#"{"cells":[{"text":"Engine: MyMemory","fill":true},{"text":"|","width":12,"color":"gray"},{"id":"switch","text":"Switch engine"}]}"#;
+        assert_eq!(shapes(row), [Plain, Plain, Command]);
+        // The recipes' two blue words in a sentence; a long text; the author's switch; a
+        // text without an id; a row's only cell.
+        let row = r#"{"cells":[{"text":"来自","color":"gray"},{"id":"source","text":"TheMealDB，","color":"blue"},{"id":"other","text":"换一个来源","color":"blue"}]}"#;
+        assert_eq!(shapes(row), [Plain, Plain, Plain]);
+        let row = r#"{"cells":[{"id":"a","text":"a text of more than sixteen letters"},{"id":"b","text":"这是一句超过八个汉字的话"},{"id":"c","text":"Go","appearance":"none"},{"text":"x"}]}"#;
+        assert_eq!(shapes(row), [Plain, Plain, Plain, Plain]);
+        assert_eq!(
+            shapes(r#"{"cells":[{"id":"only","text":"Reload"}]}"#),
+            [Plain]
+        );
     }
 
     /// The Launcher's recorded view: one row with the id "1" whose two cells have the id "1" too.

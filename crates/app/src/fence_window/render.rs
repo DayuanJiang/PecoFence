@@ -2595,6 +2595,7 @@ impl FenceViewState {
                         button: c.button,
                         radius: c.radius,
                         glyph: c.glyph,
+                        shape: c.shape,
                         // A cell that stands for an input is on a line as tall as a control.
                         line: match c.control.is_some() || c.button.is_some() {
                             true if c.line > 0.0 => c.line,

@@ -986,7 +986,7 @@ impl FenceChrome {
             // (no background, border or padding of its own) has its plate round it as a
             // top-level row has: it reaches out of the text's box.
             // (A to-do row answers the pointer with its box, as a check box.)
-            if hot > 0.0 && !row.check {
+            if hot > 0.0 && row.todo.is_none() {
                 let strength = if pressed == Some((i, 0)) { 0.04 } else { 0.07 };
                 brush.set_color(with_alpha(theme.text_primary, strength * hot));
                 let r = if radius > 0.0 { radius } else { 4.0 };
@@ -1343,7 +1343,7 @@ impl FenceChrome {
                 None => todo.insert(TodoBrushes::new(p.session, p.theme)?),
             };
             let spot = (content.left, content.top);
-            let state = match row.check && row.clickable {
+            let state = match row.clickable {
                 true => TodoBoxState::of(fade_of(p.hover, (i, 0)), p.pressed == Some((i, 0))),
                 false => TodoBoxState::Rest,
             };

@@ -123,6 +123,50 @@ pub(crate) fn texts_on_fills(theme: &Theme) -> [(ColorF, ColorF); 3] {
     ]
 }
 
+/// The quiet shape's fill and edge: of a command cell, which shows at rest, and of a
+/// tool button and a cell of one glyph, which come in under the pointer (hot, 0 to 1) and held
+/// (down).
+pub(super) fn quiet_look(theme: &Theme, rest: bool, (hot, down): (f32, bool)) -> (ColorF, ColorF) {
+    let of = |shade: look::Shade| shade.of(theme.text_primary.r > 0.5);
+    let (over, edge) = (of(look::QUIET_FILL_HOVER), of(look::QUIET_STROKE));
+    let clear = |c: ColorF| ColorF { a: 0.0, ..c };
+    let (fill_rest, edge_rest) = match rest {
+        true => (of(look::QUIET_FILL), edge),
+        false => (clear(over), clear(edge)),
+    };
+    match down {
+        true => (of(look::QUIET_FILL_PRESSED), of(look::QUIET_STROKE_PRESSED)),
+        false => (lerp(fill_rest, over, hot), lerp(edge_rest, edge, hot)),
+    }
+}
+
+/// The quiet shape in rect (whole pixels): its fill and its hairline edge.
+pub(super) fn draw_quiet(
+    session: &DrawingSession<'_>,
+    theme: &Theme,
+    px: Px,
+    brush: &Brush,
+    rect: Rect,
+    rest: bool,
+    state: (f32, bool),
+) {
+    let (fill, edge) = quiet_look(theme, rest, state);
+    let rect = Rect {
+        left: px.snap(rect.left),
+        top: px.snap(rect.top),
+        right: px.snap(rect.right),
+        bottom: px.snap(rect.bottom),
+    };
+    if fill.a > 0.0 {
+        brush.set_color(fill);
+        session.fill_rounded_rect(&RoundedRect::uniform(rect, RADIUS), brush);
+    }
+    if edge.a > 0.0 {
+        brush.set_color(edge);
+        session.draw_rounded_rect(&px.ring(rect, RADIUS), brush, px.hair());
+    }
+}
+
 /// A plate's fill, the ring round it and its stronger bottom edge: at rest, under the
 /// pointer (hot, 0 to 1) and held (down).
 fn plate_look(
@@ -147,13 +191,6 @@ fn plate_look(
         of(look::CONTROL_FILL_COLOR_SECONDARY),
         of(look::CONTROL_FILL_COLOR_TERTIARY),
     ]);
-    // The steps of a tool button's fill under the pointer and held. (The dark theme's alpha
-    // steps are dark and cannot be seen on a dark plate: there the library's opaque steps,
-    // as on its page adapted to the plate.)
-    let alpha_steps = [
-        look::COLOR_SUBTLE_BACKGROUND_LIGHT_ALPHA_HOVER,
-        look::COLOR_SUBTLE_BACKGROUND_LIGHT_ALPHA_PRESSED,
-    ];
     match plate {
         // TextControlElevationBorderBrush: the frame, and the strong line along the bottom.
         Plate::Field | Plate::Box | Plate::Select => (
@@ -169,17 +206,10 @@ fn plate_look(
             let edge = (!down && !light_text).then(|| of(look::CONTROL_STROKE_COLOR_SECONDARY));
             (fill, Some(ring), edge)
         }
+        // A tool button: nothing at rest, the quiet shape under the pointer and held.
         Plate::Quiet => {
-            let [over, held] = match light_text {
-                false => alpha_steps,
-                true => [
-                    look::COLOR_SUBTLE_BACKGROUND_HOVER,
-                    look::COLOR_SUBTLE_BACKGROUND_PRESSED,
-                ],
-            };
-            // (colorSubtleBackground is transparent: the tile comes in from nothing.)
-            let rest = ColorF { a: 0.0, ..of(over) };
-            (three([rest, of(over), of(held)]), None, None)
+            let (fill, edge) = quiet_look(theme, false, (hot, down));
+            (fill, Some(edge).filter(|e| e.a > 0.0), None)
         }
         Plate::Accent => {
             // AccentFillColorSecondary and Tertiary are the accent at 90 % and 80 % over
@@ -554,15 +584,39 @@ mod tests {
         assert_eq!(button(&dark, over).0, rgba(0xFF, 0xFF, 0xFF, 0x15));
         assert_eq!(button(&dark, held).0, rgba(0xFF, 0xFF, 0xFF, 0x08));
         assert_eq!(button(&dark, rest).2, None);
-        // A tool button: nothing at rest, no ring.
+        // A tool button: nothing at rest; the quiet shape's fill and edge under the pointer
+        // and held.
         let tool = |theme: &Theme, state| plate_look(theme, Plate::Quiet, state);
-        assert_eq!(tool(&light, rest).0.a, 0.0);
+        assert_eq!((tool(&light, rest).0.a, tool(&light, rest).1), (0.0, None));
         assert_eq!(
             tool(&light, over),
-            (rgba(0xFF, 0xFF, 0xFF, 0xB3), None, None)
+            (
+                rgba(0xFF, 0xFF, 0xFF, 0x8C),
+                Some(rgba(0, 0, 0, 0x14)),
+                None
+            )
         );
-        assert_eq!(tool(&dark, over).0, grey(0x38));
-        assert_eq!(tool(&dark, held).0, grey(0x2E));
+        assert_eq!(
+            tool(&dark, held),
+            (
+                rgba(0xFF, 0xFF, 0xFF, 0x0A),
+                Some(rgba(0xFF, 0xFF, 0xFF, 0x14)),
+                None
+            )
+        );
+        // A command cell has the shape at rest too.
+        assert_eq!(
+            quiet_look(&light, true, rest),
+            (rgba(0xFF, 0xFF, 0xFF, 0x52), rgba(0, 0, 0, 0x14))
+        );
+        assert_eq!(
+            quiet_look(&light, true, held),
+            (rgba(0xFF, 0xFF, 0xFF, 0x38), rgba(0, 0, 0, 0x1F))
+        );
+        assert_eq!(
+            quiet_look(&dark, true, over).0,
+            rgba(0xFF, 0xFF, 0xFF, 0x1A)
+        );
         // The accent button: the accent, a tenth of the way to black under the pointer and a
         // fifth held, opaque in every state, with its ring and bottom edge until it is held;
         // its label is white on the dark shade and black on the light one.

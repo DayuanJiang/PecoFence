@@ -1178,6 +1178,9 @@ pub struct ScriptCellView {
     /// (its style's `fontSize`; 0: the usual one).
     pub radius: Option<f32>,
     pub glyph: f32,
+    /// A plugin's cell that takes a click and has no look of its own: a command's quiet
+    /// plate, a glyph's square under the pointer, or neither.
+    pub shape: pecofence_render::fence_chrome::CellShape,
 }
 
 /// A plugin row's input that is drawn as a cell, with what its events carry.
