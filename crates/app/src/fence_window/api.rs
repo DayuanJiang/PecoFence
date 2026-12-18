@@ -282,6 +282,7 @@ impl FenceWindow {
             fit_first_rows: false,
             grow_to_rows: None,
             script_controls: false,
+            backing_drawn: Cell::new(ColorF::TRANSPARENT),
             bare_dark_text: Cell::new(None),
             light_text: Cell::new(None),
             content_look: Cell::new(None),
@@ -2393,12 +2394,9 @@ impl FenceWindow {
                 let first_result = v.script.as_ref().is_some_and(|s| s.quiet)
                     && script.as_ref().is_some_and(|s| !s.quiet);
                 // New rows of a fence that shows rows already: only the content is drawn
-                // again, as a clock's tick (a plugin clock's rows change every second). A
-                // view that gains or loses its controls is drawn whole: the backing behind
-                // the rows is drawn with the plate.
-                let controls = script.as_ref().is_some_and(ScriptView::has_controls);
-                let rows_only =
-                    v.script.is_some() && script.is_some() && controls == v.script_controls;
+                // again, as a clock's tick (a plugin clock's rows change every second).
+                let rows_only = v.script.is_some() && script.is_some();
+                let controls = (script.as_ref()).is_some_and(|s| s.controls_after(v.script_controls));
                 let caption_changed = v.script.as_ref().and_then(|s| s.caption.as_deref())
                     != script.as_ref().and_then(|s| s.caption.as_deref());
                 // A plugin that hears the keys: its fence's window has no input method, as a web
@@ -2409,7 +2407,15 @@ impl FenceWindow {
                     pecofence_platform::ime::set_enabled(v.hwnd, !keys(&script));
                 }
                 v.script = script;
-                v.script_controls = controls;
+                // The backing is drawn with the plate: where the view gained or lost its
+                // controls and its backing with them, the plate is drawn too. Only then: a
+                // plate drawn again is a draw more, and without a graphics card its sheen
+                // can come out a level apart along one line (two pictures of one view differ).
+                let flipped = std::mem::replace(&mut v.script_controls, controls) != controls;
+                let rows_only = rows_only && !(flipped && v.backing_stale());
+                if flipped {
+                    tracing::debug!(fence = %v.active, controls, plate_drawn = !rows_only, "script fence: its view gained or lost its controls");
+                }
                 // A row is being dragged among its siblings: its gap is found again in the new
                 // rows once they are drawn (below).
                 if let Some(drag) = v.reorder.as_mut() {

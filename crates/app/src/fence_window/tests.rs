@@ -2646,4 +2646,13 @@ fn a_view_holds_a_control_with_a_box_a_button_a_slider_an_input_or_a_cards_plate
         ..text("in the card")
     };
     assert!(view(vec![filled("ButtonFace", container()), inside]).has_controls());
+    // A view that shows nothing yet keeps what the view before it had; any other view has
+    // its own.
+    let starting = ScriptView {
+        quiet: true,
+        ..ScriptView::default()
+    };
+    assert!(starting.controls_after(true) && !starting.controls_after(false));
+    assert!(!plain.controls_after(true));
+    assert!(view(vec![input("line")]).controls_after(false));
 }

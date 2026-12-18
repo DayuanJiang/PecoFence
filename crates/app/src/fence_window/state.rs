@@ -575,9 +575,11 @@ pub struct FenceViewState {
     /// taken down): where it is too short for the message it asks for the height that shows
     /// it. The height asked for last, so that it asks once for a height (0: none yet).
     pub(super) grow_to_rows: Option<i32>,
-    /// The view shown holds a control (`ScriptView::has_controls`): its rows get the
+    /// The view shown holds a control (`ScriptView::controls_after`): its rows get the
     /// backing their weakest text needs.
     pub(super) script_controls: bool,
+    /// The backing the plate was drawn with last (`draw_chrome_panel`).
+    pub(super) backing_drawn: Cell<ColorF>,
     /// Last contrast choice of a fully transparent fence for the bare wallpaper (its plate
     /// hidden); `glass_dark_text` keeps the one for its plate. Reset with it.
     pub(super) bare_dark_text: Cell<Option<bool>>,

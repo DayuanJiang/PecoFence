@@ -804,6 +804,13 @@ impl ScriptView {
                 || (holds && r.style.as_ref().is_some_and(filled))
         })
     }
+
+    /// [`Self::has_controls`] for the view that follows one for which it was `was`: a view
+    /// that shows nothing yet (正在运行…, a plugin that starts again) keeps it, so the backing
+    /// does not go and come back between two views with controls.
+    pub fn controls_after(&self, was: bool) -> bool {
+        if self.quiet { was } else { self.has_controls() }
+    }
 }
 
 /// One row of a script fence as drawn (see `pecofence_core::script_output`).

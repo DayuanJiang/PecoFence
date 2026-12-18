@@ -474,6 +474,13 @@ impl FenceViewState {
         self.faded(backed)
     }
 
+    /// The plate shows another backing than the view's text needs now (no backing is none,
+    /// whatever its colour): the plate is to be drawn again with the rows.
+    pub(super) fn backing_stale(&self) -> bool {
+        let (now, drawn) = (self.material_foreground().backing, self.backing_drawn.get());
+        (now.a > 0.0 || drawn.a > 0.0) && now != drawn
+    }
+
     /// The user is moving this fence: by its title (`remote_drag`) or in Windows' own move
     /// and size loop.
     fn dragged(&self) -> bool {
@@ -1279,6 +1286,7 @@ impl FenceViewState {
         let theme = self
             .material_foreground()
             .with_label_color(self.behavior.label_color.get());
+        self.backing_drawn.set(theme.backing);
         let scale = self.scale();
         let chrome = self.chrome.clone();
         let xs = self.tab_draw_xs(now);
