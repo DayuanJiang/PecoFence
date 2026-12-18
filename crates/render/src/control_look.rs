@@ -131,7 +131,8 @@ pub const ACCENT_FILL_COLOR_TERTIARY_OPACITY: f32 = 0.8;
 /// ring of an accent button and its bottom edge.
 pub const CONTROL_STROKE_COLOR_ON_ACCENT_DEFAULT: Shade = Shade(0x14FF_FFFF, 0x14FF_FFFF);
 pub const CONTROL_STROKE_COLOR_ON_ACCENT_SECONDARY: Shade = Shade(0x6600_0000, 0x2300_0000);
-/// ControlStrongFillColorDefault: SliderTrackFill, the empty part of a slider's rail.
+/// ControlStrongFillColorDefault: SliderTrackFill, the empty part of a slider's rail. Also CSS
+/// Scrollbar, the empty part of a bar a plugin builds.
 pub const CONTROL_STRONG_FILL_COLOR_DEFAULT: Shade = Shade(0x7200_0000, 0x8BFF_FFFF);
 /// ControlSolidFillColorDefault: SliderOuterThumbBackground.
 pub const CONTROL_SOLID_FILL_COLOR_DEFAULT: Shade = Shade(0xFFFF_FFFF, 0xFF45_4545);

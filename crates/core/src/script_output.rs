@@ -362,7 +362,7 @@ pub fn plugin_rgba(color: &str, dark: bool) -> Option<[u8; 4]> {
 
 /// The system colours a plugin row's `style` may name (in small letters): they are the theme's,
 /// so the drawing resolves them.
-pub const SYSTEM_COLORS: [&str; 7] = [
+pub const SYSTEM_COLORS: [&str; 8] = [
     "buttonface",
     "buttonborder",
     "canvastext",
@@ -370,6 +370,7 @@ pub const SYSTEM_COLORS: [&str; 7] = [
     "accentcolor",
     "selecteditem",
     "selecteditemtext",
+    "scrollbar",
 ];
 
 /// A CSS gradient: its colour stops in order (the place from 0 to 1 and the colour) and its

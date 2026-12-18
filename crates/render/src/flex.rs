@@ -244,6 +244,7 @@ fn css_alpha(color: &str) -> f32 {
         "buttonface" => least(look::CONTROL_FILL_COLOR_DEFAULT),
         "buttonborder" => least(look::CONTROL_STROKE_COLOR_DEFAULT),
         "selecteditem" => least(look::SUBTLE_FILL_COLOR_SECONDARY),
+        "scrollbar" => least(look::CONTROL_STRONG_FILL_COLOR_DEFAULT),
         "canvastext" | "graytext" | "accentcolor" | "selecteditemtext" => 1.0,
         c => pecofence_core::script_output::css_rgba(c, false)
             .map_or(0.0, |c| f32::from(c[3]) / 255.0),
@@ -299,6 +300,9 @@ fn css_color(theme: &Theme, color: &str) -> Option<ColorF> {
         "buttonborder" => Some(look::CONTROL_STROKE_COLOR_DEFAULT.of(dark)),
         // The chosen one of several (a segment, a chip), with the fence's text on it.
         "selecteditem" => Some(controls::selected_fill(theme)),
+        // The empty part of a bar (CSS 2's "scroll bar gray area"): a slider's rail, which is
+        // the track of WinUI's ProgressBar too (ControlStrongStrokeColorDefault, the same two).
+        "scrollbar" => Some(look::CONTROL_STRONG_FILL_COLOR_DEFAULT.of(dark)),
         "canvastext" | "selecteditemtext" => Some(theme.text_primary),
         "graytext" => Some(theme.text_secondary),
         "accentcolor" => Some(theme.accent),
@@ -1541,6 +1545,18 @@ pub(super) fn stops(tops: &mut Vec<f32>, from: usize, to_offset: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_system_colour_is_drawn_and_a_bars_ground_is_the_sliders_rail() {
+        let rgba = |r: u8, g: u8, b: u8, a: u8| Some(ColorF::from_rgba8(r, g, b, a));
+        let (light, dark) = (Theme::light(), Theme::dark());
+        for name in pecofence_core::script_output::SYSTEM_COLORS {
+            assert!(css_color(&light, name).is_some() && css_alpha(name) > 0.0, "{name}");
+        }
+        assert_eq!(css_color(&light, "Scrollbar"), rgba(0, 0, 0, 0x72));
+        assert_eq!(css_color(&dark, " scrollbar "), rgba(0xFF, 0xFF, 0xFF, 0x8B));
+        assert!((css_alpha("Scrollbar") - 114.0 / 255.0).abs() < 0.001);
+    }
 
     #[test]
     fn a_text_is_as_narrow_as_its_widest_piece_that_cannot_break() {
