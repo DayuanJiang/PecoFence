@@ -1170,6 +1170,9 @@ impl App {
     /// Windows refuses, or, with `ask_disk`, another file in the folder has it. None for a
     /// name that can be taken or changes nothing. `ask_disk` is for the box that a click
     /// elsewhere closed, which answers at once; Enter asks on a thread (`name_box_enter`).
+    /// That one question to the disk stays on the UI thread by choice (2026-12-18, with
+    /// feedback #351): asked on a thread, the box would come back a moment after the click
+    /// landed elsewhere, which changes what that click does.
     pub(super) fn name_refused(&self, item: ItemId, name: &str, ask_disk: bool) -> Option<String> {
         let it = self.state.item(item)?;
         let name = name.trim();

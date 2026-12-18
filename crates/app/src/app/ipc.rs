@@ -2886,6 +2886,9 @@ impl App {
         if target == item_file_name(it) {
             return Ok(mutation(false, None, self.item_extra(id)?));
         }
+        // On the UI thread by choice (2026-12-18, with feedback #351): the caller gets the
+        // outcome in this answer. The name box and Ctrl+Z rename on a thread
+        // (`rename_item_on_thread`).
         let new_path = self.rename_item_to(id, &target).map_err(|e| match e {
             RenameError::Unsupported => unsupported(format!("{sel:?} cannot be renamed")),
             RenameError::InvalidName => IpcError::invalid_value(
