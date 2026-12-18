@@ -5325,6 +5325,9 @@ pub struct ScriptRowDraw<'a> {
     /// The box (`line`) is a date: a calendar glyph stands at its right end, as on WinUI's
     /// CalendarDatePicker.
     pub calendar: bool,
+    /// The box (`line`) is a time of day: a clock glyph stands at its right end, in the
+    /// date's place and size.
+    pub clock: bool,
     /// The box (`line`) cannot be typed in (HTML's `readOnly`): a fainter plate.
     pub read_only: bool,
     /// The box (`line`) is typed in on the fence itself: its selection, composition and caret.
@@ -5352,9 +5355,9 @@ pub struct ScriptRowDraw<'a> {
 
 impl ScriptRowDraw<'_> {
     /// How wide the column of the glyph at the right end of the row's box is: a drop-down's
-    /// chevron, a date's calendar.
+    /// chevron, a date's calendar, a time's clock.
     fn glyph_column(&self) -> Option<f32> {
-        match (self.dropdown, self.calendar) {
+        match (self.dropdown, self.calendar || self.clock) {
             // A box that cannot be opened has no glyph that says it can.
             _ if self.read_only => None,
             (true, _) => Some(look::COMBO_BOX_DROP_DOWN_COLUMN_WIDTH),
@@ -5503,6 +5506,9 @@ pub struct ScriptScroll<'a> {
     /// less than 0.5.7): a box's text 6 in and 4 under its top, rows 6 apart also beside a
     /// control. Such a view is no taller than it was and wraps no line earlier.
     pub old_sizes: bool,
+    /// How strong the thumbs of the regions that scroll by themselves show (0 to 1): as the
+    /// fence's own scrollbar, which is there while the pointer is over the fence.
+    pub thumbs: f32,
 }
 
 /// What [`FenceChrome::draw_script`] drew.
@@ -6423,7 +6429,7 @@ impl FenceChrome {
                     (hover, pressed),
                     (halo.as_ref(), bitmaps),
                     (&mut painted, clip),
-                    (&mut tops, &mut regions),
+                    (&mut tops, &mut regions, scroll.thumbs),
                 )?;
                 // The wheel rests on the tops of its rows and text lines: a box's top at the
                 // band's top.
@@ -6703,8 +6709,8 @@ impl FenceChrome {
                 if row.read_only {
                 } else if row.dropdown {
                     self.draw_dropdown_chevron(session, tt, field, &secondary)?;
-                } else if row.calendar {
-                    self.draw_calendar_glyph(session, tt, field, &secondary)?;
+                } else if row.calendar || row.clock {
+                    self.draw_field_glyph(session, tt, field, &secondary, row.clock)?;
                 }
             } else if hot > 0.0 && row.todo.is_none() {
                 // (A to-do row answers the pointer with its box, as a check box.)
@@ -6902,19 +6908,22 @@ impl FenceChrome {
         Ok(())
     }
 
-    /// The calendar glyph of a date at the right end of its `field`, in the middle of its
-    /// column, as on WinUI's CalendarDatePicker.
-    fn draw_calendar_glyph(
+    /// The glyph of a date (a calendar, as on WinUI's CalendarDatePicker) or of a time of day
+    /// (`clock`) at the right end of its `field`, in the middle of its column.
+    fn draw_field_glyph(
         &self,
         session: &DrawingSession<'_>,
         tt: &ToolText,
         field: Rect,
         brush: &Brush,
+        clock: bool,
     ) -> Result<()> {
-        let format = self.glyph_format(look::CALENDAR_DATE_PICKER_GLYPH_FONT_SIZE * tt.k)?;
+        let format = self.glyph_format(look::FIELD_GLYPH_FONT_SIZE * tt.k)?;
         let column = (look::CALENDAR_DATE_PICKER_GLYPH_COLUMN_WIDTH * tt.k).round();
         let on = Rect::from_xywh(field.right - column, field.top, column, field.height());
-        session.draw_text("\u{E787}", &format, &on, brush);
+        // Segoe Fluent Icons: Calendar (E787), Clock (E917).
+        let glyph = if clock { "\u{E917}" } else { "\u{E787}" };
+        session.draw_text(glyph, &format, &on, brush);
         Ok(())
     }
 
@@ -7717,6 +7726,7 @@ mod tests {
             line: None,
             dropdown: false,
             calendar: false,
+            clock: false,
             read_only: false,
             edit: None,
             insert: None,
@@ -7762,6 +7772,8 @@ mod tests {
     thread_local! {
         /// The views drawn by this thread's test keep 0.5.6's sizes.
         static OLD_SIZES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// How strong the regions' thumbs show in the views this thread's test draws.
+        static THUMBS: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
         /// The row and cell the pointer is on in the views this thread's test draws.
         static HOVER: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
     }
@@ -7794,6 +7806,7 @@ mod tests {
             follow_row,
             bar: &bar,
             old_sizes: OLD_SIZES.get(),
+            thumbs: THUMBS.get(),
         };
         let hover: Vec<((usize, usize), f32)> =
             HOVER.get().map(|at| (at, 1.0)).into_iter().collect();
@@ -7873,6 +7886,7 @@ mod tests {
                         follow_row: None,
                         bar: &bar,
                         old_sizes: false,
+                        thumbs: 1.0,
                     };
                     target
                         .draw(|s| {
@@ -8458,6 +8472,44 @@ mod tests {
         assert!((shown(&d, 7).expect("the sixth row").height() - line).abs() < 0.6);
     }
 
+    /// A region's thumb shows as strongly as the fence's own scrollbar: with the pointer away
+    /// from the fence it is not drawn, and nothing else of the picture changes.
+    #[test]
+    fn a_regions_thumb_shows_with_the_fences_own_scrollbar() {
+        let strip = css(serde_json::json!({ "flexDirection": "row", "overflowX": "auto" }));
+        let cell = css(serde_json::json!({ "width": 150, "flexShrink": 0 }));
+        let rows = [
+            ScriptRowDraw {
+                scroll: Some(([0.0, 0.0], false)),
+                ..container(None, false, Some(&strip))
+            },
+            in_container("a", true, Some(0), Some(&cell)),
+            in_container("b", true, Some(0), Some(&cell)),
+        ];
+        let (w, h) = (200usize, 80usize);
+        let (drawn, _, shown) = drawn_pixels(w as f32, h as f32, &rows, 0, 0.0, None);
+        THUMBS.set(0.0);
+        let hidden = drawn_pixels(w as f32, h as f32, &rows, 0, 0.0, None).2;
+        THUMBS.set(1.0);
+        let thumb = drawn.regions[0]
+            .thumb_x
+            .expect("a thumb for what does not fit");
+        let differ = |x: usize, y: usize| {
+            let at = (y * w + x) * 4;
+            shown[at..at + 4] != hidden[at..at + 4]
+        };
+        let cells = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
+        let other: Vec<(usize, usize)> = cells.filter(|(x, y)| differ(*x, *y)).collect();
+        let inside = |(x, y): &(usize, usize)| {
+            let (x, y) = (*x as f32, *y as f32);
+            x + 1.0 > thumb.left && x < thumb.right && y + 1.0 > thumb.top && y < thumb.bottom
+        };
+        assert!(
+            !other.is_empty() && other.iter().all(inside),
+            "{thumb:?} {other:?}"
+        );
+    }
+
     /// A region inside a region, and one that scrolls sideways: the inner one's rows are
     /// moved by both, what the outer one hides of the inner one takes no click, and each has
     /// its thumbs.
@@ -8728,6 +8780,7 @@ mod tests {
                 follow_row: None,
                 bar: &bar,
                 old_sizes: false,
+                thumbs: 1.0,
             };
             target
                 .draw(|s| {
@@ -8986,6 +9039,7 @@ mod tests {
                 follow_row: None,
                 bar: &bar,
                 old_sizes: false,
+                thumbs: 1.0,
             };
             target
                 .draw(|s| {
@@ -9029,6 +9083,7 @@ mod tests {
                 follow_row: None,
                 bar: &bar,
                 old_sizes: false,
+                thumbs: 1.0,
             };
             target
                 .draw(|s| {

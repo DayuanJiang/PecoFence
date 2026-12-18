@@ -159,8 +159,8 @@ pub const DIVIDER_STROKE_COLOR_DEFAULT: Shade = Shade(0x0F00_0000, 0x15FF_FFFF);
 
 // controls/dev/CommonStyles/CalendarDatePicker_themeresources.xaml
 
-/// The CalendarGlyph of a date's field (E787): its FontSize, and its column's Width.
-pub const CALENDAR_DATE_PICKER_GLYPH_FONT_SIZE: f32 = 12.0;
+/// The CalendarGlyph of a date's field (E787): its column's Width. (Its FontSize is 12;
+/// ours is FIELD_GLYPH_FONT_SIZE.)
 pub const CALENDAR_DATE_PICKER_GLYPH_COLUMN_WIDTH: f32 = 32.0;
 
 // controls/dev/CommonStyles/CalendarView_themeresources.xaml
@@ -271,6 +271,10 @@ pub const QUIET_STROKE_PRESSED: Shade = Shade(0x1F00_0000, 0x14FF_FFFF);
 /// The plate of a cell that is one glyph or sign, under the pointer: a square this wide, or
 /// the cell's bounds where they are smaller.
 pub const QUIET_GLYPH_PLATE: f32 = 28.0;
+
+/// The glyph at the right end of a date's and a time's field: the body text's size. WinUI's
+/// CalendarGlyph is 12, which reads small and pale on a fence's plate (four of five reviews).
+pub const FIELD_GLYPH_FONT_SIZE: f32 = 14.0;
 
 // ---------------------------------------------------------------------------------------
 // Adaptive Cards: microsoft/AdaptiveCards

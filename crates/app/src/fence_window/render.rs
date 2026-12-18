@@ -2478,6 +2478,7 @@ impl FenceViewState {
             follow_row,
             bar: &bar,
             old_sizes: script.old_sizes,
+            thumbs: bar_alpha,
         };
         // The pictures first: decoding changes `self`, and the rows then borrow what it decoded.
         // A blurred one is sharp while the pointer is on it.
@@ -2633,6 +2634,7 @@ impl FenceViewState {
                 }),
                 dropdown: r.input.as_ref().is_some_and(|i| i.kind == "select"),
                 calendar: r.input.as_ref().is_some_and(|i| i.kind == "date"),
+                clock: r.input.as_ref().is_some_and(|i| i.kind == "time"),
                 read_only: r.input.as_ref().is_some_and(|i| i.read_only),
                 edit: typed.as_ref().filter(|t| t.0 == i).map(|t| t.2),
                 insert: (self.reorder.and_then(|r| r.0))

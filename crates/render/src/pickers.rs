@@ -29,8 +29,7 @@ pub struct PickerText {
 struct Inks {
     ink: ColorF,
     second: ColorF,
-    /// The arrows and a strike-through; an arrow and a header that do nothing.
-    strong: ColorF,
+    /// An arrow and a header that do nothing.
     off: ColorF,
     still: ColorF,
     accent: ColorF,
@@ -49,7 +48,6 @@ impl Inks {
         Self {
             ink: theme.text_primary,
             second: theme.text_secondary,
-            strong: of(look::CONTROL_STRONG_FILL_COLOR_DEFAULT),
             off: of(look::CONTROL_STRONG_FILL_COLOR_DISABLED),
             still: of(look::TEXT_FILL_COLOR_DISABLED),
             accent: theme.accent_beside_text(),
@@ -243,7 +241,13 @@ impl FenceChrome {
         ] {
             let (r, can) = (pen.rect(places.arrow(forward)), cal.can_page(forward));
             pen.plate(can && on(part).0, can && on(part).1, r);
-            let ink = if can { c.strong } else { c.off };
+            // (WinUI's arrows are ControlStrongFillColorDefault, a pale grey that reads as
+            // "off" beside the header: the secondary text colour, as a time column's arrows.)
+            let ink = match (can, on(part).0) {
+                (false, _) => c.off,
+                (true, true) => c.ink,
+                (true, false) => c.second,
+            };
             pen.text(glyph, &text.arrow, r, ink)?;
         }
         pen.line(px.snap(places.line() + by.margin), size.0);

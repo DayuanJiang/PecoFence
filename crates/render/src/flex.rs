@@ -739,7 +739,7 @@ impl FenceChrome {
         pointer: (&[((usize, usize), f32)], Option<(usize, usize)>),
         fx: (Option<&(Brush, f32)>, &RefCell<crate::bitmaps::BitmapCache>),
         (painted, clip): (&mut Records, u16),
-        (tops, regions): (&mut Vec<f32>, &mut Vec<RegionDrawn>),
+        (tops, regions, thumbs): (&mut Vec<f32>, &mut Vec<RegionDrawn>, f32),
     ) -> Result<f32> {
         let (width, line_h) = size;
         let boxes = self.flex_boxes(tt, rows, first, width, line_h, px.scale)?;
@@ -1069,8 +1069,8 @@ impl FenceChrome {
         };
         for r in &regions[drawn..] {
             for thumb in [r.thumb, r.thumb_x].into_iter().flatten() {
-                if shows(&thumb, r.parent) {
-                    brush.set_color(with_alpha(theme.text_primary, 0.4));
+                if thumbs > 0.0 && shows(&thumb, r.parent) {
+                    brush.set_color(with_alpha(theme.text_primary, 0.4 * thumbs));
                     session.fill_rounded_rect(&RoundedRect::uniform(thumb, 1.5), &brush);
                 }
             }
@@ -1206,9 +1206,9 @@ impl FenceChrome {
         } else if row.dropdown {
             p.brush.set_color(p.theme.text_secondary);
             self.draw_dropdown_chevron(p.session, p.tt, content, p.brush)?;
-        } else if row.calendar {
+        } else if row.calendar || row.clock {
             p.brush.set_color(p.theme.text_secondary);
-            self.draw_calendar_glyph(p.session, p.tt, content, p.brush)?;
+            self.draw_field_glyph(p.session, p.tt, content, p.brush, row.clock)?;
         }
         let (format, _) = self.flex_format(p.tt, row)?;
         // A drop-down's text ends before the column of its glyph, a date's too.
