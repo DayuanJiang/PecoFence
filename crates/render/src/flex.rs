@@ -1264,7 +1264,8 @@ impl FenceChrome {
                 _ => Rect::from_xywh(spot.x, spot.y, text_w, text_h),
             };
             let rooms = (room, content);
-            return self.paint_edit(p.session, p.theme, (i, edit), &layout, spot, rooms, color);
+            let looks = (p.theme, p.px);
+            return self.paint_edit(p.session, looks, (i, edit), &layout, spot, rooms, color);
         }
         if let (Some((halo, down)), None) = (p.halo, row.color) {
             p.session

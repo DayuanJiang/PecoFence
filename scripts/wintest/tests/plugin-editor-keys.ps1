@@ -4,7 +4,7 @@
 # letters, the arrows' step, no input method), the clipboard and its limits, undo and redo,
 # word stops, whole characters (a mark on a letter, an emoji sequence), the pointer (double
 # click, a third press, Shift, a drag that scrolls, the I-beam, the menu, a button that stands
-# in the box's corner), a view that moves
+# in the box's corner), the caret as wide as Windows' text cursor, a view that moves
 # or drops the box's row, a press in a fence that takes no keyboard, and the cases that take
 # today's popup (a screen reader, the text cursor indicator, a date without an id, a Peek).
 # With the kit's test
@@ -207,6 +207,44 @@ Start-Sleep -Seconds 1
 ClickAt (Hit 1); Keys 'k'
 [G]::Click(730, 100); Start-Sleep -Milliseconds 800
 Check 'a press in a clock fence closes the box with its text' ((WaitEv 'event: text q=6b \|') -and (Box) -eq 'closed') "box '$(Box)'; $(Ev $script:F)"
+
+Case 'the caret''s width'
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class CaretW {
+  [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint a, uint b, IntPtr v, uint f);
+  [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint a, uint b, ref uint v, uint f);
+  public static uint Get() { uint v = 0; SystemParametersInfoW(0x2006, 0, ref v, 0); return v; }
+  public static void Set(uint px) { SystemParametersInfoW(0x2007, 0, (IntPtr)px, 0); }
+}
+'@
+# The widest run of dark pixels at the caret's place in ten looks 120 ms apart (the caret
+# blinks). The box's text ends with a blank, so that no letter stands beside the caret.
+function CaretSeen() {
+  $c = @((((Box) -split ' ')[4]) -split ',' | ForEach-Object { [int]$_ })
+  $most = 0
+  foreach ($i in 1..10) {
+    $bmp = [Px]::Grab($c[0] - 2, $c[1] + [int]($c[2] / 2), 14, 1)
+    $ground = $bmp.GetPixel(13, 0); $run = 0; $best = 0
+    foreach ($x in 0..13) {
+      $p = $bmp.GetPixel($x, 0)
+      if (([int]$ground.R + $ground.G + $ground.B) - ([int]$p.R + $p.G + $p.B) -gt 150) { $run++; if ($run -gt $best) { $best = $run } } else { $run = 0 }
+    }
+    $bmp.Dispose()
+    if ($best -gt $most) { $most = $best }
+    Start-Sleep -Milliseconds 120
+  }
+  return $most
+}
+Reset
+$was = [CaretW]::Get()
+ClickAt (Hit 1); Keys 'a'; [G]::Press(0x20); $w1 = CaretSeen
+[G]::Press(0x1B); Start-Sleep -Milliseconds 400
+[CaretW]::Set(4)
+ClickAt (Hit 1); Keys 'a'; [G]::Press(0x20); $w4 = CaretSeen
+[G]::Press(0x1B); Start-Sleep -Milliseconds 400
+[CaretW]::Set($was)
+Check 'the caret is as wide as Windows'' text cursor: 1 px as the box has it, 4 px when it is set to 4' ($was -eq 1 -and $w1 -eq 1 -and $w4 -eq 4) "Windows' width $was; seen $w1 px, then $w4 px"
 
 Case 'the cases that take today''s popup'
 Reset

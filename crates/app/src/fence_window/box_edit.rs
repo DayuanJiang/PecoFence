@@ -170,6 +170,7 @@ impl FenceViewState {
             clause,
             caret: b.caret_on.then_some(s.caret as u32),
             caret_after: b.after,
+            caret_px: pecofence_platform::sysparams::caret_width_px(),
             scroll: b.scroll,
         };
         Some((b.shown.as_str(), marks))

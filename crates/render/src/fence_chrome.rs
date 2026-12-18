@@ -6751,7 +6751,8 @@ impl FenceChrome {
                     1 => Rect::from_xywh(at.x, field.top, text_w, field.height()),
                     _ => Rect::from_xywh(at.x, at.y, text_w, text_h),
                 };
-                self.paint_edit(session, theme, (i, edit), &layout, at, (room, field), color)?;
+                let looks = (theme, px);
+                self.paint_edit(session, looks, (i, edit), &layout, at, (room, field), color)?;
             } else {
                 // A row in a colour of its own keeps it bare: the halo is the fence text's.
                 if let (Some((halo, down)), None) = (&halo, &own) {

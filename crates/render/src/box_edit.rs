@@ -25,6 +25,8 @@ pub struct EditDraw {
     pub caret: Option<u32>,
     /// The caret stands at the end of the line before its place: End on a wrapped line.
     pub caret_after: bool,
+    /// The caret's width in pixels: Windows' own (Settings, Accessibility, Text cursor).
+    pub caret_px: u32,
     /// How far the text is moved to the left and up (DIPs).
     pub scroll: (f32, f32),
 }
@@ -61,7 +63,7 @@ impl FenceChrome {
     pub(super) fn paint_edit(
         &self,
         session: &DrawingSession<'_>,
-        theme: &Theme,
+        (theme, px): (&Theme, Px),
         (row, edit): (usize, &EditDraw),
         layout: &TextLayout,
         at: Vector2,
@@ -97,23 +99,28 @@ impl FenceChrome {
         brush.set_color(color);
         session.draw_text_layout_color(origin, layout, &brush);
         // A thin line under the word being composed, a thicker one under the clause that is
-        // being converted.
+        // being converted: a text's underline, one DIP under the baseline (at the line's
+        // bottom it met the caret in a corner, and the word looked framed).
+        let under = layout.baseline() + 1.0;
         for ((from, to), thick) in [(edit.composition, 1.0), (edit.clause, 2.0)]
             .into_iter()
             .filter_map(|(range, thick)| Some((range.filter(|c| c.1 > c.0)?, thick)))
         {
+            // (Whole pixels: a line between two pixels is a grey smear.)
+            let thick = (thick * px.scale).round().max(1.0) / px.scale;
             for r in layout.range_rects(from, to - from) {
                 let r = moved(r);
                 session.fill_rect(
-                    &Rect::from_xywh(r.left, r.bottom - thick, r.width(), thick),
+                    &Rect::from_xywh(r.left, px.snap(r.top + under), r.width(), thick),
                     &brush,
                 );
             }
         }
         if let Some(caret) = edit.caret {
             let r = moved(caret_rect(layout, caret, edit.caret_after));
+            let (top, wide) = (px.snap(r.top), edit.caret_px.max(1) as f32 / px.scale);
             session.fill_rect(
-                &Rect::from_xywh(r.left - 0.5, r.top, 1.0, r.height()),
+                &Rect::from_xywh(px.snap(r.left), top, wide, px.snap(r.bottom) - top),
                 &brush,
             );
         }

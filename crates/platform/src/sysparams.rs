@@ -109,6 +109,13 @@ pub fn caret_timeout_ms() -> u32 {
     read_u32(SPI_GETCARETTIMEOUT, 5000)
 }
 
+/// `SPI_GETCARETWIDTH`: how wide a caret is in pixels (Settings, Accessibility, Text cursor,
+/// its thickness; 1 by default).
+pub fn caret_width_px() -> u32 {
+    const SPI_GETCARETWIDTH: i32 = 0x2006;
+    read_u32(SPI_GETCARETWIDTH, 1).max(1)
+}
+
 /// A screen reader runs: one that says so (`SPI_GETSCREENREADER`; NVDA and JAWS set it), or
 /// Narrator, which does not say so and is found by the mutex it holds while it runs
 /// (`NarratorRunning`, measured on Windows Server 2025; not in Microsoft's documentation).
