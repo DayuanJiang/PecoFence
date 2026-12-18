@@ -53,9 +53,14 @@ pub struct EditPlaced {
 }
 
 impl FenceChrome {
-    /// Where the open box's text was drawn by the last [`Self::draw_script`], if it drew one.
-    pub fn edit_placed(&self) -> Option<EditPlaced> {
-        self.edit_placed.try_borrow().ok()?.clone()
+    /// What the [`Self::draw_script`] that just ran drew of the box that is typed in: where its
+    /// text was drawn (None when nothing of its row showed) and where its row stood (surface
+    /// DIPs), shown or not: scrolled out of its region or of the fence. The fence that drew
+    /// takes both right after its drawing: every fence draws with this one object, and the
+    /// next drawing, of whichever fence, starts from nothing.
+    pub fn take_edit(&self) -> (Option<EditPlaced>, Option<(usize, Rect)>) {
+        let placed = (self.edit_placed.try_borrow_mut().ok()).and_then(|mut p| p.take());
+        (placed, self.edit_row.take())
     }
 
     /// Draws the text of a box that is typed in: `layout` (its whole text on one line, or

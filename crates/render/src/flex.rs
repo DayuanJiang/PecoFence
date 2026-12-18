@@ -899,6 +899,9 @@ impl FenceChrome {
                     records[k] = Some(painted.push(i, Part::Row, on(own), within, parent));
                 }
             }
+            if row.edit.is_some() && row.line.is_some() && !row.dropdown {
+                self.edit_row.set(Some((i, rect)));
+            }
             // Outside the band: nothing of it shows.
             if rect.bottom <= band.0 || rect.top >= band.1 {
                 continue;

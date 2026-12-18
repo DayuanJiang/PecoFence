@@ -179,7 +179,7 @@ impl FenceViewState {
     /// Where the box's text was drawn last.
     fn box_placed(&self) -> Option<EditPlaced> {
         let row = self.box_row()?;
-        self.chrome.edit_placed().filter(|p| p.row == row)
+        self.box_drawn.0.clone().filter(|p| p.row == row)
     }
 
     fn box_px(&self, dip: f32) -> i32 {
@@ -331,6 +331,59 @@ impl FenceViewState {
         };
         if (to.0 - b.scroll.0).abs() > 0.01 || (to.1 - b.scroll.1).abs() > 0.01 {
             b.scroll = to;
+            let _ = self.redraw_content();
+        }
+        self.box_into_view();
+    }
+
+    /// The box that is typed in comes back into view when it is typed in or its caret is
+    /// moved, as a web page and a WinUI scroll viewer bring the focused box back: each region
+    /// it stands in is scrolled as little as shows the box in it, the innermost first, then
+    /// the fence's own rows. (The wheel moves a box with its row and leaves it open: out of
+    /// its region's view it keeps the keyboard.) A box taller than the room: its top.
+    pub(super) fn box_into_view(&mut self) {
+        // How far a room from `lo` to `hi` must move to show `a`..`z`.
+        let shift = |a: f32, z: f32, lo: f32, hi: f32| match (a < lo, z > hi) {
+            (true, _) => a - lo,
+            (false, true) => (z - hi).min(a - lo),
+            _ => 0.0,
+        };
+        for _ in 0..8 {
+            let Some((row, rect)) = self.box_drawn.1.filter(|r| Some(r.0) == self.box_row()) else {
+                return;
+            };
+            let Some(script) = self.script.as_ref() else {
+                return;
+            };
+            let up = |i: &usize| script.rows.get(*i).and_then(|r| r.parent).filter(|p| p < i);
+            let chain: Vec<usize> = std::iter::successors(Some(row), up).collect();
+            let pinned = (script.rows.iter().position(|r| r.pane.is_some())).unwrap_or(0);
+            let in_band = chain.last().is_some_and(|top| *top >= pinned);
+            let region = (0..self.script_regions.len()).rev().find_map(|at| {
+                let r = self.script_regions[at];
+                let d = [
+                    shift(rect.left, rect.right, r.view.left, r.view.right),
+                    shift(rect.top, rect.bottom, r.view.top, r.view.bottom),
+                ];
+                let axis = if d[1].abs() >= 0.5 { 1 } else { 0 };
+                (chain[1..].contains(&r.row) && d[axis].abs() >= 0.5 && r.max[axis] > 0.0)
+                    .then_some((at, axis, r.offset[axis] + d[axis]))
+            });
+            if let Some((at, axis, to)) = region
+                && self.region_scroll_to(at, axis, to)
+            {
+                tracing::debug!(fence = %self.active, row, axis, to, "plugin box: its region is scrolled to show the box that is typed in");
+                continue;
+            }
+            let s = &self.script_scroll;
+            let d = shift(rect.top, rect.bottom, s.band_top, s.band_top + s.band_h);
+            let to = (self.scroll_y + d).clamp(0.0, (s.content_h - s.band_h).max(0.0));
+            if !in_band || (to - self.scroll_y).abs() < 0.5 {
+                return;
+            }
+            tracing::debug!(fence = %self.active, row, from = self.scroll_y, to, "plugin box: the fence's rows are scrolled to show the box that is typed in");
+            self.scroll_anim = None;
+            self.scroll_y = to;
             let _ = self.redraw_content();
         }
     }
@@ -587,8 +640,10 @@ fn finish(h: &Ctx<'_>, hwnd: HWND, how: &'static str) {
         text: Some(text),
         submit: c.submit,
     });
+    // The press acts now, on the rows as they were seen when it was made: the plugin hears
+    // `text` only after this message, and its next view may have the rows elsewhere.
     if let Some((message, wparam, lparam)) = c.replay {
-        window::post_message(hwnd, message, wparam, lparam);
+        window::send_message(hwnd, message, wparam, lparam);
     }
 }
 
@@ -929,6 +984,14 @@ fn on_key(h: &Ctx<'_>, hwnd: HWND, vk: u32) {
     const VK_INSERT: u32 = 0x2D;
     let shift = window::key_down(msg::VK_SHIFT);
     let ctrl = window::key_down(msg::VK_CONTROL) && !window::key_down(msg::VK_MENU);
+    // A key of the box brings it back into view first (the wheel may have moved its row out
+    // of its region or of the fence): the caret's keys go by the text as it is laid out.
+    if !matches!(vk, 0x10..=0x12 | 0x5B | 0x5C | ime::VK_PROCESSKEY)
+        && let Ok(mut g) = h.view.try_borrow_mut()
+        && let Some(v) = g.as_mut()
+    {
+        v.box_into_view();
+    }
     let Some(kind) = read(h, |_, b, _| b.text.kind()) else {
         return;
     };

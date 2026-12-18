@@ -487,6 +487,13 @@ pub struct FenceViewState {
     /// thumb that is held: its region's row and where on the thumb it was taken (DIPs).
     pub(super) region_scroll: Vec<(u64, [f32; 2], bool)>,
     pub(super) script_regions: Vec<pecofence_render::fence_chrome::RegionDrawn>,
+    /// Where this fence's last drawing drew the text of its box that is typed in, and where
+    /// that box's row stood (`FenceChrome::take_edit`). The fence's own: the fences draw
+    /// with one chrome object, and another fence's drawing knows nothing of this box.
+    pub(super) box_drawn: (
+        Option<pecofence_render::fence_chrome::EditPlaced>,
+        Option<(usize, pecofence_render::Rect)>,
+    ),
     pub(super) region_drag: Option<(usize, f32, bool)>,
     /// A `draggable` row of a plugin's view is being dragged among its siblings (the pressed
     /// row): where it would go now, and when the rows last scrolled for it.
@@ -1420,8 +1427,8 @@ impl FenceViewState {
 
     /// Moves the content of the region drawn at `at` to `offset` (held to what there is)
     /// sideways (`axis` 0) or up and down (1) and draws the fence again; false when it stands
-    /// there already. The editor of a text box that stands in the region closes with its text:
-    /// the box moves away under it.
+    /// there already. The popup over a text box that stands in the region closes with its
+    /// text: the box moves away under it. (A box typed in on the fence goes with its row.)
     pub(super) fn region_scroll_to(&mut self, at: usize, axis: usize, offset: f32) -> bool {
         let Some(r) = self.script_regions.get(at).copied() else {
             return false;

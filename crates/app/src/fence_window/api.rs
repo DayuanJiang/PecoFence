@@ -234,6 +234,7 @@ impl FenceWindow {
             key_to_plugin: false,
             region_scroll: Vec::new(),
             script_regions: Vec::new(),
+            box_drawn: (None, None),
             region_drag: None,
             reorder: None,
             script_scroll: ScriptScrollState::default(),

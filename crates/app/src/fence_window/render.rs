@@ -2796,6 +2796,7 @@ impl FenceViewState {
             return Ok(None);
         };
         self.script_painted = drawn.painted;
+        self.box_drawn = self.chrome.take_edit();
         self.box_follow();
         // The regions that scroll by themselves keep their place by their id: where each
         // stands now (held to its content) and whether that is its end.

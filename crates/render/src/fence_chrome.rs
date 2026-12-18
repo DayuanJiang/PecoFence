@@ -158,8 +158,10 @@ pub struct FenceChrome {
     glyph_fonts: RefCell<Vec<(u32, TextFormat)>>,
     /// Labels and row names shaped for an earlier frame, shared by all fences.
     text_layouts: RefCell<TextLayouts>,
-    /// Where the text of the box that is typed in was drawn last (`edit_placed`).
+    /// Where the drawing that runs drew the text of the box that is typed in, and where that
+    /// box's row stands, shown or not: the fence takes both after its drawing (`take_edit`).
     edit_placed: RefCell<Option<EditPlaced>>,
+    edit_row: std::cell::Cell<Option<(usize, Rect)>>,
     /// The rows of the note laid out last, with the key of what they were laid out from
     /// (`note_rows`). A redraw asks for a note's rows twice (its height, then the drawing) and
     /// the caret of a note that is being edited redraws it twice a second: a note of 300
@@ -2676,6 +2678,7 @@ impl FenceChrome {
             glyph_fonts: RefCell::default(),
             text_layouts: RefCell::default(),
             edit_placed: RefCell::default(),
+            edit_row: std::cell::Cell::new(None),
             note_rows_cache: RefCell::default(),
             flex: RefCell::default(),
             canvas: RefCell::default(),
@@ -6150,6 +6153,7 @@ impl FenceChrome {
         scroll: &ScriptScroll<'_>,
     ) -> Result<ScriptDrawn> {
         self.edit_placed.replace(None);
+        self.edit_row.set(None);
         let draw = |pinned_rows: usize| {
             self.draw_script_pass(
                 session,
@@ -6645,6 +6649,10 @@ impl FenceChrome {
                         .into_iter()
                         .map(|t| text_y + offset - band_y0 + t),
                 );
+            }
+            if row.edit.is_some() && row.line.is_some() && !row.dropdown {
+                self.edit_row
+                    .set(Some((i, Rect::from_xywh(NOTE_PAD_X, y, w, h))));
             }
             if !script_row_in_view(in_band, band_top, height, y, h) {
                 y += h + 2.0 * SCRIPT_ROW_PAD_Y;
