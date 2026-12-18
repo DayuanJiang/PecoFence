@@ -163,6 +163,20 @@ LoadFolder 'C:\pf\run' | Out-Null
 $t3 = ToastText
 Check 'a folder without a plugin.json is refused' ("$t3" -ne '' -and -not (WaitBack 1)) "$t3"
 Start-Sleep -Seconds 4
+# A folder with a plugin.json and its page but no README.md: the notice names the file, where it had only
+# Windows' words for a file that is not found.
+$nr = "$Lp\noreadme"
+New-Item -ItemType Directory -Force $nr | Out-Null
+Copy-Item "$Kit\webdemo\plugin.json", "$Kit\webdemo\index.html" $nr
+LoadFolder $nr | Out-Null
+$t4 = ToastText
+Check 'a folder without a README.md is refused and the notice names the file' ("$t4" -match 'README\.md' -and -not (WaitBack 1)) "$t4"
+Start-Sleep -Seconds 4
+# Feedback #375: the log of a problem report said "local plugin not loaded why=<omitted>". The shareable log
+# now has the reason of each refusal.
+$said = @(Get-Content ((PfLogPath) -replace '\.log$', '.share.log') -Encoding UTF8 | Where-Object { $_ -match 'plugins: local plugin not loaded' } | Select-Object -Last 4 | ForEach-Object { if ($_ -match 'reason=(.*?) why=') { $Matches[1] } else { '?' } })
+$want = @('the plugin is no web plugin (its layer is another)', 'a store plugin of this id is installed', 'the folder has no plugin.json', 'README.md is missing or cannot be read')
+Check 'the shareable log names the reason of each of the four refusals' (($said -join ' | ') -eq ($want -join ' | ')) ($said -join ' | ')
 
 Case 'a plugin that asks for much'
 LoadFolder $greedy | Out-Null

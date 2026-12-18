@@ -127,7 +127,10 @@ pub(super) struct Plugins {
 }
 
 enum Done {
-    Local(uuid::Uuid, Result<Box<local_plugin::Prepared>, String>),
+    Local(
+        uuid::Uuid,
+        Result<Box<local_plugin::Prepared>, local_plugin::Refused>,
+    ),
     Restored(LocalRestore, Option<Box<Manifest>>),
     /// The index, and its bytes to keep; Err(true, why) when it came but was not taken (its
     /// signature, an older one), Err(false, why) when no address answered with it.
@@ -170,8 +173,19 @@ fn clear_unconfirmed_folders(
 
 impl LocalRestore {
     fn verify(&self) -> Option<Box<Manifest>> {
-        let m = local_plugin::from_dir(&self.path).ok()?;
-        (m.id == self.id && list::shown_key(&m) == self.key).then(|| Box::new(m))
+        let m = match local_plugin::from_dir(&self.path) {
+            Ok(m) => m,
+            Err((reason, _)) => {
+                tracing::info!(reason, "plugins: a local plugin's folder no longer loads");
+                return None;
+            }
+        };
+        let same = m.id == self.id && list::shown_key(&m) == self.key;
+        if !same {
+            let reason = "its plugin.json is not the approved one any more";
+            tracing::info!(reason, "plugins: a local plugin's folder no longer loads");
+        }
+        same.then(|| Box::new(m))
     }
 }
 
@@ -571,16 +585,22 @@ impl Plugins {
         &self,
         manifest: &Manifest,
         registered: bool,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<String>, local_plugin::Refused> {
         let id = manifest.id.as_str();
         if self.busy.contains_key(id) {
-            return Err(format!("{id}: another install is in progress"));
+            return Err((
+                "another install of this id is under way",
+                format!("{id}: another install is in progress"),
+            ));
         }
         if let Some(mine) = self.installed.get(id) {
             if !mine.local_source {
-                return Err(i18n::format(
-                    "插件商店的“{0}”已经装在这台电脑上。请先卸载它，或者给本地插件换一个 id。",
-                    &[id.to_string()],
+                return Err((
+                    "a store plugin of this id is installed",
+                    i18n::format(
+                        "插件商店的“{0}”已经装在这台电脑上。请先卸载它，或者给本地插件换一个 id。",
+                        &[id.to_string()],
+                    ),
                 ));
             }
             return Ok(Some(mine.manifest.version.clone()));
@@ -592,9 +612,12 @@ impl Plugins {
             || self.index.as_ref().is_some_and(|i| i.get(id).is_some())
             || self.root.join(id).exists()
         {
-            return Err(i18n::format(
-                "“{0}”这个 id 已经被插件商店里的插件占用，请给本地插件换一个 id。",
-                &[id.to_string()],
+            return Err((
+                "the id belongs to a plugin of the store",
+                i18n::format(
+                    "“{0}”这个 id 已经被插件商店里的插件占用，请给本地插件换一个 id。",
+                    &[id.to_string()],
+                ),
             ));
         }
         Ok(None)
@@ -1851,19 +1874,21 @@ impl App {
                 });
             }
             Ok(None) => tracing::info!("plugins: local source not picked"),
-            Err(e) => self.local_error(&e.to_string()),
+            Err(e) => self.local_error(("the folder dialog failed", e.to_string())),
         }
     }
 
-    fn local_error(&self, why: &str) {
-        tracing::info!(why, "plugins: local plugin not loaded");
-        self.settings_error(&i18n::format("无法加载本地插件：{0}", &[why.to_string()]));
+    /// A folder is not loaded as a local plugin: `reason` goes to the log (a fixed sentence,
+    /// which the shareable log keeps), the text to Settings.
+    fn local_error(&self, (reason, why): local_plugin::Refused) {
+        tracing::info!(reason, why, "plugins: local plugin not loaded");
+        self.settings_error(&i18n::format("无法加载本地插件：{0}", &[why]));
     }
 
     fn preview_local(
         &mut self,
         request: uuid::Uuid,
-        result: Result<Box<local_plugin::Prepared>, String>,
+        result: Result<Box<local_plugin::Prepared>, local_plugin::Refused>,
     ) {
         if self.plugins.local_request != Some(request) {
             return;
@@ -1871,7 +1896,7 @@ impl App {
         let Some(host) = &self.settings else { return };
         let preview = match result {
             Ok(p) => *p,
-            Err(why) => return self.local_error(&why),
+            Err(why) => return self.local_error(why),
         };
         let before = match self.plugins.local_before(
             &preview.manifest,
@@ -1882,7 +1907,7 @@ impl App {
                 .contains_key(&preview.manifest.id),
         ) {
             Ok(before) => before,
-            Err(why) => return self.local_error(&why),
+            Err(why) => return self.local_error(why),
         };
         let mut p = manifest_details(&preview.manifest);
         p["token"] = serde_json::json!(request);
@@ -1931,8 +1956,13 @@ impl App {
                 .local
                 .contains_key(&preview.manifest.id),
         ) {
-            Err(why) => return self.local_error(&why),
-            Ok(now) if now != expected => return self.local_error("Installed version changed"),
+            Err(why) => return self.local_error(why),
+            Ok(now) if now != expected => {
+                return self.local_error((
+                    "the installed version changed since the question",
+                    "Installed version changed".into(),
+                ));
+            }
             Ok(_) => {}
         }
         let id = &preview.manifest.id;
@@ -1953,8 +1983,10 @@ impl App {
                 self.plugins.root.with_file_name(n),
             ))
         }) {
-            return self
-                .local_error("Choose a folder outside PecoFence's managed plugin directories");
+            return self.local_error((
+                "the folder is inside PecoFence's own plugin folders",
+                "Choose a folder outside PecoFence's managed plugin directories".into(),
+            ));
         }
         let reg = LocalRegistration { path: target };
         let previously_writable = self
@@ -1964,7 +1996,7 @@ impl App {
         if writes && !previously_writable && !folders_saved {
             // Nothing changes when its plugin.json is no longer the one the question showed.
             if let Err(e) = preview.load(|| Ok(())) {
-                return self.local_error(&e);
+                return self.local_error(e);
             }
             if clear_unconfirmed_folders(&mut self.state.config, id, previously_writable, writes) {
                 self.state.mark_dirty();
@@ -1979,7 +2011,10 @@ impl App {
                     if written {
                         app.load_local(preview, expected, true);
                     } else {
-                        app.local_error("Could not save folder permissions");
+                        app.local_error((
+                            "the configuration could not be saved",
+                            "Could not save folder permissions".into(),
+                        ));
                     }
                 },
             );
@@ -1987,7 +2022,7 @@ impl App {
         }
         let dir = match preview.load(|| self.plugins.record_approval(&reg, &preview.manifest)) {
             Ok(dir) => dir,
-            Err(e) => return self.local_error(&e),
+            Err(e) => return self.local_error(e),
         };
         let id = id.clone();
         let fences = self.plugin_fences(&id);

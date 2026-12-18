@@ -15,6 +15,11 @@ pub(super) struct Prepared {
 
 type Result<T> = std::result::Result<T, String>;
 
+/// Why a folder is not loaded as a local plugin: a fixed sentence for the log (the shareable
+/// log keeps no other text; feedback #375 had "local plugin not loaded why=<omitted>") and
+/// what Settings shows.
+pub(super) type Refused = (&'static str, String);
+
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -76,31 +81,56 @@ pub(crate) fn read_asset(root: &Path, name: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn web_manifest(bytes: &[u8]) -> Result<list::Manifest> {
-    let m = list::parse_manifest(bytes)?;
-    if m.layer != "web"
-        || list::needs_newer_app(&m, list::running_version())
-        || !list::valid_plain_name(&m.id)
-    {
-        return Err(pecofence_core::i18n::text(
-            "只能加载网页插件，并且它需要的 PecoFence 不能比现在这个版本新。",
+fn web_manifest(bytes: &[u8]) -> std::result::Result<list::Manifest, Refused> {
+    let m = list::parse_manifest(bytes).map_err(|e| {
+        (
+            "plugin.json is no valid plugin.json",
+            format!("plugin.json: {e}"),
         )
-        .into());
-    }
-    Ok(m)
+    })?;
+    let reason = if m.layer != "web" {
+        "the plugin is no web plugin (its layer is another)"
+    } else if list::needs_newer_app(&m, list::running_version()) {
+        "the plugin needs a newer PecoFence"
+    } else if !list::valid_plain_name(&m.id) {
+        "the plugin's id is no plain name"
+    } else {
+        return Ok(m);
+    };
+    tracing::info!(
+        reason,
+        api = m.api,
+        app_api = list::API,
+        "plugins: a local plugin.json is refused"
+    );
+    let text = pecofence_core::i18n::text(
+        "只能加载网页插件，并且它需要的 PecoFence 不能比现在这个版本新。",
+    );
+    Err((reason, text.into()))
 }
 
-pub(super) fn from_dir(path: &Path) -> Result<list::Manifest> {
+/// The plugin.json of the folder `path` when the folder can be a local plugin: a web plugin
+/// for this PecoFence with its page file and a README.md.
+pub(super) fn from_dir(path: &Path) -> std::result::Result<list::Manifest, Refused> {
     if !path.join("plugin.json").is_file() {
-        return Err(pecofence_core::i18n::text("这个文件夹里没有 plugin.json。").into());
+        let text = pecofence_core::i18n::text("这个文件夹里没有 plugin.json。");
+        return Err(("the folder has no plugin.json", text.into()));
     }
-    let manifest = web_manifest(&read_asset(path, "plugin.json")?)?;
-    read_asset(path, manifest.main_file())?;
-    read_asset(path, "README.md")?;
+    // The file's name goes before Windows' own words: "The system cannot find the file
+    // specified" alone did not say that it was the README.md.
+    let read = |name: &str, reason: &'static str| {
+        read_asset(path, name).map_err(|e| (reason, format!("{name}: {e}")))
+    };
+    let manifest = web_manifest(&read("plugin.json", "plugin.json cannot be read")?)?;
+    read(
+        manifest.main_file(),
+        "the page file is missing or cannot be read",
+    )?;
+    read("README.md", "README.md is missing or cannot be read")?;
     Ok(manifest)
 }
 
-pub(super) fn prepare(source: PathBuf) -> Result<Prepared> {
+pub(super) fn prepare(source: PathBuf) -> std::result::Result<Prepared, Refused> {
     Ok(Prepared {
         manifest: from_dir(&source)?,
         source,
@@ -110,11 +140,17 @@ pub(super) fn prepare(source: PathBuf) -> Result<Prepared> {
 impl Prepared {
     /// Registers the folder once `approve` has kept what the user agreed to; refused when its
     /// plugin.json is no longer the one the question showed.
-    pub fn load(&self, approve: impl FnOnce() -> Result<()>) -> Result<PathBuf> {
+    pub fn load(
+        &self,
+        approve: impl FnOnce() -> Result<()>,
+    ) -> std::result::Result<PathBuf, Refused> {
         if from_dir(&self.source)? != self.manifest {
-            return Err("Plugin manifest changed".into());
+            return Err((
+                "plugin.json changed since the question",
+                "Plugin manifest changed".into(),
+            ));
         }
-        approve()?;
+        approve().map_err(|e| ("the approval could not be kept", e))?;
         Ok(self.source.clone())
     }
 }
@@ -165,19 +201,43 @@ pub(super) mod tests {
         let tmp = tree();
         let src = tmp.0.join("source");
         fs::create_dir(&src).unwrap();
-        assert!(prepare(src.clone()).is_err(), "no plugin.json");
-        for (name, body) in FILES {
-            fs::write(src.join(name), body).unwrap();
-        }
-        let p = prepare(src.clone()).unwrap();
+        // The reason for the log, and what Settings shows.
+        let why = |src: &Path| prepare(src.to_owned()).err().unwrap();
+        assert_eq!(why(&src).0, "the folder has no plugin.json");
+        // Each missing file is named, in the log and before Windows' own words in Settings.
+        fs::write(src.join("plugin.json"), MANIFEST).unwrap();
+        let (reason, text) = why(&src);
+        assert_eq!(reason, "the page file is missing or cannot be read");
+        assert!(text.starts_with("index.html: "), "{text}");
+        fs::write(src.join("index.html"), b"preview").unwrap();
+        let (reason, text) = why(&src);
+        assert_eq!(reason, "README.md is missing or cannot be read");
+        assert!(text.starts_with("README.md: "), "{text}");
+        fs::write(src.join("README.md"), b"Web demo").unwrap();
+        let p = prepare(src.clone()).ok().unwrap();
         // plugin.json asks for something else after the question was shown.
         let mut raw: serde_json::Value = serde_json::from_slice(MANIFEST).unwrap();
         raw["permissions"]["clipboard"] = "read".into();
         fs::write(src.join("plugin.json"), serde_json::to_vec(&raw).unwrap()).unwrap();
-        assert!(p.load(|| Ok(())).is_err());
+        let changed = p.load(|| Ok(())).err().unwrap();
+        assert_eq!(changed.0, "plugin.json changed since the question");
+        let kept = prepare(src.clone()).ok().unwrap();
+        let refused = kept.load(|| Err("disk full".into())).err().unwrap();
+        assert_eq!(refused.0, "the approval could not be kept");
         // A light plugin (main.js only) is none for this way in.
         raw["layer"] = "light".into();
         fs::write(src.join("plugin.json"), serde_json::to_vec(&raw).unwrap()).unwrap();
-        assert!(prepare(src).is_err());
+        assert_eq!(
+            why(&src).0,
+            "the plugin is no web plugin (its layer is another)"
+        );
+        raw["layer"] = "web".into();
+        raw["minPecoFence"] = "99.0.0".into();
+        fs::write(src.join("plugin.json"), serde_json::to_vec(&raw).unwrap()).unwrap();
+        assert_eq!(why(&src).0, "the plugin needs a newer PecoFence");
+        fs::write(src.join("plugin.json"), b"{ not json").unwrap();
+        let (reason, text) = why(&src);
+        assert_eq!(reason, "plugin.json is no valid plugin.json");
+        assert!(text.starts_with("plugin.json: "), "{text}");
     }
 }
