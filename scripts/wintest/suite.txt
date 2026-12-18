@@ -213,6 +213,8 @@ plugin-scroll      4   ec2    debug   plugin-scroll.ps1
 # Manual: the three examples (the Translator, the calendar, the cards of plugin pull request #53) need copies of their plugins beside the kit (--extra <folder>, the steps file's header); the recorded views of the store's 20 light plugins are compared with pixels-diff.sh against runs of the build before a change (a view with a text sized to the fence counts as within one level there: the script's header; its test is pixels-diff-test.sh).
 plugin-flex-examples 3 manual debug   plugin-flex.ps1                --var Part=examples
 legacy-pixels      4   manual debug   legacy-pixels.ps1
+# The store's light plugins in a fence 360 px wide: how tall each one's content is, against the same steps' file of the released version (heights-before.tsv in the --extra folder beside the plugins' folders): none is taller. Manual: it needs the plugins of PecoFence-plugins and the network.
+store-heights      8   manual release store-plugin-heights.ps1
 # The pictures of the plugin cards (the index's screenshot.png) against a local feed: which pictures show and which are refused and why, the kept files, a second opening with the feed stopped, a picture that changes while the page is open, a changed kept file, the settings window closed during a job, the details by mouse and keyboard.
 plugin-pictures    4   ec2    debug   plugin-pictures.ps1
 # A plugin's Chinese picture (screenshot.zh.png, the entry's pictures.zh): a Chinese interface shows it, the others screenshot.png, a plugin with one of the two shows that one; a language switch with the page open; both kept in the folder.

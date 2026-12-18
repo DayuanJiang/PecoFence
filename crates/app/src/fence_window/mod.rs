@@ -768,6 +768,10 @@ pub struct ScriptView {
     /// row is the double-click. Without one it is a press as any other, and its release a
     /// click: quick presses on a counter all count.
     pub dblclick: bool,
+    /// The view of a light plugin that declares less than PecoFence 0.5.7: its rows keep the
+    /// sizes 0.5.6 gave them (a box's padding, the distance of rows, a to-do row one line of
+    /// text), so that in a fence sized for it nothing is taller and no line wraps earlier.
+    pub old_sizes: bool,
 }
 
 /// A note while its editor is open (`crate::note_edit`): the text as it stands in the

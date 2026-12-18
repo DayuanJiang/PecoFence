@@ -2477,6 +2477,7 @@ impl FenceViewState {
             offset: self.scroll_y,
             follow_row,
             bar: &bar,
+            old_sizes: script.old_sizes,
         };
         // The pictures first: decoding changes `self`, and the rows then borrow what it decoded.
         // A blurred one is sharp while the pointer is on it.

@@ -19,6 +19,12 @@ pub const FIELD_PAD_Y: f32 =
     look::TEXT_CONTROL_THEME_PADDING[1] + look::TEXT_CONTROL_BORDER_THEME_THICKNESS;
 const FIELD_PAD_BOTTOM: f32 =
     look::TEXT_CONTROL_THEME_PADDING[3] + look::TEXT_CONTROL_BORDER_THEME_THICKNESS;
+/// A box as PecoFence 0.5.6 drew it: its text this far in from its sides, and this far under
+/// its top and over its bottom whatever its lines. The view of a plugin that declares less
+/// than 0.5.7 keeps these sizes, so that it is no taller and wraps no line earlier in a
+/// fence that was sized for it ([`ScriptScroll::old_sizes`]).
+pub const OLD_FIELD_PAD_X: f32 = 6.0;
+pub const OLD_FIELD_PAD_Y: f32 = 4.0;
 /// A drop-down's text stands this far in from its left side.
 pub(super) const SELECT_PAD_X: f32 = look::COMBO_BOX_PADDING_LEFT;
 /// A button's text stands this far in from its sides: its padding and its border.
@@ -59,8 +65,13 @@ pub(super) fn field_plate(row: &ScriptRowDraw<'_>) -> Plate {
 
 /// How tall a field of lines lines is whose text is text_h tall at the text scale k, and
 /// how far under its top the text starts: one line is as tall as a control with its text
-/// in the middle, several lines have the text control's padding over and under them.
-pub(super) fn field_size(k: f32, text_h: f32, lines: usize) -> (f32, f32) {
+/// in the middle, several lines have the text control's padding over and under them. With
+/// old, 0.5.6's box: its padding over and under the text.
+pub(super) fn field_size(k: f32, text_h: f32, lines: usize, old: bool) -> (f32, f32) {
+    if old {
+        let pad = (OLD_FIELD_PAD_Y * k).round();
+        return (text_h + 2.0 * pad, pad);
+    }
     match lines {
         0 | 1 => {
             let h = (CONTROL_H * k).round().max(text_h + 2.0);
@@ -548,11 +559,11 @@ mod tests {
     #[test]
     fn a_field_is_as_tall_as_a_control_and_a_box_of_several_lines_has_the_padding_round_them() {
         // One line: 32 at the normal text size, the text in its middle; scaled with the text.
-        assert_eq!(field_size(1.0, 19.0, 1), (32.0, 6.5));
-        assert_eq!(field_size(1.5, 28.0, 1), (48.0, 10.0));
+        assert_eq!(field_size(1.0, 19.0, 1, false), (32.0, 6.5));
+        assert_eq!(field_size(1.5, 28.0, 1, false), (48.0, 10.0));
         // A line taller than a control has a DIP over and under it.
-        assert_eq!(field_size(1.0, 40.0, 1), (42.0, 1.0));
+        assert_eq!(field_size(1.0, 40.0, 1, false), (42.0, 1.0));
         // Several lines: 6 over them, 7 under them.
-        assert_eq!(field_size(1.0, 57.0, 3), (70.0, 6.0));
+        assert_eq!(field_size(1.0, 57.0, 3, false), (70.0, 6.0));
     }
 }

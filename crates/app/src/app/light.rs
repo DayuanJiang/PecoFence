@@ -240,6 +240,14 @@ impl App {
         self.light.running.contains_key(&fence) || self.light.stopped.contains_key(&fence)
     }
 
+    /// Whether fence `fence`'s plugin declares less than PecoFence 0.5.7: its view keeps the
+    /// sizes 0.5.6 gave its rows, so that it is no taller in a fence that was sized for it.
+    pub(super) fn light_old_sizes(&self, fence: FenceId) -> bool {
+        let first = pecofence_core::plugins::CONTAINERS_RELEASE;
+        let m = self.light.host.as_ref().and_then(|h| h.manifest(fence));
+        m.is_some_and(|m| pecofence_core::updates::is_newer(first, &m.min_pecofence))
+    }
+
     /// The installed manifest of fence `fence`'s plugin, read once and kept until it stops.
     pub(super) fn light_manifest(
         &mut self,

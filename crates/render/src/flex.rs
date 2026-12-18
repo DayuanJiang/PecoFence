@@ -449,7 +449,7 @@ impl FenceChrome {
         Kind::Fixed {
             natural: INPUT_W,
             narrowest: INPUT_W,
-            height: controls::field_size(tt.k, line_h * lines.max(1) as f32, lines).0,
+            height: controls::field_size(tt.k, line_h * lines.max(1) as f32, lines, false).0,
         }
     }
 
@@ -1192,7 +1192,7 @@ impl FenceChrome {
         let text_h = p.line_h * lines.max(1) as f32;
         let box_y = match lines {
             1 => (content.height() - text_h) / 2.0,
-            _ => controls::field_size(p.tt.k, text_h, lines).1,
+            _ => controls::field_size(p.tt.k, text_h, lines, false).1,
         };
         let field = controls::field_plate(row);
         controls::draw_plate(p.session, p.theme, p.px, p.brush, content, field, state)?;

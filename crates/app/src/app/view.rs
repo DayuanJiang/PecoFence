@@ -438,6 +438,7 @@ impl App {
             quiet,
             caption,
             run: self.light.running.get(&fence).map_or(0, |r| r.3),
+            old_sizes: self.light_old_sizes(fence),
             keys: self.light_listens(fence, "keydown"),
             dblclick: self.light_listens(fence, "dblclick"),
             ..ScriptView::default()
@@ -1179,7 +1180,7 @@ impl App {
             rect,
             (fence, target),
             (line.value, line.placeholder),
-            (lines, max),
+            (lines, max, self.light_old_sizes(fence)),
             self.queue.clone(),
             w.label_ink(self.theme_mode),
             font_dip,

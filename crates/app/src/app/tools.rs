@@ -420,6 +420,7 @@ impl App {
                 quiet: false,
                 caption: None,
                 run: 0,
+                old_sizes: false,
             };
         };
         let plugin = super::plugins::plugin_id(&spec.path);
@@ -441,6 +442,7 @@ impl App {
                 quiet: false,
                 caption: None,
                 run: 0,
+                old_sizes: false,
             };
         }
         if let Some(view) = plugin.and_then(|_| self.light_view(id)) {
@@ -464,6 +466,7 @@ impl App {
                 quiet: true,
                 caption: None,
                 run: 0,
+                old_sizes: false,
             };
         };
         let when = pecofence_platform::fileinfo::format_local_time(*at);
@@ -522,6 +525,7 @@ impl App {
             quiet: false,
             caption: None,
             run: 0,
+            old_sizes: false,
         }
     }
 

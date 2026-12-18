@@ -357,7 +357,7 @@ pub fn begin_line_input(
     rect: RECT,
     at: (FenceId, crate::fence_window::ScriptTarget),
     (current, placeholder): (String, String),
-    (lines, max): (usize, usize),
+    (lines, max, old_sizes): (usize, usize, bool),
     queue: CommandQueue,
     ink: ColorF,
     font_dip: f32,
@@ -368,11 +368,18 @@ pub fn begin_line_input(
     let px = |dip: f32| (dip * dpi as f32 / 96.0).round() as i32;
     // The text stands where the fence draws it: in from the field's sides, and several lines
     // under its top padding (the fence's paddings at its text size).
-    use pecofence_render::fence_chrome::{FIELD_PAD_X, FIELD_PAD_Y, TOOL_TEXT_SIZES};
+    use pecofence_render::fence_chrome::{
+        FIELD_PAD_X, FIELD_PAD_Y, OLD_FIELD_PAD_X, OLD_FIELD_PAD_Y, TOOL_TEXT_SIZES,
+    };
     let k = font_dip / TOOL_TEXT_SIZES[1];
-    let side = px((FIELD_PAD_X * k).round());
+    // (A view with 0.5.6's sizes has its paddings.)
+    let (pad_x, pad_y) = match old_sizes {
+        true => (OLD_FIELD_PAD_X, OLD_FIELD_PAD_Y),
+        false => (FIELD_PAD_X, FIELD_PAD_Y),
+    };
+    let side = px((pad_x * k).round());
     let pad = if lines > 1 {
-        px((FIELD_PAD_Y * k).round())
+        px((pad_y * k).round())
     } else {
         0
     };

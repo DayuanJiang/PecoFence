@@ -35,7 +35,7 @@ mod chart;
 #[path = "controls.rs"]
 mod controls;
 pub(crate) use controls::texts_on_fills;
-pub use controls::{CONTROL_H, FIELD_PAD_X, FIELD_PAD_Y};
+pub use controls::{CONTROL_H, FIELD_PAD_X, FIELD_PAD_Y, OLD_FIELD_PAD_X, OLD_FIELD_PAD_Y};
 #[path = "flex.rs"]
 mod flex;
 #[path = "pickers.rs"]
@@ -5478,6 +5478,10 @@ pub struct ScriptScroll<'a> {
     /// The scrollbar to draw over the band, None when there is none (the rows fit, or the bar
     /// is faded out).
     pub bar: &'a dyn Fn(ScriptBand) -> Option<ScrollbarDraw>,
+    /// The rows keep the sizes PecoFence 0.5.6 gave them (the view of a plugin that declares
+    /// less than 0.5.7): a box's text 6 in and 4 under its top, rows 6 apart also beside a
+    /// control. Such a view is no taller than it was and wraps no line earlier.
+    pub old_sizes: bool,
 }
 
 /// What [`FenceChrome::draw_script`] drew.
@@ -6267,7 +6271,11 @@ impl FenceChrome {
         let fit_h =
             (height - NOTE_PAD_TOP - others as f32 * row_step).max(CLOCK_BASE_H * CLOCK_SCALE_MIN);
         // A one-line box's text stands this far in from its frame; a bar under a row's text.
-        let box_x = (controls::FIELD_PAD_X * tt.k).round();
+        let old = scroll.old_sizes;
+        let box_x = match old {
+            true => (controls::OLD_FIELD_PAD_X * tt.k).round(),
+            false => (controls::FIELD_PAD_X * tt.k).round(),
+        };
         let select_x = (controls::SELECT_PAD_X * tt.k).round();
         let (bar_gap, bar_h) = ((3.0 * tt.k).round(), (3.0 * tt.k).round().max(2.0));
         // The rows before `pinned` stay in place; from there on, the band scrolls: `y` is where
@@ -6315,7 +6323,7 @@ impl FenceChrome {
             }
             if !row.hidden && !row.separator {
                 // A line to tick: a plugin's to-do row, or a row of check boxes alone.
-                let ticks = row.check
+                let ticks = (row.check && !old)
                     || (!row.cells.is_empty()
                         && (row.cells.iter()).all(|c| c.checkbox.is_some() && c.line > 0.0));
                 let control = ticks
@@ -6323,6 +6331,7 @@ impl FenceChrome {
                     || row.container
                     || row.cells.iter().any(|c| c.line > 0.0);
                 match before {
+                    _ if old => {}
                     Some((_, true)) if ticks => y -= 2.0 * SCRIPT_ROW_PAD_Y,
                     Some((last, _)) if last || control => y += SCRIPT_CONTROL_GAP,
                     _ => {}
@@ -6585,13 +6594,18 @@ impl FenceChrome {
                 (_, false) => self.layout_in(text, &format, text_w, f32::MAX)?,
             };
             // A box of several lines is as tall as they are; more text is cut off at its bottom.
+            // (A line with GDI's advances is a part of a pixel taller than the line 0.5.6
+            // laid out: with its sizes, its line.)
             let text_h = match lines {
+                1 if old && row.line.is_some() => line_h,
                 1 => layout.metrics().height.max(line_h),
                 n => line_h * n as f32,
             };
             // A box is as tall as a WinUI control, its text in the middle of it.
-            let (field_h, box_y) = controls::field_size(tt.k, text_h, lines);
-            let boxed = row.line.is_some() || row.check;
+            let (field_h, box_y) = controls::field_size(tt.k, text_h, lines, old);
+            // (With 0.5.6's sizes a to-do row is a line of text.)
+            let tall_check = row.check && !old;
+            let boxed = row.line.is_some() || tall_check;
             // A box's text stands in its plate, which covers whole pixels.
             let text_y = if boxed { px.snap(y) + box_y } else { y };
             let mut h = if boxed { field_h } else { text_h };
@@ -6636,7 +6650,7 @@ impl FenceChrome {
             // The first row's plate starts at the content's top edge, a DIP under where the
             // others' would: its round corners stay whole.
             // (A to-do row of a plugin: its plate is the row, which the next such row touches.)
-            let plate_pad = match row.check {
+            let plate_pad = match tall_check {
                 true => 0.0,
                 false => SCRIPT_ROW_PAD_Y,
             };
@@ -7674,6 +7688,11 @@ mod tests {
         (drawn, band)
     }
 
+    thread_local! {
+        /// The views drawn by this thread's test keep 0.5.6's sizes.
+        static OLD_SIZES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
     /// [`drawn_scrolled`], and the pixels drawn (premultiplied BGRA, a pixel a DIP).
     fn drawn_pixels(
         width: f32,
@@ -7701,6 +7720,7 @@ mod tests {
             offset,
             follow_row,
             bar: &bar,
+            old_sizes: OLD_SIZES.get(),
         };
         let mut drawn = None;
         target
@@ -7789,6 +7809,7 @@ mod tests {
                         offset: 0.0,
                         follow_row: None,
                         bar: &bar,
+                        old_sizes: false,
                     };
                     target
                         .draw(|s| {
@@ -8615,6 +8636,45 @@ mod tests {
         }
     }
 
+    /// A view with 0.5.6's sizes (a plugin that declares less than 0.5.7): a box is its text
+    /// with 4 DIPs over and under it whatever its lines, and every row starts 6 under the one
+    /// before it, a box too. The rows end higher than with today's sizes.
+    #[test]
+    fn a_view_with_the_old_sizes_keeps_what_0_5_6_measured() {
+        let boxed = |lines: usize| {
+            let mut row = script_row("", true);
+            row.line = Some(("text", "", lines));
+            row
+        };
+        let rows = [
+            script_row("first", true),
+            boxed(1),
+            boxed(3),
+            script_row("last", true),
+        ];
+        let new = drawn_scrolled(300.0, 400.0, &rows, 0, 0.0, None).0;
+        OLD_SIZES.set(true);
+        let old = drawn_scrolled(300.0, 400.0, &rows, 0, 0.0, None).0;
+        OLD_SIZES.set(false);
+        let near = |x: f32, y: f32| (x - y).abs() < 0.01;
+        let at = |i: usize| area(&old, i);
+        // (A text row's area reaches half the distance to its neighbours; a box's is its frame.)
+        let line = at(3).height() - 2.0 * SCRIPT_ROW_PAD_Y;
+        let pads = 2.0 * controls::OLD_FIELD_PAD_Y;
+        assert!(near(at(1).height(), line + pads), "{:?}", at(1));
+        assert!(near(at(2).height(), 3.0 * line + pads), "{:?}", at(2));
+        assert!(near(at(1).top, at(0).bottom + SCRIPT_ROW_PAD_Y));
+        assert!(near(at(2).top, at(1).bottom + 2.0 * SCRIPT_ROW_PAD_Y));
+        assert!(near(at(3).top, at(2).bottom + SCRIPT_ROW_PAD_Y));
+        assert!(near(old.rows_end, at(3).bottom - SCRIPT_ROW_PAD_Y));
+        assert!(
+            old.rows_end < new.rows_end,
+            "{} {}",
+            old.rows_end,
+            new.rows_end
+        );
+    }
+
     #[test]
     fn a_containers_areas_are_cut_to_the_boxes_above_and_the_last_painted_is_found_first() {
         let column = css(serde_json::json!({ "flexDirection": "column" }));
@@ -8764,6 +8824,7 @@ mod tests {
                 offset,
                 follow_row: None,
                 bar: &bar,
+                old_sizes: false,
             };
             target
                 .draw(|s| {
@@ -8806,6 +8867,7 @@ mod tests {
                 offset: 0.0,
                 follow_row: None,
                 bar: &bar,
+                old_sizes: false,
             };
             target
                 .draw(|s| {
