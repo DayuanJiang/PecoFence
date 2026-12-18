@@ -9,11 +9,26 @@
 #   program closes the box with its text first; the system caret stands where the caret is
 #   drawn; Microsoft Pinyin composes in the row's own text (no window of Windows with the
 #   letters), its list stands clear of the word, Space puts the word in once, and a word being
-#   composed is kept when the box closes; with the setting off the popup opens as before.
+#   composed is kept when the box closes; the open box shows the look's focus line in the four
+#   looks, in the colour of the popup's; with the setting off the popup opens as before.
 #   run.sh --bin target/wintest-bin-debug tests/plugin-editor.ps1
 $Assets = 'C:\pf\kit\assets\plugin-input-ime'
 . C:\pf\kit\editbox.ps1
 function Reset() { ClickAt (Hit 5); Start-Sleep -Milliseconds 300 }
+# The most coloured pixel of the six rows at the bottom edge of row $r, in its middle: how far
+# its channels are apart, and the pixel as "r,g,b" (a grey line is near 0, the accent far).
+function EdgeInk($r) {
+  $at = At $r 0.5 1.0
+  $bmp = [Px]::Grab($at[0], $at[1] - 4, 1, 6)
+  $most = -1; $ink = ''
+  foreach ($y in 0..5) {
+    $c = $bmp.GetPixel(0, $y)
+    $apart = [Math]::Max($c.R, [Math]::Max($c.G, $c.B)) - [Math]::Min($c.R, [Math]::Min($c.G, $c.B))
+    if ($apart -gt $most) { $most = $apart; $ink = "$($c.R),$($c.G),$($c.B)" }
+  }
+  $bmp.Dispose()
+  return @($most, $ink)
+}
 
 Case 'setup'
 CloseWindows
@@ -128,12 +143,37 @@ Check 'a press on another box while a word is composed: the word is kept in the 
 [G]::Press(0x1B); Start-Sleep -Milliseconds 500
 LayoutTo '0409' | Out-Null
 
+Case 'the focus line'
+# The open box shows the look's focus mark, the accent along its bottom edge, as today's popup
+# paints it over its box: in the four looks, read from the screen at rest and open.
+$marks = @(); $lines = 0; $fence = @{}
+foreach ($look in @(@('fluent', 'light'), @('fluent', 'dark'), @('liquidGlass', 'light'), @('liquidGlass', 'dark'))) {
+  Pf settings set themeStyle $look[0] | Out-Null; Pf settings set theme $look[1] | Out-Null
+  Start-Sleep -Seconds 6
+  ParkMouse; Start-Sleep -Milliseconds 600
+  $rest = EdgeInk (Hit 1)
+  ClickAt (Hit 1); ParkMouse; Start-Sleep -Milliseconds 700
+  $open = EdgeInk (Hit 1)
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 500
+  if ($open[0] - $rest[0] -ge 60) { $lines++ }
+  $fence["$($look -join ' ')"] = $open[1]
+  $marks += "$($look -join ' '): at rest $($rest -join ' '), open $($open -join ' ')"
+}
+Check 'the open box shows the accent line along its bottom edge in the four looks' ($lines -eq 4) ($marks -join '; ')
+Pf settings set themeStyle fluent | Out-Null; Pf settings set theme light | Out-Null
+Start-Sleep -Seconds 6
+
 Case 'the setting off'
 Pf settings set tools.ownEditor false | Out-Null
 Start-Sleep -Milliseconds 500
 ClickAt (Hit 1)
 $pop = WaitWin 'PecoFence.Rename' 5
 Check 'with tools.ownEditor off the popup opens as before' ($pop -ne [IntPtr]::Zero -and (Box) -eq 'closed') "popup $pop; box '$(Box)'"
+ParkMouse; Start-Sleep -Milliseconds 700
+$popup = EdgeInk (Hit 1)
+$a = @($popup[1] -split ',' | ForEach-Object { [int]$_ }); $z = @("$($fence['fluent light'])" -split ',' | ForEach-Object { [int]$_ })
+$far = if ($a.Count -eq 3 -and $z.Count -eq 3) { [Math]::Max([Math]::Abs($a[0] - $z[0]), [Math]::Max([Math]::Abs($a[1] - $z[1]), [Math]::Abs($a[2] - $z[2]))) } else { 999 }
+Check 'the popup''s focus line and the line of the box on the fence have one colour' ($far -le 12) "the popup's $($popup[1]), the fence's $($fence['fluent light']); apart $far"
 [G]::Press(0x1B); Start-Sleep -Milliseconds 500
 
 Case 'the end'

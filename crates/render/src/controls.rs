@@ -279,12 +279,45 @@ pub(super) fn draw_plate_round(
         brush.set_color(bottom);
         bottom_rows(hair, &|| session.draw_rounded_rect(&line, brush, hair))?;
     }
-    // A drop-down that is held has the focus line of an open one, in the accent.
+    // A drop-down that is held has the focus line of an open one.
     if plate == Plate::Select && state.1 {
-        brush.set_color(theme.accent_beside_text());
-        let thick = look::TEXT_CONTROL_BORDER_THEME_THICKNESS_FOCUSED;
-        bottom_rows(thick, &|| session.fill_rounded_rect(&all, brush))?;
+        draw_focus_line(session, theme, px, brush, rect)?;
     }
+    Ok(())
+}
+
+/// The focus line of a text control that has the keyboard, as WinUI's text box and Fluent
+/// UI's Input have it: the accent along the bottom edge of the plate `rect`, inside its
+/// round corners. A drop-down that is held or open, a box that is typed in on the fence
+/// (today's popup paints the same line over its box).
+pub(super) fn draw_focus_line(
+    session: &DrawingSession<'_>,
+    theme: &Theme,
+    px: Px,
+    brush: &Brush,
+    rect: Rect,
+) -> Result<()> {
+    let (left, right, bottom) = (
+        px.snap(rect.left),
+        px.snap(rect.right),
+        px.snap(rect.bottom),
+    );
+    let plate = Rect {
+        left,
+        top: px.snap(rect.top),
+        right,
+        bottom,
+    };
+    let thick = look::TEXT_CONTROL_BORDER_THEME_THICKNESS_FOCUSED;
+    let _rows = pecofence_platform::d2d::push_axis_aligned_clip(
+        session.raw(),
+        left,
+        bottom - thick,
+        right,
+        bottom,
+    )?;
+    brush.set_color(theme.accent_beside_text());
+    session.fill_rounded_rect(&RoundedRect::uniform(plate, RADIUS), brush);
     Ok(())
 }
 

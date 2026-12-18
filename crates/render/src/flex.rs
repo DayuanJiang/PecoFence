@@ -1196,6 +1196,9 @@ impl FenceChrome {
         };
         let field = controls::field_plate(row);
         controls::draw_plate(p.session, p.theme, p.px, p.brush, content, field, state)?;
+        if row.edit.is_some() && !row.dropdown {
+            controls::draw_focus_line(p.session, p.theme, p.px, p.brush, content)?;
+        }
         if row.dropdown {
             p.brush.set_color(p.theme.text_secondary);
             self.draw_dropdown_chevron(p.session, p.tt, content, p.brush)?;

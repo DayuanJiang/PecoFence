@@ -6662,6 +6662,9 @@ impl FenceChrome {
                 let state = (hot, row.dropdown && pressed == Some((i, 0)));
                 let kind = controls::field_plate(row);
                 controls::draw_plate(session, theme, px, &plate, field, kind, state)?;
+                if row.edit.is_some() && !row.dropdown {
+                    controls::draw_focus_line(session, theme, px, &plate, field)?;
+                }
                 if row.dropdown {
                     self.draw_dropdown_chevron(session, tt, field, &secondary)?;
                 } else if row.calendar {
