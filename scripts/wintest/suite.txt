@@ -182,6 +182,8 @@ plugin-migrate     3   ec2    release plugin-migrate.ps1
 plugin-view        3   ec2    debug   plugin-view.ps1
 plugin-launcher    5   ec2    debug   plugin-launcher.ps1
 plugin-seeing      4   ec2    debug   plugin-seeing.ps1
+# A light plugin's main.js is read off the UI thread: its open is kept waiting 1.5 s (assets\hold-open.ps1), the plugin fence is made, PecoFence answers a command meanwhile and the plugin starts when the file is in; no stall at the end check. On 0.5.6 the UI thread stands as long as the hold.
+plugin-start-held  1   ec2    release plugin-start-held.ps1
 # pf.caret through UI Automation text patterns (PR #288): Explorer's address box, Windows Terminal, the search box of Settings; the caret follows the typing, also after a rest.
 plugin-caret-text  3   ec2    debug   plugin-caret-text.ps1
 plugin-media       2   ec2    debug   plugin-media.ps1

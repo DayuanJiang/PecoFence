@@ -92,6 +92,9 @@ pub(super) struct Light {
     stops: HashMap<FenceId, Vec<Instant>>,
     /// The app's side of the `pf` calls, and the work it hands to this thread.
     host: Option<Arc<AppHost>>,
+    /// The fences whose plugin's main.js is being read for a start, each with what was sent
+    /// to its plugin meanwhile.
+    reading: std::cell::RefCell<HashMap<FenceId, Vec<host::Command>>>,
     pub(super) jobs: Arc<Mutex<Vec<UiJob>>>,
     replies: HashMap<u32, Reply>,
     next_reply: u32,
@@ -154,6 +157,20 @@ fn typed_settings(saved: &serde_json::Map<String, Value>) -> usize {
 
 impl App {
     fn light_send(&self, cmd: host::Command) {
+        // What is sent to a plugin whose main.js is still being read waits for its start and
+        // follows it, in its order (a box's text that a held restart let through, a day
+        // picked while the restart waited: the new run hears them, as it did when the start
+        // was sent at once).
+        let fence = match &cmd {
+            host::Command::Shown(f, _) | host::Command::Event(f, ..) => Some(*f),
+            host::Command::Message(f, ..) => Some(*f),
+            _ => None,
+        };
+        let mut reading = self.light.reading.borrow_mut();
+        if let Some(waiting) = fence.and_then(|f| reading.get_mut(&f)) {
+            return waiting.push(cmd);
+        }
+        drop(reading);
         if let Some((tx, _)) = &self.light.thread {
             let _ = tx.send(cmd);
         }
@@ -275,16 +292,7 @@ impl App {
         let Some(p) = self.plugin(id).filter(|p| p.usable()) else {
             return;
         };
-        let code = if p.local_source {
-            super::local_plugin::read_asset(&p.dir, "main.js")
-                .ok()
-                .and_then(|b| String::from_utf8(b).ok())
-        } else {
-            std::fs::read_to_string(main).ok()
-        };
-        let Some(code) = code else {
-            return;
-        };
+        let (local, dir) = (p.local_source, p.dir.clone());
         let m = Arc::new(p.manifest.clone());
         let api = self.light_host();
         if let Ok(mut plugins) = api.plugins.lock() {
@@ -330,11 +338,7 @@ impl App {
         if p.clipboard.reads() {
             self.ensure_clipboard_listener();
         }
-        let init = self.plugin_init(fence, &m);
         let (shown, size, _) = self.light_shown(fence);
-        let settings_typed = (self.state.config.scripts.get(&fence))
-            .map_or(0, |spec| typed_settings(&spec.settings));
-        tracing::info!(%fence, id, version = m.version, shown, ?size, background = p.background, settings_typed, "plugin fence starts its main.js");
         self.light.stopped.remove(&fence);
         self.light.starts += 1;
         let number = self.light.starts;
@@ -343,6 +347,55 @@ impl App {
             .insert(fence, (None, shown, size, number, Instant::now()));
         // What the start before had handlers for is not this one's.
         self.light.listens.remove(&fence);
+        // main.js is read on a thread of its own, and the plugin starts when its text is in:
+        // Windows can keep the file's open waiting (an antivirus reads a file that was just
+        // written, a disk is busy), and read here every fence stood that long (1.7 s at a
+        // plugin's first start on a new PC, 0.5.6 and earlier).
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        let main = main.to_path_buf();
+        self.light.reading.borrow_mut().entry(fence).or_default();
+        std::thread::spawn(move || {
+            let begun = Instant::now();
+            let code = match local {
+                true => (super::local_plugin::read_asset(&dir, "main.js").ok())
+                    .and_then(|b| String::from_utf8(b).ok()),
+                false => std::fs::read_to_string(&main).ok(),
+            };
+            let ms = begun.elapsed().as_millis();
+            let job: UiJob =
+                Box::new(move |app: &mut App| app.light_code_read(fence, number, code, ms));
+            Self::post_job(&jobs, control, job);
+        });
+        self.sync_plugin_keys();
+        self.sync_media();
+    }
+
+    /// The main.js of fence `fence`'s plugin is read (start `number`, after `ms`): the plugin
+    /// starts with it, unless it was stopped or started again meanwhile. A file that cannot
+    /// be read starts nothing.
+    fn light_code_read(&mut self, fence: FenceId, number: u32, code: Option<String>, ms: u128) {
+        let current = self
+            .light
+            .running
+            .get(&fence)
+            .is_some_and(|r| r.3 == number);
+        let Some((m, code)) = (self.light_manifest(fence).filter(|_| current)).zip(code) else {
+            tracing::info!(%fence, ms, current, "plugin fence: its main.js was read for a start that is over, or could not be read: nothing starts");
+            if current {
+                self.light.running.remove(&fence);
+                self.light.reading.borrow_mut().remove(&fence);
+            }
+            return;
+        };
+        let waiting = self.light.reading.borrow_mut().remove(&fence);
+        let init = self.plugin_init(fence, &m);
+        let (shown, size, _) = self.light_shown(fence);
+        if let Some(run) = self.light.running.get_mut(&fence) {
+            (run.1, run.2) = (shown, size);
+        }
+        let settings_typed = (self.state.config.scripts.get(&fence))
+            .map_or(0, |spec| typed_settings(&spec.settings));
+        tracing::info!(%fence, id = m.id, version = m.version, shown, ?size, background = m.permissions.background, settings_typed, read_ms = ms, "plugin fence starts its main.js");
         let config = self.state.config_path_on_disk();
         let cache = config
             .parent()
@@ -358,8 +411,9 @@ impl App {
             cache,
             number,
         })));
-        self.sync_plugin_keys();
-        self.sync_media();
+        for cmd in waiting.into_iter().flatten() {
+            self.light_send(cmd);
+        }
     }
 
     /// Plugin fence `fence` draws light text now, or dark: its plugin's `pf.theme` follows.
@@ -421,6 +475,9 @@ impl App {
         self.script_runs.rows_waiting.remove(&fence);
         self.light.stopped.remove(&fence);
         self.light.stops.remove(&fence);
+        // (A start whose main.js is still being read is over: its number is no longer the
+        // fence's, and what waited for it goes nowhere.)
+        self.light.reading.borrow_mut().remove(&fence);
         if let Some(Ok(mut plugins)) = self.light.host.as_ref().map(|h| h.plugins.lock()) {
             plugins.remove(&fence);
         }
