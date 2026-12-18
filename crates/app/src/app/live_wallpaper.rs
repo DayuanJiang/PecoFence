@@ -369,6 +369,9 @@ pub(super) struct LiveNote {
     /// capture, or with `realtime` the picture as it plays.
     pub(super) unreadable: bool,
     pub(super) realtime: bool,
+    /// 动态壁纸实时渲染 is on and no stream runs because Windows does not let this program
+    /// leave the screenshot border out (the Store edition, after a No to Windows' question).
+    pub(super) border_stays: bool,
     /// 动态壁纸实时渲染 is switched off and would work for this wallpaper: the settings line
     /// says so, for the user to find the switch.
     pub(super) offer: bool,
@@ -530,6 +533,7 @@ impl App {
         Some(LiveNote {
             unreadable: self.live_unreadable(live),
             realtime: self.live_streamable(live.hwnd),
+            border_stays: self.live_realtime_wanted() && live_capture::border_stays(),
             offer,
             player,
             key,
@@ -541,7 +545,8 @@ impl App {
     /// the live wallpaper's state, and the card that says why is offered.
     pub(super) fn tell_live_wallpaper(&mut self) {
         let note = self.live_wallpaper_note();
-        let now = (note.as_ref()).map(|n| (n.unreadable, n.realtime, n.offer, n.player));
+        let now =
+            (note.as_ref()).map(|n| (n.unreadable, n.realtime, n.offer, n.player, n.border_stays));
         if now != self.live_told_page {
             tracing::debug!(
                 ?now,

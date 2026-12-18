@@ -590,7 +590,7 @@ impl Plugins {
         if self.busy.contains_key(id) {
             return Err((
                 "another install of this id is under way",
-                format!("{id}: another install is in progress"),
+                i18n::format("{0}：另一次安装正在进行。", &[id.to_string()]),
             ));
         }
         if let Some(mine) = self.installed.get(id) {
@@ -1960,7 +1960,7 @@ impl App {
             Ok(now) if now != expected => {
                 return self.local_error((
                     "the installed version changed since the question",
-                    "Installed version changed".into(),
+                    i18n::text("已安装的版本在确认之后变了，请重新加载。").into(),
                 ));
             }
             Ok(_) => {}
@@ -1985,7 +1985,7 @@ impl App {
         }) {
             return self.local_error((
                 "the folder is inside PecoFence's own plugin folders",
-                "Choose a folder outside PecoFence's managed plugin directories".into(),
+                i18n::text("请选 PecoFence 自己的插件文件夹之外的文件夹。").into(),
             ));
         }
         let reg = LocalRegistration { path: target };
@@ -2013,7 +2013,7 @@ impl App {
                     } else {
                         app.local_error((
                             "the configuration could not be saved",
-                            "Could not save folder permissions".into(),
+                            i18n::text("文件夹的访问权限没能保存，请再试一次。").into(),
                         ));
                     }
                 },

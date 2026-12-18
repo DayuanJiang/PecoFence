@@ -153,7 +153,7 @@ LoadFolder $light | Out-Null
 $t1 = ToastText
 Shot 'refused-light'
 Check 'a light plugin (main.js only) is refused with a message' ("$t1" -ne '' -and -not (WaitBack 1)) "$t1"
-Check 'that message is in the interface language (Chinese)' ("$t1" -notmatch 'Select a WebView plugin') "$t1"
+Check 'that message is in the interface language (Chinese) and says what kind of plugin the folder holds' ("$t1" -notmatch 'Select a WebView plugin' -and "$t1" -match '这是 light 插件，本地只能加载网页插件') "$t1"
 Start-Sleep -Seconds 4
 LoadFolder $clash | Out-Null
 $t2 = ToastText
@@ -316,7 +316,7 @@ if ($b2) { PageClick '#plOk' }
 $t2 = ToastText 20
 Start-Sleep -Seconds 3
 Check 'twice: the second question comes while the first load waits for the save' ($ok -and $b1 -and $b2 -and $early -eq 0) "page: $ok; questions: $($b1.title) / $($b2.title); plugin fences when the second showed: $early"
-Check 'twice: the plugin is there once, and the second load is refused' (@(PluginFences 'greedy').Count -eq 1 -and (Row 'greedy') -and "$t2" -match 'Installed version changed' -and (Test-Path "$script:Config\local-plugin-approvals\greedy.json")) "plugin fences: $(@(PluginFences 'greedy').Count); notice: $t2"
+Check 'twice: the plugin is there once, and the second load is refused' (@(PluginFences 'greedy').Count -eq 1 -and (Row 'greedy') -and "$t2" -match '已安装的版本在确认之后变了' -and (Test-Path "$script:Config\local-plugin-approvals\greedy.json")) "plugin fences: $(@(PluginFences 'greedy').Count); notice: $t2"
 $busy.WaitForExit(30000) | Out-Null
 Start-Sleep -Seconds 12
 PfQuit
@@ -334,7 +334,7 @@ $unsaved = "$(Pf fence create --title 'Unsaved' --rect '640,480,300,200')"
 if ($b) { PageClick '#plOk' }
 $t = ToastText 8
 Start-Sleep -Seconds 1
-Check 'the save fails: the page says that the folder permissions could not be saved' ($ok -and $b -and $unsaved -match 'applied but not saved' -and "$t" -match 'Could not save folder permissions') "fence: $($unsaved -replace '^.*("warning".*)$', '$1'); notice: $t"
+Check 'the save fails: the page says that the folder permissions could not be saved' ($ok -and $b -and $unsaved -match 'applied but not saved' -and "$t" -match '文件夹的访问权限没能保存') "fence: $($unsaved -replace '^.*("warning".*)$', '$1'); notice: $t"
 Check 'the save fails: the plugin is not listed, has no fence and no approval' (-not (Row 'greedytwo') -and @(PluginFences 'greedytwo').Count -eq 0 -and -not (Test-Path "$script:Config\local-plugin-approvals\greedytwo.json")) "row: $(ConvertTo-Json (Row 'greedytwo') -Compress)"
 PfQuit
 $gone = -not (PfAlive)

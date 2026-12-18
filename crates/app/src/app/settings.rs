@@ -903,6 +903,9 @@ impl App {
                 "realtime": note.realtime,
                 // 动态壁纸实时渲染 is off and would work here: the line points to the switch.
                 "offerRealtime": note.offer,
+                // The switch is on and Windows keeps its screenshot border for this program:
+                // nothing streams, and the line says where the answer can be changed.
+                "borderStays": note.border_stays,
                 "player": note.player,
             })),
             "customThemes": custom_theme_names(&self.state),

@@ -1359,7 +1359,10 @@
         ? tf("{0} 的壁纸画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响", live.player)
         : t("这种动态壁纸的画面读不到，Liquid Glass 栅栏现在是半透明玻璃，没有折射效果。关掉动态壁纸后恢复；Fluent 不受影响"))
       // The switch is off and Windows lets this wallpaper be shown as it plays: say where it is.
-      + (live.offerRealtime ? t("。打开下面的“动态壁纸实时渲染”，栅栏里就显示正在播放的壁纸") : '');
+      + (live.offerRealtime ? t("。打开下面的“动态壁纸实时渲染”，栅栏里就显示正在播放的壁纸") : '')
+      // The Microsoft Store edition asks Windows before a live stream, and Windows asks the user
+      // "Let PecoFence turn off the screenshot border ...?". The user answered No: no stream runs.
+      + (live.borderStays ? t("。Windows 没有允许 PecoFence 去掉截图边框，所以实时渲染没有开始。可以在 Windows 设置 › 隐私和安全性 › 屏幕截图边框 里允许") : '');
     preview.classList.toggle('chameleon', !!settings.icons.chameleon);
     preview.style.setProperty('--preview-icon-size', previewIconPx(settings.iconSize || 48) + 'px');
     preview.style.setProperty('--preview-tint', settings.icons.tintRgb ? '#' + rgbToHex(settings.icons.tintRgb) : 'transparent');

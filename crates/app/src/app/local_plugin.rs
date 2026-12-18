@@ -88,12 +88,33 @@ fn web_manifest(bytes: &[u8]) -> std::result::Result<list::Manifest, Refused> {
             format!("plugin.json: {e}"),
         )
     })?;
-    let reason = if m.layer != "web" {
-        "the plugin is no web plugin (its layer is another)"
-    } else if list::needs_newer_app(&m, list::running_version()) {
-        "the plugin needs a newer PecoFence"
+    use pecofence_core::i18n;
+    let app = list::running_version();
+    // The one sentence for the cases without a sentence of their own (a newer interface
+    // number without a version to name, the id).
+    let general = || {
+        i18n::text("只能加载网页插件，并且它需要的 PecoFence 不能比现在这个版本新。").to_string()
+    };
+    let (reason, text) = if m.layer != "web" {
+        (
+            "the plugin is no web plugin (its layer is another)",
+            i18n::format(
+                "这是 {0} 插件，本地只能加载网页插件（plugin.json 里 layer 为 web）。",
+                std::slice::from_ref(&m.layer),
+            ),
+        )
+    } else if pecofence_core::updates::is_newer(&m.min_pecofence, app) {
+        (
+            "the plugin needs a newer PecoFence",
+            i18n::format(
+                "这个插件需要 PecoFence {0} 或更新的版本，现在是 {1}。",
+                &[m.min_pecofence.clone(), app.to_string()],
+            ),
+        )
+    } else if list::needs_newer_app(&m, app) {
+        ("the plugin needs a newer PecoFence", general())
     } else if !list::valid_plain_name(&m.id) {
-        "the plugin's id is no plain name"
+        ("the plugin's id is no plain name", general())
     } else {
         return Ok(m);
     };
@@ -103,10 +124,7 @@ fn web_manifest(bytes: &[u8]) -> std::result::Result<list::Manifest, Refused> {
         app_api = list::API,
         "plugins: a local plugin.json is refused"
     );
-    let text = pecofence_core::i18n::text(
-        "只能加载网页插件，并且它需要的 PecoFence 不能比现在这个版本新。",
-    );
-    Err((reason, text.into()))
+    Err((reason, text))
 }
 
 /// The plugin.json of the folder `path` when the folder can be a local plugin: a web plugin
@@ -147,7 +165,7 @@ impl Prepared {
         if from_dir(&self.source)? != self.manifest {
             return Err((
                 "plugin.json changed since the question",
-                "Plugin manifest changed".into(),
+                pecofence_core::i18n::text("plugin.json 在确认之后被改过，请重新加载。").into(),
             ));
         }
         approve().map_err(|e| ("the approval could not be kept", e))?;
@@ -227,14 +245,15 @@ pub(super) mod tests {
         // A light plugin (main.js only) is none for this way in.
         raw["layer"] = "light".into();
         fs::write(src.join("plugin.json"), serde_json::to_vec(&raw).unwrap()).unwrap();
-        assert_eq!(
-            why(&src).0,
-            "the plugin is no web plugin (its layer is another)"
-        );
+        let (reason, text) = why(&src);
+        assert_eq!(reason, "the plugin is no web plugin (its layer is another)");
+        assert!(text.contains("light"), "{text}");
         raw["layer"] = "web".into();
         raw["minPecoFence"] = "99.0.0".into();
         fs::write(src.join("plugin.json"), serde_json::to_vec(&raw).unwrap()).unwrap();
-        assert_eq!(why(&src).0, "the plugin needs a newer PecoFence");
+        let (reason, text) = why(&src);
+        assert_eq!(reason, "the plugin needs a newer PecoFence");
+        assert!(text.contains("99.0.0"), "{text}");
         fs::write(src.join("plugin.json"), b"{ not json").unwrap();
         let (reason, text) = why(&src);
         assert_eq!(reason, "plugin.json is no valid plugin.json");

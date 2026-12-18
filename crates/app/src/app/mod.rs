@@ -959,7 +959,7 @@ pub struct App {
     /// once), why it last did not show, and what the settings page was last told.
     live_card_told: Option<Vec<String>>,
     live_card_waits: &'static str,
-    live_told_page: Option<(bool, bool, bool, Option<&'static str>)>,
+    live_told_page: Option<(bool, bool, bool, Option<&'static str>, bool)>,
     /// Whether Windows.Graphics.Capture hands out the live wallpaper window last asked about
     /// (`live_wallpaper_note`).
     live_offer: Cell<Option<(isize, bool)>>,

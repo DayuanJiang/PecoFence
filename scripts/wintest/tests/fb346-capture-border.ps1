@@ -4,7 +4,9 @@
 # "no border" and draws it all the same, until the user has said yes to Windows' own question. PecoFence now asks
 # for that question before its first stream and starts no stream without a yes.
 #   U the portable exe: the stream runs, no yellow line
-#   P the build as a loose package with the Store's identity: Windows' question comes and no stream runs behind
+#   N the build as a loose package with the Store's identity, the question answered No: no stream, no yellow
+#     line, and Settings says under 主题风格 why nothing streams and where Windows keeps the answer
+#   P the package registered anew (Windows asks again): Windows' question comes and no stream runs behind
 #     it; Yes: the stream runs, no yellow line; after a restart: no question, the stream, no yellow line
 # Manual: a Hyper-V guest of build 26300 or later (Windows.Graphics.Capture hands a wallpaper player's window out
 # only there), developer mode for the loose package, the manifest from packaging/msix:
@@ -13,6 +15,7 @@
 # buttons are clicked where they stand on a 1600x900 screen at 100 %.
 trap { PfTrap $_; continue }
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -59,6 +62,28 @@ function StartPacked($pfn) {
   $h = WaitWin 'PecoFence.Control' 30 -Hidden
   Log "packaged start pid=$id control=$h"
   Start-Sleep -Seconds 5
+  Pf settings set language zh-CN | Out-Null
+}
+# The build's files as a loose package with the Store's identity and no startup task (nothing starts at sign-in),
+# as in msix-plugins.ps1. Registered anew, Windows has no answer about the screenshot border for it.
+function Register() {
+  $PkgDir = 'C:\pf\run\pkg'
+  Get-AppxPackage DayuanJiang.PecoFence | Remove-AppxPackage -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force "$PkgDir\Assets" | Out-Null
+  Copy-Item "$PfBin\*" $PkgDir -Recurse -Force
+  $bmp = New-Object Drawing.Bitmap 150, 150; $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::RoyalBlue); $g.Dispose()
+  foreach ($n in 'StoreLogo', 'Square150x150Logo', 'Square44x44Logo', 'Wide310x150Logo', 'SmallTile', 'LargeTile', 'SplashScreen') { $bmp.Save("$PkgDir\Assets\$n.png", [Drawing.Imaging.ImageFormat]::Png) }
+  $bmp.Dispose()
+  $mf = [IO.File]::ReadAllText("$PfExtra\AppxManifest.xml")
+  $mf = $mf -replace '__IDENTITY_NAME__', 'DayuanJiang.PecoFence' -replace '__IDENTITY_PUBLISHER__', 'CN=94E0B5CF-FE67-4C83-862C-83AAB7BFABF1' -replace '__VERSION__', '0.5.6.0' -replace '__PUBLISHER_DISPLAY_NAME__', 'PecoFence test'
+  $mf = [regex]::Replace($mf, '(?s)<desktop:Extension Category="windows.startupTask".*?</desktop:Extension>', '')
+  $mf = $mf -replace 'ms-resource:SettingsEntry', 'PecoFence Settings'
+  [IO.File]::WriteAllText("$PkgDir\AppxManifest.xml", $mf)
+  $add = try { Add-AppxPackage -Register "$PkgDir\AppxManifest.xml" -ErrorAction Stop; 'ok' } catch { "failed: $($_.Exception.Message)" }
+  $pkg = Get-AppxPackage DayuanJiang.PecoFence
+  $script:Lc = "$env:LOCALAPPDATA\Packages\$($pkg.PackageFamilyName)\LocalCache"
+  Check 'the loose package registers, without a startup task' ($add -eq 'ok' -and $pkg -and $mf -notmatch 'startupTask') "add=$add; capability in the manifest: $($mf -match 'graphicsCaptureWithoutBorder')"
+  return $pkg.PackageFamilyName
 }
 
 Case 'setup'
@@ -85,26 +110,42 @@ Check 'U the stream runs without a question of Windows' ($started -and (Said 'Wi
 Check 'U no yellow line along the edges of the screen' ($on -eq 'left 0 top 0 right 0 bottom 0' -and $off -eq $on) "stream off: $off | on: $on"
 PfQuit
 
-Case 'P the build as a loose package: Windows asks once'
+Case 'N the build as a loose package: the question answered No'
 Remove-Item -Recurse -Force "$env:APPDATA\PecoFence" -ErrorAction SilentlyContinue
 $script:Packed = $true
-$PkgDir = 'C:\pf\run\pkg'
-Get-AppxPackage DayuanJiang.PecoFence | Remove-AppxPackage -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force "$PkgDir\Assets" | Out-Null
-Copy-Item "$PfBin\*" $PkgDir -Recurse -Force
-$bmp = New-Object Drawing.Bitmap 150, 150; $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::RoyalBlue); $g.Dispose()
-foreach ($n in 'StoreLogo', 'Square150x150Logo', 'Square44x44Logo', 'Wide310x150Logo', 'SmallTile', 'LargeTile', 'SplashScreen') { $bmp.Save("$PkgDir\Assets\$n.png", [Drawing.Imaging.ImageFormat]::Png) }
-$bmp.Dispose()
-# The Store's identity, no startup task (nothing starts at sign-in), as in msix-plugins.ps1.
-$mf = [IO.File]::ReadAllText("$PfExtra\AppxManifest.xml")
-$mf = $mf -replace '__IDENTITY_NAME__', 'DayuanJiang.PecoFence' -replace '__IDENTITY_PUBLISHER__', 'CN=94E0B5CF-FE67-4C83-862C-83AAB7BFABF1' -replace '__VERSION__', '0.5.6.0' -replace '__PUBLISHER_DISPLAY_NAME__', 'PecoFence test'
-$mf = [regex]::Replace($mf, '(?s)<desktop:Extension Category="windows.startupTask".*?</desktop:Extension>', '')
-$mf = $mf -replace 'ms-resource:SettingsEntry', 'PecoFence Settings'
-[IO.File]::WriteAllText("$PkgDir\AppxManifest.xml", $mf)
-$add = try { Add-AppxPackage -Register "$PkgDir\AppxManifest.xml" -ErrorAction Stop; 'ok' } catch { "failed: $($_.Exception.Message)" }
+$pfn = Register
+StartPacked $pfn
+Setup
+Pf settings set liveWallpaper.realtime true | Out-Null
+$asked = WaitSaid 'Windows is asked whether' 30
+Start-Sleep -Seconds 4
+# No, where the button stands on a 1600x900 screen.
+[G]::Click(915, 489)
+$answer = WaitSaid "Windows' answer about the screenshot border" 20
+Start-Sleep -Seconds 4
+ParkMouse
+$ring = Ring 'N-no'
+$line = "$((Said "Windows' answer about the screenshot border" | Select-Object -Last 1) -replace '^\S+\s+\S+\s+\S+\s+', '')"
+Check 'N No: Windows says so, no stream starts and the window is not asked for again' ($asked -and $answer -and $line -match 'allowed=false' -and (Said 'live wallpaper stream started').Count -eq 0 -and (Said 'no real-time live wallpaper for this window; not asked again.*Windows does not let this program').Count -eq 1) "$line; stream lines $((Said 'live wallpaper stream started').Count)"
+Check 'N no yellow line along the edges of the screen' ($ring -eq 'left 0 top 0 right 0 bottom 0') "ring: $ring"
+Pf settings open-ui | Out-Null
+$sw = WaitWin 'PecoFence.Settings' 40
+WaitSaid 'settings: page drawn' 40 | Out-Null
+Start-Sleep -Seconds 4
+$note = $null
+for ($i = 0; $i -lt 20 -and -not $note; $i++) {
+  $root = [Windows.Automation.AutomationElement]::FromHandle($sw)
+  $note = @($root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ -match 'Windows 没有允许 PecoFence 去掉截图边框' }) | Select-Object -First 1
+  if (-not $note) { Start-Sleep -Milliseconds 500 }
+}
+Shot 'N-settings'
+Check 'N Settings says under 主题风格 that Windows did not allow it and where to change the answer' ("$note" -match '所以实时渲染没有开始。可以在 Windows 设置 › 隐私和安全性 › 屏幕截图边框 里允许') "$note"
+[G]::SetForegroundWindow($sw) | Out-Null; Start-Sleep -Milliseconds 300; Chord 0x12 0x73; Start-Sleep -Seconds 2
+PfQuit
+
+Case 'P the package registered anew: Windows asks once'
+$pfn = Register
 $pkg = Get-AppxPackage DayuanJiang.PecoFence
-$script:Lc = "$env:LOCALAPPDATA\Packages\$($pkg.PackageFamilyName)\LocalCache"
-Check 'the loose package registers, without a startup task' ($add -eq 'ok' -and $pkg -and $mf -notmatch 'startupTask') "add=$add; capability in the manifest: $($mf -match 'graphicsCaptureWithoutBorder')"
 StartPacked $pkg.PackageFamilyName
 $packed = [bool](Said 'process started.* packaged=true')
 Setup

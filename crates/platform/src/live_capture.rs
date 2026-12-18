@@ -53,6 +53,15 @@ static BORDER: std::sync::Mutex<Border> = std::sync::Mutex::new(Border::NotAsked
 /// The request waits for the user's answer, so it runs on a thread of its own: `ASKING`
 /// until it is in, then `Ok` or `BORDER_STAYS`. A border round the desktop is worse than no
 /// stream.
+/// Windows was asked and does not let this program leave the screenshot border out (the user
+/// answered No to its question): Settings says so beside the switch.
+pub fn border_stays() -> bool {
+    matches!(
+        *BORDER.lock().unwrap_or_else(|e| e.into_inner()),
+        Border::Stays
+    )
+}
+
 fn border_left_out() -> Result<(), &'static str> {
     if !crate::process::is_packaged() {
         return Ok(());
