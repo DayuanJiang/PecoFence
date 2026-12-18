@@ -713,7 +713,7 @@ impl App {
         );
         // The settings that change how the fences sit on the desktop.
         let behavior = format!(
-            "showDesktop {:?}, zorder {:?}, hideIcons {}, quickHide {}, peek {} (dim {}, {}, active {}), windowsDesktop hotkey {}, autostart {}, iconSize {}",
+            "showDesktop {:?}, zorder {:?}, hideIcons {}, quickHide {}, peek {} (dim {}, {}, active {}, double Ctrl {}), windowsDesktop hotkey {}, autostart {}, iconSize {}",
             settings.show_desktop,
             settings.zorder,
             on_off(settings.hide_real_icons),
@@ -723,6 +723,7 @@ impl App {
             settings.peek.chosen_hotkey(),
             self.peek_hotkey
                 .map_or_else(|| "none".to_string(), |h| h.to_string()),
+            on_off(settings.peek.double_ctrl),
             settings
                 .windows_desktop_hotkey()
                 .map_or_else(|| "none".to_string(), |h| h.to_string()),

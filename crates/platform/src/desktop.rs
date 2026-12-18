@@ -132,16 +132,16 @@ pub fn root_ancestor(hwnd: HWND) -> HWND {
 }
 
 /// A full-screen program (a game, a video, a presentation) is in front, as the shell decides
-/// it for its notifications. A maximized window is not full screen.
-pub fn fullscreen_app_in_front() -> bool {
+/// it for its notifications: the shell's state then (2 busy, 3 a Direct3D program full
+/// screen, 4 presentation mode), for the log. A maximized window is not full screen.
+pub fn fullscreen_app_state() -> Option<i32> {
     // SAFETY: plain FFI call with no arguments.
-    match unsafe { SHQueryUserNotificationState() } {
-        Ok(state) => matches!(
-            state,
-            QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
-        ),
-        Err(_) => false,
-    }
+    let state = unsafe { SHQueryUserNotificationState() }.ok()?;
+    matches!(
+        state,
+        QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
+    )
+    .then_some(state)
 }
 
 pub fn foreground_window() -> HWND {

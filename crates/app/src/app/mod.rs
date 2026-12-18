@@ -1798,15 +1798,23 @@ impl App {
                         }
                         // Peek's 「双击 Ctrl」 (raw keyboard input, only listened to).
                         msg::WM_INPUT => {
-                            if crate::double_ctrl::on_input(lparam)
-                                && let Ok(mut guard) = cell.try_borrow_mut()
-                                && let Some(app) = guard.as_mut()
-                            {
-                                pecofence_core::usage::event_with("hotkey", "double_ctrl");
-                                // During a start that waits for its reads: kept as a hotkey.
-                                let kept = (msg::WM_HOTKEY, HOTKEY_DOUBLE_CTRL_KEPT as usize, 0);
-                                if !app.start_keeps(kept.0, kept.1, kept.2) {
-                                    app.search_by_double_ctrl();
+                            if crate::double_ctrl::on_input(lparam) {
+                                if let Ok(mut guard) = cell.try_borrow_mut()
+                                    && let Some(app) = guard.as_mut()
+                                {
+                                    pecofence_core::usage::event_with("hotkey", "double_ctrl");
+                                    // During a start that waits for its reads: kept as a hotkey.
+                                    let kept =
+                                        (msg::WM_HOTKEY, HOTKEY_DOUBLE_CTRL_KEPT as usize, 0);
+                                    if !app.start_keeps(kept.0, kept.1, kept.2) {
+                                        app.search_by_double_ctrl();
+                                    }
+                                } else {
+                                    // A menu or a dialog of PecoFence's own runs its loop.
+                                    crate::double_ctrl::refused(
+                                        "PecoFence is inside a menu or a dialog of its own",
+                                        0,
+                                    );
                                 }
                             }
                             None

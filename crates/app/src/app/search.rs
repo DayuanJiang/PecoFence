@@ -103,8 +103,11 @@ impl App {
     /// Ctrl pressed twice: the search box (with the Peek), or the Peek ends when the box is
     /// already open. Ignored while a full-screen program (a game, a video) is in front.
     pub(super) fn search_by_double_ctrl(&mut self) {
-        if desktop::fullscreen_app_in_front() {
-            tracing::debug!("double Ctrl ignored: a full-screen window is in front");
+        if let Some(state) = desktop::fullscreen_app_state() {
+            crate::double_ctrl::refused(
+                "a full-screen program is in front, as Windows says",
+                state,
+            );
             return;
         }
         let peeking = self.peek.as_ref().is_some_and(|p| !p.is_closing());
@@ -120,6 +123,7 @@ impl App {
             self.toggle_peek_by_key();
         }
         if self.peek.is_none() {
+            crate::double_ctrl::refused("no Peek began", self.fences.len() as i32);
             return;
         }
         tracing::info!("search box opened by double Ctrl");

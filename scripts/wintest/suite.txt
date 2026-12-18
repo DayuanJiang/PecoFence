@@ -15,6 +15,8 @@
 # name             min where  build   file                           options
 matrix             5   ec2    release 186-matrix.ps1
 search             2   ec2    release 186-search.ps1
+# Feedback #361, #323: 「双击 Ctrl」 that opens nothing says why. Two presses that make no double tap (the second too late, one held too long, a key between) and a double tap over a full-screen window each write one info line with the rule and its numbers, at most six a minute; the line at the next change of the setting counts keys, presses, taps, double taps and refused tries and says whether the raw keyboard input still comes to PecoFence. The released 0.5.6 writes none of these lines.
+double-ctrl-said   2   ec2    release fb361-double-ctrl-said.ps1
 dialog-jump        2   ec2    release 186-dialog.ps1
 edge-cases         1   ec2    release 186-edge.ps1
 tool-fences        2   ec2    release 186-tools.ps1
