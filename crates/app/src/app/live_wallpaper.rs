@@ -955,7 +955,10 @@ impl App {
         self.state.config.settings.live_wallpaper.realtime
             && self.ctx.theme.borrow().liquid_glass
             && !self.live.is_empty()
-            && !self.ctx.stack.software()
+            // For the tests: a virtual machine draws in software, and the stream is the
+            // only way to see there what Windows does with a session (its border).
+            && (!self.ctx.stack.software()
+                || pecofence_core::brand::var_os("PECOFENCE_LIVE_SOFTWARE").is_some())
             && pecofence_core::brand::var_os("PECOFENCE_SOLID").is_none()
     }
 
@@ -1425,14 +1428,19 @@ impl App {
                     }
                     moved = true;
                 }
-                Err(live_capture::REFUSED) => {
+                Err(reason @ (live_capture::REFUSED | live_capture::BORDER_STAYS)) => {
                     tracing::info!(
                         %class,
+                        reason,
                         "no real-time live wallpaper for this window; not asked again"
                     );
                     self.live_refused.push(hwnd);
                     moved = true;
                 }
+                // Windows' own question about the screenshot border is on the screen (the
+                // Store edition, once): the next tick asks again, and the answer starts the
+                // stream or refuses it.
+                Err(live_capture::ASKING) => {}
                 Err(reason) => {
                     tracing::info!(%class, reason, "live wallpaper stream did not start");
                     self.retry_live_later(hwnd, now);
