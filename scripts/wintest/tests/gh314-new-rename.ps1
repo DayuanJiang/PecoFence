@@ -31,6 +31,9 @@
 # box was up, PecoFence's name box, and what a typed name did.
 trap { PfTrap $_; continue }
 if (-not $Part) { $Part = 'FKPDLRGOVWH' }
+# Part H reads the places of Windows' own icons. (job.ps1 loads DeskIcons on an EC2 box only: in a
+# Hyper-V guest part H ended with "Unable to find type [DeskIcons]".)
+. C:\pf\kit\deskicons.ps1
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class Lv {
