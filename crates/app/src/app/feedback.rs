@@ -882,12 +882,24 @@ impl App {
             self.share_log(pecofence_core::brand::WATCHDOG_LOG)
                 .as_deref(),
         );
+        // This run's log went on in a new file: the previous one is this run's too, and the
+        // newest lines come first in the room.
+        let continued = current.starts_with(pecofence_core::log_file::CONTINUED);
         let log = report_log(
             previous.as_deref(),
-            previous_run,
+            previous_run.filter(|_| !continued),
             &current,
             log_budget(message_bytes).saturating_sub(watchdog.len()),
         );
+        let log = if continued {
+            log.replacen(
+                "--- previous run ---\n",
+                "--- this run, before its log went on in a new file ---\n",
+                1,
+            )
+        } else {
+            log
+        };
         let log = format!("{watchdog}{log}");
         let url = pecofence_core::brand::var("PECOFENCE_FEEDBACK_URL")
             .ok()

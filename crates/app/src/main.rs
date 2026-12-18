@@ -229,20 +229,24 @@ fn init_logging(instance: Option<&str>) {
     let dir = log_dir();
     // Both files are written on threads of their own: a line never waits for the disk on
     // the thread that logs it (`pecofence_core::log_file`).
-    // A file that reached `LOG_MAX_BYTES` becomes the previous log, as at a start, and the
-    // run goes on in a new one: a PC that is never switched off wrote one file for weeks.
-    let capped = |current: &'static str, previous: &'static str| {
+    // A file that reached its size (`LOG_MAX_BYTES`; the shareable one `share_log::MAX_BYTES`)
+    // becomes the previous log, as at a start, and the run goes on in a new one: a PC that
+    // is never switched off wrote one file for weeks, and its shareable log stopped.
+    let capped = |current: &'static str, previous: &'static str, max_bytes: u64| {
         let d = dir.clone()?;
         let instance = instance.map(str::to_owned);
         let file = start_log(&d, instance.as_deref(), current, previous)?;
-        Some(log_file::background_capped(
-            file,
-            LOG_MAX_BYTES,
-            move || start_log(&d, instance.as_deref(), current, previous),
-        ))
+        Some(log_file::background_capped(file, max_bytes, move || {
+            start_log(&d, instance.as_deref(), current, previous)
+        }))
     };
-    let file = capped(brand::LOG, brand::PREVIOUS_LOG);
-    let share = capped(brand::SHARE_LOG, brand::PREVIOUS_SHARE_LOG).map(share_log::ShareLayer::new);
+    let file = capped(brand::LOG, brand::PREVIOUS_LOG, LOG_MAX_BYTES);
+    let share = capped(
+        brand::SHARE_LOG,
+        brand::PREVIOUS_SHARE_LOG,
+        share_log::max_bytes(),
+    )
+    .map(share_log::ShareLayer::new);
     match file {
         Some(file) => {
             let file = std::sync::Mutex::new(file);
