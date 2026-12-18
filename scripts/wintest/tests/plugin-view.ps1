@@ -81,10 +81,6 @@ PfPlacePlugin "$Assets\viewdemo" 'viewdemo'; PfPlacePlugin "$Assets\viewnote" 'v
 PfStart -Lang en -Script (DumpScript 400 30 3000)
 Check 'the portable configuration is where the plugins went' ((Split-Path (PfJson status).configPath) -eq $script:Config) (PfJson status).configPath
 Pf settings set tools.enabled true | Out-Null
-# The boxes of this file are the popup's, the small window with Windows' edit control that the
-# setting tools.ownEditor off brings back (it is on by default since 0.5.7): the box typed in on
-# the fence itself is plugin-editor.ps1's and plugin-editor-keys.ps1's.
-Pf settings set tools.ownEditor false | Out-Null
 Pf settings set theme light | Out-Null
 ClearFences | Out-Null
 # The picture of the data folder: red left, blue right.
@@ -174,13 +170,13 @@ Shot 'draw'
 Case 'input: a one-line box, English and Chinese'
 Page 'input'
 ClickHit 'View' 2 | Out-Null
-$box = WaitWin 'PecoFence.Rename' 5
-Check 'a click opens the one-line box' ($box -ne [IntPtr]::Zero) "box=$box"
+$box = OwnBox 'View' 5
+Check 'a click opens the one-line box, on the fence itself' ($box -eq '2' -and @([W]::Tops('PecoFence.Rename')).Count -eq 0) "the open box's row: '$box'"
 Shot 'input-open'
 [G]::Type('hello'); Start-Sleep -Milliseconds 300; [G]::Press(0x0D); Start-Sleep -Milliseconds 800
 Check 'Enter sends text and the row shows it' ((WaitOut $script:View 'event: text q hello') -and (FenceOut $script:View) -match 'typed: hello') (Ev $script:View)
 ClickHit 'View' 2 | Out-Null
-WaitWin 'PecoFence.Rename' 5 | Out-Null
+OwnBox 'View' 5 | Out-Null
 [L]::Ime('00000804'); Start-Sleep -Milliseconds 1500
 if ([L]::Layout() -notlike '*0804') { Chord 0x5B 0x20; Start-Sleep -Milliseconds 1500 }
 Log "layout in the box: $([L]::Layout())"
@@ -193,11 +189,11 @@ Shot 'input-composing'
 $typed = @((FenceOut $script:View) -split "`n" | Where-Object { $_ -like 'typed:*' })[0]
 Check 'Chinese typed with Microsoft Pinyin reaches the plugin' ($typed -match '[一-鿿]') "$typed layout=$([L]::Layout())"
 ClickHit 'View' 2 | Out-Null
-WaitWin 'PecoFence.Rename' 5 | Out-Null
+OwnBox 'View' 5 | Out-Null
 [G]::Type('xyz'); Start-Sleep -Milliseconds 300; [G]::Press(0x1B); Start-Sleep -Milliseconds 800
-Check 'Esc closes the box and sends nothing' ((FenceOut $script:View) -notmatch 'xyz' -and (WaitGoneWin 'PecoFence.Rename' 3)) (Ev $script:View)
+Check 'Esc closes the box and sends nothing' ((FenceOut $script:View) -notmatch 'xyz' -and (NoOwnBox 'View' 3)) (Ev $script:View)
 $p = HitPt 'View' 2
-[G]::Click($p[0], $p[1]); WaitWin 'PecoFence.Rename' 5 | Out-Null
+[G]::Click($p[0], $p[1]); OwnBox 'View' 5 | Out-Null
 [G]::Type('abc'); Start-Sleep -Milliseconds 300
 DeskClick; Start-Sleep -Milliseconds 900
 Check 'a click elsewhere sends the text too' (WaitOut $script:View 'event: text q abc') (Ev $script:View)
@@ -205,12 +201,12 @@ Check 'a click elsewhere sends the text too' (WaitOut $script:View 'event: text 
 # box. (0.5.6 and earlier closed the open box without its text: begin_rename_at ended the
 # editor as Esc does.)
 $p = HitPt 'View' 2
-[G]::Click($p[0], $p[1]); WaitWin 'PecoFence.Rename' 5 | Out-Null
+[G]::Click($p[0], $p[1]); OwnBox 'View' 5 | Out-Null
 [G]::Type('def'); Start-Sleep -Milliseconds 300
 $p2 = HitPt 'View' 4
 [G]::Click($p2[0], $p2[1]); Start-Sleep -Milliseconds 900
 $kept = WaitOut $script:View 'typed: def' 5
-$open2 = (WaitWin 'PecoFence.Rename' 3) -ne [IntPtr]::Zero
+$open2 = (OwnBox 'View' 3) -eq '4'
 Check 'a click on another box of the fence sends the open box''s text and opens that box' ($kept -and $open2) "typed row: $(@((FenceOut $script:View) -split "`n" | Where-Object { $_ -like 'typed:*' })[0]); the other box open: $open2"
 [G]::Press(0x1B); Start-Sleep -Milliseconds 700
 Shot 'input'

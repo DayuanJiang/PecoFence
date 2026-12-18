@@ -2,7 +2,7 @@
 # kit's test plugin assets/plugin-keys/keys: a fence that has the keyboard hands its plugin
 # the keys PecoFence does not keep for itself: named keys, letters, Shift+1 as "!", Ctrl+A as
 # "a" with ctrlKey, a held key that repeats; the keys PecoFence keeps do their work (Tab,
-# Ctrl+F, F5 refreshes) and are not told; an open box takes its own keys; with
+# Ctrl+F, F5 refreshes) and are not told; an open box (typed in on the fence itself) takes its own keys; with
 # Microsoft Pinyin as the input method the fence still hears plain letters and the box still
 # takes Chinese. The pf user's language list gets zh-Hans-CN for the run and loses it again.
 #   run.sh --bin target/wintest-bin-debug [--var Scale=150] tests/plugin-keys.ps1
@@ -49,10 +49,6 @@ CloseWindows
 PfPlacePlugin "$Assets\keys" 'keys'
 PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
 Pf settings set tools.enabled true | Out-Null
-# The boxes of this file are the popup's, the small window with Windows' edit control that the
-# setting tools.ownEditor off brings back (it is on by default since 0.5.7): the box typed in on
-# the fence itself is plugin-editor.ps1's and plugin-editor-keys.ps1's.
-Pf settings set tools.ownEditor false | Out-Null
 Pf settings set theme light | Out-Null
 ClearFences | Out-Null
 $script:Keys = PfPluginFence 'Keys' "60,20,$([int](460 * $K)),$([int](220 * $K))" 'keys'
@@ -81,9 +77,9 @@ ClickRow 0
 Check 'Tab and Ctrl+F are PecoFence''s: the plugin is not told' ((Ev $script:Keys) -notmatch 'Tab|C\+f' -and (Count $script:Keys 'keys') -le 12) (Ev $script:Keys)
 $heard = Count $script:Keys 'keys'
 ClickRow 1
-$ed = WaitWin 'PecoFence.Rename' 5
+$ed = OwnBox 'Keys' 5
 [G]::Type('ab'); Key 0x0D
-Check 'an open box takes its own keys: its text arrives, and the plugin hears no key meanwhile' ($ed -ne [IntPtr]::Zero -and (WaitEv $script:Keys ' box=ab ') -and (Count $script:Keys 'keys') -eq $heard) (Ev $script:Keys)
+Check 'an open box takes its own keys: its text arrives, and the plugin hears no key meanwhile' ($ed -and (WaitEv $script:Keys ' box=ab ') -and (Count $script:Keys 'keys') -eq $heard) (Ev $script:Keys)
 
 Case 'the input method'
 $langs = Get-WinUserLanguageList
@@ -100,12 +96,12 @@ $heard = Count $script:Keys 'keys'
 Key 0x44; Key 0x45; Key 0x20
 Check 'with Microsoft Pinyin the fence still hears plain letters: no word is composed over it' ($layout -match '804$' -and (WaitEv $script:Keys "event: .*d e Space \| keys=$($heard + 3) ")) "$(Ev $script:Keys); layout $layout"
 ClickRow 1
-$ed = WaitWin 'PecoFence.Rename' 5
+$ed = OwnBox 'Keys' 5
 [G]::KeyDown(0x11); Key 0x41; [G]::KeyUp(0x11)
 Key 0x44; Key 0x45; Start-Sleep -Milliseconds 400; Key 0x20; Start-Sleep -Milliseconds 400
 Key 0x0D
 $zh = WaitEv $script:Keys ' box=[^\x00-\x7F]+ ' 6
-Check 'the box still takes Chinese' ($ed -ne [IntPtr]::Zero -and $zh) (Ev $script:Keys)
+Check 'the box still takes Chinese' ($ed -and $zh) (Ev $script:Keys)
 for ($i = 0; $i -lt 2 -and [KeyIme]::Layout() -match '804$'; $i++) {
   [G]::KeyDown(0xA4); [G]::KeyDown(0xA0); Start-Sleep -Milliseconds 60; [G]::KeyUp(0xA0); [G]::KeyUp(0xA4); Start-Sleep -Milliseconds 1000
 }

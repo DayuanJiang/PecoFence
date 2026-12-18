@@ -1351,6 +1351,25 @@ function DumpVal($w, $name) {
   return $null
 }
 
+# A light plugin's text box that is typed in on the fence itself (the default since 0.5.7; the
+# setting tools.ownEditor off, a Peek, a screen reader and the text cursor indicator bring the
+# popup, the window PecoFence.Rename). OwnBox: the row the dump of fence $title names as open
+# within $sec seconds, '' when none comes. NoOwnBox: true when no box is open within $sec.
+# OwnBoxText and OwnBoxComp: the open box's text as code units in hex ('-' for none, 'closed'
+# without a box) and the part of it an input method is composing ("0..5", '-' for none).
+function OwnBox($title, $sec = 5) {
+  $until = (Get-Date).AddSeconds($sec)
+  do { $row = DumpVal (DumpOf $title 3) 'box'; if ($row) { return "$row" } } while ((Get-Date) -lt $until)
+  return ''
+}
+function NoOwnBox($title, $sec = 3) {
+  $until = (Get-Date).AddSeconds($sec)
+  do { if (-not (DumpVal (DumpOf $title 3) 'box')) { return $true } } while ((Get-Date) -lt $until)
+  return $false
+}
+function OwnBoxText($title) { $w = DumpOf $title 3; if (-not (DumpVal $w 'box')) { return 'closed' }; return "$(DumpVal $w 'box_text')" }
+function OwnBoxComp($title) { $w = DumpOf $title 3; if (-not (DumpVal $w 'box')) { return 'closed' }; return "$(DumpVal $w 'box_comp')" }
+
 # The shareable log of the test instance (what 「反馈」 sends).
 function ShareLog() { return "$env:LOCALAPPDATA\PecoFence\pecofence.$PfInst.share.log" }
 

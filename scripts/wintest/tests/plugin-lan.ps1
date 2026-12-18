@@ -118,10 +118,6 @@ $env:PECOFENCE_WEBVIEW_ARGS = '--remote-debugging-port=9352'
 $script:Config = "$PfApp\config"
 foreach ($p in 'ollama', 'home-assistant', 'lan-probe', 'local-web') { PfPlacePlugin "$Kit\$p" $p }
 PfStart -Lang zh-CN -Script (DumpScript 400 25 3000)
-# The boxes of this file are the popup's, the small window with Windows' edit control that the
-# setting tools.ownEditor off brings back (it is on by default since 0.5.7): the box typed in on
-# the fence itself is plugin-editor.ps1's and plugin-editor-keys.ps1's.
-Pf settings set tools.ownEditor false | Out-Null
 # Left of the settings window (x 700 on), whose page the steps use meanwhile.
 $Of = PfPluginFence 'Ollama' '80,60,420,400' 'ollama'
 $Hf = PfPluginFence 'HA' '80,500,420,300' 'home-assistant'
@@ -135,8 +131,8 @@ Check 'the stand-in got GET /api/tags from 127.0.0.1 with the Host the plugin na
 Check 'the log says how the request went: resolved, the address chosen, answered' ([bool](PfWaitLog 'plugin local request: the name resolved' 5) -and [bool](PfWaitLog 'plugin request answered.*local="?loopback' 5)) ''
 Start-Sleep -Seconds 2
 $clicked = ClickCell 'Ollama' 2
-$box = WaitWin 'PecoFence.Rename' 5
-Check 'a click on the box opens it' ($clicked -and $box -ne [IntPtr]::Zero) "box=$box"
+$box = OwnBox 'Ollama' 5
+Check 'a click on the box opens it: it is typed in on the fence' ($clicked -and [bool]$box) "the open box's row '$box'"
 [G]::Type('Why is the sky blue?'); Start-Sleep -Milliseconds 300
 Chord 0x11 0x0D; Start-Sleep -Milliseconds 800
 Check 'Ctrl+Enter asks: the answer of the model shows in the fence' (WaitOut $Of 'Stand-in answer to: Why is the sky blue\?' 15) (FenceOut $Of)

@@ -89,10 +89,6 @@ PfPlacePlugin 'C:\pf\kit\assets\plugin-ui\uidemo' 'uidemo'
 PfStart -Lang $Lang -Script (DumpScript 400 30 3000)
 $script:Config = Split-Path (PfJson status).configPath
 Pf settings set tools.enabled true | Out-Null
-# The boxes of this file are the popup's, the small window with Windows' edit control that the
-# setting tools.ownEditor off brings back (it is on by default since 0.5.7): the box typed in on
-# the fence itself is plugin-editor.ps1's and plugin-editor-keys.ps1's.
-Pf settings set tools.ownEditor false | Out-Null
 Pf settings set theme light | Out-Null
 ClearFences | Out-Null
 $script:Ui = PfPluginFence 'UI' "80,40,$([int](380 * $K)),$([int](620 * $K))" 'uidemo'
@@ -115,12 +111,14 @@ CloseMenus
 Case 'a box of several lines'
 $f = Hit 9; $one = Hit 3
 Check 'the box is four lines tall' ($f -and ($f.b - $f.t) -gt 3.2 * ($one.b - $one.t)) "box $($f.t)..$($f.b), a row $($one.t)..$($one.b)"
-ClickHit 9; $box = WaitWin 'PecoFence.Rename' 5
-$t = if ($box -ne [IntPtr]::Zero) { BoxText $box } else { '' }
-Check 'a click opens it with the text and its line break' ($t -eq "first line`r`nsecond line") "box=$box text='$t'"
+ClickHit 9; $box = OwnBox 'UI' 5
+# (The box on the fence holds a line break as one line feed; its text is told in code units.)
+$t = if ($box) { OwnBoxText 'UI' } else { '' }
+$want = (@("first line`nsecond line".ToCharArray() | ForEach-Object { '{0:x}' -f [int]$_ }) -join ',')
+Check 'a click opens it with the text and its line break' ($t -eq $want) "the open box's row '$box', its text '$t'"
 UiShot 'text-box-open'
 [G]::Press(0x0D); [G]::Type('third line'); Start-Sleep -Milliseconds 400
-Check 'Enter starts a new line and keeps the box open' ((WaitWin 'PecoFence.Rename' 1) -ne [IntPtr]::Zero -and (Count 'change') -eq 0) (Counts)
+Check 'Enter starts a new line and keeps the box open' ([bool](OwnBox 'UI' 2) -and (Count 'change') -eq 0) (Counts)
 Pf fence refresh $script:Ui | Out-Null; Start-Sleep -Milliseconds 800
 $held = $null -ne (PfWaitLog 'restart or stop held while its input is open' 3)
 Chord 0x11 0x0D; Start-Sleep -Milliseconds 1200
@@ -128,13 +126,13 @@ $runs = $null -ne (PfWaitLog 'the held restart runs now' 5)
 Check 'a restart waits while the box is open and runs after' ($held -and $runs) "held=$held ran=$runs"
 # The restarted plugin gets the text first (its counts start again).
 Check 'Ctrl+Enter sends change with the line breaks, then submit' ((WaitEv 'submit t') -and (Out) -match 'got: first line\|second line\|third line' -and (Count 'change') -eq 1 -and (Count 'submit') -eq 1) "$(Ev) $(Counts)"
-ClickHit 9; WaitWin 'PecoFence.Rename' 5 | Out-Null
+ClickHit 9; OwnBox 'UI' 5 | Out-Null
 [G]::Type('!'); [G]::Press(0x1B); Start-Sleep -Milliseconds 1000
 Check 'Esc sends change, no submit' ((WaitEv 'change t 34') -and (Count 'submit') -eq 1 -and (Out) -match 'got: first line\|second line\|third line!') "$(Ev) $(Counts)"
-ClickHit 9; WaitWin 'PecoFence.Rename' 5 | Out-Null
+ClickHit 9; OwnBox 'UI' 5 | Out-Null
 Set-Clipboard ('x' * 300); Chord 0x11 0x41; Chord 0x11 0x56; Start-Sleep -Milliseconds 300
 DeskClick; Start-Sleep -Milliseconds 1000
-Check 'a click elsewhere sends change; the box took at most max (200) characters' ((WaitEv 'change t 200') -and (WaitGoneWin 'PecoFence.Rename' 2)) (Ev)
+Check 'a click elsewhere sends change; the box took at most max (200) characters' ((WaitEv 'change t 200') -and (NoOwnBox 'UI' 3)) (Ev)
 UiShot 'text-box'
 
 Case 'hover: a look of its own, enter and leave'

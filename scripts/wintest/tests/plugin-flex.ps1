@@ -2,12 +2,14 @@
 #
 # Part demo (the default), with the kit's test plugins of assets/plugin-flex:
 #   the pointer in a card: a click on a text with only a tip and on a plain text goes to the card,
-#   a click on a button (a text with an id) to the button, a click on a text box opens its editor
-#   over the box and the plugin gets what was typed; the plate is the card's under a text without
+#   a click on a button (a text with an id) to the button, a text box is typed in where it
+#   stands and the plugin gets what was typed; the plate is the card's under a text without
 #   an id; the tip is the text's own, else the card's; the card's entry is in the right-click
 #   menu from anywhere in the card; hover: "event" on the card tells of the pointer coming and
-#   going; the open editor of a box in a container closes with its text when the fence is made
-#   narrower and when the view has no such box any more; a container that holds a row with a
+#   going; a box in a container that is typed in stays open with its text and stands in its
+#   new place when the fence is made narrower (the popup, as it opens while a screen reader
+#   runs, closes with its text there), and it closes with its text when the view has no such
+#   box any more; a container that holds a row with a
 #   look under the pointer is not shown and the fence says why; a row of cells in a card: its
 #   button is clicked, its slider is set, the wheel over a row that takes it and over the card,
 #   a row dragged out of the card; a plugin that declares less than 0.5.7 gets one line;
@@ -128,10 +130,6 @@ if ($Part -eq 'demo') {
   PfPlacePlugin 'C:\pf\run\flexnext' 'flexnext'
   PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug,pecofence::script_frame=trace'
   Pf settings set tools.enabled true | Out-Null
-  # The boxes of this file are the popup's, the small window with Windows' edit control that the
-  # setting tools.ownEditor off brings back (it is on by default since 0.5.7): the box typed in on
-  # the fence itself is plugin-editor.ps1's and plugin-editor-keys.ps1's.
-  Pf settings set tools.ownEditor false | Out-Null
   Pf settings set theme light | Out-Null
   ClearFences | Out-Null
   $script:D = PfPluginFence 'Flex' "60,20,$(Size 420 520)" 'flexdemo'
@@ -164,15 +162,16 @@ if ($Part -eq 'demo') {
   ClickHit 'Flex' 11 | Out-Null
   Check 'a click on "right": right' (WaitOut $script:D 'event: click right') (Ev $script:D)
 
-  Case 'a click on the box opens its editor over it'
+  Case 'a click on the box in the card: it is typed in where it stands'
   $want = Hit 'Flex' 5; $a = Pt 'Flex' $want.l $want.t; $b = Pt 'Flex' $want.r $want.b
   ClickHit 'Flex' 5 | Out-Null
-  $ed = WaitWin 'PecoFence.Rename' 5
-  $e = if ($ed -ne [IntPtr]::Zero) { Rect $ed } else { $null }
-  Check 'the editor opens over the box' ($e -and (Near $e.L $a[0] 4) -and (Near $e.R $b[0] 4) -and (Near $e.T $a[1] 4)) "editor $($e.L),$($e.T),$($e.R),$($e.B); box $($a[0]),$($a[1]),$($b[0]),$($b[1])"
+  $ed = OwnBox 'Flex' 5
+  # The caret of the open box, in screen px: "x,y,height".
+  $c = @("$(DumpVal (DumpOf 'Flex' 5) 'box_caret')" -split ',' | Where-Object { $_ -match '^-?\d+$' } | ForEach-Object { [int]$_ })
+  Check 'the box is typed in on the fence, its caret inside the box' ($ed -eq '5' -and $c.Count -eq 3 -and $c[0] -ge $a[0] -and $c[0] -le $b[0] -and $c[1] -ge $a[1] -and ($c[1] + $c[2]) -le ($b[1] + 2) -and @([W]::Tops('PecoFence.Rename')).Count -eq 0) "the open box's row '$ed'; caret $($c -join ','); box $($a[0]),$($a[1]),$($b[0]),$($b[1])"
   [G]::Type('typed in the card'); Start-Sleep -Milliseconds 300
   [G]::Press(0x0D); Start-Sleep -Milliseconds 800
-  Check 'Enter: the plugin gets the text with the box''s id' ((WaitOut $script:D 'event: text box \|.*box=typed in the card') -and (WaitGoneWin 'PecoFence.Rename' 3)) (Ev $script:D)
+  Check 'Enter: the plugin gets the text with the box''s id' ((WaitOut $script:D 'event: text box \|.*box=typed in the card') -and (NoOwnBox 'Flex' 3)) (Ev $script:D)
 
   Case 'the plate, the tip, the menu, hover: "event"'
   ParkMouse; Start-Sleep -Seconds 1
@@ -225,21 +224,38 @@ if ($Part -eq 'demo') {
   # The plugin shows a new first row at enter and leave: its container is as it was.
   Check 'the pointer glided over the card and the line of two: frames were drawn, no boxes computed' ($f.ms.Count -ge 3 -and $f.computed -eq 0) "$(Stat $f.ms); boxes computed $($f.computed)"
 
-  Case 'the open editor of a box in a container closes with its text'
+  Case 'the open box of a container when the fence is made narrower, and when its row leaves the view'
   ClickHit 'Flex' 5 | Out-Null
-  $ed = WaitWin 'PecoFence.Rename' 5
+  $ed = OwnBox 'Flex' 5
   [G]::Type('the second text'); Start-Sleep -Milliseconds 300
-  Pf fence move $script:D --rect "60,20,$(Size 300 520)" | Out-Null
-  Check 'the fence made narrower: the editor closes and the plugin has the text' ($ed -ne [IntPtr]::Zero -and (WaitGoneWin 'PecoFence.Rename' 4) -and (WaitOut $script:D 'box=the second text')) (Ev $script:D)
-  Check 'the log says why it closed' ([bool](PfWaitLog "the text box in a container moved and closes with its text" 5)) ''
+  Pf fence move $script:D --rect "60,20,$(Size 300 520)" | Out-Null; Start-Sleep -Seconds 2
+  # The box stays open and goes with its row, as a text field of a page keeps the keyboard when
+  # the window is made narrower: its caret stands inside the box where the box is now.
+  $now = Hit 'Flex' 5; $a = Pt 'Flex' $now.l $now.t; $b = Pt 'Flex' $now.r $now.b
+  $c = @("$(DumpVal (DumpOf 'Flex' 5) 'box_caret')" -split ',' | Where-Object { $_ -match '^-?\d+$' } | ForEach-Object { [int]$_ })
+  $text = (@('the second text'.ToCharArray() | ForEach-Object { '{0:x}' -f [int]$_ }) -join ',')
+  Check 'the fence made narrower: the box stays open with its text, its caret inside the box where it stands now' ($ed -eq '5' -and (OwnBox 'Flex' 2) -eq '5' -and (OwnBoxText 'Flex') -eq $text -and $c.Count -eq 3 -and $c[0] -ge $a[0] -and $c[0] -le $b[0] -and $c[1] -ge $a[1] -and ($c[1] + $c[2]) -le ($b[1] + 2)) "the open box's row '$(OwnBox 'Flex' 1)', its text '$(OwnBoxText 'Flex')'; caret $($c -join ','); box $($a[0]),$($a[1]),$($b[0]),$($b[1])"
   FenceShot $script:D 'demo-narrow'
+  [G]::Type('!'); [G]::Press(0x0D); Start-Sleep -Milliseconds 800
+  Check 'typed on and closed with Enter there: the plugin has the text' ((WaitOut $script:D 'box=the second text!') -and (NoOwnBox 'Flex' 3)) (Ev $script:D)
+  Pf fence move $script:D --rect "60,20,$(Size 420 520)" | Out-Null; Start-Sleep -Seconds 2
+  # The popup (as it opens while a screen reader runs: the steps set Windows' flag) cannot go
+  # with its row: it closes with its text when the box under it moves.
+  [G]::SystemParametersInfoW(0x47, 1, [NullString]::Value, 2) | Out-Null
+  ClickHit 'Flex' 5 | Out-Null
+  $pop = WaitWin 'PecoFence.Rename' 5
+  [G]::Type('the popup text'); Start-Sleep -Milliseconds 300
+  Pf fence move $script:D --rect "60,20,$(Size 300 520)" | Out-Null
+  Check 'the popup: the fence made narrower closes it and the plugin has the text' ($pop -ne [IntPtr]::Zero -and (WaitGoneWin 'PecoFence.Rename' 4) -and (WaitOut $script:D 'box=the popup text')) (Ev $script:D)
+  Check 'the log says why it closed' ([bool](PfWaitLog "the text box in a container moved and closes with its text" 5)) ''
+  [G]::SystemParametersInfoW(0x47, 0, [NullString]::Value, 2) | Out-Null
   Pf fence move $script:D --rect "60,20,$(Size 420 520)" | Out-Null; Start-Sleep -Seconds 2
   ClickHit 'Flex' 10 | Out-Null
   Check 'a click on "left" (the box leaves the view in six seconds)' (WaitOut $script:D 'event: click left') (Ev $script:D)
   ClickHit 'Flex' 5 | Out-Null
-  $ed = WaitWin 'PecoFence.Rename' 3
+  $ed = OwnBox 'Flex' 3
   [G]::Type('the third text'); Start-Sleep -Milliseconds 300
-  Check 'the view without the box: the editor closes and the plugin has the text' ($ed -ne [IntPtr]::Zero -and (WaitGoneWin 'PecoFence.Rename' 9) -and (WaitOut $script:D 'box=the third text')) (Ev $script:D)
+  Check 'the view without the box: the box closes and the plugin has the text' ($ed -eq '5' -and (NoOwnBox 'Flex' 9) -and (WaitOut $script:D 'box=the third text')) (Ev $script:D)
   Check 'the view shows that the box is gone' ((FenceOut $script:D) -match 'the box is gone') ''
 
   Case 'the two lines of text'
@@ -330,10 +346,6 @@ if ($Part -eq 'examples') {
   $svc = Start-Process powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$Assets\json-service.ps1", '-Port', '19215', '-File', "$PfExtra\devices.json" -WindowStyle Hidden -PassThru
   PfStart -Lang en -Script (DumpScript 400 40 3000) -LogLevel 'pecofence=debug,pecofence::script_frame=trace'
   Pf settings set tools.enabled true | Out-Null
-  # The boxes of this file are the popup's, the small window with Windows' edit control that the
-  # setting tools.ownEditor off brings back (it is on by default since 0.5.7): the box typed in on
-  # the fence itself is plugin-editor.ps1's and plugin-editor-keys.ps1's.
-  Pf settings set tools.ownEditor false | Out-Null
   Pf settings set theme light | Out-Null
   ClearFences | Out-Null
   Log "the program reports $(Pf --version); the examples declare 0.5.7"
@@ -376,17 +388,17 @@ if ($Part -eq 'examples') {
   Check 'the result box stands right of the source box: one top, equal widths, their plates 12 DIPs apart (the frames 24)' ($s -and $r -and $r.l -gt $s.r -and (Near $s.t $r.t 0.1) -and (Near ($s.r - $s.l) ($r.r - $r.l) 0.6) -and (Near ($r.l - $s.r) 24 0.6)) "source $($s.l),$($s.t),$($s.r),$($s.b) result $($r.l),$($r.t),$($r.r),$($r.b)"
   Check 'the boxes'' frames start where the rows'' texts start (16 DIPs) and the buttons stand under them' ((Near $s.l 16 0.6) -and $b -and $b.t -ge $s.b) "source left $($s.l); buttons top $($b.t), boxes bottom $($s.b)"
   $p = HitPt 'Translator after' 2
-  [G]::Click($p[0], $p[1]); $ed = WaitWin 'PecoFence.Rename' 5
-  $e = if ($ed -ne [IntPtr]::Zero) { Rect $ed } else { $null }
+  [G]::Click($p[0], $p[1]); $ed = OwnBox 'Translator after' 5
   $a = Pt 'Translator after' $s.l $s.t; $z = Pt 'Translator after' $s.r $s.b
-  Check 'a click on the source box opens its editor over it' ($e -and (Near $e.L $a[0] 4) -and (Near $e.R $z[0] 4) -and (Near $e.T $a[1] 4) -and (Near $e.B $z[1] 4)) "editor $($e.L),$($e.T),$($e.R),$($e.B); box $($a[0]),$($a[1]),$($z[0]),$($z[1])"
+  $c = @("$(DumpVal (DumpOf 'Translator after' 5) 'box_caret')" -split ',' | Where-Object { $_ -match '^-?\d+$' } | ForEach-Object { [int]$_ })
+  Check 'a click on the source box: it is typed in where it stands, its caret inside the box' ($ed -eq '2' -and $c.Count -eq 3 -and $c[0] -ge $a[0] -and $c[0] -le $z[0] -and $c[1] -ge $a[1] -and ($c[1] + $c[2]) -le ($z[1] + 2)) "the open box's row '$ed'; caret $($c -join ','); box $($a[0]),$($a[1]),$($z[0]),$($z[1])"
   [G]::Type('Good morning. The two boxes of the translator now stand side by side.'); Start-Sleep -Milliseconds 300
   Chord 0x11 0x0D
   $ok = WaitOut $script:TA 'Auto-detect \(English\)' 30
   Check 'Ctrl+Enter translates the sentence from the source box (the internet)' $ok ((FenceOut $script:TA) -split "`n" | Select-Object -First 3 | Out-String)
   # The same sentence in the store's version, for the picture.
   $p = HitPt 'Translator before' 1
-  if ($p) { [G]::Click($p[0], $p[1]); WaitWin 'PecoFence.Rename' 5 | Out-Null; [G]::Type('Good morning. The two boxes of the translator now stand side by side.'); Start-Sleep -Milliseconds 300; Chord 0x11 0x0D; WaitOut $script:TB 'Auto-detect \(English\)' 30 | Out-Null }
+  if ($p) { [G]::Click($p[0], $p[1]); OwnBox 'Translator before' 5 | Out-Null; [G]::Type('Good morning. The two boxes of the translator now stand side by side.'); Start-Sleep -Milliseconds 300; Chord 0x11 0x0D; WaitOut $script:TB 'Auto-detect \(English\)' 30 | Out-Null }
   FenceShot $script:TB 'translator-before'; FenceShot $script:TA 'translator-after'
   if ($Frames) { Moving 'Translator as it is' 'Translator before' $script:TB -Before; Moving 'Translator' 'Translator after' $script:TA }
   Pf fence move $script:TA --rect "$([int](600 * $K)),20,$(Size 420 620)" | Out-Null; Start-Sleep -Seconds 2

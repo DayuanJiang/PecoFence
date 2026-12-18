@@ -120,10 +120,6 @@ function StartIn([string]$culture, $own = @{}, [string]$rect = '') {
   foreach ($name in $own.Keys) { Set-ItemProperty 'HKCU:\Control Panel\International' -Name $name -Value $own[$name] }
   PfStart -Lang en -Script (DumpScript 400 40 3000) -LogLevel 'pecofence=debug'
   Pf settings set tools.enabled true | Out-Null
-  # The boxes of this file are the popup's, the small window with Windows' edit control that the
-  # setting tools.ownEditor off brings back (it is on by default since 0.5.7): the box typed in on
-  # the fence itself is plugin-editor.ps1's and plugin-editor-keys.ps1's.
-  Pf settings set tools.ownEditor false | Out-Null
   Pf settings set theme light | Out-Null
   ClearFences | Out-Null
   ParkMouse
@@ -370,10 +366,10 @@ Start-Sleep -Seconds 1
 
 Case 'while it is open: a text box before it, another window, the screens, a session''s end that is cancelled'
 Fresh
-Tap (RowPt 'Dates' 8); $box = WaitWin 'PecoFence.Rename' 5
+Tap (RowPt 'Dates' 8); $box = OwnBox 'Dates' 5
 [G]::Type('abc'); Start-Sleep -Milliseconds 400
 $h = OpenFly 'Dates' 4
-Check 'a click on a time while a text box is open: the box closes with its text, then the flyout opens' ($box -ne [IntPtr]::Zero -and $h -ne [IntPtr]::Zero -and (WaitGoneWin 'PecoFence.Rename' 3) -and (WaitEv $script:Dt 'event: text note \[abc\] ')) (Ev $script:Dt)
+Check 'a click on a time while a text box is open: the box closes with its text, then the flyout opens' ([bool]$box -and $h -ne [IntPtr]::Zero -and (NoOwnBox 'Dates' 3) -and (WaitEv $script:Dt 'event: text note \[abc\] ')) (Ev $script:Dt)
 $heard = Heard
 Check 'Esc closes it' ((CloseFly) -and (Heard) -eq $heard) (Ev $script:Dt)
 $h = OpenFly 'Dates' 1

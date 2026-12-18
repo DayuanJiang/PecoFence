@@ -2,8 +2,11 @@
 # PecoFence 0.5.7) and overflow: "hidden", with the kit's test plugin assets/plugin-scroll/scroll:
 # the wheel over a region moves its rows and not the fence; the areas follow, a click goes to
 # the row that stands there; the place is kept over the plugin's new views; a shorter view is
-# held to its content; the thumb moves the content; an open box closes with its text when its
-# region is scrolled; a region whose row is followed stays at its end as lines are added; a
+# held to its content; the thumb moves the content; a box that is typed in goes with its row
+# when its region is scrolled, keeps the keyboard out of the region's view and comes back into
+# view at the next letter or caret key, as a focused field of a web page does (the popup, which
+# opens while a screen reader runs, closes with its text there); the same when the fence's own
+# rows scroll; a region whose row is followed stays at its end as lines are added; a
 # container that hides what overflows it cuts the click, one that does not lets it through; a
 # region in a region: Shift and the wheel, and Windows' sideways wheel, move the inner one
 # sideways, a click goes to the day that stands there, and the wheel over the inner one, which
@@ -44,10 +47,6 @@ CloseWindows
 PfPlacePlugin "$Assets\scroll" 'scroll'
 PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
 Pf settings set tools.enabled true | Out-Null
-# The boxes of this file are the popup's, the small window with Windows' edit control that the
-# setting tools.ownEditor off brings back (it is on by default since 0.5.7): the box typed in on
-# the fence itself is plugin-editor.ps1's and plugin-editor-keys.ps1's.
-Pf settings set tools.ownEditor false | Out-Null
 Pf settings set theme light | Out-Null
 ClearFences | Out-Null
 $script:Fence = PfPluginFence 'Scroll' "60,20,$([int](420 * $K)),$([int](520 * $K))" 'scroll'
@@ -90,13 +89,54 @@ for ($s = 1; $s -le 8; $s++) { [G]::MoveTo($from[0], [int]($from[1] + ($to[1] - 
 MUp; Start-Sleep -Milliseconds 800
 Check 'the thumb dragged down moves the lines up: the first line is gone' (-not (Area 2) -and (Area 9)) (DumpVal (DumpOf 'Scroll' 5) 'script_cells')
 WheelOver $list 20
+# The caret of the box that is typed in, in screen px: x, y, height (nothing while its row is
+# not drawn); the box's text in code units.
+function Caret() { return @("$(DumpVal (DumpOf 'Scroll' 5) 'box_caret')" -split ',' | Where-Object { $_ -match '^-?\d+$' } | ForEach-Object { [int]$_ }) }
+function Units([string]$s) { return (@($s.ToCharArray() | ForEach-Object { '{0:x}' -f [int]$_ }) -join ',') }
 ClickArea (Area 4)
-$ed = WaitWin 'PecoFence.Rename' 5
+$ed = OwnBox 'Scroll' 5
 [G]::Type('ab'); Start-Sleep -Milliseconds 300
-# The wheel over the line under the box: the region's middle is the open box, as tall as a
-# control (control_look.rs: TEXT_CONTROL_THEME_MIN_HEIGHT), and the wheel there is its editor's.
+$c0 = Caret; $under = Area 6
+# The wheel over the line under the box moves the region by a notch (three rows of the fence).
 WheelOver (Area 5) -1
-Check 'a box open in the region closes with its text when the region is scrolled' ($ed -ne [IntPtr]::Zero -and (WaitGoneWin 'PecoFence.Rename' 3) -and (WaitEv $script:Fence 'event: text box \|.* box=ab')) (Ev $script:Fence)
+$c1 = Caret; $moved = $under.t - (Area 6).t
+Check 'the region scrolled under a box that is typed in: the box stays open, goes up with its row, and the plugin hears nothing' ($ed -eq '4' -and (OwnBox 'Scroll' 1) -eq '4' -and $moved -gt 20 -and $c0.Count -eq 3 -and $c1.Count -eq 3 -and [math]::Abs(($c0[1] - $c1[1]) - $moved * $K) -lt 2.5 -and (Ev $script:Fence) -notmatch 'event: text box') "the open box's row '$(OwnBox 'Scroll' 1)'; the lines moved up by $moved, the caret from $($c0 -join ',') to $($c1 -join ','); $(Ev $script:Fence)"
+WheelOver $list -3
+$out = -not (Area 4)
+[G]::Type('c'); Start-Sleep -Milliseconds 600
+$list = Area 1; $back = Area 4
+Check 'out of the region''s view the box keeps the keyboard: a letter typed there stands in it and brings it back into view, whole' ($out -and (OwnBoxText 'Scroll') -eq (Units 'abc') -and $back -and $back.t -ge $list.t - 0.6 -and $back.b -le $list.b + 0.6 -and ($back.b - $back.t) -gt 20) "out of view before the letter: $out; the box's text '$(OwnBoxText 'Scroll')'; its row $($back.t)..$($back.b) in the region $($list.t)..$($list.b)"
+WheelOver $list -3
+$out = -not (Area 4)
+[G]::Press(0x25); Start-Sleep -Milliseconds 600
+$list = Area 1; $back = Area 4
+Check 'a caret key does the same, and moves the caret' ($out -and $back -and $back.t -ge $list.t - 0.6 -and $back.b -le $list.b + 0.6 -and "$(DumpVal (DumpOf 'Scroll' 5) 'box_sel')" -eq '2..2') "out of view before the key: $out; its row $($back.t)..$($back.b) in the region $($list.t)..$($list.b); the caret's place $(DumpVal (DumpOf 'Scroll' 5) 'box_sel')"
+[G]::Press(0x0D); Start-Sleep -Milliseconds 600
+Check 'Enter closes it with its text' ((WaitEv $script:Fence 'event: text box \|.* box=abc') -and (NoOwnBox 'Scroll' 3)) (Ev $script:Fence)
+# The fence's own rows: the fence made short, the wheel over a row outside the regions.
+Pf fence move $script:Fence --rect "60,20,$([int](420 * $K)),$([int](230 * $K))" | Out-Null; Start-Sleep -Seconds 2
+WheelOver (Area 1) 20
+ClickArea (Area 4)
+$ed = OwnBox 'Scroll' 5
+$at0 = [double](DumpVal (DumpOf 'Scroll' 5) 'scroll')
+WheelOver (Area 0) -3
+$at1 = [double](DumpVal (DumpOf 'Scroll' 5) 'scroll'); $out = -not (Area 4)
+[G]::Type('z'); Start-Sleep -Milliseconds 600
+$at2 = [double](DumpVal (DumpOf 'Scroll' 5) 'scroll'); $back = Area 4
+Check 'the fence''s own rows scrolled under the box: it stays open, and a letter brings the rows back so that it shows' ($ed -eq '4' -and $at1 -gt $at0 + 20 -and $out -and (OwnBox 'Scroll' 1) -eq '4' -and $back -and ($back.b - $back.t) -gt 20 -and $at2 -lt $at1) "the rows' offset $at0, $at1 after the wheel, $at2 after the letter; the box out of view after the wheel: $out; its row now $($back.t)..$($back.b)"
+[G]::Press(0x1B); Start-Sleep -Milliseconds 500
+Pf fence move $script:Fence --rect "60,20,$([int](420 * $K)),$([int](520 * $K))" | Out-Null; Start-Sleep -Seconds 2
+WheelOver (Area 1) 20
+# The popup, as it opens while a screen reader runs (the steps set Windows' flag): it cannot go
+# with its row, and closes with its text when its region is scrolled.
+[G]::SystemParametersInfoW(0x47, 1, [NullString]::Value, 2) | Out-Null
+ClickArea (Area 4)
+$pop = WaitWin 'PecoFence.Rename' 5
+[G]::Type('pq'); Start-Sleep -Milliseconds 300
+WheelOver (Area 5) -1
+Check 'the popup: it closes with its text when its region is scrolled' ($pop -ne [IntPtr]::Zero -and (WaitGoneWin 'PecoFence.Rename' 3) -and (WaitEv $script:Fence 'event: text box \|.* box=pq')) (Ev $script:Fence)
+[G]::SystemParametersInfoW(0x47, 0, [NullString]::Value, 2) | Out-Null
+WheelOver (Area 1) 20
 
 Case 'a region that follows its end, and overflow hidden'
 $log = Area 16

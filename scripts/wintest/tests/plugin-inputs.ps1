@@ -11,10 +11,12 @@
 #   a box of several lines is heard the same way, and Ctrl+Enter sends change and submit;
 #   autofocus: a box that a click brings into the view opens by itself, it does not open again
 #   after the user closed it, and a box that a timer brings does not open.
+#   The boxes are typed in on the fence itself (the default since 0.5.7).
 # With the kit's test plugin assets/plugin-inputs/controls, HTML's inputs as rows: a check box,
 #   a slider (input while it moves, change at the release), radio buttons of one name, a number
 #   box (letters refused, the arrows step, a value past max is told as it was typed with
-#   valid false, an empty box) and a colour (Windows' dialog: OK, Cancel, new views meanwhile).
+#   valid false, an empty box, every key acting while another plugin fence shows new views)
+#   and a colour (Windows' dialog: OK, Cancel, new views meanwhile).
 # With the kit's test plugin assets/plugin-inputs/dates, HTML's date and time as they open with
 #   a screen reader running (and under a high-contrast theme): the date and time picker of
 #   Windows over the field; its calendar drops by F4 and by a click on its arrow while the
@@ -81,10 +83,6 @@ PfPlacePlugin "$Assets\controls" 'controls'
 PfPlacePlugin "$Assets\dates" 'dates'
 PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
 Pf settings set tools.enabled true | Out-Null
-# The boxes of this file are the popup's, the small window with Windows' edit control that the
-# setting tools.ownEditor off brings back (it is on by default since 0.5.7): the box typed in on
-# the fence itself is plugin-editor.ps1's and plugin-editor-keys.ps1's.
-Pf settings set tools.ownEditor false | Out-Null
 Pf settings set theme light | Out-Null
 ClearFences | Out-Null
 $script:D = PfPluginFence 'Inputs' "60,20,$([int](420 * $K)),$([int](420 * $K))" 'inputs'
@@ -164,47 +162,43 @@ Pf settings set theme light | Out-Null; Start-Sleep -Seconds 2
 
 Case 'a box''s text while the user types'
 ClickAt (Hit 5)
-$ed = WaitWin 'PecoFence.Rename' 5
+$ed = OwnBox 'Inputs' 5
 $n = Count $script:D 'n'
 [G]::Type('hello world 12345'); Start-Sleep -Milliseconds 300
 $whole = WaitEv $script:D ' q=hello world 12345$' 10
 $stops = @(Get-Content (PfLogPath) | Where-Object { $_ -match 'plugin stopped by PecoFence' }).Count
-Check '17 characters typed against a handler of 30 ms: the plugin is not stopped and hears the whole text' ($ed -ne [IntPtr]::Zero -and $whole -and $stops -eq 0 -and (Count $script:D 'inputs') -ge 1) "$(Ev $script:D); stops in the log: $stops"
+Check '17 characters typed against a handler of 30 ms: the plugin is not stopped and hears the whole text' ($ed -eq '5' -and $whole -and $stops -eq 0 -and (Count $script:D 'inputs') -ge 1) "$(Ev $script:D); stops in the log: $stops"
 Start-Sleep -Milliseconds 2200
-$open = @([W]::Tops('PecoFence.Rename')).Count -gt 0
+$open = [bool](OwnBox 'Inputs' 1)
 [G]::Type('!'); Start-Sleep -Milliseconds 300
 Check 'the box stays open with its text while the plugin shows new views' ($open -and (Count $script:D 'n') -ge $n + 2 -and (WaitEv $script:D ' q=hello world 12345!$' 8)) "$(Ev $script:D); n was $n; the box is open: $open"
 Set-Clipboard -Value ' PASTED'
 [G]::KeyDown(0x11); [G]::Press(0x56); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 300
 Check 'a paste is heard too' (WaitEv $script:D ' q=hello world 12345! PASTED$' 8) (Ev $script:D)
 [G]::Type('z'); [G]::Press(0x0D); Start-Sleep -Milliseconds 800
-Check 'Enter right after a key: the typed text, then the box''s text' ((WaitEv $script:D 'event: text q \|.* q=hello world 12345! PASTEDz$' 8) -and (WaitGoneWin 'PecoFence.Rename' 3)) (Ev $script:D)
+Check 'Enter right after a key: the typed text, then the box''s text' ((WaitEv $script:D 'event: text q \|.* q=hello world 12345! PASTEDz$' 8) -and (NoOwnBox 'Inputs' 3)) (Ev $script:D)
 
 Case 'a box of several lines while the user types'
 ClickAt (Hit 6)
-$ed = WaitWin 'PecoFence.Rename' 5
+$ed = OwnBox 'Inputs' 5
 [G]::Type('ab'); [G]::Press(0x0D); [G]::Type('cd'); Start-Sleep -Milliseconds 300
-Check 'it opens, and the plugin hears its two lines as they are typed' ($ed -ne [IntPtr]::Zero -and (WaitEv $script:D ' memo=ab/cd q=' 8)) (Ev $script:D)
+Check 'it opens, and the plugin hears its two lines as they are typed' ($ed -eq '6' -and (WaitEv $script:D ' memo=ab/cd q=' 8)) (Ev $script:D)
 [G]::KeyDown(0x11); [G]::Press(0x0D); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 800
-Check 'Ctrl+Enter: the box closes, the plugin gets change and then submit' ((WaitEv $script:D 'event: submit memo \|.* memo=ab/cd q=' 8) -and (WaitGoneWin 'PecoFence.Rename' 3)) (Ev $script:D)
+Check 'Ctrl+Enter: the box closes, the plugin gets change and then submit' ((WaitEv $script:D 'event: submit memo \|.* memo=ab/cd q=' 8) -and (NoOwnBox 'Inputs' 3)) (Ev $script:D)
 
 Case 'autofocus: a box that the user''s action brings into the view opens'
 ClickAt (Hit 7 0)
-$ed = WaitWin 'PecoFence.Rename' 5
-$box = Hit 8; $e = if ($ed -ne [IntPtr]::Zero) { Rect $ed } else { $null }
-$bp = if ($box) { Mid $box } else { @(0, 0) }
-$over = $false
-if ($e -and $box) { $over = ($bp[0] -gt $e.L) -and ($bp[0] -lt $e.R) -and ($bp[1] -gt ($e.T - 4)) -and ($bp[1] -lt ($e.B + 4)) }
-Check 'a click on Add brings a box with autofocus: its editor opens over it by itself' $over "$(Ev $script:D); editor $($e.L),$($e.T),$($e.R),$($e.B); the middle of the box $($bp[0]),$($bp[1])"
+$ed = OwnBox 'Inputs' 5
+Check 'a click on Add brings a box with autofocus: the box is typed in by itself' ((Hit 8) -and $ed -eq '8') "$(Ev $script:D); the open box's row '$ed'"
 [G]::Press(0x1B); Start-Sleep -Milliseconds 600
 $n = Count $script:D 'n'
 Start-Sleep -Milliseconds 2600
-Check 'closed with Esc, it does not open again while the views that follow keep autofocus' ((Count $script:D 'n') -ge $n + 2 -and @([W]::Tops('PecoFence.Rename')).Count -eq 0) "n $n -> $(Count $script:D 'n')"
+Check 'closed with Esc, it does not open again while the views that follow keep autofocus' ((Count $script:D 'n') -ge $n + 2 -and (NoOwnBox 'Inputs' 1)) "n $n -> $(Count $script:D 'n')"
 ClickAt (Hit 7 2)
 ClickAt (Hit 7 1)
 $came = WaitOut $script:D 'event: timer ' 6
 Start-Sleep -Milliseconds 1500
-Check 'a box with autofocus that a timer brings does not open' ($came -and (Hit 8) -and @([W]::Tops('PecoFence.Rename')).Count -eq 0) (Ev $script:D)
+Check 'a box with autofocus that a timer brings does not open' ($came -and (Hit 8) -and (NoOwnBox 'Inputs' 1)) (Ev $script:D)
 # The area of cell cell of row row of the Controls fence, and its middle (or the point fx
 # across it) on the screen.
 function CHit($row, $cell = 0) { return @(CellRects (DumpOf 'Controls' 5) | Where-Object { $_.i -eq $row * 100 + $cell }) | Select-Object -First 1 }
@@ -240,26 +234,41 @@ Check 'the slider: input at the press and while it moves, change at the release,
 
 Case 'a number box'
 CClick (CHit 4)
-$ed = WaitWin 'PecoFence.Rename' 5
+$ed = OwnBox 'Controls' 5
 [G]::KeyDown(0x11); [G]::Press(0x41); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 200
 [G]::Type('3a7'); Start-Sleep -Milliseconds 300
-Check 'letters are refused, and a value off its step is told with valid false' ($ed -ne [IntPtr]::Zero -and (WaitEv $script:Ctl 'event: input num 37 valid=false ')) (Ev $script:Ctl)
+Check 'letters are refused, and a value off its step is told with valid false' ($ed -eq '4' -and (WaitEv $script:Ctl 'event: input num 37 valid=false ')) (Ev $script:Ctl)
 [G]::Press(0x26); Start-Sleep -Milliseconds 300
 $up = WaitEv $script:Ctl 'event: input num 40 valid=true ' 5
 [G]::Press(0x28); Start-Sleep -Milliseconds 200; [G]::Press(0x28); Start-Sleep -Milliseconds 300
 Check 'the up arrow goes to the next step, the down arrow back' ($up -and (WaitEv $script:Ctl 'event: input num 30 valid=true ')) (Ev $script:Ctl)
 [G]::Press(0x0D); Start-Sleep -Milliseconds 600
-Check 'Enter sends the text with its number' ((WaitEv $script:Ctl 'event: text num \[30\] as 30 valid=true \| true \d+ c 30 ') -and (WaitGoneWin 'PecoFence.Rename' 3)) (Ev $script:Ctl)
+Check 'Enter sends the text with its number' ((WaitEv $script:Ctl 'event: text num \[30\] as 30 valid=true \| true \d+ c 30 ') -and (NoOwnBox 'Controls' 3)) (Ev $script:Ctl)
 CClick (CHit 4)
-$ed = WaitWin 'PecoFence.Rename' 5
+$ed = OwnBox 'Controls' 5
 [G]::KeyDown(0x11); [G]::Press(0x41); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 200
 [G]::Type('500'); [G]::Press(0x0D); Start-Sleep -Milliseconds 600
 Check 'a value past max is told as it was typed, with valid false' (WaitEv $script:Ctl 'event: text num \[500\] as 500 valid=false ') (Ev $script:Ctl)
 CClick (CHit 4)
-$ed = WaitWin 'PecoFence.Rename' 5
+$ed = OwnBox 'Controls' 5
 [G]::KeyDown(0x11); [G]::Press(0x41); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 200
 [G]::Press(0x2E); Start-Sleep -Milliseconds 200; [G]::Press(0x0D); Start-Sleep -Milliseconds 600
 Check 'an empty box is no number' (WaitEv $script:Ctl 'event: text num \[\] as null valid=false ') (Ev $script:Ctl)
+# Another plugin fence shows new views meanwhile (Inputs, by its timer): every key of the open
+# box acts. (The fences draw with one object, which kept where the open box's text was drawn: a
+# drawing of another fence took that away, and until the box's own fence drew again the keys
+# that go by the laid-out text did nothing, the arrows, Enter, Delete and Ctrl+A among them.)
+CClick (CHit 4)
+$ed = OwnBox 'Controls' 5
+[G]::KeyDown(0x11); [G]::Press(0x41); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 200
+[G]::Type('5'); Start-Sleep -Milliseconds 300
+$views = Count $script:D 'n'; $carets = @()
+foreach ($i in 1..20) {
+  [G]::Press(0x26); Start-Sleep -Milliseconds 120
+  if ($i % 4 -eq 0) { $carets += "$(DumpVal (DumpOf 'Controls' 3) 'box_caret')" }
+}
+[G]::Press(0x0D); Start-Sleep -Milliseconds 600
+Check 'twenty presses of the up arrow while another plugin fence shows new views: twenty steps, and the box''s caret has its place at every look' ($ed -eq '4' -and (WaitEv $script:Ctl 'event: text num \[105\] as 105 valid=true ') -and (Count $script:D 'n') -gt $views -and @($carets | Where-Object { $_ -notmatch '^\d' }).Count -eq 0) "$(Ev $script:Ctl); the other fence's views $views -> $(Count $script:D 'n'); the caret at five looks: $($carets -join ' ')"
 
 Case 'a colour'
 $views = Count $script:Ctl 'n'

@@ -60,10 +60,6 @@ CloseWindows
 PfPlacePlugin "$Assets\combos" 'combos'
 PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
 Pf settings set tools.enabled true | Out-Null
-# The boxes of this file are the popup's, the small window with Windows' edit control that the
-# setting tools.ownEditor off brings back (it is on by default since 0.5.7): the box typed in on
-# the fence itself is plugin-editor.ps1's and plugin-editor-keys.ps1's.
-Pf settings set tools.ownEditor false | Out-Null
 Pf settings set theme light | Out-Null
 ClearFences | Out-Null
 $script:D = PfPluginFence 'Combos' "60,20,$([int](440 * $K)),$([int]([math]::Min(560 * $K, 840)))" 'combos'
@@ -80,11 +76,11 @@ Check 'pressed on "go", the view turned over under the button, let go: "go" is c
 PressTurnRelease $pA
 Check 'the same on cell "a": "a" is clicked' (WaitOut $script:D 'event: click a \| flips=2 clicks=2') (Ev $script:D)
 PressTurnRelease $pQ
-$ed = WaitWin 'PecoFence.Rename' 5
-Check 'the same on the text box: its editor opens' ($ed -ne [IntPtr]::Zero -and (Count $script:D 'flips') -eq 3) (Ev $script:D)
+$ed = OwnBox 'Combos' 5
+Check 'the same on the text box: it is typed in on the fence' ([bool]$ed -and (Count $script:D 'flips') -eq 3) "$(Ev $script:D); the open box's row '$ed'"
 [G]::Type('typed'); Start-Sleep -Milliseconds 300
 [G]::Press(0x0D); Start-Sleep -Milliseconds 800
-Check 'Enter: the plugin gets the text with the box''s id' ((WaitOut $script:D 'event: text q \|.*box=typed') -and (WaitGoneWin 'PecoFence.Rename' 3)) (Ev $script:D)
+Check 'Enter: the plugin gets the text with the box''s id' ((WaitOut $script:D 'event: text q \|.*box=typed') -and (NoOwnBox 'Combos' 3)) (Ev $script:D)
 
 Case 'a row is clicked while the view changes ten times a second'
 $before = Count $script:D 'clicks'; $flips = Count $script:D 'flips'
