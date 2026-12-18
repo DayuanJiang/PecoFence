@@ -2385,6 +2385,9 @@ impl FenceWindow {
 
     /// 脚本栅栏: the fence being shown is a script fence showing `script`; None = it shows items.
     pub fn set_script(&self, script: Option<ScriptView>) {
+        // The input method's switch, made when the view is no longer borrowed (an input
+        // method may run the program's own messages inside the call).
+        let mut ime_to = None;
         self.with_view(|v| {
             if v.script != script {
                 if script.is_none() {
@@ -2409,7 +2412,7 @@ impl FenceWindow {
                 if keys(&v.script) != keys(&script) {
                     tracing::info!(fence = %v.active, keys = keys(&script), "plugin fence: its plugin hears the keys, or no more");
                     // (A box that is typed in on the fence keeps the input method on.)
-                    pecofence_platform::ime::set_enabled(v.hwnd, v.box_ime(keys(&script)));
+                    ime_to = Some((v.hwnd, v.box_ime(keys(&script))));
                 }
                 v.script = script;
                 // The backing is drawn with the plate: where the view gained or lost its
@@ -2458,6 +2461,9 @@ impl FenceWindow {
                 }
             }
         });
+        if let Some((hwnd, on)) = ime_to {
+            pecofence_platform::ime::set_enabled(hwnd, on);
+        }
         // The box that is typed in has no row in the new view: it closes with its text.
         let gone = (self.view.try_borrow().ok()).is_some_and(|g| {
             (g.as_ref()).is_some_and(|v| v.box_edit.is_some() && v.box_row().is_none())

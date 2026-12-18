@@ -292,10 +292,10 @@ impl FenceViewState {
     }
 
     /// The input method of the fence as it belongs now: on while a box is typed in, else
-    /// where the plugin does not hear the keys.
-    fn box_ime_back(&self) {
+    /// where the plugin does not hear the keys. The window and the state, for [`ime_back`].
+    fn box_ime_want(&self) -> (HWND, bool) {
         let keys = self.script.as_ref().is_some_and(|s| s.keys);
-        ime::set_enabled(self.hwnd, self.box_ime(keys));
+        (self.hwnd, self.box_ime(keys))
     }
 
     /// Draws the box again; when the caret then stands outside the text's room the text is
@@ -379,6 +379,17 @@ fn box_go(placed: &EditPlaced, b: &BoxEdit, go: Go) -> Option<(usize, bool, Opti
             let (to, after) = at(x, y);
             Some((to, after, Some(x)))
         }
+    }
+}
+
+/// Sets the fence's input method as it belongs now, with no borrow of the view held. An
+/// input method may run the program's own messages inside this call: WeChat's did on
+/// Windows 11, the app's queue ran in it, wanted the view that was still borrowed, and
+/// PecoFence ended with "RefCell already borrowed" (the real client pass of 2026-12-18).
+pub(super) fn ime_back(view: &ViewCell) {
+    let want = (view.try_borrow().ok()).and_then(|g| g.as_ref().map(|v| v.box_ime_want()));
+    if let Some((hwnd, on)) = want {
+        ime::set_enabled(hwnd, on);
     }
 }
 
@@ -482,6 +493,9 @@ pub(super) fn close(
     submit: bool,
     replay: Option<(u32, usize, isize)>,
 ) {
+    // The context's own string: a composition whose message has not come yet counts. (Read
+    // before the view is borrowed, as every call into the input method.)
+    let backup = ime::composition_string(hwnd, ime::GCS_COMP_STR).unwrap_or_default();
     let composing = {
         let Ok(mut guard) = h.view.try_borrow_mut() else {
             return;
@@ -492,8 +506,6 @@ pub(super) fn close(
         if b.closing.is_some() {
             return;
         }
-        // The context's own string: a composition whose message has not come yet counts.
-        let backup = ime::composition_string(hwnd, ime::GCS_COMP_STR).unwrap_or_default();
         let composing = !backup.is_empty();
         b.closing = Some(Closing {
             why,
@@ -554,11 +566,11 @@ fn finish(h: &Ctx<'_>, hwnd: HWND, how: &'static str) {
         b.text.compose_end();
         // What still comes of this composition is not for the fence or for the next box.
         v.box_swallow = !c.backup.is_empty();
-        v.box_ime_back();
         let _ = v.redraw_content();
         (b, c, kept)
     };
     let (b, c, kept) = done;
+    ime_back(h.view);
     ended(hwnd, &b);
     let text = b.text.text();
     tracing::info!(fence = %b.fence, why = c.why, how, kept_composition = kept, result = c.result, ended = c.ended, units = b.text.len(), "plugin box: closed with its text");
@@ -598,11 +610,11 @@ fn cancel(h: &Ctx<'_>, hwnd: HWND) {
     let gone = (h.view.try_borrow_mut().ok()).and_then(|mut g| {
         let v = g.as_mut()?;
         let b = v.box_edit.take()?;
-        v.box_ime_back();
         let _ = v.redraw_content();
         Some(b)
     });
     if let Some(b) = gone {
+        ime_back(h.view);
         ended(hwnd, &b);
         tracing::info!(fence = %b.fence, "plugin box: closed by Esc, its row keeps the text it had");
         h.queue.push(Command::PluginLineClosed {
@@ -631,11 +643,7 @@ pub(super) fn on_message(
         .unwrap_or((false, false));
     if message == WM_BOX_RESET {
         ime::set_enabled(hwnd, false);
-        if let Ok(g) = h.view.try_borrow()
-            && let Some(v) = g.as_ref()
-        {
-            v.box_ime_back();
-        }
+        ime_back(h.view);
         tracing::debug!(
             open,
             "plugin box: after a close the input context was taken from the window and given back"
@@ -1359,10 +1367,10 @@ impl FenceWindow {
             b.sync();
             v.box_edit = Some(b);
             v.box_redraw();
-            // The fence's input method is on while a box is open, also where the plugin hears
-            // keys; a number box has none.
-            v.box_ime_back();
         });
+        // The fence's input method is on while a box is open, also where the plugin hears
+        // keys; a number box has none.
+        ime_back(&self.view);
         OPEN.store(true, Ordering::Relaxed);
         if let Some(ms) = pecofence_platform::edit::caret_blink_ms() {
             window::set_timer(hwnd, TIMER_BOX_CARET, ms);
