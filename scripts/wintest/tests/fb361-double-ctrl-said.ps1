@@ -51,7 +51,7 @@ Case '4 a key between the presses'
 $o = Opened; $n = (NoTap).Count
 Tap; Start-Sleep -Milliseconds 60; [G]::Press(0x10); Start-Sleep -Milliseconds 60; Tap; Start-Sleep -Milliseconds 800
 $line = @(NoTap | Select-Object -Skip $n)
-Check 'Shift between the presses: one line with the rule and the kind of key, never the key' ((Opened) -eq $o -and $line.Count -eq 1 -and $line[0] -match 'another key between the presses' -and $line[0] -match 'key_between="?shift') "opened $((Opened) - $o); $($line -join ' | ')"
+Check 'Shift between the presses: one line with the rule and the kind of key, never the key' ((Opened) -eq $o -and $line.Count -eq 1 -and $line[0] -match 'another key between the presses' -and $line[0] -match 'key_kind="?shift' -and @(Get-Content ((PfLogPath) -replace '\.log$', '.share.log') -Encoding UTF8 | Where-Object { $_ -match 'reason=another key between the presses.* key_kind=shift' }).Count -eq 1) "opened $((Opened) - $o); $($line -join ' | ')"
 Start-Sleep -Milliseconds 1600
 $n = (NoTap).Count
 Chord 0x11 0x43; Start-Sleep -Milliseconds 150; Chord 0x11 0x43; Start-Sleep -Milliseconds 800

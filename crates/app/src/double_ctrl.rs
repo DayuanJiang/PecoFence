@@ -242,13 +242,14 @@ pub fn on_input(lparam: isize) -> bool {
                 .or((first.held > TAP_MAX).then_some("the first press was held too long"))
                 .unwrap_or("the second press came too late");
             t.seen.refused = t.seen.refused.saturating_add(1);
+            let key_kind = first.key_since.unwrap_or("none");
             if may_say(&mut t, now) {
                 tracing::info!(
                     reason,
                     first_held_ms = first.held.as_millis() as u64,
                     gap_ms = down.saturating_duration_since(first.ended).as_millis() as u64,
                     held_ms = held.as_millis() as u64,
-                    key_between = first.key_since.unwrap_or("none"),
+                    key_kind,
                     tap_max_ms = TAP_MAX.as_millis() as u64,
                     gap_max_ms = GAP_MAX.as_millis() as u64,
                     "double Ctrl: two presses of Ctrl made no double tap, nothing opens"

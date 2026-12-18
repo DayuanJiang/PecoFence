@@ -58,6 +58,7 @@ const CODE_TEXT_FIELDS: &[&str] = &[
     "host_kind",
     "in",
     "install",
+    "key_kind",
     "language",
     "layers",
     "memory",
@@ -773,16 +774,17 @@ mod tests {
         ("position", "?snapshot.position"), // WallpaperPosition enum
         ("prop", "prop"),              // fence property key from our settings page
         ("queue", "stack.queue_path"), // composition queue kind, static
-        ("reason", "reason"),          // `&'static str` reasons (reanchor / sync)
-        ("report", "?report"),         // SyncReport: counts
-        ("source", "source"),          // fixed names of the file the settings came from
+        ("key_kind", "key_kind"), // double_ctrl::key_kind: fixed words for a key's kind, never the key
+        ("reason", "reason"),     // `&'static str` reasons (reanchor / sync)
+        ("report", "?report"),    // SyncReport: counts
+        ("source", "source"),     // fixed names of the file the settings came from
         ("source", "?report.menu_style"), // MenuStyleFrom: Default, MigratedOnce, Chosen
         ("stack", "%frames.join(\"\\n\")"), // crashlog: `module+rva` per frame
         ("stack", "%halfway.join(\"\\n\")"), // hang watch: the same, halfway to the limit
         ("storage", "state.storage_kind()"), // fixed names of the config folder's kind
-        ("style", "?style"),           // backdrop style enum
+        ("style", "?style"),      // backdrop style enum
         ("style", "?config.settings.menu_style"), // MenuStyle enum
-        ("verb", "verb"),              // shell verb (canonical name)
+        ("verb", "verb"),         // shell verb (canonical name)
         ("verb", "%verb"),
         ("wanted", "%h"),          // Hotkey
         ("what", "what"),          // `&'static str` operation names, rules::category_name
