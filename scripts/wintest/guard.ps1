@@ -48,6 +48,20 @@ $GuardStartMs = [int]$GuardStartMs
 # first draw of a fence's content of 70 ms.
 if (-not (Get-Variable GuardWarpMs -ErrorAction SilentlyContinue)) { $GuardWarpMs = 1000 }
 $GuardWarpMs = [int]$GuardWarpMs
+# Microsoft Pinyin's list of candidates, the first time a process shows it: Windows makes the
+# list's window on a thread of its own inside the program, and the thread that takes the key
+# waits for it (the record's stack by Microsoft's public symbols: CTipProxy::OpenCandidateListUI,
+# CUIManager::ShowCandidateList, CCandidateWindow::_EnsureWindow in msctfuimanager.dll, then
+# SendMessageW). Measured 2026-12-18 with plugin-view as the first job on 16 new boxes and once
+# more on the same boxes, a build of 12-17 and one of 12-18 on eight boxes each: the UI thread
+# stood 366 to 430 ms at the first Pinyin key in 5 and in 2 of the 16 runs, both builds alike,
+# and under 90 ms in the other 25. Every job is a new process, so every line that types Chinese
+# met it now and then. A stall with msctfuimanager.dll on its recorded stack that is over
+# within $GuardImeMs (1,000 ms) is logged as Windows' and is no finding: the first one of a
+# process only, a second one fails. The input method that answers no key (10 s at each key,
+# see ctl.ps1) has imm32.dll and MSCTF.dll on its stack without this module, and is longer.
+if (-not (Get-Variable GuardImeMs -ErrorAction SilentlyContinue)) { $GuardImeMs = 1000 }
+$GuardImeMs = [int]$GuardImeMs
 $PfAllowSlowCommands = ''
 $PfAllowEndWait = ''
 $PfAllowLockedStart = ''
@@ -98,14 +112,15 @@ function GuardFindings() {
   $lines = @(PfLogAll)
   $lockWait = 0
   $warpSeen = ''
+  $imeSeen = ''
   for ($i = 0; $i -lt $lines.Count; $i++) {
     $l = $lines[$i]
     # Another process' lines begin: its first draw by software is a first one again.
-    if ($l -match 'hang watch started') { $warpSeen = '' }
+    if ($l -match 'hang watch started') { $warpSeen = ''; $imeSeen = '' }
     # What the start that follows waited for its locked configuration files.
     if ($l -match ': config files held open by another program at load; waited waited_ms=(\d+)') { $lockWait = [int]$Matches[1] }
     if ($l -match 'UI thread not responding ms=\d+ command="?([^" ]+)') {
-      $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1; $mods = @(); $warp = $false; $endAt = $null
+      $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1; $mods = @(); $warp = $false; $ime = $false; $endAt = $null
       $scriptWait = -1; $exitAt = ''; $afterEnd = $false
       for ($b = $i - 1; $b -ge [Math]::Max(0, $i - 100); $b--) {
         if ($lines[$b] -match 'hang watch started|: process started ') { break }
@@ -115,6 +130,7 @@ function GuardFindings() {
         if ($lines[$j] -match '^\s+(pecofence\.exe\+0x[0-9a-f]+)' -and $frames.Count -lt 4) { $frames += $Matches[1] }
         if ($mods.Count -lt 8 -and $lines[$j] -match '(?:stack=|^)\s+([^\s+]+)\+0x[0-9a-f]+\s*$') { $mods += $Matches[1] }
         if ($lines[$j] -match '(?:stack=|^)\s+d3d10warp\.dll\+0x') { $warp = $true }
+        if ($lines[$j] -match '(?:stack=|^)\s+msctfuimanager\.dll\+0x') { $ime = $true }
         if ($lines[$j] -match 'UI thread not responding|hang watch started') { break }
         if ($lines[$j] -match ': startup done ms=(\d+)') { $start = [int]$Matches[1] }
         if ($lines[$j] -match ': quit: streaming scripts asked to end; .* waited_ms=(\d+)') { $scriptWait = [int]$Matches[1] }
@@ -168,6 +184,15 @@ function GuardFindings() {
         if ($warpSeen -eq '' -or $warpSeen -eq $key) {
           $warpSeen = $key
           $script:GuardWaits += "the test box draws by software (d3d10warp.dll on the stack): $total ms while the renderer builds its code (limit $GuardWarpMs ms, the first time in a process); no stall of a PC with a graphics card"
+          continue
+        }
+      }
+      # Microsoft Pinyin's list of candidates, the first time in a process (see the head of this file).
+      if ($total -ne '?' -and [int]$total -le $GuardImeMs -and $ime) {
+        $key = "$(("$l" -split '\.')[0]) $total"
+        if ($imeSeen -eq '' -or $imeSeen -eq $key) {
+          $imeSeen = $key
+          $script:GuardWaits += "Windows makes the window of Microsoft Pinyin's candidates (msctfuimanager.dll on the stack): $total ms while the thread that took the key waits for it (limit $GuardImeMs ms, the first time in a process); the same wait in every program"
           continue
         }
       }
