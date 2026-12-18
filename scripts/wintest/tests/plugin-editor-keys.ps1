@@ -215,6 +215,12 @@ ClickAt (Hit 1); $pop1 = WaitWin 'PecoFence.Rename' 4; $b1 = Box
 [G]::Press(0x1B); Start-Sleep -Milliseconds 500
 $narrator.Dispose()
 Check 'while the mutex that Narrator holds exists, the popup opens' ($pop1 -ne [IntPtr]::Zero -and $b1 -eq 'closed') "popup $pop1; box '$b1'"
+# A screen reader that says so itself (the system setting NVDA and JAWS set).
+[G]::SystemParametersInfoW(0x47, 1, [NullString]::Value, 2) | Out-Null
+ClickAt (Hit 1); $pop6 = WaitWin 'PecoFence.Rename' 4; $b6 = Box
+[G]::Press(0x1B); Start-Sleep -Milliseconds 500
+[G]::SystemParametersInfoW(0x47, 0, [NullString]::Value, 2) | Out-Null
+Check 'while the system setting says that a screen reader runs, the popup opens' ($pop6 -ne [IntPtr]::Zero -and $b6 -eq 'closed') "popup $pop6; box '$b6'"
 $Acc = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Accessibility'
 $was = (Get-ItemProperty $Acc -ErrorAction SilentlyContinue).Configuration
 New-Item $Acc -Force -ErrorAction SilentlyContinue | Out-Null
@@ -239,7 +245,7 @@ ClickAt (Hit 1); $pop5 = WaitWin 'PecoFence.Rename' 4; $b5 = Box
 [G]::Press(0x1B); Start-Sleep -Milliseconds 500; [G]::Press(0x1B); Start-Sleep -Milliseconds 1200
 Check 'in a Peek the popup opens' ($peek -and $pop5 -ne [IntPtr]::Zero -and $b5 -eq 'closed') "peek $peek; popup $pop5; box '$b5'"
 $reasons = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'or the popup opens for the reason named' -and $_ -match 'popup=Some' } | ForEach-Object { if ($_ -match 'popup=Some\("([^"]*)"\)') { $Matches[1] } })
-Check 'the log names the reason at each opening' (($reasons -join ' | ') -eq 'a screen reader runs | the text cursor indicator is on | a date or a time | a Peek') ($reasons -join ' | ')
+Check 'the log names the reason at each opening' (($reasons -join ' | ') -eq 'a screen reader runs | a screen reader runs | the text cursor indicator is on | a date or a time | a Peek') ($reasons -join ' | ')
 
 Case 'the end'
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
