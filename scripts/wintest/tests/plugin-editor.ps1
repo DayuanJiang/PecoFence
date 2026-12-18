@@ -15,18 +15,24 @@
 $Assets = 'C:\pf\kit\assets\plugin-input-ime'
 . C:\pf\kit\editbox.ps1
 function Reset() { ClickAt (Hit 5); Start-Sleep -Milliseconds 300 }
-# The most coloured pixel of the six rows at the bottom edge of row $r, in its middle: how far
-# its channels are apart, and the pixel as "r,g,b" (a grey line is near 0, the accent far).
+# The six pixels down the bottom edge of row $r, in its middle, each as "r,g,b".
 function EdgeInk($r) {
   $at = At $r 0.5 1.0
   $bmp = [Px]::Grab($at[0], $at[1] - 4, 1, 6)
-  $most = -1; $ink = ''
-  foreach ($y in 0..5) {
-    $c = $bmp.GetPixel(0, $y)
-    $apart = [Math]::Max($c.R, [Math]::Max($c.G, $c.B)) - [Math]::Min($c.R, [Math]::Min($c.G, $c.B))
-    if ($apart -gt $most) { $most = $apart; $ink = "$($c.R),$($c.G),$($c.B)" }
-  }
+  $ink = @(0..5 | ForEach-Object { $c = $bmp.GetPixel(0, $_); "$($c.R),$($c.G),$($c.B)" })
   $bmp.Dispose()
+  return $ink
+}
+# How far two pixels "r,g,b" are apart: the greatest difference of a channel.
+function Apart([string]$one, [string]$two) {
+  $a = @($one -split ',' | ForEach-Object { [int]$_ }); $z = @($two -split ',' | ForEach-Object { [int]$_ })
+  if ($a.Count -ne 3 -or $z.Count -ne 3) { return 999 }
+  return [Math]::Max([Math]::Abs($a[0] - $z[0]), [Math]::Max([Math]::Abs($a[1] - $z[1]), [Math]::Abs($a[2] - $z[2])))
+}
+# The pixel of the edge that changed most between two readings of it: how far, and the new pixel.
+function EdgeChange($before, $after) {
+  $most = -1; $ink = ''
+  foreach ($y in 0..5) { $d = Apart $before[$y] $after[$y]; if ($d -gt $most) { $most = $d; $ink = $after[$y] } }
   return @($most, $ink)
 }
 
@@ -155,9 +161,12 @@ foreach ($look in @(@('fluent', 'light'), @('fluent', 'dark'), @('liquidGlass', 
   ClickAt (Hit 1); ParkMouse; Start-Sleep -Milliseconds 700
   $open = EdgeInk (Hit 1)
   [G]::Press(0x1B); Start-Sleep -Milliseconds 500
-  if ($open[0] - $rest[0] -ge 60) { $lines++ }
-  $fence["$($look -join ' ')"] = $open[1]
-  $marks += "$($look -join ' '): at rest $($rest -join ' '), open $($open -join ' ')"
+  # (Judged by what changed at the edge, not by how coloured it is: over a wallpaper of one
+  # strong colour the box's own ground is as coloured as the accent.)
+  $line = EdgeChange $rest $open
+  if ($line[0] -ge 40) { $lines++ }
+  $fence["$($look -join ' ')"] = $line[1]
+  $marks += "$($look -join ' '): the edge changed by $($line[0]) to $($line[1])"
 }
 Check 'the open box shows the accent line along its bottom edge in the four looks' ($lines -eq 4) ($marks -join '; ')
 Pf settings set themeStyle fluent | Out-Null; Pf settings set theme light | Out-Null
@@ -171,9 +180,8 @@ $pop = WaitWin 'PecoFence.Rename' 5
 Check 'with tools.ownEditor off the popup opens as before' ($pop -ne [IntPtr]::Zero -and (Box) -eq 'closed') "popup $pop; box '$(Box)'"
 ParkMouse; Start-Sleep -Milliseconds 700
 $popup = EdgeInk (Hit 1)
-$a = @($popup[1] -split ',' | ForEach-Object { [int]$_ }); $z = @("$($fence['fluent light'])" -split ',' | ForEach-Object { [int]$_ })
-$far = if ($a.Count -eq 3 -and $z.Count -eq 3) { [Math]::Max([Math]::Abs($a[0] - $z[0]), [Math]::Max([Math]::Abs($a[1] - $z[1]), [Math]::Abs($a[2] - $z[2]))) } else { 999 }
-Check 'the popup''s focus line and the line of the box on the fence have one colour' ($far -le 12) "the popup's $($popup[1]), the fence's $($fence['fluent light']); apart $far"
+$far = @($popup | ForEach-Object { Apart $_ "$($fence['fluent light'])" } | Sort-Object)[0]
+Check 'the popup''s focus line and the line of the box on the fence have one colour' ($far -le 12) "the popup's edge $($popup -join ' '), the fence's line $($fence['fluent light']); apart $far"
 [G]::Press(0x1B); Start-Sleep -Milliseconds 500
 
 Case 'the end'
