@@ -171,6 +171,32 @@ pub fn browser_host(host: HWND, there: bool) {
     }
 }
 
+/// Whether a window of the process `pid` is somewhere inside `parent`: the browser's window is
+/// in Settings or in the smart fence editor. It sits there inside a window of WebView2's
+/// library, which is this process' own (`Chrome_WidgetWin_0`, then the browser's
+/// `Chrome_WidgetWin_1`).
+fn inside(parent: HWND, pid: u32) -> bool {
+    let mut child = None;
+    loop {
+        // SAFETY: plain FFI enumeration of the child windows.
+        let next = unsafe {
+            FindWindowExW(
+                Some(parent),
+                child,
+                windows_core::PCWSTR::null(),
+                windows_core::PCWSTR::null(),
+            )
+        };
+        if next.0.is_null() {
+            return false;
+        }
+        if crate::desktop::window_pid(next) == pid || inside(next, pid) {
+            return true;
+        }
+        child = Some(next);
+    }
+}
+
 /// A window of the process `pid`, to ask whether its thread answers: a top-level one, else one
 /// of its message-only windows.
 fn browser_window(pid: u32) -> Option<HWND> {
@@ -210,13 +236,23 @@ fn browser_window(pid: u32) -> Option<HWND> {
 /// WebView2 then tells every page, and each is made again (`Command::HostBrowserGone`,
 /// `Command::WebPageFailed`). A browser that only web plugin fences use and nobody waits for
 /// is left alone, however long it gives no answer.
+///
+/// With such a window open and the browser's window not inside it yet, the UI thread
+/// answering, nothing waits either, and the browser gets twice as long. A browser asked
+/// right after another PecoFence ended can give no answer for about five seconds and then
+/// go on by itself (21 such starts on the test boxes, each silent for five checks; why is
+/// not known). Ended in its fifth second because Settings had just been opened, one had a
+/// successor that was as silent while WebView2's library made its window a child of
+/// Settings (`SetWindowLongPtrW` of the style, which Windows sends to the browser's
+/// thread), and the UI thread stood there for 5.1 s.
 fn watch_browser(ui: HWND, thread: u32, stack: (u64, u64)) {
     windows_core::link!("kernel32.dll" "system" fn TerminateProcess(process: HANDLE, code: u32) -> windows_core::BOOL);
     let (mut silent, mut pid, mut window) = (0u32, 0u32, HWND::default());
     let (mut last_end, mut no_window): (Option<Instant>, u32) = (None, 0);
     loop {
         std::thread::sleep(Duration::from_millis(400));
-        let host_open = !(BROWSER_HOSTS.lock().unwrap_or_else(|e| e.into_inner())).is_empty();
+        let hosts = (BROWSER_HOSTS.lock().unwrap_or_else(|e| e.into_inner())).clone();
+        let host_open = !hosts.is_empty();
         if !host_open && BROWSER_PAGES.load(Ordering::Relaxed) <= 0 {
             silent = 0;
             continue;
@@ -254,6 +290,10 @@ fn watch_browser(ui: HWND, thread: u32, stack: (u64, u64)) {
         if !ui_waits && !host_open {
             continue;
         }
+        let in_host = hosts.iter().any(|&host| inside(HWND(host as *mut _), pid));
+        if !ui_waits && !in_host && silent < BROWSER_SILENT_CHECKS * 2 {
+            continue;
+        }
         let at = if ui_waits {
             let frames = thread_stack(thread, stack);
             frames[..frames.len().min(4)].join(" < ").replace("  ", "")
@@ -274,6 +314,7 @@ fn watch_browser(ui: HWND, thread: u32, stack: (u64, u64)) {
             silent_checks = silent,
             ui_waits,
             host_open,
+            in_host,
             command = running_command().as_deref().unwrap_or("none"),
             %at,
             ended,

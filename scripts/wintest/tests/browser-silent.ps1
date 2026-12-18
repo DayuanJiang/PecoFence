@@ -14,11 +14,22 @@
 #       plugin fence); stages setup<ms> (that long after the first browser process showed) and loaded;
 #       actions none close minimize menu clickpage delete quit
 #   --var Hold=45000   another hold for the rounds whose hold is 10 s or more
+# A browser that gives no answer while Settings shows its frame and the browser's window is not inside it yet,
+# the UI thread answering, gets twice as long (nine seconds): nothing waits for it. A browser asked right after
+# another PecoFence ended can be that silent for about five seconds by itself; ended in its fifth second, one
+# had a successor that was as silent while WebView2's library made its window a child of Settings, and the UI
+# thread stood 5.1 s (round 2026-12-18, plugin-local-load on a test box). The three rounds with a hold of 6 s at
+# the setup stage are that start: the browser's window gets inside Settings 250 to 350 ms after the browser
+# process shows, so a round may also find the UI thread waiting or the window inside, and the browser is ended
+# then as in the long rounds. Measured 2026-12-19 on five boxes, nine stages from 100 to 600 ms: the released
+# 0.5.6 and the build before ended the browser at 150, 200 and 250 ms with nothing waiting; after, it went on in
+# 11 rounds of 27 (in 9 of them the watch had counted five silent checks or more) and its page came; the other
+# 16 had the UI thread waiting or the window inside.
 # Measured 2026-12-07 with holds of 45 s on four test boxes: before, the UI thread stood the whole hold in each
 # round that waits (a quit 42 s); after, 4.4 to 4.8 s in 23 rounds, a quit 0.07 s; with holds of 3 s nothing
 # is ended.
 trap { PfTrap $_; continue }
-if (-not (Get-Variable Rounds -ErrorAction SilentlyContinue)) { $Rounds = 'S:setup60:none:20000,S:setup290:none:20000,S:loaded:close:20000,S:loaded:minimize:20000,S:loaded:menu:20000,S:loaded:clickpage:20000,E:setup300:none:20000,E:loaded:close:20000,W:setup300:none:20000,W:loaded:delete:20000,W:loaded:quit:20000,S:loaded:close:3000,S:loaded:menu:3000,W:loaded:delete:3000' }
+if (-not (Get-Variable Rounds -ErrorAction SilentlyContinue)) { $Rounds = 'S:setup60:none:20000,S:setup290:none:20000,S:loaded:close:20000,S:loaded:minimize:20000,S:loaded:menu:20000,S:loaded:clickpage:20000,E:setup300:none:20000,E:loaded:close:20000,W:setup300:none:20000,W:loaded:delete:20000,W:loaded:quit:20000,S:loaded:close:3000,S:loaded:menu:3000,W:loaded:delete:3000,S:setup150:none:6000,S:setup200:none:6000,S:setup250:none:6000' }
 if (-not (Get-Variable Hold -ErrorAction SilentlyContinue)) { $Hold = '' }
 Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -29,6 +40,17 @@ public static class Silent {
   [DllImport("ntdll.dll")] static extern int NtResumeProcess(IntPtr h);
   public static IntPtr Suspend(int pid) { var h = OpenProcess(0x0800, false, pid); if (h != IntPtr.Zero) NtSuspendProcess(h); return h; }
   public static void Resume(IntPtr h) { if (h != IntPtr.Zero) { NtResumeProcess(h); CloseHandle(h); } }
+  [DllImport("user32.dll")] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, IntPtr cls, IntPtr title);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  // Whether a window of one of the processes is somewhere inside the window.
+  public static bool Inside(IntPtr h, int[] pids) {
+    IntPtr c = IntPtr.Zero;
+    while ((c = FindWindowExW(h, c, IntPtr.Zero, IntPtr.Zero)) != IntPtr.Zero) {
+      uint pid; GetWindowThreadProcessId(c, out pid);
+      if (Array.IndexOf(pids, (int)pid) >= 0 || Inside(c, pids)) return true;
+    }
+    return false;
+  }
 }
 '@
 . C:\pf\kit\user.ps1
@@ -42,7 +64,7 @@ function TipComes() {
   for ($i = 0; $i -lt 16; $i++) { Start-Sleep -Milliseconds 100; if (@(LogLines $n | Where-Object { $_ -match 'infotip shown' }).Count) { return $true } }
   return $false
 }
-$n = 0
+$n = 0; $nobody = 0
 foreach ($round in ($Rounds -split ',')) {
   $part, $stage, $action, $ms = $round -split ':'
   $ms = [int]$ms; if ($Hold -and $ms -ge 10000) { $ms = [int]$Hold }
@@ -69,9 +91,11 @@ foreach ($round in ($Rounds -split ',')) {
     Start-Sleep -Milliseconds 1500
   }
   PfStallBegin "every browser process is suspended for $ms ms ($part, $stage, $action)"
-  $held = @(); foreach ($p in @([Diagnostics.Process]::GetProcessesByName('msedgewebview2'))) { $held += [Silent]::Suspend($p.Id) }
+  $held = @(); $pids = @(); foreach ($p in @([Diagnostics.Process]::GetProcessesByName('msedgewebview2'))) { $held += [Silent]::Suspend($p.Id); $pids += $p.Id }
   $since = [Diagnostics.Stopwatch]::StartNew()
   $h = [G]::FindWindowW($cls, [NullString]::Value)
+  # Whether the browser's window is inside Settings or the editor already (it gets there while the page is set up).
+  $inside = $h -ne [IntPtr]::Zero -and $pids.Count -and [Silent]::Inside($h, [int[]]$pids)
   $r = if ($h -ne [IntPtr]::Zero) { Rect $h } else { $null }
   $quitMs = -1; $menu = $null
   switch ($action) {
@@ -108,7 +132,7 @@ foreach ($round in ($Rounds -split ',')) {
   $after = if ($ended.Count) { @($log | Select-Object -Skip ([array]::IndexOf($log, $ended[0]) + 1)) } else { @() }
   $ready = @($after -match $(if ($part -eq 'W') { 'web plugin: page loading' } elseif ($part -eq 'E') { 'smart fence editor: page ready' } else { 'settings: page ready' })).Count
   $left = @([Diagnostics.Process]::GetProcessesByName('msedgewebview2') | Where-Object { $before -notcontains $_.Id }).Count
-  $said = "UI thread stood $longest ms at the longest ($($stalls -join ', ')); browser ended: $($ended.Count); page made again after that: $ready; tooltip on a fence at 8 s: $tip; menu: $menu; quit: $quitMs ms; browser processes left: $left; PecoFence ran at the hold's end: $ran"
+  $said = "UI thread stood $longest ms at the longest ($($stalls -join ', ')); browser ended: $($ended.Count); page made again after that: $ready; tooltip on a fence at 8 s: $tip; menu: $menu; quit: $quitMs ms; browser processes left: $left; PecoFence ran at the hold's end: $ran; the browser's window inside at the hold's start: $inside"
   Log "RESULT $part | $stage | $action | $ms ms | $said"
   if ($ended.Count) { Log ($ended[0] -replace '^\S+\s+', '') }
   [IO.File]::AppendAllText("$PfRun\silent.txt", "$part | $stage | $action | $ms ms | $said`r`n")
@@ -134,10 +158,27 @@ foreach ($round in ($Rounds -split ',')) {
     if ($tip -ne $null -and $part -ne 'W') { Check 'a fence shows its tooltip again' ($tip) $said }
     if ($action -eq 'menu') { Check 'the menu came' ($menu) $said }
   } else {
-    Check 'a browser that is only slow is not ended' ($ended.Count -eq 0 -and $ran) $said
+    # A hold of 6 s at the setup stage. When it begins, WebView2's library may be inside a call that waits for
+    # the browser (the UI thread waits then), or the browser's window may be inside Settings already (the
+    # fences may get no mouse): the browser is ended as in the long rounds. With neither, nothing waits.
+    if ($stage -ne 'loaded' -and $longest -ge 1000) {
+      Check 'the UI thread waited for the browser: it was ended, once' ($ended.Count -eq 1 -and $ran) $said
+    } elseif ($stage -ne 'loaded' -and $inside) {
+      Check "the browser's window was inside Settings: it was ended, once" ($ended.Count -eq 1 -and $ran) $said
+    } else {
+      # The watch says how many checks a browser was silent when it answers again: five or more, and left alone.
+      $silent = @($log | ForEach-Object { if ($_ -match 'browser process answers again silent_checks=(\d+)') { [int]$Matches[1] } } | Where-Object { $_ -ge 5 })
+      if ($stage -ne 'loaded' -and $silent.Count -and -not $ended.Count) { $nobody++; Log "left alone after $($silent -join ', ') silent checks" }
+      Check 'a browser that is only slow is not ended' ($ended.Count -eq 0 -and $ran) $said
+    }
+    if ($stage -ne 'loaded') { Check 'its page came' (@($log -match 'settings: page ready').Count -ge 1) $said }
   }
   if ($part -eq 'W' -and (PfAlive)) { foreach ($x in @(@((PfJson fence list)) | Where-Object { $_ -and $_.title -eq 'Silent' })) { Pf fence delete "$($x.id)" | Out-Null } }
   CloseWindows
   if (PfAlive) { PfQuit }
   Start-Sleep -Seconds 1
+}
+if ($Rounds -match ':setup\d+:none:6000') {
+  Case 'a browser that nothing waits for'
+  Check 'in a round a browser gave no answer for five checks or more, with Settings open and its window not inside yet, and was left alone' ($nobody -ge 1) "rounds: $nobody"
 }
