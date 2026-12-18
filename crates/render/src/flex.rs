@@ -1224,7 +1224,10 @@ impl FenceChrome {
             true => self.layout_in(text, &format, text_w, f32::MAX)?,
             false => self.layout_typed(text, &format, text_w, p.px.scale)?,
         };
-        let spot = Vector2::new(content.left + box_l, content.top + box_y);
+        let spot = match row.dropdown || row.read_only {
+            true => Vector2::new(content.left + box_l, content.top + box_y),
+            false => typed_origin(p.px, content.left + box_l, content.top + box_y),
+        };
         let _clip = if lines > 1 {
             Some(pecofence_platform::d2d::push_axis_aligned_clip(
                 p.session.raw(),

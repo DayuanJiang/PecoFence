@@ -435,6 +435,16 @@ impl Px {
     }
 }
 
+/// Where a text with GDI's advances (`FenceChrome::layout_typed`) starts: the whole pixel
+/// nearest to (`x`, `y`). Direct2D puts each glyph of such a text on a whole pixel. From
+/// an origin on a half pixel (a box's text 27 DIPs in at 150 %) every glyph stands on a half
+/// pixel give or take the rounding of its advance, and which pixel it then takes depends on
+/// where DirectComposition put the surface in its texture: two draws of one text came out
+/// with words a pixel apart.
+fn typed_origin(px: Px, x: f32, y: f32) -> Vector2 {
+    Vector2::new(px.snap(x), px.snap(y))
+}
+
 /// Per-fence look: colour wash, title colour and size (Fences per-fence appearance).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FenceStyle {
@@ -6671,7 +6681,12 @@ impl FenceChrome {
                 (None, _) if placeholder => (&secondary, theme.text_secondary),
                 (None, _) => (&primary, theme.text_primary),
             };
-            let at = Vector2::new(text_x + inset, text_y);
+            // A text with GDI's advances starts on a whole pixel, as each of its glyphs
+            // stands on one (`typed_origin`).
+            let at = match typed {
+                true => typed_origin(px, text_x + inset, text_y),
+                false => Vector2::new(text_x + inset, text_y),
+            };
             let _box_clip = if lines > 1 {
                 Some(pecofence_platform::d2d::push_axis_aligned_clip(
                     session.raw(),
@@ -9951,6 +9966,20 @@ mod tests {
         assert_eq!((r.left, r.top, r.right, r.bottom), (0.5, 0.5, 9.5, 9.5));
         assert_eq!(Px::new(0.0).hair(), 1.0);
         assert_eq!(Px::new(f32::NAN).scale, 1.0);
+    }
+
+    #[test]
+    fn a_typed_text_starts_on_a_whole_pixel_at_every_scale() {
+        // A box's text stands 27 DIPs in: 40.5 px at 150 %, where it starts at 41.
+        for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+            let at = typed_origin(Px::new(scale), 27.0, 35.6875);
+            for (v, from) in [(at.x, 27.0), (at.y, 35.6875)] {
+                let px = v * scale;
+                assert!((px - px.round()).abs() < 1e-3, "{scale}: {px}");
+                assert!((v - from).abs() <= 0.5 / scale + 1e-4, "{scale}: {v}");
+            }
+        }
+        assert_eq!(typed_origin(Px::new(1.5), 27.0, 0.0).x * 1.5, 41.0);
     }
 
     #[test]
