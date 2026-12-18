@@ -1551,10 +1551,16 @@ mod tests {
         let rgba = |r: u8, g: u8, b: u8, a: u8| Some(ColorF::from_rgba8(r, g, b, a));
         let (light, dark) = (Theme::light(), Theme::dark());
         for name in pecofence_core::script_output::SYSTEM_COLORS {
-            assert!(css_color(&light, name).is_some() && css_alpha(name) > 0.0, "{name}");
+            assert!(
+                css_color(&light, name).is_some() && css_alpha(name) > 0.0,
+                "{name}"
+            );
         }
         assert_eq!(css_color(&light, "Scrollbar"), rgba(0, 0, 0, 0x72));
-        assert_eq!(css_color(&dark, " scrollbar "), rgba(0xFF, 0xFF, 0xFF, 0x8B));
+        assert_eq!(
+            css_color(&dark, " scrollbar "),
+            rgba(0xFF, 0xFF, 0xFF, 0x8B)
+        );
         assert!((css_alpha("Scrollbar") - 114.0 / 255.0).abs() < 0.001);
     }
 
