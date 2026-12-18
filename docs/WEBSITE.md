@@ -142,9 +142,11 @@ any other branch name creates a preview URL.
 
 `.github/workflows/website.yml` runs the same two steps on every push to `main` that
 touches the site, when the release workflow starts it after publishing a release (so
-`update.json` names the new version), and when the plugin repository's index workflow starts it
-after publishing a new plugin list (so `plugins/` follows; that repository's secret
-`SITE_DEPLOY_TOKEN`, a fine-grained token for this repository with **Actions: read and write**).
+`update.json` names the new version), and every hour when the plugin store has published a
+new plugin list since the site's copy was made (so `plugins/` follows within the hour: the job
+`store` compares the signature of `index-3.json` on the store's branch `index` with the site's
+copy and the deployment is skipped when they are the same). The plugin repository starts
+nothing here, so no token of this repository is kept there.
 It needs two repository secrets: `CLOUDFLARE_API_TOKEN`, a token with
 **Account → Cloudflare Pages → Edit**, and `CLOUDFLARE_ACCOUNT_ID`. After deploying it runs
 `scripts/indexnow.py`, which submits every sitemap URL to IndexNow so Bing and Yandex recrawl

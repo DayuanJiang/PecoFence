@@ -1,7 +1,10 @@
 # Builds the product site and uploads it to the Cloudflare Pages project "pecofence"
 # (direct upload, no Git integration). The build copies the plugin store into plugins/ (the app's
-# third address), so the plugin repository's index workflow starts this after each publish, as
-# the release workflow does after a release. Requires two repository secrets:
+# third address, the one a network without GitHub and jsDelivr reads). Nothing in the plugin
+# repository starts this workflow, so it looks every hour whether the store has published since
+# the site's copy was made and deploys then; the release workflow starts it after a release.
+# (The copy was ten days and 39 changes of the store behind on 2026-12-18: installs from the
+# third address failed with 404.) Requires two repository secrets:
 #   CLOUDFLARE_API_TOKEN   token with "Cloudflare Pages: Edit" on the account
 #   CLOUDFLARE_ACCOUNT_ID  the account id shown by `wrangler whoami`
 name: Website
@@ -17,6 +20,9 @@ on:
       - 'docs/assets/hero-*.png'
       - '.github/workflows/website.yml'
   workflow_dispatch:
+  # The plugin store's index workflow runs at minute 17 of every hour and at every merge.
+  schedule:
+    - cron: '47 * * * *'
 
 permissions:
   contents: read
@@ -26,7 +32,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Whether the site's copy of the plugin store is still the store's newest: the two signatures
+  # of index-3.json are compared (the site's copy is the store's branch "index" as it is). A
+  # run by the schedule deploys only when they differ, or when one could not be read.
+  store:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+    steps:
+      - id: compare
+        run: |
+          store="$RUNNER_TEMP/store.sig"; site="$RUNNER_TEMP/site.sig"
+          if curl -fsSL --retry 3 -o "$store" https://raw.githubusercontent.com/DayuanJiang/PecoFence-plugins/index/index-3.json.sig \
+            && curl -fsSL --retry 3 -o "$site" https://pecofence.jiang.jp/plugins/index-3.json.sig \
+            && cmp -s "$store" "$site"; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "The site's copy of the plugin store is the store's newest."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "The plugin store has published since the site's copy was made, or one of the two could not be read."
+          fi
+
   deploy:
+    needs: store
+    if: github.event_name != 'schedule' || needs.store.outputs.changed == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,6 +73,8 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: pages deploy dist/site --project-name pecofence --branch main
+      # Not for the schedule: only the plugin store's copy changed, no page.
       - name: Notify IndexNow
+        if: github.event_name != 'schedule'
         continue-on-error: true
         run: python scripts/indexnow.py
