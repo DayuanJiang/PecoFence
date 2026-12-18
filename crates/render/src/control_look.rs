@@ -123,8 +123,7 @@ pub const SUBTLE_FILL_COLOR_SECONDARY: Shade = Shade(0x0900_0000, 0x0FFF_FFFF);
 /// LoopingSelectorItemBackgroundPressed, a day or a time item that is held.
 pub const SUBTLE_FILL_COLOR_TERTIARY: Shade = Shade(0x0600_0000, 0x0AFF_FFFF);
 /// ControlStrongFillColorDisabled: CalendarViewNavigationButtonForegroundDisabled, an arrow
-/// with nothing to go to. (An arrow that has: ControlStrongFillColorDefault, also the
-/// CalendarViewBlackoutStrikethroughBrush.)
+/// with nothing to go to. (An arrow that has: ControlStrongFillColorDefault.)
 pub const CONTROL_STRONG_FILL_COLOR_DISABLED: Shade = Shade(0x5100_0000, 0x3FFF_FFFF);
 /// TextFillColorDisabled: CalendarViewHeaderNavigationButtonForegroundDisabled, the header
 /// of the last view.
@@ -149,9 +148,6 @@ pub const CALENDAR_VIEW_WEEK_DAY_FONT_SIZE: f32 = 12.0;
 pub const CALENDAR_VIEW_NAVIGATION_BUTTON_FONT_SIZE: f32 = 8.0;
 /// CalendarViewHeaderNavigationButtonPadding, its left side.
 pub const CALENDAR_VIEW_HEADER_NAVIGATION_BUTTON_PADDING_LEFT: f32 = 8.0;
-/// A day that cannot be chosen: a line through a square this many times the text's size
-/// (CalendarViewBaseItemChrome.cpp, s_strikethroughFontSizeMultiplier).
-pub const CALENDAR_VIEW_STRIKETHROUGH_FONT_SIZE_MULTIPLIER: f32 = 1.25;
 
 // controls/dev/CommonStyles/TimePicker_themeresources.xaml, DateTimePickerFlyout_themeresources.xaml
 

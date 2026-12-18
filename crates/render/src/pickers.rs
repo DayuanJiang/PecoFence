@@ -253,6 +253,11 @@ impl FenceChrome {
             pen.text(name, &text.names, pen.rect(places.day_name(column)), c.ink)?;
         }
         for (i, cell) in cal.cells().iter().enumerate() {
+            // A day, a month or a year outside the input's range is not shown, as WinUI's
+            // CalendarView shows none before MinDate and after MaxDate.
+            if cell.blocked {
+                continue;
+            }
             let r = pen.rect(places.cell(cal.view, i));
             let middle = Vector2::new((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
             let radius = r.width().min(r.height()) / 2.0;
@@ -266,13 +271,13 @@ impl FenceChrome {
                 session.draw_ellipse(&disc(inset + width / 2.0), &pen.brush, width);
             };
             let (over, held) = on(Part::Cell(i));
-            let ink = match (cell.today, cell.blocked) {
-                // Today: a disc in the accent (fainter under the pointer, held, or where it
-                // cannot be chosen), and with the chosen day a ring inside it.
-                (true, blocked) => {
+            let ink = match cell.today {
+                // Today: a disc in the accent (fainter under the pointer and held), and with
+                // the chosen day a ring inside it.
+                true => {
                     fill(with_alpha(
                         c.accent,
-                        match (blocked || held, over) {
+                        match (held, over) {
                             (true, _) => look::ACCENT_FILL_COLOR_TERTIARY_OPACITY,
                             (false, true) => look::ACCENT_FILL_COLOR_SECONDARY_OPACITY,
                             _ => 1.0,
@@ -283,8 +288,7 @@ impl FenceChrome {
                     }
                     c.on_accent
                 }
-                (false, true) => c.ink,
-                (false, false) => {
+                false => {
                     if over || held {
                         fill(if held { c.held } else { c.over });
                     }
@@ -308,15 +312,6 @@ impl FenceChrome {
                 _ => cell.shows.to_string(),
             };
             pen.text(&label, &text.body, r, ink)?;
-            // A day that cannot be chosen: a line through its number, corner to corner of a
-            // square 1.25 times the text's size.
-            if cell.blocked {
-                let half = look::CONTROL_CONTENT_THEME_FONT_SIZE * k / 2.0
-                    * look::CALENDAR_VIEW_STRIKETHROUGH_FONT_SIZE_MULTIPLIER;
-                let corner = |way: f32| Vector2::new(middle.x + way * half, middle.y + way * half);
-                pen.brush.set_color(c.strong);
-                session.draw_line(corner(-1.0), corner(1.0), &pen.brush, px.hair());
-            }
             // The keys' place: 2 in the text's colour at the disc's edge, 1 of the ground
             // inside it.
             if cell.focus && cal.keys && !cal.on_clear {

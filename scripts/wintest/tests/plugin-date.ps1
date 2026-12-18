@@ -215,6 +215,14 @@ Case 'a date: min and max'
 Fresh
 $h = OpenFly 'Dates' 3; $f = Fly; $heard = Heard
 Check 'the field with min and max opens on its value; the arrow back is off, the arrow on is on' ($f.chosen -eq '2026-12-15' -and $f.back -eq 'False' -and $f.on -eq 'True') "$($f.raw)"
+# A day outside the range is not drawn, as WinUI's calendar shows none before MinDate: its place is the
+# flyout's ground, one colour. (The pointer is parked first: a day under it has a plate.)
+[G]::MoveTo($f.L + 8, $f.T + 8); Start-Sleep -Milliseconds 500
+$ink = @('2026-12-09', '2026-12-10') | ForEach-Object {
+  $at = DayPt $f $_; $e = [int](10 * $K); $b = [Px]::Grab($at[0] - $e, $at[1] - $e, 2 * $e, 2 * $e); $px = [Px]::Pixels($b); $b.Dispose()
+  @($px | Where-Object { $_ -ne $px[0] }).Count
+}
+Check 'the day before min is not drawn; min itself is' ($ink[0] -eq 0 -and $ink[1] -gt 0) "pixels that differ from the ground at 12-09: $($ink[0]), at 12-10: $($ink[1])"
 Tap (DayPt $f '2026-12-09'); Tap (PartPt $f 'prev'); $g = Fly
 Check 'a click on a day before min and on the arrow that is off do nothing' ((FlyGone 1) -eq $false -and $g.focus -eq '2026-12-15' -and (Heard) -eq $heard) "$($g.raw)"
 Key 0x24; $k1 = Fly; Key 0x21; $k2 = Fly; Key 0x25; $k3 = Fly
@@ -412,21 +420,27 @@ Pf fence move $script:Dt --rect "$($wa.Right - $w - 8),$($wa.Bottom - $hgt - 8),
 Fresh
 $fr = FieldRect 'Dates' 1
 $h = OpenFly 'Dates' 1; $f = Fly
-Check 'a date near the bottom edge: the flyout stands over its field, 2 px apart, inside the work area' ($f -and (Near ($f.B - $Room) ($fr.T - 2)) -and ($f.T + $Room) -ge $wa.Top -and ($f.R - $Room) -le $wa.Right) "flyout $($f.L + $Room),$($f.T + $Room),$($f.R - $Room),$($f.B - $Room); field $($fr.L),$($fr.T); work area $($wa.Left),$($wa.Top),$($wa.Right),$($wa.Bottom)"
+Check 'a date near the bottom edge: the flyout stands over its field, 2 px apart, with its shadow''s room inside the work area' ($f -and (Near ($f.B - $Room) ($fr.T - 2)) -and $f.T -ge $wa.Top -and $f.R -le $wa.Right) "flyout $($f.L + $Room),$($f.T + $Room),$($f.R - $Room),$($f.B - $Room); field $($fr.L),$($fr.T); work area $($wa.Left),$($wa.Top),$($wa.Right),$($wa.Bottom)"
 FShot 'place-bottom-date'
 CloseFly | Out-Null
 $h = OpenFly 'Dates' 4; $f = Fly
-Check 'a time near the bottom edge: the flyout is inside the work area' ($f -and ($f.T + $Room) -ge $wa.Top -and ($f.B - $Room) -le $wa.Bottom -and ($f.R - $Room) -le $wa.Right) "flyout $($f.L + $Room),$($f.T + $Room),$($f.R - $Room),$($f.B - $Room)"
+Check 'a time near the bottom edge: the flyout is inside the work area with its shadow''s room' ($f -and $f.T -ge $wa.Top -and $f.B -le $wa.Bottom -and $f.R -le $wa.Right) "flyout $($f.L + $Room),$($f.T + $Room),$($f.R - $Room),$($f.B - $Room)"
 FShot 'place-bottom-time'
 CloseFly | Out-Null
 Pf fence move $script:Dt --rect "$($wa.Right - [int](230 * $K) - 8),40,$([int](230 * $K)),$hgt" | Out-Null; Start-Sleep -Seconds 2
 $h = OpenFly 'Dates' 1; $f = Fly
-Check 'a date in a narrow fence at the right edge: the flyout is moved left into the work area' ($f -and (Near ($f.R - $Room) $wa.Right)) "flyout $($f.L + $Room)..$($f.R - $Room), work area to $($wa.Right)"
+Check 'a date in a narrow fence at the right edge: the flyout is moved left until its shadow''s room ends at the work area''s edge' ($f -and (Near $f.R $wa.Right)) "flyout $($f.L + $Room)..$($f.R - $Room), its window to $($f.R), work area to $($wa.Right)"
+CloseFly | Out-Null
+# (Before this check the flyout's top lay on the screen's edge here, its shadow's room outside the screen.)
+Pf fence move $script:Dt --rect "60,0,$w,$hgt" | Out-Null; Start-Sleep -Seconds 2
+$h = OpenFly 'Dates' 4; $f = Fly
+Check 'a time in a fence at the screen''s top: the flyout is moved down, its shadow''s room inside the work area' ($f -and $f.T -ge $wa.Top -and $f.L -ge $wa.Left) "flyout's window $($f.L),$($f.T),$($f.R),$($f.B); work area from $($wa.Left),$($wa.Top)"
+FShot 'place-top-time'
 CloseFly | Out-Null
 Pf fence move $script:Dt --rect "60,40,$w,$([int](560 * $K))" | Out-Null
 $set = PfJson fence set $script:Dt textSize extraLarge; Start-Sleep -Seconds 2
 $h = OpenFly 'Dates' 1; $f = Fly
-Check 'the largest text size: the calendar is larger and still inside the work area' ($f -and [int]$f.right -gt [int](42 * $K) -and ($f.B - $Room) -le $wa.Bottom -and ($f.T + $Room) -ge $wa.Top) "a day is $($f.right) px wide; flyout $($f.T + $Room)..$($f.B - $Room), work area $($wa.Top)..$($wa.Bottom); textSize=$($set.fence.textSize)"
+Check 'the largest text size: the calendar is larger and still inside the work area' ($f -and [int]$f.right -gt [int](42 * $K) -and $f.B -le $wa.Bottom -and $f.T -ge $wa.Top) "a day is $($f.right) px wide; flyout $($f.T + $Room)..$($f.B - $Room), work area $($wa.Top)..$($wa.Bottom); textSize=$($set.fence.textSize)"
 FShot 'place-largest-text'
 Tap (DayPt $f '2026-12-11')
 Check 'a day is found by the dump''s places at that size' (WaitEv $script:Dt 'event: change due \[2026-12-11\] ') (Ev $script:Dt)

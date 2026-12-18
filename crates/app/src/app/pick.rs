@@ -97,7 +97,8 @@ impl PickFlyout {
             }
         };
         let (time, (w, h), margin) = (anchor.is_some(), (px(size.0), px(size.1)), px(margin));
-        let (x, y) = flyout::place(field, (w, h), anchor);
+        // (The flyout's window, its shadow's room included, stays in the work area.)
+        let (x, y) = flyout::place(field, (w, h), anchor, margin);
         let bounds = (x - margin, y - margin, w + 2 * margin, h + 2 * margin);
         tracing::info!(
             time,

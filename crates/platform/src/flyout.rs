@@ -115,11 +115,18 @@ pub fn lay_over(under: &mut [u8], top: &[u8]) {
 /// edges in line, 2 px apart, or over it where the room under it is too low and the room
 /// over it is larger; with `anchor`, that point of the popup on the field's middle (a time's
 /// chosen row lies over its field, as WinUI places it). Always inside the work area of the
-/// field's monitor.
-pub fn place(field: RECT, (w, h): (i32, i32), anchor: Option<(i32, i32)>) -> (i32, i32) {
+/// field's monitor, `edge` px in from its edges: the room of the popup's shadow, so that
+/// its window does not leave the work area and its outline does not lie on the screen's edge.
+pub fn place(field: RECT, (w, h): (i32, i32), anchor: Option<(i32, i32)>, edge: i32) -> (i32, i32) {
     let monitor =
         crate::monitors::query(crate::monitors::monitor_from_point(field.left, field.top));
     let work = monitor.map_or(field, |m| m.work_area);
+    let work = RECT {
+        left: work.left + edge,
+        top: work.top + edge,
+        right: work.right - edge,
+        bottom: work.bottom - edge,
+    };
     let (gap, middle) = (
         2,
         (
@@ -328,18 +335,27 @@ mod tests {
         };
         // Room under the field: 2 px under it, left edges in line.
         let f = field(work.left + 40, work.top + 40);
-        assert_eq!(place(f, (300, 351), None), (f.left, f.bottom + 2));
+        assert_eq!(place(f, (300, 351), None, 0), (f.left, f.bottom + 2));
         // At the bottom edge: over the field.
         let f = field(work.left + 40, work.bottom - 30);
-        assert_eq!(place(f, (300, 351), None), (f.left, f.top - 2 - 351));
+        assert_eq!(place(f, (300, 351), None, 0), (f.left, f.top - 2 - 351));
         // At the right edge: moved left, inside the work area.
         let f = field(work.right - 100, work.top + 40);
-        assert_eq!(place(f, (300, 351), None).0, work.right - 300);
+        assert_eq!(place(f, (300, 351), None, 0).0, work.right - 300);
         // A point of the popup on the field's middle, and held inside the work area at the top.
         let f = field(work.left + 400, work.top + 400);
         let at = (f.left + 100 - 121, f.top + 14 - 179);
-        assert_eq!(place(f, (242, 398), Some((121, 179))), at);
+        assert_eq!(place(f, (242, 398), Some((121, 179)), 0), at);
         let f = field(work.left + 400, work.top + 10);
-        assert_eq!(place(f, (242, 398), Some((121, 179))).1, work.top);
+        assert_eq!(place(f, (242, 398), Some((121, 179)), 0).1, work.top);
+        // With an edge: that far inside the work area at every side, and over the field
+        // where the room under it ends that far over the work area's bottom.
+        assert_eq!(place(f, (242, 398), Some((121, 179)), 24).1, work.top + 24);
+        let f = field(work.left + 2, work.bottom - 30);
+        let at = place(f, (300, 351), None, 24);
+        assert_eq!(at, (work.left + 24, f.top - 2 - 351));
+        let f = field(work.right - 100, work.bottom - 30);
+        let at = place(f, (300, 351), Some((150, 10)), 24);
+        assert_eq!(at, (work.right - 24 - 300, work.bottom - 24 - 351));
     }
 }
