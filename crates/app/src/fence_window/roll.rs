@@ -1332,9 +1332,7 @@ impl FenceViewState {
             let w = to_w.unwrap_or_else(|| self.chrome_panel.size_px().0);
             self.content_y = self.head_px();
             let top = self.content_y;
-            let _ = self
-                .content_panel
-                .resize((w - self.content_x).max(1), (to_h - top).max(1));
+            let _ = self.resize_content((w - self.content_x).max(1), (to_h - top).max(1));
             self.content_panel
                 .visual
                 .set_offset(self.content_x as f32, top as f32, 0.0);
@@ -1445,7 +1443,7 @@ impl FenceViewState {
         let (w, ch) = self.content_panel.size_px();
         let target_ch = (to_h - self.content_y).max(1);
         if target_ch > ch {
-            let _ = self.content_panel.resize(w, target_ch);
+            let _ = self.resize_content(w, target_ch);
             let _ = self.redraw_content();
         }
         self.frames.request();

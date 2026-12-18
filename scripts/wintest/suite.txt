@@ -50,6 +50,8 @@ watchdog-log       2   ec2    release watchdog-log.ps1
 share-log-goes-on  2   ec2    release share-log-goes-on.ps1
 # Facts of the PC in the log and in the 反馈 form's system block: where Windows sends the wheel (feedback #347), the Desktop folder's integrity label (feedback #363), the count of fully transparent fences and the one line when the pointer is over one (feedback #327), a delete's outcome with the place of its files (feedback #345). The steps set Windows' wheel setting and the Desktop folder's label and put both back.
 pc-facts           1   ec2    release pc-facts.ps1
+# A light plugin is told its fence's size at every change (it kept the old pf.fence size after the command line's fence move, a restored snapshot, Ctrl+Z, a title row set to 不显示): the plugin of assets\sp-size shows the size it was last told and the count of its resize events. 7 of 13 checks fail on the build before.
+plugin-size-told   1   ec2    release plugin-size-told.ps1
 desktop-input-A    2   ec2    release desktop-clicks-and-focus.ps1   --var Part=A
 desktop-input-B    3   ec2    release desktop-clicks-and-focus.ps1   --var Part=B
 desktop-input-C    3   ec2    release desktop-clicks-and-focus.ps1   --var Part=C

@@ -1530,6 +1530,25 @@ impl FenceViewState {
         self.update_backdrop();
     }
 
+    /// Gives the content panel another size: the one call every way to a size goes through (a
+    /// window resized by the user, the command line, a restored layout or snapshot, Ctrl+Z, a
+    /// display change, a height animation, a title row that folds away for good, a tab column
+    /// that comes or goes). A plugin's fence then has the app tell the plugin
+    /// (`ToolShownChanged`, whose `sync_light` sends `resize` when the size in DIPs changed).
+    /// Only the user's own drag told it before, through `FenceBoundsChanged` at its end: the
+    /// rest left the plugin with its old `pf.fence` size until it showed its next view. During
+    /// that drag nothing is told here either: the plugin gets one event, at the drag's end.
+    pub(super) fn resize_content(&mut self, w: i32, h: i32) -> Result<()> {
+        let before = self.content_panel.size_px();
+        self.content_panel.resize(w, h)?;
+        let dragged = (self.behavior.size_move.try_borrow())
+            .is_ok_and(|drag| drag.as_ref().is_some_and(|drag| drag.hwnd == self.hwnd));
+        if self.script.is_some() && !dragged && self.content_panel.size_px() != before {
+            self.queue.push(Command::ToolShownChanged);
+        }
+        Ok(())
+    }
+
     /// Lays out the content panel below the title bar (and beside a left tab column) and
     /// resizes both surfaces.
     pub(super) fn layout_panels(&mut self, w: i32, h: i32) -> Result<()> {
@@ -1549,8 +1568,7 @@ impl FenceViewState {
         self.content_x = self.rail_px();
         self.content_y = self.head_px();
         let content_h = (h - self.content_y).max(1);
-        self.content_panel
-            .resize((w - self.content_x).max(1), content_h)?;
+        self.resize_content((w - self.content_x).max(1), content_h)?;
         self.content_panel
             .visual
             .set_offset(self.content_x as f32, self.content_y as f32, 0.0);

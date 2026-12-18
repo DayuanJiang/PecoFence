@@ -1,0 +1,16 @@
+{
+ "id": "sp-size",
+ "version": "1.0.0",
+ "api": 1,
+ "layer": "light",
+ "name": {
+  "en": "Size probe",
+  "zh-CN": "尺寸探针"
+ },
+ "description": {
+  "en": "Shows the size its fence told it."
+ },
+ "author": "DayuanJiang",
+ "minPecoFence": "0.5.0",
+ "permissions": {}
+}

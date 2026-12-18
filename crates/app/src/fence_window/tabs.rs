@@ -1016,7 +1016,7 @@ impl FenceViewState {
         let ch = (ch + self.content_y - top).max(1);
         self.content_x = left;
         self.content_y = top;
-        let _ = self.content_panel.resize((w - left).max(1), ch);
+        let _ = self.resize_content((w - left).max(1), ch);
         self.content_panel
             .visual
             .set_offset(left as f32, top as f32, 0.0);
