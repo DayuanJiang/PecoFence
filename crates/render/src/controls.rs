@@ -43,7 +43,9 @@ pub(super) enum Plate {
     Box,
     /// A drop-down.
     Select,
-    /// A box that cannot be typed in (it looks as one that can, as in both libraries).
+    /// A box that cannot be typed in, a drop-down that cannot be opened: the fill of a
+    /// control that is off, the ring, and no line along its bottom. It does not answer the
+    /// pointer.
     ReadOnly,
     Button,
     /// The accent button (HTML's submit).
@@ -84,15 +86,12 @@ pub(super) fn field_size(k: f32, text_h: f32, lines: usize, old: bool) -> (f32, 
     }
 }
 
-/// The text colour on a plate: the fence's text, and its secondary text on a standard
-/// button that is held (ButtonForegroundPressed); on the accent TextOnAccentFillColorPrimary,
-/// held Secondary.
-pub(super) fn plate_ink(theme: &Theme, plate: Plate, down: bool) -> ColorF {
-    let light_text = theme.text_primary.r > 0.5;
-    match (plate, down) {
-        (Plate::Accent, false) => look::TEXT_ON_ACCENT_FILL_COLOR_PRIMARY.of(light_text),
-        (Plate::Accent, true) => look::TEXT_ON_ACCENT_FILL_COLOR_SECONDARY.of(light_text),
-        (Plate::Button, true) => theme.text_secondary,
+/// The text colour on a plate: the fence's text; on the accent TextOnAccentFillColorPrimary.
+/// A held button keeps it: its fill tells that it is held (WinUI's pressed labels are its
+/// secondary texts, which are pale on a see-through plate).
+pub(super) fn plate_ink(theme: &Theme, plate: Plate) -> ColorF {
+    match plate {
+        Plate::Accent => look::TEXT_ON_ACCENT_FILL_COLOR_PRIMARY.of(theme.text_primary.r > 0.5),
         _ => theme.text_primary,
     }
 }
@@ -111,13 +110,18 @@ pub(super) fn selected_fill(theme: &Theme) -> ColorF {
 
 /// The texts of a view that read worst, each with the fill it stands on (a clear fill: on
 /// the plate itself): what the fence's backing is made strong enough for
-/// (Theme::with_backing_over). The grey text on the plate, and the grey text on the chosen
-/// one of several, whose fill takes the plate towards the text. (A box's fill and a
-/// button's take the plate away from the text: the text on them reads better than on the
-/// plate.)
-pub(crate) fn texts_on_fills(theme: &Theme) -> [(ColorF, ColorF); 2] {
+/// (Theme::with_backing_over). The grey text on the plate, the grey text on the chosen one
+/// of several, and a box's hint under the pointer: beside light text these fills are veils
+/// of white, which take the plate towards the text. (Beside dark text a box's fill takes
+/// the plate away from the text.)
+pub(crate) fn texts_on_fills(theme: &Theme) -> [(ColorF, ColorF); 3] {
     let grey = theme.text_secondary;
-    [(grey, ColorF::TRANSPARENT), (grey, selected_fill(theme))]
+    let over = look::CONTROL_FILL_COLOR_SECONDARY.of(theme.text_primary.r > 0.5);
+    [
+        (grey, ColorF::TRANSPARENT),
+        (grey, selected_fill(theme)),
+        (grey, over),
+    ]
 }
 
 /// A plate's fill, the ring round it and its stronger bottom edge: at rest, under the
@@ -134,12 +138,14 @@ fn plate_look(
         true => held,
         false => lerp(rest, over, hot),
     };
-    let ring = three([
-        of(look::COLOR_NEUTRAL_STROKE1),
-        of(look::COLOR_NEUTRAL_STROKE1_HOVER),
-        of(look::COLOR_NEUTRAL_STROKE1_PRESSED),
+    // The ring of a box, a drop-down and a standard button, in every state; their fill.
+    let ring = of(look::CONTROL_STROKE_COLOR_DEFAULT);
+    let fill = three([
+        of(look::CONTROL_FILL_COLOR_DEFAULT),
+        of(look::CONTROL_FILL_COLOR_SECONDARY),
+        of(look::CONTROL_FILL_COLOR_TERTIARY),
     ]);
-    // The steps of a button's fill under the pointer and held. (The dark theme's alpha
+    // The steps of a tool button's fill under the pointer and held. (The dark theme's alpha
     // steps are dark and cannot be seen on a dark plate: there the library's opaque steps,
     // as on its page adapted to the plate.)
     let alpha_steps = [
@@ -147,25 +153,18 @@ fn plate_look(
         look::COLOR_SUBTLE_BACKGROUND_LIGHT_ALPHA_PRESSED,
     ];
     match plate {
-        Plate::Field | Plate::Box | Plate::ReadOnly | Plate::Select => (
-            of(look::COLOR_NEUTRAL_BACKGROUND_ALPHA),
+        // TextControlElevationBorderBrush: the ring, and the strong line along the bottom.
+        Plate::Field | Plate::Box | Plate::Select => (
+            fill,
             Some(ring),
-            Some(three([
-                of(look::COLOR_NEUTRAL_STROKE_ACCESSIBLE),
-                of(look::COLOR_NEUTRAL_STROKE_ACCESSIBLE_HOVER),
-                of(look::COLOR_NEUTRAL_STROKE_ACCESSIBLE_PRESSED),
-            ])),
+            Some(of(look::CONTROL_STRONG_STROKE_COLOR_DEFAULT)),
         ),
+        Plate::ReadOnly => (of(look::CONTROL_FILL_COLOR_DISABLED), Some(ring), None),
+        // ControlElevationBorderBrush: the ring, and the stronger edge along the bottom in
+        // light; ButtonBorderBrushPressed is the ring alone.
         Plate::Button => {
-            let [over, held] = match light_text {
-                false => alpha_steps,
-                true => [
-                    look::COLOR_NEUTRAL_BACKGROUND1_HOVER,
-                    look::COLOR_NEUTRAL_BACKGROUND1_PRESSED,
-                ],
-            };
-            let rest = of(look::COLOR_NEUTRAL_BACKGROUND_ALPHA2);
-            (three([rest, of(over), of(held)]), Some(ring), None)
+            let edge = (!down && !light_text).then(|| of(look::CONTROL_STROKE_COLOR_SECONDARY));
+            (fill, Some(ring), edge)
         }
         Plate::Quiet => {
             let [over, held] = match light_text {
@@ -491,45 +490,54 @@ mod tests {
         let grey = |v: u8| rgba(v, v, v, 0xFF);
         let (light, dark) = (Theme::light(), Theme::dark());
         let (rest, over, held) = ((0.0, false), (1.0, false), (1.0, true));
-        // A box: one fill in every state, the ring and the bottom edge by the state.
-        for plate in [Plate::Field, Plate::Box, Plate::ReadOnly, Plate::Select] {
+        // A box: WinUI's three fills, one ring and one bottom line in every state.
+        let (ring, line) = (rgba(0, 0, 0, 0x0F), rgba(0, 0, 0, 0x72));
+        for plate in [Plate::Field, Plate::Box, Plate::Select] {
             let at = |theme: &Theme, state| plate_look(theme, plate, state);
             assert_eq!(
                 at(&light, rest),
-                (
-                    rgba(0xFF, 0xFF, 0xFF, 0x80),
-                    Some(grey(0xD1)),
-                    Some(grey(0x61))
-                )
+                (rgba(0xFF, 0xFF, 0xFF, 0xB3), Some(ring), Some(line))
             );
             assert_eq!(
                 at(&light, over),
-                (
-                    rgba(0xFF, 0xFF, 0xFF, 0x80),
-                    Some(grey(0xC7)),
-                    Some(grey(0x57))
-                )
+                (rgba(0xF9, 0xF9, 0xF9, 0x80), Some(ring), Some(line))
             );
             assert_eq!(
                 at(&dark, held),
                 (
-                    rgba(0x1A, 0x1A, 0x1A, 0x80),
-                    Some(grey(0x6B)),
-                    Some(grey(0xB3))
+                    rgba(0xFF, 0xFF, 0xFF, 0x08),
+                    Some(rgba(0xFF, 0xFF, 0xFF, 0x12)),
+                    Some(rgba(0xFF, 0xFF, 0xFF, 0x8B))
                 )
             );
         }
-        // A standard button: the alpha steps in light, the opaque ones in dark; no edge.
+        // A box that cannot be typed in: one fill whatever the pointer does, no bottom line.
+        for state in [rest, over, held] {
+            assert_eq!(
+                plate_look(&light, Plate::ReadOnly, state),
+                (rgba(0xF9, 0xF9, 0xF9, 0x4D), Some(ring), None)
+            );
+        }
+        // A standard button: the same fills; its stronger bottom edge in light until it is
+        // held.
         let button = |theme: &Theme, state| plate_look(theme, Plate::Button, state);
         assert_eq!(
             button(&light, rest),
-            (rgba(0xFF, 0xFF, 0xFF, 0xCC), Some(grey(0xD1)), None)
+            (
+                rgba(0xFF, 0xFF, 0xFF, 0xB3),
+                Some(ring),
+                Some(rgba(0, 0, 0, 0x29))
+            )
         );
-        assert_eq!(button(&light, over).0, rgba(0xFF, 0xFF, 0xFF, 0xB3));
-        assert_eq!(button(&light, held).0, rgba(0xFF, 0xFF, 0xFF, 0x80));
-        assert_eq!(button(&dark, rest).0, rgba(0x1F, 0x1F, 0x1F, 0xB3));
-        assert_eq!(button(&dark, over).0, grey(0x3D));
-        assert_eq!(button(&dark, held).0, grey(0x1F));
+        assert_eq!(button(&light, over).0, rgba(0xF9, 0xF9, 0xF9, 0x80));
+        assert_eq!(
+            button(&light, held),
+            (rgba(0xF9, 0xF9, 0xF9, 0x4D), Some(ring), None)
+        );
+        assert_eq!(button(&dark, rest).0, rgba(0xFF, 0xFF, 0xFF, 0x0F));
+        assert_eq!(button(&dark, over).0, rgba(0xFF, 0xFF, 0xFF, 0x15));
+        assert_eq!(button(&dark, held).0, rgba(0xFF, 0xFF, 0xFF, 0x08));
+        assert_eq!(button(&dark, rest).2, None);
         // A tool button: nothing at rest, no ring.
         let tool = |theme: &Theme, state| plate_look(theme, Plate::Quiet, state);
         assert_eq!(tool(&light, rest).0.a, 0.0);
@@ -550,10 +558,9 @@ mod tests {
             assert_eq!(at(held), (ColorF { a: 0.8, ..accent }, None, None));
             assert!(at(rest).1.is_some() && at(rest).2.is_some());
         }
-        assert_eq!(plate_ink(&light, Plate::Accent, false), grey(0xFF));
-        assert_eq!(plate_ink(&dark, Plate::Accent, false), grey(0x00));
-        assert_eq!(plate_ink(&light, Plate::Button, true), light.text_secondary);
-        assert_eq!(plate_ink(&light, Plate::Field, false), light.text_primary);
+        assert_eq!(plate_ink(&light, Plate::Accent), grey(0xFF));
+        assert_eq!(plate_ink(&dark, Plate::Accent), grey(0x00));
+        assert_eq!(plate_ink(&light, Plate::Button), light.text_primary);
     }
 
     #[test]

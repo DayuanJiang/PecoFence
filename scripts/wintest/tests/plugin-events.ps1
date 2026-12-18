@@ -187,6 +187,24 @@ $p = PiecePt $wrapped[-1]
 Check 'and so is a click on its last line' (WaitEv $script:Pieces 'event: click wrap \| asked=1 wrap=2') (Ev $script:Pieces)
 
 Case 'a piece with an address'
+# A link answers the pointer: under it it stands on a faint plate, as WinUI's HyperlinkButton; a piece
+# with an id alone keeps its ground. The area's pixels with the pointer on the text beside the piece and
+# with it on the piece: how many differ, of how many.
+function Answer($r) {
+  $w = DumpOf 'Pieces' 5
+  $x = [int]($w.l + [double](DumpVal $w 'content_x') + $r.l * $K); $y = [int]($w.t + [double](DumpVal $w 'content_y') + $r.t * $K)
+  $gw = [int](($r.r - $r.l) * $K); $gh = [int](($r.b - $r.t) * $K)
+  $off = PiecePt $r 0 -12; [G]::MoveTo($off[0], $off[1]); Start-Sleep -Milliseconds 600
+  $g = [Px]::Grab($x, $y, $gw, $gh); $a = [Px]::Pixels($g); $g.Dispose()
+  $on = PiecePt $r; [G]::MoveTo($on[0], $on[1]); Start-Sleep -Milliseconds 600
+  $g = [Px]::Grab($x, $y, $gw, $gh); $b = [Px]::Pixels($g); $g.Dispose()
+  $n = 0; for ($i = 0; $i -lt $a.Count; $i++) { if ($a[$i] -ne $b[$i]) { $n++ } }
+  return @($n, $a.Count)
+}
+# (The piece with an id in the second sentence: the text before it is plain. The one beside the link has the
+# link's plate at its edge while the pointer is on the link.)
+$lk = Answer $link[0]; $ak = Answer $wrapped[0]
+Check 'a link under the pointer stands on a faint plate; a piece with an id alone keeps its ground' ($lk[0] -gt $lk[1] / 2 -and $ak[0] -eq 0) "the link: $($lk[0]) of $($lk[1]) pixels differ; the piece with an id: $($ak[0]) of $($ak[1])"
 $edge = @(Get-Process msedge -ErrorAction SilentlyContinue).Id
 $p = PiecePt $link[0]
 [G]::Click($p[0], $p[1])

@@ -1,12 +1,13 @@
 //! The look of the controls a light plugin's view is drawn with: every value under the name
 //! it has at its source, for the source's light theme and for its dark one.
 //!
-//! - Sizes, structure and states: WinUI 3's theme resources (microsoft/microsoft-ui-xaml).
-//! - The fills and edges of the controls that stand on a fence's see-through plate (a box
-//!   to type in, a drop-down, a button, a tool button): Fluent UI React's tokens
-//!   (microsoft/fluentui). WinUI's own fills are made for a page that is nearly opaque.
-//! - The drop-down's list: Fluent UI React's Listbox and Option, whole. WinUI marks the
-//!   chosen row with a pill at its left edge, which the owner's rule on stripes rules out.
+//! - Sizes, structure, states, and the fills and edges of a box to type in, a drop-down and
+//!   a standard button: WinUI 3's theme resources (microsoft/microsoft-ui-xaml). Its fills
+//!   and edges are veils of white or black, so a control is the same thing on a light plate
+//!   and on a dark one: a veil, a faint ring and, under a box, the strong line.
+//! - The tool button, the drop-down's list and a colour's swatch: Fluent UI React's tokens
+//!   (microsoft/fluentui). WinUI marks the list's chosen row with a pill at its left edge,
+//!   which the owner's rule on stripes rules out.
 //! - Default spacing: Adaptive Cards' HostConfig (microsoft/AdaptiveCards).
 //!
 //! Ours alone are each view's layout and the backing that keeps a fence's text legible
@@ -17,7 +18,13 @@
 //! takes the light theme's values, light text the dark theme's ([Shade::of]).
 //!
 //! Not in this table: the check box and the radio button. They are the note fences' own
-//! (16 across, released in 0.3.0), drawn by one painter for notes and plugins.
+//! (16 across, released in 0.3.0), drawn by one painter for notes and plugins, with the
+//! states of WinUI's CheckBox (the box fills under the pointer and dims while held).
+//!
+//! Two values are ours where WinUI's are made for an opaque page: a held button keeps its
+//! label's colour (ButtonForegroundPressed is TextFillColorSecondary, which is pale on a
+//! see-through plate), and a box that cannot be typed in has the fill of a control that is
+//! off with the text of one that is on (WinUI's text box has no look for IsReadOnly).
 
 use windows_canvas::ColorF;
 
@@ -96,9 +103,24 @@ pub const SLIDER_INNER_THUMB_SCALE: [f32; 3] = [0.86, 1.167, 0.71];
 
 // controls/dev/CommonStyles/Common_themeresources_any.xaml
 
-/// TextOnAccentFillColorPrimary and Secondary: the accent button's label, and pressed.
+/// ControlFillColorDefault, Secondary and Tertiary: TextControlBackground,
+/// ComboBoxBackground and ButtonBackground at rest, under the pointer (PointerOver) and
+/// pressed. The first is also CSS ButtonFace.
+pub const CONTROL_FILL_COLOR_DEFAULT: Shade = Shade(0xB3FF_FFFF, 0x0FFF_FFFF);
+pub const CONTROL_FILL_COLOR_SECONDARY: Shade = Shade(0x80F9_F9F9, 0x15FF_FFFF);
+pub const CONTROL_FILL_COLOR_TERTIARY: Shade = Shade(0x4DF9_F9F9, 0x08FF_FFFF);
+/// ControlFillColorDisabled: TextControlBackgroundDisabled, here the fill of a box that
+/// cannot be typed in.
+pub const CONTROL_FILL_COLOR_DISABLED: Shade = Shade(0x4DF9_F9F9, 0x0BFF_FFFF);
+/// ControlStrokeColorDefault: the ring of TextControlElevationBorderBrush and of
+/// ControlElevationBorderBrush (a box, a drop-down, a standard button), in every state.
+/// Also CSS ButtonBorder.
+pub const CONTROL_STROKE_COLOR_DEFAULT: Shade = Shade(0x0F00_0000, 0x12FF_FFFF);
+/// ControlStrongStrokeColorDefault: the other stop of TextControlElevationBorderBrush, the
+/// line along the bottom of a box and of a drop-down.
+pub const CONTROL_STRONG_STROKE_COLOR_DEFAULT: Shade = Shade(0x7200_0000, 0x8BFF_FFFF);
+/// TextOnAccentFillColorPrimary: the accent button's label.
 pub const TEXT_ON_ACCENT_FILL_COLOR_PRIMARY: Shade = Shade(0xFFFF_FFFF, 0xFF00_0000);
-pub const TEXT_ON_ACCENT_FILL_COLOR_SECONDARY: Shade = Shade(0xB3FF_FFFF, 0x8000_0000);
 /// AccentFillColorSecondaryBrush and AccentFillColorTertiaryBrush: AccentFillColorDefault
 /// at these opacities (under the pointer, pressed). AccentFillColorDefault itself is the
 /// system's accent, SystemAccentColorDark1 in light and SystemAccentColorLight2 in dark:
@@ -113,14 +135,16 @@ pub const CONTROL_STROKE_COLOR_ON_ACCENT_SECONDARY: Shade = Shade(0x6600_0000, 0
 pub const CONTROL_STRONG_FILL_COLOR_DEFAULT: Shade = Shade(0x7200_0000, 0x8BFF_FFFF);
 /// ControlSolidFillColorDefault: SliderOuterThumbBackground.
 pub const CONTROL_SOLID_FILL_COLOR_DEFAULT: Shade = Shade(0xFFFF_FFFF, 0xFF45_4545);
-/// ControlStrokeColorSecondary: the stronger stop of ControlElevationBorderBrush, the ring
-/// of a slider's thumb (SliderThumbBorderBrush).
+/// ControlStrokeColorSecondary: the stronger stop of ControlElevationBorderBrush, a
+/// standard button's bottom edge in light (in dark it is the top edge, a step of 2 % of
+/// white that does not show), and the ring of a slider's thumb (SliderThumbBorderBrush).
 pub const CONTROL_STROKE_COLOR_SECONDARY: Shade = Shade(0x2900_0000, 0x18FF_FFFF);
 /// SubtleFillColorSecondary: ListViewItemBackgroundSelected, the chosen one of several
-/// (CSS SelectedItem).
+/// (CSS SelectedItem), and HyperlinkButtonBackgroundPointerOver, a link under the pointer.
 pub const SUBTLE_FILL_COLOR_SECONDARY: Shade = Shade(0x0900_0000, 0x0FFF_FFFF);
 /// SubtleFillColorTertiary: CalendarViewCalendarItemPressedBackground and
-/// LoopingSelectorItemBackgroundPressed, a day or a time item that is held.
+/// LoopingSelectorItemBackgroundPressed, a day or a time item that is held, and
+/// HyperlinkButtonBackgroundPressed, a link that is held.
 pub const SUBTLE_FILL_COLOR_TERTIARY: Shade = Shade(0x0600_0000, 0x0AFF_FFFF);
 /// ControlStrongFillColorDisabled: CalendarViewNavigationButtonForegroundDisabled, an arrow
 /// with nothing to go to. (An arrow that has: ControlStrongFillColorDefault.)
@@ -164,34 +188,23 @@ pub const TIME_PICKER_FLYOUT_COMMAND_FONT_SIZE: f32 = 16.0;
 
 // packages/tokens/src/alias/lightColor.ts and darkColor.ts (webLightTheme, webDarkTheme)
 
-/// colorNeutralBackgroundAlpha: a box to type in, a drop-down, a box that cannot be typed
-/// in, in every state.
-pub const COLOR_NEUTRAL_BACKGROUND_ALPHA: Shade = Shade(0x80FF_FFFF, 0x801A_1A1A);
-/// colorNeutralBackgroundAlpha2: a standard button at rest (CSS ButtonFace).
-pub const COLOR_NEUTRAL_BACKGROUND_ALPHA2: Shade = Shade(0xCCFF_FFFF, 0xB31F_1F1F);
-/// colorSubtleBackgroundLightAlphaHover and Pressed: a standard button and a tool button
-/// under the pointer and pressed, in light.
+/// colorSubtleBackgroundLightAlphaHover and Pressed: a tool button under the pointer and
+/// pressed, in light.
 pub const COLOR_SUBTLE_BACKGROUND_LIGHT_ALPHA_HOVER: Shade = Shade(0xB3FF_FFFF, 0xCC24_2424);
 pub const COLOR_SUBTLE_BACKGROUND_LIGHT_ALPHA_PRESSED: Shade = Shade(0x80FF_FFFF, 0x8024_2424);
-/// colorNeutralBackground1 with Hover and Pressed: the list's ground and a row of it under
-/// the pointer and pressed; in dark also a standard button under the pointer and pressed.
+/// colorNeutralBackground1 and its Hover: the list's ground and a row of it under the
+/// pointer.
 pub const COLOR_NEUTRAL_BACKGROUND1: Shade = Shade(0xFFFF_FFFF, 0xFF29_2929);
 pub const COLOR_NEUTRAL_BACKGROUND1_HOVER: Shade = Shade(0xFFF5_F5F5, 0xFF3D_3D3D);
-pub const COLOR_NEUTRAL_BACKGROUND1_PRESSED: Shade = Shade(0xFFE0_E0E0, 0xFF1F_1F1F);
 /// colorSubtleBackgroundHover and Pressed: a tool button under the pointer and pressed, in
 /// dark.
 pub const COLOR_SUBTLE_BACKGROUND_HOVER: Shade = Shade(0xFFF5_F5F5, 0xFF38_3838);
 pub const COLOR_SUBTLE_BACKGROUND_PRESSED: Shade = Shade(0xFFE0_E0E0, 0xFF2E_2E2E);
-/// colorNeutralStroke1 with Hover and Pressed: the ring of a box, a drop-down and a
-/// standard button (CSS ButtonBorder); Pressed is also the ring of a box that is typed in.
+/// colorNeutralStroke1: the hairline round a colour's swatch (a white one shows on a white
+/// plate).
 pub const COLOR_NEUTRAL_STROKE1: Shade = Shade(0xFFD1_D1D1, 0xFF66_6666);
-pub const COLOR_NEUTRAL_STROKE1_HOVER: Shade = Shade(0xFFC7_C7C7, 0xFF75_7575);
-pub const COLOR_NEUTRAL_STROKE1_PRESSED: Shade = Shade(0xFFB3_B3B3, 0xFF6B_6B6B);
-/// colorNeutralStrokeAccessible with Hover and Pressed: the bottom edge of a box and of a
-/// drop-down.
-pub const COLOR_NEUTRAL_STROKE_ACCESSIBLE: Shade = Shade(0xFF61_6161, 0xFFAD_ADAD);
-pub const COLOR_NEUTRAL_STROKE_ACCESSIBLE_HOVER: Shade = Shade(0xFF57_5757, 0xFFBD_BDBD);
-pub const COLOR_NEUTRAL_STROKE_ACCESSIBLE_PRESSED: Shade = Shade(0xFF4D_4D4D, 0xFFB3_B3B3);
+/// colorStrokeFocus1: the inner ring of a colour's swatch under the pointer.
+pub const COLOR_STROKE_FOCUS1: Shade = Shade(0xFFFF_FFFF, 0xFF00_0000);
 /// colorStrokeFocus2: the ring of the list's row the keys stand on.
 pub const COLOR_STROKE_FOCUS2: Shade = Shade(0xFF00_0000, 0xFFFF_FFFF);
 /// colorNeutralForegroundDisabled: a row of the list that cannot be chosen.
@@ -237,6 +250,13 @@ pub const BUTTON_ICON_ONLY_WIDTH: f32 = 32.0;
 
 /// A colour's swatch: width and height at size medium, a square with borderRadiusMedium.
 pub const COLOR_SWATCH_SIZE: f32 = 28.0;
+/// Its rings under the pointer and held (":hover" and ":hover:active": "inset 0 0 0
+/// strokeWidthThick colorBrandStroke1, inset 0 0 0 strokeWidthThicker colorStrokeFocus1",
+/// held Thicker and Thickest): the accent this wide from the edge, and colorStrokeFocus1
+/// from there to the second width.
+pub const STROKE_WIDTH_THICK: f32 = 2.0;
+pub const STROKE_WIDTH_THICKER: f32 = 3.0;
+pub const STROKE_WIDTH_THICKEST: f32 = 4.0;
 
 // ---------------------------------------------------------------------------------------
 // Adaptive Cards: microsoft/AdaptiveCards
@@ -255,8 +275,8 @@ mod tests {
 
     #[test]
     fn a_shade_gives_the_light_themes_colour_beside_dark_text_and_the_dark_themes_beside_light() {
-        let alpha = COLOR_NEUTRAL_BACKGROUND_ALPHA;
-        assert_eq!(alpha.of(false), ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x80));
-        assert_eq!(alpha.of(true), ColorF::from_rgba8(0x1A, 0x1A, 0x1A, 0x80));
+        let fill = CONTROL_FILL_COLOR_SECONDARY;
+        assert_eq!(fill.of(false), ColorF::from_rgba8(0xF9, 0xF9, 0xF9, 0x80));
+        assert_eq!(fill.of(true), ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0x15));
     }
 }

@@ -2705,15 +2705,25 @@ impl FenceViewState {
         self.script_fades.release_unless(animate, now, |at| {
             hovered == Some(*at) || pointed == Some(*at)
         });
+        // What fades: a row, its cells, and the pieces of its text that take a click (a link
+        // answers the pointer), which count after the row behind its cells (`script_pair`).
+        let fades = |r: &ScriptRowDraw<'_>, cell: usize| {
+            let pieces = r.cells.len() + 1;
+            cell < r.cells.len().max(1) || (pieces..pieces + r.spans.len()).contains(&cell)
+        };
         let hover: Vec<((usize, usize), f32)> = rows
             .iter()
             .enumerate()
-            .flat_map(|(row, r)| (0..r.cells.len().max(1)).map(move |cell| (row, cell)))
+            .flat_map(|(row, r)| {
+                let all = 0..r.cells.len() + 1 + r.spans.len();
+                all.filter(move |cell| fades(r, *cell))
+                    .map(move |cell| (row, cell))
+            })
             .map(|at| (at, self.script_fades.value(&at, now)))
             .filter(|(_, a)| *a > 0.0)
             .collect();
         self.script_fades.prune(now, |&(row, cell)| {
-            rows.get(row).is_some_and(|r| cell < r.cells.len().max(1))
+            rows.get(row).is_some_and(|r| fades(r, cell))
         });
         let pressed = match self.pressed {
             Some(PressTarget::ScriptRow(t)) if self.press_inside => self.script_resolve(&t),

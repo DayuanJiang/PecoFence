@@ -5343,8 +5343,10 @@ pub struct ScriptRowDraw<'a> {
     pub container: bool,
     pub key: u64,
     pub style: Option<&'a pecofence_plugin_host::view::Style>,
-    /// A to-do row of a plugin: as tall as a control, its box and text in the middle, and 4
-    /// DIPs from the next such row (a script fence's to-do rows keep their distances).
+    /// A to-do row of a plugin: its box answers the pointer as a check box (no plate behind
+    /// the row), and with today's sizes it is as tall as a control, its box and text in the
+    /// middle, and touches the next such row (a script fence's to-do rows keep their plate
+    /// and their distances).
     pub check: bool,
 }
 
@@ -5353,6 +5355,8 @@ impl ScriptRowDraw<'_> {
     /// chevron, a date's calendar.
     fn glyph_column(&self) -> Option<f32> {
         match (self.dropdown, self.calendar) {
+            // A box that cannot be opened has no glyph that says it can.
+            _ if self.read_only => None,
             (true, _) => Some(look::COMBO_BOX_DROP_DOWN_COLUMN_WIDTH),
             (false, true) => Some(look::CALENDAR_DATE_PICKER_GLYPH_COLUMN_WIDTH),
             _ => None,
@@ -6679,27 +6683,25 @@ impl FenceChrome {
                 if row.edit.is_some() && !row.dropdown {
                     controls::draw_focus_line(session, theme, px, &plate, field)?;
                 }
-                if row.dropdown {
+                if row.read_only {
+                } else if row.dropdown {
                     self.draw_dropdown_chevron(session, tt, field, &secondary)?;
                 } else if row.calendar {
                     self.draw_calendar_glyph(session, tt, field, &secondary)?;
                 }
-            } else if hot > 0.0 {
+            } else if hot > 0.0 && !row.check {
+                // (A plugin's to-do row answers the pointer with its box, as a check box.)
                 // Held: the pressed fill, lighter than the hover's (as a WinUI list row).
                 let strength = if pressed == Some((i, 0)) { 0.04 } else { 0.07 };
                 plate.set_color(with_alpha(theme.text_primary, strength * hot));
                 session.fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
             }
             if let Some(done) = row.todo {
-                todo.draw(
-                    tt,
-                    session,
-                    px,
-                    (NOTE_PAD_X, text_y),
-                    line_h,
-                    done,
-                    TodoBoxState::Rest,
-                );
+                let state = match row.check {
+                    true => TodoBoxState::of(hot, pressed == Some((i, 0))),
+                    false => TodoBoxState::Rest,
+                };
+                todo.draw(tt, session, px, (NOTE_PAD_X, text_y), line_h, done, state);
             }
             if let Some(icon) = &icon {
                 session.draw_text_layout_color(Vector2::new(x, text_y), icon, &primary);
@@ -6973,6 +6975,26 @@ pub enum TodoBoxState {
     Pressed,
 }
 
+impl TodoBoxState {
+    /// The state of a box whose row or cell has faded in by `hot` (0 to 1) and is held or not.
+    fn of(hot: f32, held: bool) -> Self {
+        match (held, hot >= 0.5) {
+            (true, _) => Self::Pressed,
+            (false, true) => Self::Hover,
+            _ => Self::Rest,
+        }
+    }
+
+    /// How strong the ring of an open box, its fill and the accent of a ticked one are.
+    fn strengths(self) -> (f32, f32, f32) {
+        match self {
+            Self::Rest => (0.7, 0.0, 1.0),
+            Self::Hover => (0.95, 0.08, 0.85),
+            Self::Pressed => (0.45, 0.14, 0.7),
+        }
+    }
+}
+
 /// The brushes of a to-do's check box: its ring, the fill under the pointer, the accent fill
 /// and the check mark.
 struct TodoBrushes {
@@ -7022,11 +7044,7 @@ impl TodoBrushes {
         let edge = tt.box_edge();
         let top = px.snap(y + (line_h - edge) / 2.0);
         let r = Rect::from_xywh(px.snap(x), top, edge, edge);
-        let (ring_a, fill_a, accent_a) = match state {
-            TodoBoxState::Rest => (0.7, 0.0, 1.0),
-            TodoBoxState::Hover => (0.95, 0.08, 0.85),
-            TodoBoxState::Pressed => (0.45, 0.14, 0.7),
-        };
+        let (ring_a, fill_a, accent_a) = state.strengths();
         if done {
             self.accent
                 .set_color(with_alpha(self.accent_color, accent_a));
@@ -7044,7 +7062,9 @@ impl TodoBrushes {
     }
 
     /// The box of a cell in the place of [`Self::draw`]'s: a check box, a radio button or a
-    /// colour's swatch.
+    /// colour's swatch, as the pointer has it. A radio button answers as the check box does;
+    /// a swatch gets Fluent UI's rings inside its edge, the accent and a thin one that sets
+    /// it off from the colour.
     fn draw_mark(
         &self,
         tt: &ToolText,
@@ -7052,23 +7072,29 @@ impl TodoBrushes {
         px: Px,
         at: (f32, f32),
         line_h: f32,
-        (done, mark): (bool, CellMark),
+        (done, mark, state): (bool, CellMark, TodoBoxState),
     ) {
         let edge = tt.box_edge();
         let top = px.snap(at.1 + (line_h - edge) / 2.0);
         let r = Rect::from_xywh(px.snap(at.0), top, edge, edge);
         let centre = Vector2::new(r.left + edge / 2.0, r.top + edge / 2.0);
-        self.ring.set_color(with_alpha(self.ink, 0.7));
+        let (ring_a, fill_a, accent_a) = state.strengths();
         match mark {
             CellMark::Check => {
-                self.draw(tt, session, px, at, line_h, done, TodoBoxState::Rest);
+                self.draw(tt, session, px, at, line_h, done, state);
             }
             CellMark::Radio if done => {
-                self.accent.set_color(self.accent_color);
+                self.accent
+                    .set_color(with_alpha(self.accent_color, accent_a));
                 session.fill_ellipse(&Ellipse::circle(centre, edge / 2.0), &self.accent);
                 session.fill_ellipse(&Ellipse::circle(centre, edge / 5.0), &self.check);
             }
             CellMark::Radio => {
+                if fill_a > 0.0 {
+                    self.fill.set_color(with_alpha(self.ink, fill_a));
+                    session.fill_ellipse(&Ellipse::circle(centre, edge / 2.0), &self.fill);
+                }
+                self.ring.set_color(with_alpha(self.ink, ring_a));
                 let ring = Ellipse::circle(centre, (edge - px.hair()) / 2.0);
                 session.draw_ellipse(&ring, &self.ring, px.hair());
             }
@@ -7081,9 +7107,40 @@ impl TodoBrushes {
                 let corner = (look::BORDER_RADIUS_MEDIUM * tt.k).round();
                 self.fill.set_color(color);
                 session.fill_rounded_rect(&RoundedRect::uniform(square, corner), &self.fill);
-                self.ring
-                    .set_color(look::COLOR_NEUTRAL_STROKE1.of(self.ink.r > 0.5));
-                session.draw_rounded_rect(&px.ring(square, corner), &self.ring, px.hair());
+                let light_text = self.ink.r > 0.5;
+                // A ring from `from` to `to` DIPs inside the square's edge.
+                let ring = |from: f32, to: f32, color: ColorF| {
+                    let (mid, wide) = ((from + to) / 2.0, to - from);
+                    let on = Rect {
+                        left: square.left + mid,
+                        top: square.top + mid,
+                        right: square.right - mid,
+                        bottom: square.bottom - mid,
+                    };
+                    self.ring.set_color(color);
+                    let round = RoundedRect::uniform(on, (corner - mid).max(0.0));
+                    session.draw_rounded_rect(&round, &self.ring, wide);
+                };
+                let widths = match state {
+                    TodoBoxState::Rest => None,
+                    TodoBoxState::Hover => {
+                        Some((look::STROKE_WIDTH_THICK, look::STROKE_WIDTH_THICKER))
+                    }
+                    TodoBoxState::Pressed => {
+                        Some((look::STROKE_WIDTH_THICKER, look::STROKE_WIDTH_THICKEST))
+                    }
+                };
+                match widths {
+                    Some((brand, focus)) => {
+                        ring(0.0, brand, self.accent_color);
+                        ring(brand, focus, look::COLOR_STROKE_FOCUS1.of(light_text));
+                    }
+                    None => {
+                        self.ring
+                            .set_color(look::COLOR_NEUTRAL_STROKE1.of(light_text));
+                        session.draw_rounded_rect(&px.ring(square, corner), &self.ring, px.hair());
+                    }
+                }
             }
         }
     }
@@ -7691,6 +7748,8 @@ mod tests {
     thread_local! {
         /// The views drawn by this thread's test keep 0.5.6's sizes.
         static OLD_SIZES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The row and cell the pointer is on in the views this thread's test draws.
+        static HOVER: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
     }
 
     /// [`drawn_scrolled`], and the pixels drawn (premultiplied BGRA, a pixel a DIP).
@@ -7722,23 +7781,13 @@ mod tests {
             bar: &bar,
             old_sizes: OLD_SIZES.get(),
         };
+        let hover: Vec<((usize, usize), f32)> =
+            HOVER.get().map(|at| (at, 1.0)).into_iter().collect();
         let mut drawn = None;
         target
             .draw(|s| {
                 drawn = Some(chrome.draw_script(
-                    s,
-                    &theme,
-                    1.0,
-                    width,
-                    height,
-                    1,
-                    rows,
-                    &[],
-                    None,
-                    &bitmaps,
-                    "",
-                    "",
-                    &scroll,
+                    s, &theme, 1.0, width, height, 1, rows, &hover, None, &bitmaps, "", "", &scroll,
                 )?);
                 Ok(())
             })
@@ -8634,6 +8683,39 @@ mod tests {
                 "{above:?}, {row:?}"
             );
         }
+    }
+
+    /// A plugin's to-do row under the pointer: its box answers (it fills), as a check box,
+    /// and no plate lies behind the row. A script fence's to-do row keeps its plate.
+    #[test]
+    fn a_plugins_to_do_row_answers_the_pointer_with_its_box_alone() {
+        let (w, h) = (200usize, 60usize);
+        let changed = |check: bool| {
+            let rows = [ScriptRowDraw {
+                todo: Some(false),
+                check,
+                ..script_row("task", true)
+            }];
+            let rest = drawn_pixels(w as f32, h as f32, &rows, 0, 0.0, None).2;
+            HOVER.set(Some((0, 0)));
+            let over = drawn_pixels(w as f32, h as f32, &rows, 0, 0.0, None).2;
+            HOVER.set(None);
+            let differ = |x: usize, y: usize| {
+                let at = (y * w + x) * 4;
+                rest[at..at + 4] != over[at..at + 4]
+            };
+            let columns = (0..w).filter(|x| (0..h).any(|y| differ(*x, y)));
+            columns.collect::<Vec<usize>>()
+        };
+        // The box is 16 across and starts at the content's left edge.
+        let plugin = changed(true);
+        let (first, last) = (plugin[0] as f32, plugin[plugin.len() - 1] as f32);
+        assert!(
+            first >= NOTE_PAD_X - 1.0 && last <= NOTE_PAD_X + 17.0,
+            "{plugin:?}"
+        );
+        let script = changed(false);
+        assert!(script.len() > 150, "{script:?}");
     }
 
     /// A view with 0.5.6's sizes (a plugin that declares less than 0.5.7): a box is its text

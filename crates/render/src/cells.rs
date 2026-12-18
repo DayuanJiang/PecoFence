@@ -526,7 +526,7 @@ impl FenceChrome {
                         if cell.clickable {
                             painted.push(row, Part::Cell(c), on, clip, parent);
                         }
-                        let ink = cell.color.unwrap_or(controls::plate_ink(theme, kind, down));
+                        let ink = cell.color.unwrap_or(controls::plate_ink(theme, kind));
                         plate.set_color(ink);
                         let icon = is_icon_text(cell.text);
                         if icon && cell.glyph > 0.0 {
@@ -554,7 +554,10 @@ impl FenceChrome {
                             w + 2.0 * pad,
                             line_h + 2.0 * SCRIPT_ROW_PAD_Y,
                         );
-                        if let Some(color) = fill((row, c), cell.checked) {
+                        // A check box, a radio button and a colour answer the pointer
+                        // themselves, as WinUI's do: no plate behind them.
+                        let marked = cell.checkbox.is_some();
+                        if let Some(color) = fill((row, c), cell.checked).filter(|_| !marked) {
                             plate.set_color(color);
                             session
                                 .fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
@@ -570,7 +573,9 @@ impl FenceChrome {
                         painted.push(row, Part::Cell(c), area, clip, parent);
                     }
                     if let Some(done) = cell.checkbox {
-                        todo.draw_mark(tt, session, px, (cx, ty), line_h, (done, cell.mark));
+                        let state = TodoBoxState::of(hot, pressed == Some((row, c)));
+                        let mark = (done, cell.mark, state);
+                        todo.draw_mark(tt, session, px, (cx, ty), line_h, mark);
                     }
                     // An icon is centred on the line (it is taller than the text).
                     let icon = is_icon_text(cell.text);

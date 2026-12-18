@@ -234,12 +234,12 @@ impl FlexCache {
 }
 
 /// How opaque a style's colour is, whatever the theme: a system colour is as opaque as the
-/// fainter of its two (a button's face is nearly opaque, the chosen one's fill is faint).
+/// fainter of its two (a button's face and the chosen one's fill are faint veils).
 fn css_alpha(color: &str) -> f32 {
     let least = |shade: look::Shade| shade.of(false).a.min(shade.of(true).a);
     match color.trim().to_ascii_lowercase().as_str() {
-        "buttonface" => least(look::COLOR_NEUTRAL_BACKGROUND_ALPHA2),
-        "buttonborder" => least(look::COLOR_NEUTRAL_STROKE1),
+        "buttonface" => least(look::CONTROL_FILL_COLOR_DEFAULT),
+        "buttonborder" => least(look::CONTROL_STROKE_COLOR_DEFAULT),
         "selecteditem" => least(look::SUBTLE_FILL_COLOR_SECONDARY),
         "canvastext" | "graytext" | "accentcolor" | "selecteditemtext" => 1.0,
         c => pecofence_core::script_output::css_rgba(c, false)
@@ -292,8 +292,8 @@ fn css_color(theme: &Theme, color: &str) -> Option<ColorF> {
     match color.trim().to_ascii_lowercase().as_str() {
         // A control's face and its border, as a standard button has them (a card or a group
         // drawn with them stands a step off the fence's plate).
-        "buttonface" => Some(look::COLOR_NEUTRAL_BACKGROUND_ALPHA2.of(dark)),
-        "buttonborder" => Some(look::COLOR_NEUTRAL_STROKE1.of(dark)),
+        "buttonface" => Some(look::CONTROL_FILL_COLOR_DEFAULT.of(dark)),
+        "buttonborder" => Some(look::CONTROL_STROKE_COLOR_DEFAULT.of(dark)),
         // The chosen one of several (a segment, a chip), with the fence's text on it.
         "selecteditem" => Some(controls::selected_fill(theme)),
         "canvastext" | "selecteditemtext" => Some(theme.text_primary),
@@ -972,6 +972,7 @@ impl FenceChrome {
                 px,
                 line_h,
                 hover,
+                pressed,
                 halo,
                 bitmaps,
                 brush: &brush,
@@ -987,7 +988,8 @@ impl FenceChrome {
             // The plate of a row a click does something on, under what is in it. A bare text
             // (no background, border or padding of its own) has its plate round it as a
             // top-level row has: it reaches out of the text's box.
-            if hot > 0.0 {
+            // (A to-do row answers the pointer with its box, as a check box.)
+            if hot > 0.0 && !row.check {
                 let strength = if pressed == Some((i, 0)) { 0.04 } else { 0.07 };
                 brush.set_color(with_alpha(theme.text_primary, strength * hot));
                 let r = if radius > 0.0 { radius } else { 4.0 };
@@ -1157,6 +1159,9 @@ pub(super) fn push_layer(
     Ok(Cut::Round(context))
 }
 
+/// The plate of a link under the pointer reaches this far past its text at both sides.
+const LINK_PLATE_PAD_X: f32 = 2.0;
+
 /// What the painting of a row of a container has at hand.
 struct RowPaint<'a> {
     session: &'a DrawingSession<'a>,
@@ -1165,6 +1170,7 @@ struct RowPaint<'a> {
     px: Px,
     line_h: f32,
     hover: &'a [((usize, usize), f32)],
+    pressed: Option<(usize, usize)>,
     halo: Option<&'a (Brush, f32)>,
     bitmaps: &'a RefCell<crate::bitmaps::BitmapCache>,
     brush: &'a Brush,
@@ -1199,7 +1205,8 @@ impl FenceChrome {
         if row.edit.is_some() && !row.dropdown {
             controls::draw_focus_line(p.session, p.theme, p.px, p.brush, content)?;
         }
-        if row.dropdown {
+        if row.read_only {
+        } else if row.dropdown {
             p.brush.set_color(p.theme.text_secondary);
             self.draw_dropdown_chevron(p.session, p.tt, content, p.brush)?;
         } else if row.calendar {
@@ -1339,15 +1346,11 @@ impl FenceChrome {
                 None => todo.insert(TodoBrushes::new(p.session, p.theme)?),
             };
             let spot = (content.left, content.top);
-            boxes.draw(
-                p.tt,
-                p.session,
-                p.px,
-                spot,
-                p.line_h,
-                done,
-                TodoBoxState::Rest,
-            );
+            let state = match row.check && row.clickable {
+                true => TodoBoxState::of(fade_of(p.hover, (i, 0)), p.pressed == Some((i, 0))),
+                false => TodoBoxState::Rest,
+            };
+            boxes.draw(p.tt, p.session, p.px, spot, p.line_h, done, state);
         }
         if let Some(icon) = t.icon.and_then(|key| leaves.get(&key)) {
             p.brush.set_color(p.theme.text_primary);
@@ -1396,6 +1399,33 @@ impl FenceChrome {
             }
             for (m, tint) in &tints {
                 leaf.layout.set_range_brush(m.start, m.len, tint);
+            }
+            // A link under the pointer stands on a faint plate, as WinUI's HyperlinkButton
+            // (fainter while it is held).
+            let light_text = p.theme.text_primary.r > 0.5;
+            for m in marks.iter().filter(|m| m.takes) {
+                let at = (i, row.cells.len() + 1 + m.at);
+                let (hot, held) = (fade_of(p.hover, at), p.pressed == Some(at));
+                let link = row.spans.get(m.at).is_some_and(|s| s.href.is_some());
+                if !link || (hot <= 0.0 && !held) {
+                    continue;
+                }
+                let fill = match held {
+                    true => look::SUBTLE_FILL_COLOR_TERTIARY.of(light_text),
+                    false => look::SUBTLE_FILL_COLOR_SECONDARY.of(light_text),
+                };
+                p.brush
+                    .set_color(with_alpha(fill, if held { 1.0 } else { hot }));
+                for r in leaf.layout.range_rects(m.start, m.len) {
+                    let on = Rect {
+                        left: spot.x + r.left - LINK_PLATE_PAD_X,
+                        top: spot.y + r.top,
+                        right: spot.x + r.right + LINK_PLATE_PAD_X,
+                        bottom: spot.y + r.bottom,
+                    };
+                    let round = RoundedRect::uniform(on, look::CONTROL_CORNER_RADIUS);
+                    p.session.fill_rounded_rect(&round, p.brush);
+                }
             }
             if let Some((painted, within, parent)) = pieces {
                 for m in marks.iter().filter(|m| m.takes) {
