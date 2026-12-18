@@ -63,8 +63,23 @@ function Js([string]$expr) {
   if (-not $s) { return $null }
   return ($s | ConvertFrom-Json).v
 }
+# The expression's value once it is truthy, asked five times a second for $sec seconds. A page
+# exception inside the wait counts as "not yet": the document may not be the page's own yet
+# (about:blank, whose readyState is "complete", while a web plugin's files are read), and
+# document.getElementById('list').children throws there. When the wait runs out and its last
+# try threw, that exception is thrown, so a real fault in the expression is still told.
 function JsWait([string]$expr, $sec = 10) {
-  for ($i = 0; $i -lt $sec * 5; $i++) { $v = Js $expr; if ($v) { return $v }; Start-Sleep -Milliseconds 200 }
+  $last = $null
+  for ($i = 0; $i -lt $sec * 5; $i++) {
+    $last = $null; $v = $null
+    try { $v = Js $expr } catch {
+      $last = "$($_.Exception.Message)"
+      if ($last -notlike 'page exception:*') { throw }
+    }
+    if ($v) { return $v }
+    Start-Sleep -Milliseconds 200
+  }
+  if ($last) { throw "$last (at the last try of a wait of $sec s)" }
   return $v
 }
 
