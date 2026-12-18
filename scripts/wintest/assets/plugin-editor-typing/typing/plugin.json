@@ -1,0 +1,15 @@
+{
+  "id": "typing",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": {
+    "en": "Typing"
+  },
+  "description": {
+    "en": "A test plugin of the time a typed letter takes to show in a light plugin's box (plugin-editor-typing.ps1)."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.7",
+  "permissions": {}
+}

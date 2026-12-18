@@ -243,6 +243,7 @@ plugin-date-ime	54
 plugin-drag	139
 plugin-editor	153
 plugin-editor-keys	248
+plugin-editor-typing	120
 plugin-events	119
 plugin-flex	127
 plugin-flex-rows	134
