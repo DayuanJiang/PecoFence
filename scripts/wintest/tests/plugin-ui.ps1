@@ -193,11 +193,23 @@ Pf settings set theme dark | Out-Null; ParkMouse; Start-Sleep -Seconds 3
 # SECONDARY_BAR, SECONDARY_REACH). Beside light text that is white at 0xC5 of 255 on its way to
 # opaque white: 77 % to 91 % over the plate. Dark mode's plate is bright where the wallpaper
 # is, and the fence has dark text there: black at 0x9E of 255 on its way to 0xE4, 62 % to 78 %.
-# The block's row is read in its middle: a point of the block, and the plate at the row's
-# right end.
+# The block's row is read in its middle, at the block's right end: the block is the mean of
+# the 8 pixels up to 3 px before its last pixel, the plate the mean of the 8 pixels from 3 px
+# after it. (Where the fence stands over a bright curve of the wallpaper, as at 2400 x 1350,
+# the plate is not even along a row: a point at the block's left against the plate at the
+# row's right end read black at 58 % in red and 67 % in blue.)
 $g = Hit 11; $mid = ($g.t + $g.b) / 2
 $a = ContentPt ($g.l + 40) $mid; $b = ContentPt ($g.r - 12) $mid
-$c = PixelAt $a[0] $a[1]; $p = PixelAt $b[0] $b[1]
+$strip = [Px]::Grab($a[0], $a[1], $b[0] - $a[0] + 1, 1); $c0 = $strip.GetPixel(0, 0); $end = 0
+for ($x = $strip.Width - 1; $x -gt 0 -and -not $end; $x--) { $q = $strip.GetPixel($x, 0); if ([math]::Abs($q.R - $c0.R) + [math]::Abs($q.G - $c0.G) + [math]::Abs($q.B - $c0.B) -le 60) { $end = $x } }
+function StripMean($from, $to) {
+  $px = @($from..$to | Where-Object { $_ -ge 0 -and $_ -lt $strip.Width } | ForEach-Object { $strip.GetPixel($_, 0) })
+  if (-not $px.Count) { return @(0, 0, 0) }
+  return @('R', 'G', 'B' | ForEach-Object { [int][math]::Round(($px | Measure-Object $_ -Average).Average) })
+}
+$c = StripMean ($end - 10) ($end - 3); $p = StripMean ($end + 3) ($end + 10)
+Log "gray block: its last pixel is $end px after the point 40 DIPs in, of a strip of $($strip.Width) px"
+$strip.Dispose()
 $lightText = ($c | Measure-Object -Sum).Sum -gt ($p | Measure-Object -Sum).Sum
 if ($lightText) { $least = 0xC5 / 255.0; $full = 1.0; $strength = @(0..2 | ForEach-Object { ($c[$_] - $p[$_]) / [math]::Max(1, 255 - $p[$_]) }) } else { $least = 0x9E / 255.0; $full = 0xE4 / 255.0; $strength = @(0..2 | ForEach-Object { ($p[$_] - $c[$_]) / [math]::Max(1, $p[$_]) }) }
 $most = $least + 0.6 * ($full - $least)
