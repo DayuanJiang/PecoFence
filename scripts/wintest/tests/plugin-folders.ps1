@@ -257,7 +257,8 @@ $file = "$Lr\Log\$($today.ToString('yyyy-MM'))\$($today.ToString('yyyy-MM-dd')).
 foreach ($line in 'first entry', 'second entry') {
   $p = HitPt 1
   [G]::Click($p[0], $p[1])
-  $box = WaitWin 'PecoFence.Rename' 5
+  # (The box opens on the fence itself: there is no window to wait for.)
+  Start-Sleep -Milliseconds 800
   [G]::Type($line); Start-Sleep -Milliseconds 300
   Chord 0x11 0x0D; Start-Sleep -Milliseconds 1500
 }

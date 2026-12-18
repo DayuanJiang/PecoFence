@@ -128,6 +128,10 @@ if ($Part -eq 'demo') {
   PfPlacePlugin 'C:\pf\run\flexnext' 'flexnext'
   PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug,pecofence::script_frame=trace'
   Pf settings set tools.enabled true | Out-Null
+  # The boxes of this file are the popup's, the small window with Windows' edit control that the
+  # setting tools.ownEditor off brings back (it is on by default since 0.5.7): the box typed in on
+  # the fence itself is plugin-editor.ps1's and plugin-editor-keys.ps1's.
+  Pf settings set tools.ownEditor false | Out-Null
   Pf settings set theme light | Out-Null
   ClearFences | Out-Null
   $script:D = PfPluginFence 'Flex' "60,20,$(Size 420 520)" 'flexdemo'
@@ -326,6 +330,10 @@ if ($Part -eq 'examples') {
   $svc = Start-Process powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$Assets\json-service.ps1", '-Port', '19215', '-File', "$PfExtra\devices.json" -WindowStyle Hidden -PassThru
   PfStart -Lang en -Script (DumpScript 400 40 3000) -LogLevel 'pecofence=debug,pecofence::script_frame=trace'
   Pf settings set tools.enabled true | Out-Null
+  # The boxes of this file are the popup's, the small window with Windows' edit control that the
+  # setting tools.ownEditor off brings back (it is on by default since 0.5.7): the box typed in on
+  # the fence itself is plugin-editor.ps1's and plugin-editor-keys.ps1's.
+  Pf settings set tools.ownEditor false | Out-Null
   Pf settings set theme light | Out-Null
   ClearFences | Out-Null
   Log "the program reports $(Pf --version); the examples declare 0.5.7"

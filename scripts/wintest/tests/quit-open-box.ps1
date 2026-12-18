@@ -1,15 +1,16 @@
 # PecoFence is asked to close while a box that takes typing is open, and ends: a fence title's
 # name box, an icon's name box (F2), a light plugin's one-line box, its box of several lines, its
-# number box, its calendar flyout, Windows' date picker (as a date opens while a screen reader
+# number box (each typed in on the fence itself, and as the popup that the setting tools.ownEditor
+# off brings back), its calendar flyout, Windows' date picker (as a date opens while a screen reader
 # runs) and its colour dialog, a note's editor and a fence's filter box.
 # The request is the one Windows makes of a program at the end of the session and when an
 # installer or an update of the package wants it closed (WM_QUERYENDSESSION, WM_ENDSESSION), which
 # is also the kit's PfQuit; the tray's 退出 takes the keyboard from the box first, which closes it.
 # Before: with the filter box open (0.4.0 to 0.5.6), and in the builds of 0.5.7 with any name box
 # or plugin box, the process stayed for 90 s without a window and then ended with 0xC0000409.
-#   --var Kinds=title,item,line,lines,number,date,picker,colour,note,filter   (default: all of them)
+#   --var Kinds=title,item,line,lines,number,line-popup,lines-popup,number-popup,date,picker,colour,note,filter   (default: all of them)
 #   --var How=session|logoff|tray   (default session; logoff: the session itself ends)
-if (-not $Kinds) { $Kinds = 'title,item,line,lines,number,date,picker,colour,note,filter' }
+if (-not $Kinds) { $Kinds = 'title,item,line,lines,number,line-popup,lines-popup,number-popup,date,picker,colour,note,filter' }
 if (-not $How) { $How = 'session' }
 $Assets = 'C:\pf\kit\assets\plugin-inputs'
 function QCells($title) {
@@ -29,6 +30,8 @@ function QPlugin($title, $rect, $id, $i) {
   [G]::MoveTo($x, $y); Start-Sleep -Milliseconds 300; [G]::Click($x, $y); Start-Sleep -Milliseconds 800
 }
 function QOpen($cls, $sec = 5) { return ((WaitWin $cls $sec) -ne [IntPtr]::Zero) }
+# A plugin's box is open on the fence $title itself (the dump names its row), with no popup.
+function QOwn($title) { return ([bool](DumpVal (DumpOf $title 6) 'box') -and [G]::FindWindowW('PecoFence.Rename', [NullString]::Value) -eq [IntPtr]::Zero) }
 # Opens the box of $kind and types into it; whether it is open.
 function QBox($kind) {
   trap { PfTrap $_; continue }
@@ -53,9 +56,12 @@ function QBox($kind) {
       [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
       [G]::Press(0x71); $o = QOpen 'PecoFence.Rename' 5; [G]::Type('abc'); Start-Sleep -Milliseconds 300; return $o
     }
-    'line' { QPlugin 'Inputs' '60,20,420,420' 'inputs' 500; $o = QOpen 'PecoFence.Rename' 3; [G]::Type('abc'); Start-Sleep -Milliseconds 300; return $o }
-    'lines' { QPlugin 'Inputs' '60,20,420,420' 'inputs' 600; $o = QOpen 'PecoFence.Rename' 3; [G]::Type('abc'); Start-Sleep -Milliseconds 300; return $o }
-    'number' { QPlugin 'Controls' '60,20,340,330' 'controls' 400; $o = QOpen 'PecoFence.Rename' 3; [G]::Type('37'); Start-Sleep -Milliseconds 300; return $o }
+    'line' { QPlugin 'Inputs' '60,20,420,420' 'inputs' 500; $o = QOwn 'Inputs'; [G]::Type('abc'); Start-Sleep -Milliseconds 300; return $o }
+    'lines' { QPlugin 'Inputs' '60,20,420,420' 'inputs' 600; $o = QOwn 'Inputs'; [G]::Type('abc'); Start-Sleep -Milliseconds 300; return $o }
+    'number' { QPlugin 'Controls' '60,20,340,330' 'controls' 400; $o = QOwn 'Controls'; [G]::Type('37'); Start-Sleep -Milliseconds 300; return $o }
+    'line-popup' { QPlugin 'Inputs' '60,20,420,420' 'inputs' 500; $o = QOpen 'PecoFence.Rename' 3; [G]::Type('abc'); Start-Sleep -Milliseconds 300; return $o }
+    'lines-popup' { QPlugin 'Inputs' '60,20,420,420' 'inputs' 600; $o = QOpen 'PecoFence.Rename' 3; [G]::Type('abc'); Start-Sleep -Milliseconds 300; return $o }
+    'number-popup' { QPlugin 'Controls' '60,20,340,330' 'controls' 400; $o = QOpen 'PecoFence.Rename' 3; [G]::Type('37'); Start-Sleep -Milliseconds 300; return $o }
     'colour' { QPlugin 'Controls' '60,20,340,330' 'controls' 500; return (QOpen '#32770' 6) }
     'date' { QPlugin 'Dates' '60,20,340,170' 'dates' 0; $o = QOpen 'PecoFence.Flyout' 5; Start-Sleep -Milliseconds 500; return $o }
     'picker' {
@@ -89,6 +95,8 @@ foreach ($kind in ($Kinds -split ',')) {
   Case "$kind open, then asked to close ($How)"
   PfStart -Lang zh-CN -Script (DumpScript 400 30 3000)
   Pf settings set tools.enabled true | Out-Null
+  # (The kinds named -popup: the small window with Windows' edit control, the setting off.)
+  Pf settings set tools.ownEditor $(if ($kind -like '*-popup') { 'false' } else { 'true' }) | Out-Null
   Pf settings set featureTips false | Out-Null
   ClearFences | Out-Null
   ClearPfNotices

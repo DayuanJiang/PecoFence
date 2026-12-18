@@ -1,5 +1,5 @@
 # 插件的轻量层, a light plugin's text box typed in on the fence itself (the setting
-# tools.ownEditor, off by default; first part: a one-line box). With the kit's test plugin
+# tools.ownEditor, on by default; first part: a one-line box). With the kit's test plugin
 # assets/plugin-input-ime/ime (a box "q" at top level, a box "c" in a card, a Reset button; it
 # writes what it hears as code points):
 #   a press opens the box on the fence: no popup window, the fence has the keyboard, the whole
@@ -94,7 +94,6 @@ PfPlacePlugin "$Assets\ime" 'ime'
 PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
 Pf settings set tools.enabled true | Out-Null
 Pf settings set theme light | Out-Null
-Pf settings set tools.ownEditor true | Out-Null
 ClearFences | Out-Null
 $script:F = PfPluginFence 'Ime' '60,20,420,320' 'ime'
 Check 'the test plugin runs and its view shows' (WaitEv 'event: - \| n=\d+ inputs=0 seq= q= c= end' 15) (Ev $script:F)

@@ -152,6 +152,10 @@ Check 'Notepad takes Chinese from Microsoft Pinyin (the box''s input method work
 PfPlacePlugin "$Assets\ime" 'ime'
 PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug'
 Pf settings set tools.enabled true | Out-Null
+# The boxes of this file are the popup's, the small window with Windows' edit control that the
+# setting tools.ownEditor off brings back (it is on by default since 0.5.7): the box typed in on
+# the fence itself is plugin-editor.ps1's and plugin-editor-keys.ps1's.
+Pf settings set tools.ownEditor false | Out-Null
 Pf settings set theme light | Out-Null
 ClearFences | Out-Null
 $script:F = PfPluginFence 'Ime' '60,20,420,320' 'ime'

@@ -118,6 +118,10 @@ $env:PECOFENCE_WEBVIEW_ARGS = '--remote-debugging-port=9352'
 $script:Config = "$PfApp\config"
 foreach ($p in 'ollama', 'home-assistant', 'lan-probe', 'local-web') { PfPlacePlugin "$Kit\$p" $p }
 PfStart -Lang zh-CN -Script (DumpScript 400 25 3000)
+# The boxes of this file are the popup's, the small window with Windows' edit control that the
+# setting tools.ownEditor off brings back (it is on by default since 0.5.7): the box typed in on
+# the fence itself is plugin-editor.ps1's and plugin-editor-keys.ps1's.
+Pf settings set tools.ownEditor false | Out-Null
 # Left of the settings window (x 700 on), whose page the steps use meanwhile.
 $Of = PfPluginFence 'Ollama' '80,60,420,400' 'ollama'
 $Hf = PfPluginFence 'HA' '80,500,420,300' 'home-assistant'

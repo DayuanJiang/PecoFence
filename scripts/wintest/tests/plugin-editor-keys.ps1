@@ -34,7 +34,6 @@ PfPlacePlugin "$Assets\edit" 'edit'
 PfStart -Lang en -Script (DumpScript 400 60 3000) -LogLevel 'pecofence=debug'
 Pf settings set tools.enabled true | Out-Null
 Pf settings set theme light | Out-Null
-Pf settings set tools.ownEditor true | Out-Null
 ClearFences | Out-Null
 $script:F = PfPluginFence 'Edit' '60,20,460,520' 'edit'
 Check 'the test plugin runs and its view shows' (WaitEv 'event: - \| i=0 t=0 c=0 s=0 end' 15) (Ev $script:F)

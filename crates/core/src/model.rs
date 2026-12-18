@@ -399,8 +399,9 @@ pub struct ToolSettings {
     pub allow_system: bool,
     /// A light plugin's text boxes (one line, several lines, a number) are typed in on the
     /// fence itself, with the same text drawing as at rest, in place of the popup with
-    /// Windows' edit control. Off by default; no row on the settings page.
-    #[serde(default)]
+    /// Windows' edit control. On by default; no row on the settings page. Off: the popup of
+    /// 0.5.6 opens for every box.
+    #[serde(default = "default_true")]
     pub own_editor: bool,
 }
 
@@ -412,7 +413,7 @@ impl Default for ToolSettings {
             dialog_jump: false,
             everything: false,
             allow_system: false,
-            own_editor: false,
+            own_editor: true,
         }
     }
 }

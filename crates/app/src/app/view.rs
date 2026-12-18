@@ -1115,8 +1115,8 @@ impl App {
         let lines = if many { line.lines } else { 1 };
         let max = line.max.unwrap_or(host::view::MAX_LINE);
         tracing::info!(%fence, index, id = ?line.id, chars = line.value.chars().count(), lines, max, font_dip, "plugin fence: its text box opens");
-        // The box is typed in on the fence itself (the setting tools.ownEditor, off by
-        // default). Today's popup opens where its edit control is what a tool of Windows
+        // The box is typed in on the fence itself (the setting tools.ownEditor, on by
+        // default). The popup opens where its edit control is what a tool of Windows
         // reads or marks: in a Peek (a fence has no keyboard of its own there), while a screen
         // reader runs, and while Windows' text cursor indicator is on; and for a date or a
         // time that did not get PecoFence's flyout above (Windows' picker is a control).

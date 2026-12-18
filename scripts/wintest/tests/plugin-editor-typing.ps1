@@ -72,7 +72,7 @@ PfPlacePlugin "$Assets\typing" 'typing'
 PfStart -Lang en -Script (DumpScript 400 30 3000) -LogLevel 'pecofence=debug,pecofence::script_frame=trace'
 Pf settings set tools.enabled true | Out-Null
 Pf settings set theme light | Out-Null
-if ($Own -eq '1') { Pf settings set tools.ownEditor true | Out-Null }
+if ($Own -ne '1') { Pf settings set tools.ownEditor false | Out-Null }
 ClearFences | Out-Null
 $script:F = PfPluginFence 'Typing' '60,20,420,320' 'typing'
 $shown = $false; foreach ($i in 1..75) { if ((Got) -match '^got: n=\d+ ') { $shown = $true; break }; Start-Sleep -Milliseconds 200 }

@@ -81,6 +81,10 @@ PfPlacePlugin "$Assets\viewdemo" 'viewdemo'; PfPlacePlugin "$Assets\viewnote" 'v
 PfStart -Lang en -Script (DumpScript 400 30 3000)
 Check 'the portable configuration is where the plugins went' ((Split-Path (PfJson status).configPath) -eq $script:Config) (PfJson status).configPath
 Pf settings set tools.enabled true | Out-Null
+# The boxes of this file are the popup's, the small window with Windows' edit control that the
+# setting tools.ownEditor off brings back (it is on by default since 0.5.7): the box typed in on
+# the fence itself is plugin-editor.ps1's and plugin-editor-keys.ps1's.
+Pf settings set tools.ownEditor false | Out-Null
 Pf settings set theme light | Out-Null
 ClearFences | Out-Null
 # The picture of the data folder: red left, blue right.

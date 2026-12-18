@@ -497,10 +497,10 @@ pecofence-cli fence set Holidays scriptPath plugin:todo
 plugin fence reports `script` with `path` (`plugin:<id>`) and `output`, the text of the rows the
 plugin shows now (or why it stopped). `settings set tools.allowSystem true` is Settings › 小工具 ›
 「允许插件使用 Windows 底层功能」 (`false` by default): only with it on may a plugin that lists
-programs to start start them. `settings set tools.ownEditor true` (`false` by default, no row in
-the settings window) lets a light plugin's text boxes be typed in on the fence itself instead
-of in the small window that opens over them; in a Peek, while a screen reader runs and while
-Windows' text cursor indicator is on, that window opens as before. A plugin's settings, its commands' shortcuts and its data are kept in
+programs to start start them. A light plugin's text boxes are typed in on the fence itself;
+`settings set tools.ownEditor false` (`true` by default, no row in the settings window) brings
+back the small window that opened over them up to 0.5.6. In a Peek, while a screen reader runs
+and while Windows' text cursor indicator is on, that window opens whatever the setting. A plugin's settings, its commands' shortcuts and its data are kept in
 the configuration and in `<config folder>\plugins-data\<id>\`; the plugin itself is in
 `<config folder>\plugins\<id>\<version>\`.
 
