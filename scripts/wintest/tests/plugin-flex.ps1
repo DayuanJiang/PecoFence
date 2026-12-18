@@ -112,7 +112,7 @@ function Size($w, $h) { return "$([int]($w * $K)),$([int]([math]::Min($h * $K, 8
 if ($Part -eq 'demo') {
   Case 'setup'
   CloseWindows
-  PfPlacePlugin "$Assets\flexdemo" 'flexdemo'; PfPlacePlugin "$Assets\flexold" 'flexold'; PfPlacePlugin "$Assets\flexcells" 'flexcells'
+  PfPlacePlugin "$Assets\flexdemo" 'flexdemo'; PfPlacePlugin "$Assets\flexold" 'flexold'; PfPlacePlugin "$Assets\flexcells" 'flexcells'; PfPlacePlugin "$Assets\flexblur" 'flexblur'
   # The floor: what this build reports, what it counts as for a plugin's minPecoFence
   # (plugins::running_version in the program), and a copy of the test plugin that declares
   # the version after that.
@@ -285,6 +285,34 @@ if ($Part -eq 'demo') {
   DragTo $p[0] $p[1] ($p[0] + [int](60 * $K)) ($p[1] + [int](200 * $K))
   Check 'the row dragged out of the card: its plugin hears of the end of the drag' (WaitOut $script:C 'event: dragend file (true|false)') (Ev $script:C)
   FenceShot $script:C 'cells-in-a-card'
+
+  Case 'a text in a container that a later view blurs'
+  # The boxes of a container are kept for its content, and a view that only turns a text's blur on has the
+  # same content: the kept box had no text for the blur to draw, and the row was blank (found 2026-12-18).
+  $script:B = PfPluginFence 'Blur' "520,$([int](300 * $K)),$(Size 420 200)" 'flexblur'
+  Check 'the test plugin shows two texts in containers, not blurred' (WaitOut $script:B 'event: blur off' 10) (FenceOut $script:B)
+  ParkMouse; Start-Sleep -Milliseconds 800
+  # The ink of row row: the pixels far from the first pixel of their column (the area's first row is the plate).
+  function InkOf($row) {
+    $r = Hit 'Blur' $row; $p = Pt 'Blur' $r.l $r.t; $gw = [int](($r.r - $r.l) * $K); $gh = [int](($r.b - $r.t) * $K)
+    $g = [Px]::Grab($p[0], $p[1], $gw, $gh); $px = [Px]::Pixels($g); $g.Dispose(); $n = 0
+    for ($y = 1; $y -lt $gh; $y++) {
+      for ($x = 0; $x -lt $gw; $x++) {
+        $a = $px[$y * $gw + $x]; $b = $px[$x]
+        $far = [math]::Abs((($a -shr 16) -band 255) - (($b -shr 16) -band 255)) + [math]::Abs((($a -shr 8) -band 255) - (($b -shr 8) -band 255)) + [math]::Abs(($a -band 255) - ($b -band 255))
+        if ($far -gt 40) { $n++ }
+      }
+    }
+    return $n
+  }
+  $sharp = @((InkOf 2), (InkOf 4))
+  ClickHit 'Blur' 0 | Out-Null
+  $on = WaitOut $script:B 'event: blur on'
+  ParkMouse; Start-Sleep -Milliseconds 900
+  $smudge = @((InkOf 2), (InkOf 4))
+  FenceShot $script:B 'blur-turned-on'
+  Check 'after the view that blurs them the two texts show as smudges' ($on -and $sharp[0] -gt 100 -and $sharp[1] -gt 50 -and $smudge[0] -gt 30 -and $smudge[1] -gt 15) "ink of the text cut to an ellipsis and of the plain text: sharp $($sharp -join ', '), blurred $($smudge -join ', ')"
+  Pf fence delete $script:B | Out-Null
   Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
 }
 

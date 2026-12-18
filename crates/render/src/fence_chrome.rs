@@ -8685,6 +8685,71 @@ mod tests {
         }
     }
 
+    /// A text in a container whose blur a later view turns on shows as a smudge. The boxes of a
+    /// container are kept for its content, and a view that only turns a row's blur on has
+    /// the same content: the kept box holds the text a blur draws for every text. (It held
+    /// it only for a row that was blurred when the box was made, and the row drew nothing.)
+    #[test]
+    fn a_text_in_a_container_that_a_later_view_blurs_is_drawn_blurred() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = windows_canvas::GpuDevice::new_or_warp().unwrap();
+        let target = gpu.create_render_target(200, 60).unwrap();
+        let (chrome, theme) = (FenceChrome::new().unwrap(), Theme::dark());
+        let bitmaps = RefCell::new(crate::bitmaps::BitmapCache::new());
+        let column = css(serde_json::json!({ "flexDirection": "column" }));
+        let rows = |blur: bool| {
+            [
+                container(None, false, Some(&column)),
+                ScriptRowDraw {
+                    blur,
+                    ..in_container("a secret text", false, Some(0), None)
+                },
+            ]
+        };
+        let draw = |rows: &[ScriptRowDraw<'_>]| {
+            let bar = |_: ScriptBand| None;
+            let scroll = ScriptScroll {
+                pinned_rows: 0,
+                offset: 0.0,
+                follow_row: None,
+                bar: &bar,
+                old_sizes: false,
+            };
+            target
+                .draw(|s| {
+                    s.clear(ColorF::TRANSPARENT);
+                    chrome.draw_script(
+                        s,
+                        &theme,
+                        1.0,
+                        200.0,
+                        60.0,
+                        1,
+                        rows,
+                        &[],
+                        None,
+                        &bitmaps,
+                        "",
+                        "",
+                        &scroll,
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            target.read_pixels().unwrap()
+        };
+        let (sharp, smudge) = (draw(&rows(false)), draw(&rows(true)));
+        let most = |pixels: &[u8]| pixels.chunks(4).map(|p| p[3]).max().unwrap();
+        // Something is drawn, and it is fainter at its strongest than the sharp text.
+        assert!(most(&smudge) > 0, "the blurred text drew nothing");
+        assert!(
+            most(&smudge) < most(&sharp),
+            "{} {}",
+            most(&smudge),
+            most(&sharp)
+        );
+    }
+
     /// A plugin's to-do row under the pointer: its box answers (it fills), as a check box,
     /// and no plate lies behind the row. A script fence's to-do row keeps its plate.
     #[test]

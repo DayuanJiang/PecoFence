@@ -173,7 +173,8 @@ impl Measure for Sizes<'_> {
 
 /// A text leaf as drawn: its layout's key (None: pieces of one line), the width it is wrapped
 /// to (f32::MAX: one line), how far its alignment moves it right, the room before it with
-/// its icon's key, its lines, and the text as shown when it is blurred.
+/// its icon's key, its lines, and the text as it shows (what a blur draws: kept for every
+/// text, since a later view of the same content may turn the row's blur on).
 struct TextBox {
     leaf: Option<u64>,
     wrap_w: f32,
@@ -644,13 +645,6 @@ impl FenceChrome {
             });
             let plated = above.is_some_and(|p| p.plated) || solid;
             let (lead, icon) = heads[k];
-            let shown = |text: &str| {
-                if row.blur {
-                    text.to_string()
-                } else {
-                    String::new()
-                }
-            };
             let text = match (&kinds[k], &formats[k]) {
                 (Kind::Text { leaf, .. }, Some(format)) => {
                     let room = placed.inner[2] - placed.inner[0] - lead;
@@ -668,7 +662,7 @@ impl FenceChrome {
                         None if row.text.is_empty() => " ",
                         None => row.text,
                     };
-                    let mut blurred = shown(text);
+                    let mut blurred = text.to_string();
                     if room + 0.01 >= max_w {
                         let align = css.map_or(0.0, |s| f32::from(s.text_align) / 2.0);
                         shift = (room - max_w).max(0.0) * align;
@@ -677,7 +671,7 @@ impl FenceChrome {
                         let fitted = self.fit_width(text, format, room.max(0.0));
                         leaf =
                             self.flex_leaf(&mut cache.leaves, &fitted, format, (0, scale), &[])?;
-                        blurred = shown(&fitted);
+                        blurred = fitted;
                     } else if !nowrap && let Some(l) = cache.leaves.get_mut(&leaf) {
                         l.wrap(room);
                         (wrap_w, lines) = (room, l.layout.metrics().line_count.max(1));
