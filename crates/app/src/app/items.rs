@@ -1089,12 +1089,16 @@ impl App {
         let new_name = format!("{name}{suffix}");
         let portal = self.state.is_portal_item(item);
         let typed = name.to_string();
+        let share = portal && old.as_deref().is_some_and(crate::state::on_share);
         self.rename_item_on_thread(item, &new_name.clone(), move |app, result| {
-            // Another file has the name, which only the thread's check found (a share's server
-            // is asked nowhere else; a local file came since Enter): the box comes back with
-            // the reason, as `reopen_refused_name` does.
+            // Another file has the name. On a share only this thread's check finds that (the
+            // server is asked nowhere else): the box comes back with the reason, as
+            // `reopen_refused_name` does for a local folder. A local file was asked for when
+            // its box closed, and `reopen_refused_name` brought the box back then or let the
+            // name go at the second click elsewhere ("once per name"). Coming back here as
+            // well undid that: the box stayed at every click until Esc.
             let taken = matches!(result, Err(RenameError::Exists));
-            if taken && app.reopen_name_box(item, &typed, &Self::name_taken(), false) {
+            if taken && share && app.reopen_name_box(item, &typed, &Self::name_taken(), false) {
                 return;
             }
             app.rename_outcome(item, old, &new_name, portal, result);
