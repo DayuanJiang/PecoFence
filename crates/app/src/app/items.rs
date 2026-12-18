@@ -1167,9 +1167,10 @@ impl App {
     }
 
     /// Why `name` can never be the name of `item`, in the user's words: it holds a character
-    /// Windows refuses, or another file in the folder has it. None for a name that can be
-    /// taken or changes nothing.
-    pub(super) fn name_refused(&self, item: ItemId, name: &str) -> Option<String> {
+    /// Windows refuses, or, with `ask_disk`, another file in the folder has it. None for a
+    /// name that can be taken or changes nothing. `ask_disk` is for the box that a click
+    /// elsewhere closed, which answers at once; Enter asks on a thread (`name_box_enter`).
+    pub(super) fn name_refused(&self, item: ItemId, name: &str, ask_disk: bool) -> Option<String> {
         let it = self.state.item(item)?;
         let name = name.trim();
         if it.is_namespace() || name.is_empty() || name == it.display_name {
@@ -1182,8 +1183,8 @@ impl App {
             );
         }
         let (new, same) = self.typed_path(item, name)?;
-        // A file on a share is not asked for here: `name_box_enter` asks on a thread.
-        (!same && !crate::state::on_share(&new) && new.exists()).then(Self::name_taken)
+        // A file on a share is never asked for here: its server may not answer.
+        (ask_disk && !same && !crate::state::on_share(&new) && new.exists()).then(Self::name_taken)
     }
 
     fn name_taken() -> String {
@@ -1209,21 +1210,23 @@ impl App {
 
     /// Enter in the name box of `item`, which holds `name`. A name that cannot be taken keeps
     /// the box open with the reason under it, where the user is looking; any other closes
-    /// the box and is taken. Whether another file on a share has the name is asked on a
-    /// thread (the server may not answer): the box stays open with the name until then.
+    /// the box and is taken. Whether another file has the name is asked on a thread (a share's
+    /// server may not answer, and Windows may keep a question to a local disk waiting too,
+    /// feedback #351): the box stays open with the name until then.
     pub(super) fn name_box_enter(&mut self, item: ItemId, name: &str) {
-        let on_share = (self.typed_path(item, name))
-            .filter(|(new, same)| !same && crate::state::on_share(new));
+        let other =
+            (self.typed_path(item, name)).filter(|(_, same)| !same && !name.trim().is_empty());
         if let Some(why) = self.name_box_problem(item, name) {
             tracing::info!(%item, "name box stays open after Enter: the name cannot be taken");
             if !crate::rename::show_hint(&why) {
                 self.toast(why);
             }
-        } else if let Some((new, _)) = on_share {
+        } else if let Some((new, _)) = other {
             // Another Enter meanwhile asks again; an answer for a box that has closed or holds
-            // another name by then is dropped (`share_name_checked`).
+            // another name by then is dropped (`name_checked`).
             let asked = (item, name.to_string());
-            tracing::info!(%item, "name box stays open after Enter: a share is asked whether the name is taken");
+            let on_share = crate::state::on_share(&new);
+            tracing::debug!(%item, on_share, "name box stays open after Enter: a thread asks whether the name is taken");
             let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
             std::thread::spawn(move || {
                 let taken = match std::fs::symlink_metadata(&new) {
@@ -1231,10 +1234,12 @@ impl App {
                     // ERROR_FILE_NOT_FOUND only: `ErrorKind::NotFound` is also a server that
                     // was not found (os error 53), after a minute of waiting.
                     Err(e) if e.raw_os_error() == Some(2) => Ok(false),
-                    Err(e) => Err(e.to_string()),
+                    Err(e) if on_share => Err(e.to_string()),
+                    // A local disk: the rename itself says what is wrong, as before.
+                    Err(_) => Ok(false),
                 };
                 let job: super::light_host::UiJob =
-                    Box::new(move |app: &mut App| app.share_name_checked(asked, taken));
+                    Box::new(move |app: &mut App| app.name_checked(asked, on_share, taken));
                 Self::post_job(&jobs, control, job);
             });
         } else {
@@ -1242,19 +1247,22 @@ impl App {
         }
     }
 
-    /// The share's answer to `name_box_enter`. Taken: the reason under the box, as for a
-    /// local folder. Free: the box closes and the name is taken. No answer from the server:
-    /// the box closes and a notice says that the rename failed.
-    fn share_name_checked(
+    /// The thread's answer to `name_box_enter`. Taken: the reason under the box. Free: the
+    /// box closes and the name is taken. No answer from a share's server: the box closes and
+    /// a notice says that the rename failed.
+    fn name_checked(
         &mut self,
         asked: (ItemId, String),
+        on_share: bool,
         taken: std::result::Result<bool, String>,
     ) {
         // Esc closed the box, or it holds another name by now: this answer is for nothing.
         if crate::rename::active_item_text(asked.0).as_deref() != Some(asked.1.as_str()) {
             return;
         }
-        tracing::info!(item = %asked.0, ?taken, "name box: the share answered");
+        if on_share || taken != Ok(false) {
+            tracing::info!(item = %asked.0, on_share, ?taken, "name box: the answer whether the name is taken");
+        }
         match taken {
             Ok(true) if crate::rename::show_hint(&Self::name_taken()) => {}
             Ok(true) => self.toast(Self::name_taken()),
@@ -1273,7 +1281,7 @@ impl App {
     /// why. Once for the same name (a second click elsewhere lets it go), and only while one
     /// of PecoFence's own windows is in front: the box needs the keyboard. True when it opened.
     pub(super) fn reopen_refused_name(&mut self, item: ItemId, name: &str) -> bool {
-        let refused = self.name_refused(item, name);
+        let refused = self.name_refused(item, name, true);
         let extension = refused.is_none() && self.extension_change(item, name).is_some();
         let Some(why) = refused.or_else(|| extension.then(Self::extension_hint)) else {
             return false;
@@ -1358,7 +1366,7 @@ impl App {
     /// so the typed name is not lost: it used to close, keep the old name and say so in a
     /// Windows notification at the other end of the screen.
     pub(super) fn name_box_problem(&mut self, item: ItemId, name: &str) -> Option<String> {
-        if let Some(why) = self.name_refused(item, name) {
+        if let Some(why) = self.name_refused(item, name, false) {
             return Some(why);
         }
         // A changed or dropped extension (only where the name shows it): the file may not
