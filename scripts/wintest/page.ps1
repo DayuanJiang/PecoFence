@@ -31,7 +31,14 @@ function CdpOpen($port = 9352, $sec = 30, [switch]$Editor, [string]$Url = '') {
         if ($ws.State -eq 'Open') {
           $script:Cdp = $ws; $script:CdpN = 0
           $script:PageClass = if ($Editor) { 'PecoFence.SmartEditor' } else { 'PecoFence.Settings' }
-          Log "cdp connected: $($page.title) $($page.webSocketDebuggerUrl)"; return $true
+          Log "cdp connected: $($page.title) $($page.webSocketDebuggerUrl)"
+          # The list names a page by the address it is going to, and its document is the blank one until
+          # the first file of that address is in: a web plugin's index.html is read on a thread (80 ms on a
+          # new box, as long as Windows keeps the file's open waiting), and a step that asked the blank
+          # document for an element of the page got an exception (web-plugin-A, 2026-12-19). The document
+          # is waited for.
+          if ($Url) { for ($j = 0; $j -lt 150 -and "$(Js 'location.href')" -notlike $Url; $j++) { Start-Sleep -Milliseconds 100 } }
+          return $true
         }
       }
     } catch { Log "cdp: $($_.Exception.Message)"; Start-Sleep -Milliseconds 750 }
