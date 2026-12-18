@@ -792,19 +792,23 @@ impl App {
             UndoStep::Renamed { from, to } => {
                 let name = from.file_name().map(|n| n.to_string_lossy().into_owned());
                 match (self.item_at(&to), name) {
-                    (Some(item), Some(name)) => match self.rename_item_to(item, &name) {
-                        Ok(_) => 1,
-                        Err(error) => {
+                    // On a thread of its own, as the name box's rename (the disk may keep it
+                    // waiting): 1 says that the rename back was asked for.
+                    (Some(item), Some(name)) => {
+                        self.rename_item_on_thread(item, &name, move |app, result| {
+                            let Err(error) = result else {
+                                return;
+                            };
                             tracing::warn!(?error, to = %to.display(), "rename not undone");
                             if error == RenameError::Exists {
-                                self.toast(
+                                app.toast(
                                     pecofence_core::i18n::text("此文件夹中已有同名项目。")
                                         .to_string(),
                                 );
                             }
-                            0
-                        }
-                    },
+                        });
+                        1
+                    }
                     _ => {
                         tracing::info!(to = %to.display(), "rename not undone: no such item any more");
                         0

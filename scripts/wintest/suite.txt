@@ -302,6 +302,8 @@ new-rename         5   ec2    release gh314-new-rename.ps1
 # The same part with Windows 11's old desktop menu switched back on (a registry value of pf and a restart of Explorer, both undone at the end): the menu is a classic one, no window comes to the front with it, and it is known by the menu that starts in the desktop's window. Manual because it restarts Explorer on the box.
 new-rename-classic-menu 2 manual release gh314-new-rename.ps1        --var Part=H --var Classic=1
 rename-in-use-207  1   ec2    release 207-rename-in-use.ps1
+# Feedback #351: Enter in an icon's name box while Windows keeps the rename waiting (an oplock holds the file's next open 7 s, as an antivirus or another program's hold does): the fences answer the command line meanwhile, no hang record is written, and the icon has its new name when the hold ends; for a desktop icon in a fence, a file of a folder fence and the rename back by Ctrl+Z. 11 of 20 checks fail on 0.5.6, where the UI thread stood inside MoveFileExW for the whole hold.
+rename-held        1   ec2    release fb351-rename-held.ps1
 polish-drop        2   ec2    release polish-drop.ps1
 stress-dndin       3   ec2    release stress-dndin.ps1
 drag-room          3   ec2    release drag-room.ps1

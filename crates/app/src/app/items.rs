@@ -272,6 +272,9 @@ pub(super) enum RenameError {
     Io(String),
 }
 
+/// A rename that waited this long for the disk or a share's server gets a log line.
+const RENAME_SLOW_MS: u64 = 500;
+
 /// Renames the file `old` to `new` (`same`: the same name in another case) unless a file of
 /// that name is there. On any thread: every call asks the disk, or a share's server.
 fn rename_on_disk(old: &Path, new: &Path, same: bool) -> std::result::Result<(), RenameError> {
@@ -1085,33 +1088,17 @@ impl App {
         let old = it.path().map(PathBuf::from);
         let new_name = format!("{name}{suffix}");
         let portal = self.state.is_portal_item(item);
-        // A file of a fence on a share is renamed on a thread of its own: the check for the
-        // name and the rename wait for the server (72 s without an answer in a test).
-        if portal
-            && old.as_deref().is_some_and(crate::state::on_share)
-            && let Ok((from, to, same)) = self.rename_plan(item, &new_name)
-            && to != from
-            && let Some(dir) = from.parent().map(Path::to_path_buf)
-        {
-            let (f, t, typed) = (from.clone(), to.clone(), name.to_string());
-            let work = move || rename_on_disk(&f, &t, same);
-            self.on_share_thread(dir, work, move |app, done, shown| {
-                if done.is_ok() {
-                    app.renamed(item, &from, &to, same);
-                }
-                shown(app);
-                // Another file has the name, which only the server knew: the box comes back
-                // with the reason, as `reopen_refused_name` does for a local folder.
-                let taken = matches!(done, Err(RenameError::Exists));
-                if taken && app.reopen_name_box(item, &typed, &Self::name_taken(), false) {
-                    return;
-                }
-                app.rename_outcome(item, old, &new_name, portal, done.map(|()| to));
-            });
-            return;
-        }
-        let result = self.rename_item_to(item, &new_name);
-        self.rename_outcome(item, old, &new_name, portal, result);
+        let typed = name.to_string();
+        self.rename_item_on_thread(item, &new_name.clone(), move |app, result| {
+            // Another file has the name, which only the thread's check found (a share's server
+            // is asked nowhere else; a local file came since Enter): the box comes back with
+            // the reason, as `reopen_refused_name` does.
+            let taken = matches!(result, Err(RenameError::Exists));
+            if taken && app.reopen_name_box(item, &typed, &Self::name_taken(), false) {
+                return;
+            }
+            app.rename_outcome(item, old, &new_name, portal, result);
+        });
     }
 
     /// What the name box's rename came to: the fence follows the icon and Ctrl+Z gets its
@@ -1428,6 +1415,60 @@ impl App {
             self.renamed(item, &old, &new, same);
         }
         Ok(new)
+    }
+
+    /// `rename_item_to` with the disk asked on a thread of its own, for the name box and
+    /// Ctrl+Z: the check for the name and the rename wait for the disk, or for a share's
+    /// server, as long as Windows keeps them waiting (a share 72 s without an answer in a test;
+    /// a file on a local disk over 40 s inside MoveFileExW in feedback #351, and every fence
+    /// stood still behind it). `done` gets the outcome on the UI thread, after the item table
+    /// and the views followed; at once when no disk is asked (the name is refused, or only
+    /// trailing dots or spaces differ).
+    pub(super) fn rename_item_on_thread(
+        &mut self,
+        item: ItemId,
+        file_name: &str,
+        done: impl FnOnce(&mut App, std::result::Result<PathBuf, RenameError>) + Send + 'static,
+    ) {
+        let (from, to, same) = match self.rename_plan(item, file_name) {
+            Ok((from, to, same)) if to != from => (from, to, same),
+            plan => return done(self, plan.map(|(_, to, _)| to)),
+        };
+        // A folder fence on a share: its listing is read behind the rename, on the same thread.
+        let share = (self.state.is_portal_item(item) && crate::state::on_share(&from))
+            .then(|| from.parent().map(Path::to_path_buf))
+            .flatten();
+        let (f, t, on_share) = (from.clone(), to.clone(), share.is_some());
+        let work = move || {
+            let began = Instant::now();
+            let out = rename_on_disk(&f, &t, same);
+            let ms = began.elapsed().as_millis() as u64;
+            if ms >= RENAME_SLOW_MS {
+                tracing::info!(
+                    ms,
+                    on_share,
+                    ok = out.is_ok(),
+                    "rename: it waited for the disk or the server; the fences went on meanwhile"
+                );
+            }
+            out
+        };
+        type Shown = Option<Box<dyn FnOnce(&mut App)>>;
+        let then = move |app: &mut App, out: std::result::Result<(), RenameError>, shown: Shown| {
+            if out.is_ok() {
+                app.renamed(item, &from, &to, same);
+            }
+            if let Some(shown) = shown {
+                shown(app);
+            }
+            done(app, out.map(|()| to));
+        };
+        match share {
+            Some(dir) => self.on_share_thread(dir, work, move |app, out, shown| {
+                then(app, out, Some(shown))
+            }),
+            None => self.on_disk_thread(work, move |app, out| then(app, out, None)),
+        }
     }
 
     /// What renaming `item` to `file_name` means: the old path, the new one, and whether the
