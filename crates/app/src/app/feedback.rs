@@ -728,19 +728,42 @@ impl App {
             mem.private_working_set as f64 / MB,
             mem.private_commit as f64 / MB,
         );
+        // 全透明 fences: one that "does not look transparent" is one the pointer is over.
+        let clear: Vec<&pecofence_core::AppearanceOverride> = (self.state.fences().iter())
+            .filter_map(|f| f.appearance.as_ref())
+            .filter(|a| a.opacity.is_some_and(|o| o <= 0.0))
+            .collect();
+        // Windows itself: its build, where it sends the wheel (to the window with the keyboard,
+        // a fence scrolls only after a click), and a Desktop folder labelled low, at which
+        // Windows asks or refuses at every open. (The service takes twelve facts: no new one.)
+        let mut windows_facts = format!(
+            "build {}, wheel to {}",
+            pecofence_platform::desktop::os_build(),
+            sysparams::wheel_goes_to()
+        );
+        if super::DESKTOP_LABEL
+            .get()
+            .is_some_and(|label| *label == "low")
+        {
+            windows_facts.push_str(", Desktop folder's integrity label low");
+        }
         // The settings that change how the fences sit on the desktop.
         let behavior = format!(
-            "showDesktop {:?}, zorder {:?}, hideIcons {}, quickHide {}, peek {} (dim {}, {}, active {}, double Ctrl {}), windowsDesktop hotkey {}, autostart {}, iconSize {}",
+            "showDesktop {:?}, zorder {:?}, hideIcons {}, quickHide {}, peek {} (dim {}, {}, active {}), windowsDesktop hotkey {}, autostart {}, iconSize {}",
             settings.show_desktop,
             settings.zorder,
             on_off(settings.hide_real_icons),
             on_off(settings.quick_hide.enabled),
             on_off(settings.peek.enabled),
             on_off(settings.peek.dim),
-            settings.peek.chosen_hotkey(),
+            // 「双击 Ctrl」 chosen: no combination is registered, the fact says which it is.
+            if settings.peek.double_ctrl {
+                "double Ctrl".to_string()
+            } else {
+                settings.peek.chosen_hotkey().to_string()
+            },
             self.peek_hotkey
                 .map_or_else(|| "none".to_string(), |h| h.to_string()),
-            on_off(settings.peek.double_ctrl),
             settings
                 .windows_desktop_hotkey()
                 .map_or_else(|| "none".to_string(), |h| h.to_string()),
@@ -835,7 +858,7 @@ impl App {
         // The service takes 12 facts at most: this is the 12th.
         let system = serde_json::json!({
             "app": format!("PecoFence {} ({install})", env!("CARGO_PKG_VERSION")),
-            "windows": format!("build {}", pecofence_platform::desktop::os_build()),
+            "windows": fact(windows_facts),
             "displays": fact(displays.join(", ")),
             "settings": fact(behavior),
             "state": fact(windows),
@@ -856,9 +879,11 @@ impl App {
                 if self.theme_mode == ThemeMode::Dark { "dark" } else { "light" }
             ),
             "workspace": format!(
-                "{} fences, {} items",
+                "{} fences, {} items, {} fully transparent ({} keep clear under the pointer)",
                 self.state.fences().len(),
-                self.state.workspace_item_count()
+                self.state.workspace_item_count(),
+                clear.len(),
+                clear.iter().filter(|a| a.transparent_on_hover).count(),
             ),
             "memory": memory,
             "gpu": fact(self.ctx.stack.adapter().unwrap_or_else(|| "unknown".to_string())),

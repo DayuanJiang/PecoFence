@@ -245,10 +245,72 @@ pub fn drive_kind(path: &Path) -> &'static str {
     }
 }
 
+/// The integrity label on the folder `dir` itself, in fixed words: `low`, `medium`, `high`,
+/// `none` (no label, which counts as medium) or `unreadable`. Windows takes the files of a
+/// folder labelled low for files from the internet: every open from it asks ("打开文件 -
+/// 安全警告") or is refused ("Internet 安全设置阻止打开文件"), in File Explorer as in a fence
+/// (GitHub #282, feedback #363). Asks the disk: not for the UI thread.
+pub fn integrity_label(dir: &Path) -> &'static str {
+    windows_core::link!("advapi32.dll" "system" fn GetNamedSecurityInfoW(name: PCWSTR, kind: u32, info: u32, owner: *mut *mut core::ffi::c_void, group: *mut *mut core::ffi::c_void, dacl: *mut *mut core::ffi::c_void, sacl: *mut *mut u8, descriptor: *mut *mut core::ffi::c_void) -> u32);
+    windows_core::link!("kernel32.dll" "system" fn LocalFree(memory: *mut core::ffi::c_void) -> *mut core::ffi::c_void);
+    const SE_FILE_OBJECT: u32 = 1;
+    const LABEL_SECURITY_INFORMATION: u32 = 0x10;
+    const SYSTEM_MANDATORY_LABEL_ACE_TYPE: u8 = 0x11;
+    let name = to_wide(&dir.to_string_lossy());
+    let (mut sacl, mut descriptor) = (std::ptr::null_mut::<u8>(), std::ptr::null_mut());
+    // SAFETY: the name is a terminated string; Windows writes a pointer into the descriptor
+    // it allocates, which is freed below.
+    let error = unsafe {
+        GetNamedSecurityInfoW(
+            PCWSTR(name.as_ptr()),
+            SE_FILE_OBJECT,
+            LABEL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut sacl,
+            &mut descriptor,
+        )
+    };
+    if error != 0 {
+        return "unreadable";
+    }
+    // SAFETY: `sacl` points into `descriptor` (or is null): an ACL header (8 bytes, the count
+    // of its entries at offset 4), then the entries; a label entry is header (4 bytes: type,
+    // flags, size), mask (4), then the SID: revision, count of sub-authorities, authority
+    // (6 bytes), the sub-authorities (4 bytes each), the last of which is the level.
+    unsafe {
+        let mut label = "none";
+        if !sacl.is_null() {
+            let count = sacl.add(4).cast::<u16>().read_unaligned();
+            let mut entry = sacl.add(8);
+            for _ in 0..count {
+                let size = entry.add(2).cast::<u16>().read_unaligned() as usize;
+                if *entry == SYSTEM_MANDATORY_LABEL_ACE_TYPE && size >= 20 {
+                    let sid = entry.add(8);
+                    let last = (*sid.add(1) as usize).max(1) - 1;
+                    label = match sid.add(8 + 4 * last).cast::<u32>().read_unaligned() {
+                        0..0x2000 => "low",
+                        0x2000..0x3000 => "medium",
+                        _ => "high",
+                    };
+                }
+                if size == 0 {
+                    break;
+                }
+                entry = entry.add(size);
+            }
+        }
+        LocalFree(descriptor);
+        label
+    }
+}
+
 /// Where `path` is, as fixed words for the log (the path itself may name the user): its
 /// [`drive_kind`], then `+system` on the Windows drive, `+cloud` in a OneDrive folder,
-/// `+package` in a Store package's own folders, `+long` past 259 characters
-/// (`fixed+system+cloud`).
+/// `+public` in the folders all accounts share (the Public Desktop: a change there asks
+/// for an administrator), `+package` in a Store package's own folders, `+long` past 259
+/// characters (`fixed+system+cloud`).
 pub fn path_place(path: &Path) -> String {
     let text = path.to_string_lossy().to_lowercase();
     let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
@@ -271,6 +333,7 @@ pub fn path_place(path: &Path) -> String {
                 .iter()
                 .any(|v| under(v)),
         ),
+        ("+public", under("PUBLIC")),
         ("+package", text.contains(r"\appdata\local\packages\")),
         ("+long", text.chars().count() > 259),
     ] {
@@ -3331,6 +3394,14 @@ mod place_tests {
         let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
         let packaged = format!(r"{system}\Users\jane\AppData\Local\Packages\x\LocalCache\a.json");
         assert_eq!(path_place(Path::new(&packaged)), "fixed+system+package");
+        // The Public Desktop, where a delete asks for an administrator.
+        if let Ok(public) = std::env::var("PUBLIC") {
+            let shared = format!(r"{public}\Desktop\a.lnk");
+            assert!(
+                path_place(Path::new(&shared)).ends_with("+public"),
+                "{shared}"
+            );
+        }
         assert_eq!(path_place(Path::new("relative")), "unknown");
     }
 

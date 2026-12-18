@@ -212,6 +212,12 @@ EndLook 'F choice' $fence
 $path = "$((FenceGet $script:DgScript.id).script.path)"
 Check 'F: the script chosen in the dialog is the fence''s script' ($path -like '*two.ps1') $path
 if (-not $DgOld) { Check 'F: the log says for each of the three dialogs that it ran in the helper' ((RanLines) - $ran0 -eq 3) "lines: $((RanLines) - $ran0)" }
+# The helper's steps before a dialog shows are in the line that says it is on screen (feedback #343: a dialog that
+# never came left nothing to tell which step the helper did not get past).
+if (-not $DgOld) {
+  $on = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'file dialog: on screen in the helper' }) | Select-Object -Last 1
+  Check 'F: the line of a dialog on screen has when the helper had made it and when it called Show' ("$on" -match 'made_ms=Some\(\d+\) prepared_ms=Some\(\d+\)') ("$on" -replace '^\S+\s+\S+\s+\S+\s+', '')
+}
 }
 
 function DgPartP {
@@ -514,6 +520,10 @@ $line = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match "sin
 Note 'L held process: the fence takes clicks again after ms' "$ms (held=$held, process $hp gone=$gone, dialogs on screen $(@(Dlgs).Count))"
 Check 'L: the ask of a held process is given up after its 5 s and the fence takes clicks again' ($held -and $offMeanwhile -and $ms -ge 3500 -and $ms -le 7500 -and [Dw]::IsWindowEnabled($fence) -and @(Dlgs).Count -eq 0) "after $ms ms; switched off meanwhile=$offMeanwhile"
 Check 'L: Windows ended the held process, and the log says so' ($gone -and $line -ge 1) "gone=$gone lines=$line"
+if (-not $DgOld) {
+  $far = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'file dialog: none on screen within the limit' }) | Select-Object -Last 1
+  Check 'L: the log says how far the held helper came: no dialog made' ("$far" -match 'process_started=true made_ms=None prepared_ms=None') ("$far" -replace '^\S+\s+\S+\s+\S+\s+', '')
+}
 LostNotice 'limit'
 $m = TitleMenu $script:DgScript.id; Asked; $null = MenuPick 'Choose script' $m; $d2 = WaitDlg
 Check 'L: the next dialog opens, from a new process' ($d2 -ne [IntPtr]::Zero -and [Dw]::Pid($d2) -ne $hp) "after $($script:DgMs) ms; process $([Dw]::Pid($d2)), the held one was $hp"

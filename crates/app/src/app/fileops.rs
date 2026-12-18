@@ -660,12 +660,27 @@ impl App {
                 }
                 let count = paths.len();
                 let ms = crate::share_log::millis(started.elapsed());
+                // Where the files were (the first one's place): a delete on the Public Desktop
+                // needs an administrator's yes (feedback #345). `gone`: the files went; false
+                // when the person declined in Windows' question or nothing was removed.
+                let place = paths.first().map(|path| shell::path_place(path));
+                let place = place.as_deref().unwrap_or("none");
                 match &result {
                     Ok(_) => {
                         let recycled = recycled.load(std::sync::atomic::Ordering::Relaxed);
-                        tracing::info!(count, permanent, recycled, ms, "shell delete finished")
+                        tracing::info!(
+                            count,
+                            gone,
+                            permanent,
+                            recycled,
+                            place,
+                            ms,
+                            "shell delete finished"
+                        )
                     }
-                    Err(e) => tracing::warn!(error = %e, count, ms, "shell delete failed"),
+                    Err(e) => {
+                        tracing::warn!(error = %e, count, place, ms, "shell delete failed")
+                    }
                 }
                 // Folder changes held back while the delete ran (`holds_for_own_delete`) are
                 // shown by the call above when files went; a delete that failed part way may

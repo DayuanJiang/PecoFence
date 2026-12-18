@@ -7,6 +7,21 @@
 use crate::bindings::*;
 use windows_core::BOOL;
 
+/// Where Windows sends the wheel, in fixed words for the log (设置 › 蓝牙和其他设备 › 鼠标 ›
+/// 当我悬停在非活动窗口上方时对其进行滚动). Sent to the window with the keyboard, a fence
+/// scrolls only after a click on it, as every other program's window on that PC does
+/// (feedback #347).
+pub fn wheel_goes_to() -> &'static str {
+    const SPI_GETMOUSEWHEELROUTING: i32 = 0x201C;
+    match read_u32(SPI_GETMOUSEWHEELROUTING, u32::MAX) {
+        0 => "the window with the keyboard",
+        // Windows' "hybrid": by the pointer for Store apps only.
+        1 => "the window with the keyboard (desktop programs)",
+        2 => "the window under the pointer",
+        _ => "unknown",
+    }
+}
+
 /// A Remote Desktop session: the monitors and their scale are the other computer's window.
 pub fn remote_session() -> bool {
     const SM_REMOTESESSION: i32 = 0x1000;

@@ -183,8 +183,14 @@ impl Sessions {
         }
         if !same {
             let (app, cover) = (&now.app, now.cover.as_ref().map(|c| c.1.len()));
-            tracing::debug!(
+            // How long each text is, never the text: a player that hands Windows no title
+            // shows as an empty title in a plugin (feedback #292).
+            tracing::info!(
                 app,
+                title_chars = now.title.chars().count(),
+                artist_chars = now.artist.chars().count(),
+                album_chars = now.album.chars().count(),
+                playing = now.playing,
                 ?cover,
                 "media session: another item (cover: its bytes)"
             );

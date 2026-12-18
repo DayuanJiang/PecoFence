@@ -1094,6 +1094,10 @@ fn explorer_elevated() -> &'static str {
     }
 }
 
+/// The Desktop folder's integrity label (`shell::integrity_label`), once a thread has read it
+/// at the start: for the problem report.
+pub(super) static DESKTOP_LABEL: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
 /// Re-reads whether virtual desktops keep different pictures. The 100 ms desktop poll (and the
 /// foreground signal) only run while they do: a switch cannot change the wallpaper otherwise.
 fn sync_desktops_differ(control: HWND, differ: &Cell<bool>) {
@@ -1136,6 +1140,24 @@ fn log_start_state(state: &AppState) {
         rules_follow = state.config.rules.keep_updated,
         "settings at start"
     );
+    // Two facts of this PC that reports turned on and the reporter had to be asked for.
+    let what = sysparams::wheel_goes_to();
+    tracing::info!(
+        what,
+        "Windows sends the wheel to (what): to the window with the keyboard, a fence scrolls only after a click on it"
+    );
+    std::thread::spawn(|| {
+        let Some(dir) = shell::user_desktop() else {
+            return;
+        };
+        let what = shell::integrity_label(&dir);
+        let _ = DESKTOP_LABEL.set(what);
+        tracing::info!(
+            what,
+            place = shell::path_place(&dir),
+            "desktop folder: its integrity label (what); labelled low, Windows takes its files for files from the internet and asks or refuses at every open"
+        );
+    });
     let fences = state.fences();
     let count =
         |test: &dyn Fn(&pecofence_core::Fence) -> bool| fences.iter().filter(|f| test(f)).count();

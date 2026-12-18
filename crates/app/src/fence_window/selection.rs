@@ -749,6 +749,20 @@ impl FenceViewState {
         if !inside {
             self.queue.push(Command::PointerLeftFence(self.active));
         }
+        // Feedback #327 (a fence set to fully transparent "looks like the default"): what a
+        // fully transparent fence does under the pointer, said once a run.
+        if inside && self.opacity <= 0.0 && !self.bare() {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::info!(
+                    plate_shows = self.pointer_reveals(),
+                    keeps_clear = self.stays_clear(),
+                    peeking = self.peeking,
+                    floating = self.behavior.floating.get(),
+                    "a fully transparent fence has the pointer over it, the first time in this run: its plate shows under the pointer unless the fence keeps clear there or a Peek floats it"
+                );
+            }
+        }
         self.sync_idle_fade(Instant::now());
         // A locked fence shows its lock glyph while the pointer is over it.
         if self.title_on_hover() || self.is_clear() || self.locked {

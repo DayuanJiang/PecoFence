@@ -788,6 +788,7 @@ mod tests {
         ("position", "?snapshot.position"), // WallpaperPosition enum
         ("prop", "prop"),              // fence property key from our settings page
         ("queue", "stack.queue_path"), // composition queue kind, static
+        ("place", "place"),            // shell::path_place of a delete's first file: fixed words
         ("key_kind", "key_kind"), // double_ctrl::key_kind: fixed words for a key's kind, never the key
         ("reason", "reason"),     // `&'static str` reasons (reanchor / sync)
         ("report", "?report"),    // SyncReport: counts

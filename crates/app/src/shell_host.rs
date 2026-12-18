@@ -382,6 +382,7 @@ impl State {
             }
             // The lines of the single-shot verbs (`crate::shell_shot`) are no menu helper's.
             Line::Shown
+            | Line::Stage { .. }
             | Line::VerbFailed { .. }
             | Line::Picked { .. }
             | Line::Cancelled { .. } => {
