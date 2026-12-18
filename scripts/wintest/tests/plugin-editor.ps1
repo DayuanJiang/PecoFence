@@ -35,6 +35,46 @@ function EdgeChange($before, $after) {
   foreach ($y in 0..5) { $d = Apart $before[$y] $after[$y]; if ($d -gt $most) { $most = $d; $ink = $after[$y] } }
   return @($most, $ink)
 }
+# The first row of two pictures of one strip of the screen in which half of the pixels or more are
+# apart by more than 20 levels (every fourth column is read): where something that came up over
+# the strip is seen to begin. -1: no such row.
+function SeenTop($one, $two) {
+  $cols = @(0..([int][Math]::Floor(($one.Width - 1) / 4)) | ForEach-Object { $_ * 4 })
+  foreach ($y in 0..($one.Height - 1)) {
+    $n = 0
+    foreach ($x in $cols) { $a = $one.GetPixel($x, $y); $z = $two.GetPixel($x, $y); if ((Apart "$($a.R),$($a.G),$($a.B)" "$($z.R),$($z.G),$($z.B)") -gt 20) { $n++ } }
+    if ($n * 2 -ge $cols.Count) { return $y }
+  }
+  return -1
+}
+# Windows 11 shows a card "Turn on suggestions from Bing" under Microsoft Pinyin's list the first
+# time or two an account composes a word, and the card takes the next Space or Enter. It is
+# answered "Not now": when a window that came with the word is as tall as the card makes the
+# list's (257 px at 100 %, the list alone 72), the button is pressed where it stands in that
+# window. True when a card was answered.
+function PinyinCard($before) {
+  foreach ($w in @([Bx]::Tops() | Where-Object { $before -notcontains $_ })) {
+    $r = @(($w -split ' \| ')[1] -split ',' | ForEach-Object { [int]$_ })
+    if (($r[3] - $r[1]) -lt 200) { continue }
+    Shot 'pinyin-card'
+    $k = ($r[3] - $r[1]) / 257.0
+    $x = [int]($r[0] + 235 * $k); $y = [int]($r[1] + 194 * $k)
+    [G]::MoveTo($x, $y); Start-Sleep -Milliseconds 300; [G]::Click($x, $y); Start-Sleep -Milliseconds 900
+    ParkMouse; Start-Sleep -Milliseconds 300
+    Log "Microsoft Pinyin's card was up ($w): 'Not now' pressed at $x,$y; new windows after it: $(@([Bx]::Tops() | Where-Object { $before -notcontains $_ }) -join ' ## ')"
+    return $true
+  }
+  return $false
+}
+# Before the checks: the test's word is composed once, a card that comes with it is answered, and
+# the word is dropped again. Where no card comes (Windows 10, a server, an account that has
+# answered it) nothing else happens.
+function PinyinCardAway($before) {
+  Compose 'nihao' | Out-Null; Start-Sleep -Milliseconds 800
+  $card = PinyinCard $before
+  foreach ($i in 1..3) { if ((Box) -eq 'closed' -or ((Box) -split ' ')[3] -eq '-') { break }; [G]::Press(0x1B); Start-Sleep -Milliseconds 400 }
+  Log "Microsoft Pinyin's first word in this account: card $card; box '$(Box)'"
+}
 
 Case 'setup'
 CloseWindows
@@ -122,21 +162,41 @@ Case 'Microsoft Pinyin'
 Reset
 ClickAt (Hit 1)
 $layout = LayoutTo '0804'
+# (The windows as they are before any word is composed: the list's window of Windows 11 stays
+# among the visible windows for a while after a word, with nothing drawn in it.)
+$before = [Bx]::Tops()
+PinyinCardAway $before
+Reset
+ClickAt (Hit 1)
 $i0 = [int](Field 'inputs')
 # (The box is empty: its caret stands where the word will start.)
-$start = [int]((((Box) -split ' ')[4] -split ',')[0])
-$before = [Bx]::Tops()
+$c0 = @((((Box) -split ' ')[4]) -split ',' | ForEach-Object { [int]$_ })
+$start = $c0[0]
+# The candidate list is judged by what is seen of it: Windows 11's list window has a see-through
+# margin round the list (19 px at 100 %) that reaches over the word's line, so the window's
+# rectangle says nothing there. A strip of the screen right of where the word will stand (past
+# the placeholder), from over the caret's line to 40 px under it, is grabbed before the word and
+# with the list up: the list begins at the first row where the strip changed.
+$strip = @(($start + 110), ($c0[1] - 6), 200, ($c0[2] + 46))
+$clear = [Px]::Grab($strip[0], $strip[1], $strip[2], $strip[3])
 $b = Compose 'nihao'
+# (The card can come at the second word too: answered here, the word stays composed.)
+if (PinyinCard $before) { $b = Box }
 $wins = @([Bx]::Tops() | Where-Object { $before -notcontains $_ })
+$up = [Px]::Grab($strip[0], $strip[1], $strip[2], $strip[3])
+$seen = SeenTop $clear $up
+$seenY = if ($seen -ge 0) { $strip[1] + $seen } else { -1 }
+$clear.Dispose(); $up.Dispose()
 Shot 'pinyin-composing'
 $p = $b -split ' '
 Check 'a word is composed in the row''s own text: the dump names its place, the plugin hears nothing' ($layout -eq '0804' -and $p[3] -eq '0..6' -and $p[1] -eq '6e,69,27,68,61,6f' -and [int](Field 'inputs') -eq $i0) "layout $layout; box '$b'; inputs $i0 -> $(Field 'inputs')"
 $caret = @($p[4] -split ',' | ForEach-Object { [int]$_ })
 $letters = @($wins | Where-Object { $_ -like 'MSCTFIME Composition*' })
-$over = @($wins | Where-Object { $r = @(($_ -split ' \| ')[1] -split ',' | ForEach-Object { [int]$_ }); $r[1] -lt ($caret[1] + $caret[2]) -and $r[3] -gt $caret[1] -and $r[0] -lt $caret[0] -and $r[2] -gt ($caret[0] - 40) })
+# Clear of the word: the list is seen to begin at the bottom of the caret's line or under it.
+$under = $seenY -ge ($caret[1] + $caret[2] - 2)
 # The list stands under the word's start, as under today's edit control, not at the caret.
 $atStart = @($wins | Where-Object { [Math]::Abs([int]((($_ -split ' \| ')[1] -split ',')[0]) - $start) -le 12 })
-Check 'Windows draws no window with the letters, and the candidate list stands clear of the word, at the word''s start' ($wins.Count -ge 1 -and $letters.Count -eq 0 -and $over.Count -eq 0 -and $atStart.Count -ge 1) "the word starts at x $start; caret $($p[4]); windows $($wins -join ' ## ')"
+Check 'Windows draws no window with the letters, and the candidate list stands clear of the word, at the word''s start' ($wins.Count -ge 1 -and $letters.Count -eq 0 -and $under -and $atStart.Count -ge 1) "the word starts at x $start; caret $($p[4]); the list is seen from y $seenY on; windows $($wins -join ' ## ')"
 [G]::Press(0x20)
 Check 'Space puts the word into the box: one input with it' ((WaitEv 'event: input q=4f60,597d \|') -and [int](Field 'inputs') -eq $i0 + 1 -and (Box) -like '1 4f60,597d 2..2 - *') "box '$(Box)'; inputs $i0 -> $(Field 'inputs'); $(Ev $script:F)"
 [G]::Press(0x0D); Start-Sleep -Milliseconds 600
