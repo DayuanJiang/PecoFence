@@ -522,7 +522,9 @@ dependencies = [
  "kurbo",
  "pecofence-core",
  "pecofence-plugin-host",
+ "serde",
  "serde_json",
+ "strsim",
 ]
 
 [[package]]

@@ -9,7 +9,9 @@
 //! file, a drag out of each row with one), then leaves it at rest, and reports every pf call, every refused permission, the hosts
 //! the plugin tried, how often it showed a view, its memory and its slowest call. The plugin
 //! repository's checks run it on every pull request. Ends with `RESULT: PASS` or `RESULT: FAIL`
-//! (exit code 0 or 1); WARN lines are the soft rules of the repository's AGENTS.md.
+//! (exit code 0 or 1); WARN lines are the soft rules of the repository's AGENTS.md, and what
+//! PecoFence left out of a view (`left_out.rs`: a key it does not know, a field of the wrong
+//! type, a style property or value it does not read), each with its place and the name meant.
 
 use pecofence_core::FenceId;
 use pecofence_core::folder_write;
@@ -24,6 +26,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+mod left_out;
 
 /// The folder the user picks (`pf.folder.pick`) in the checker.
 const PICKED: &str = r"C:\Users\me\Documents\Picked";
@@ -50,6 +54,9 @@ struct Log {
     unread_paths: BTreeMap<String, usize>,
     /// A canvas of a view had more groups that clip or fade than get a layer.
     layers_over: bool,
+    /// What PecoFence left out of the views, by kind of place (its path without the numbers):
+    /// the first place with what is wrong there, and how often it came.
+    left_out: BTreeMap<String, (String, usize)>,
     rest_show_calls: usize,
     js_ms: f64,
     rest_js_ms: f64,
@@ -326,6 +333,11 @@ impl Host for Fake {
                         *log.unread_paths.entry(d).or_default() += 1;
                     }
                     log.layers_over |= layers_over(&log.last_view);
+                    for (at, what) in left_out::left_out(&log.last_view) {
+                        let kind = at.replace(|c: char| c.is_ascii_digit(), "") + &what;
+                        let first = (format!("{at} {what}"), 0);
+                        log.left_out.entry(kind).or_insert(first).1 += 1;
+                    }
                 }
                 if let Some(why) = refused {
                     log.refused.push(format!("{name} {}: {why}", short(&args)));
@@ -1007,6 +1019,11 @@ fn check(a: Args) -> Result<bool, String> {
             host::view::MAX_LAYERS
         ));
     }
+    let left_out: BTreeMap<&String, usize> = log.left_out.values().map(|(l, n)| (l, *n)).collect();
+    warns.extend(left_out.iter().map(|(line, n)| match n {
+        1 => format!("left out of a view: {line}"),
+        n => format!("left out of a view: {line} ({n} times)"),
+    }));
     let mut refused: BTreeMap<&String, usize> = BTreeMap::new();
     for r in &log.refused {
         *refused.entry(r).or_default() += 1;
@@ -1059,7 +1076,7 @@ fn check(a: Args) -> Result<bool, String> {
             "slowest": log.slowest.1, "memoryBytes": log.memory, "stopped": stops,
             "errors": log.errors, "viewsWithContainer": log.containers,
             "containersNotShown": log.not_shown, "repeatedIds": log.repeated,
-            "unreadPaths": log.unread_paths,
+            "unreadPaths": log.unread_paths, "leftOut": left_out,
             "warnings": warns, "failures": fails, "lastView": log.last_view,
         });
         let text = serde_json::to_string_pretty(&result).unwrap_or_default();
@@ -1191,6 +1208,27 @@ mod tests {
                     .is_some_and(|w| w.contains("cell \"1\", row \"a\""))
             })
         });
+        assert!(warned, "{json}");
+    }
+
+    #[test]
+    fn what_is_left_out_of_a_view_is_a_warning_and_no_failure() {
+        // The same mistake in two rows is one line with its first place.
+        let main = "pf.on('start', () => pf.show({ rows: [\
+            { text: 'a', onClick: 'x' }, { text: 'b', onClick: 'y', bold: 'yes' },\
+            { style: { colour: 'red' }, children: [] }] }));";
+        let (passed, json) = run("left", "0.5.7", main);
+        assert!(passed, "{json}");
+        let click = "rows[0].onClick is not a name PecoFence knows: did you mean \"id\", with \
+                     pf.on(\"click\", ...)?";
+        let colour = "rows[2].style.colour is not a property PecoFence reads: did you mean \
+                      \"color\"?";
+        let all = json!({ click: 2, "rows[1].bold is of the wrong type": 1, colour: 1 });
+        assert_eq!(json["leftOut"], all, "{json}");
+        let line = json!(format!("left out of a view: {click} (2 times)"));
+        let warned = json["warnings"]
+            .as_array()
+            .is_some_and(|w| w.contains(&line));
         assert!(warned, "{json}");
     }
 

@@ -474,6 +474,17 @@ fn known_color(value: &Value) -> Option<String> {
     known.then(|| c.to_string())
 }
 
+/// The CSS properties a [`Style`] reads, for a checker that names the nearest one.
+pub const STYLE_NAMES: &str = "display flexDirection flexWrap gap rowGap columnGap alignItems \
+    alignSelf justifyContent alignContent padding paddingTop paddingRight paddingBottom \
+    paddingLeft margin marginTop marginRight marginBottom marginLeft border borderWidth \
+    borderColor borderStyle borderRadius backgroundColor backgroundImage flex flexGrow \
+    flexShrink flexBasis width height minWidth maxWidth minHeight maxHeight textAlign color \
+    fontSize fontWeight fontStyle textDecoration overflow overflowX overflowY whiteSpace \
+    textOverflow position top right bottom left inset aspectRatio gridTemplateColumns \
+    gridTemplateRows gridAutoColumns gridAutoRows gridAutoFlow gridColumn gridRow justifyItems \
+    justifySelf";
+
 impl Style {
     /// Sets CSS property `name` from `value`; None for a name or a value it does not know.
     fn set(&mut self, name: &str, value: &Value) -> Option<()> {
@@ -1822,6 +1833,19 @@ fn readable<T: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_name_of_the_styles_list_is_read_with_some_value() {
+        let values = "1 auto center row red nowrap bold italic underline ellipsis relative 1fr \
+                      flex wrap hidden solid";
+        let mut values: Vec<Value> = values.split(' ').map(Value::from).collect();
+        values.extend(["1px solid red", "linear-gradient(red, blue)"].map(Value::from));
+        values.push(Value::from(1));
+        for name in STYLE_NAMES.split_whitespace() {
+            let read = |v: &Value| Style::default().set(name, v).is_some();
+            assert!(values.iter().any(read), "{name}");
+        }
+    }
 
     /// A drawing step's colour that is not read is named for the log by its property, once a
     /// view; `transparent` and `none` are an outline that does not show, a gradient and a
