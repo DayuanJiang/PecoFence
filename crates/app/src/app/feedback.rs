@@ -261,6 +261,23 @@ fn tail(text: &str, max: usize) -> &str {
     cut.find('\n').map(|i| &cut[i + 1..]).unwrap_or(cut)
 }
 
+/// How much of the watchdog's log a report carries.
+const WATCHDOG_BYTES: usize = 2048;
+
+/// The watchdog's log for a report: its last lines under a heading; nothing without a log.
+/// It tells what PecoFence's own log cannot: what happened after a run was gone (its exit
+/// code, started again or why not, the desktop icons). The watchdog writes fixed words and
+/// numbers only.
+fn watchdog_lines(log: Option<&str>) -> String {
+    match log.map(str::trim_end).filter(|log| !log.is_empty()) {
+        Some(log) => format!(
+            "--- the watchdog's last lines ---\n{}\n",
+            tail(log, WATCHDOG_BYTES)
+        ),
+        None => String::new(),
+    }
+}
+
 /// The first whole lines of `text` within `max` bytes.
 fn head(text: &str, max: usize) -> &str {
     if text.len() <= max {
@@ -861,12 +878,17 @@ impl App {
             .read_share_log(pecofence_core::brand::SHARE_LOG)
             // The report still says why it has no log.
             .unwrap_or_else(|e| format!("--- the log could not be read: {e} ---\n"));
+        let watchdog = watchdog_lines(
+            self.share_log(pecofence_core::brand::WATCHDOG_LOG)
+                .as_deref(),
+        );
         let log = report_log(
             previous.as_deref(),
             previous_run,
             &current,
-            log_budget(message_bytes),
+            log_budget(message_bytes).saturating_sub(watchdog.len()),
         );
+        let log = format!("{watchdog}{log}");
         let url = pecofence_core::brand::var("PECOFENCE_FEEDBACK_URL")
             .ok()
             .filter(|u| u.starts_with("https://") || u.starts_with("http://127.0.0.1:"))

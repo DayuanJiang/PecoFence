@@ -44,6 +44,8 @@ config-undo        4   ec2    release config-and-undo.ps1
 watchdog           5   ec2    release watchdog-restart.ps1
 # A crash dump that never finishes: the watchdog ends PecoFence after 15 s and starts it again.
 watchdog-dump      2   ec2    debug   watchdog-dump-stuck.ps1
+# Feedback #328, #276: the watchdog's own log (pecofence[.name].watchdog.log beside PecoFence's): its start, PecoFence's end with the exit code, started again or the rule that said no, the desktop icons; a log over 64 KB keeps its newer half; a problem report's log begins with its last lines. PecoFence is ended with Task Manager's exit code and with a crash's. 0.5.6 writes no such file.
+watchdog-log       2   ec2    release watchdog-log.ps1
 desktop-input-A    2   ec2    release desktop-clicks-and-focus.ps1   --var Part=A
 desktop-input-B    3   ec2    release desktop-clicks-and-focus.ps1   --var Part=B
 desktop-input-C    3   ec2    release desktop-clicks-and-focus.ps1   --var Part=C
