@@ -83,6 +83,10 @@ impl App {
             return;
         };
         let (queue, at) = (self.queue.clone(), self.web_pages.at.remove(&shown));
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        let post = move |f: Box<dyn FnOnce() + Send>| {
+            Self::post_job(&jobs, control, Box::new(move |_: &mut App| f()))
+        };
         let web = WebFence::start(
             &env.env,
             &self.ctx.stack,
@@ -92,6 +96,7 @@ impl App {
             queue,
             init,
             at,
+            std::sync::Arc::new(post),
         );
         w.set_web(Some(web));
         // Its page may watch the media session or the programs.

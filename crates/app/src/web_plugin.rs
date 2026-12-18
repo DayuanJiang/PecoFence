@@ -253,6 +253,27 @@ pub struct WebFence {
     drag_data: RefCell<Option<windows_core::IUnknown>>,
     /// The addresses `pf.folder.url` gave this page (they go with it).
     files: Rc<RefCell<pecofence_core::web_files::Files>>,
+    post: Post,
+}
+
+/// Runs a closure on the UI thread, from any thread (the app's queue of jobs).
+pub type Post = std::sync::Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
+type FileAnswer = Box<dyn FnOnce(Option<Vec<u8>>)>;
+
+thread_local! {
+    /// The requests for a plugin's file whose bytes are being read on a thread, by a number
+    /// each, with what answers the request on this thread (the UI thread).
+    static FILE_WAITS: RefCell<(u64, std::collections::HashMap<u64, FileAnswer>)> =
+        RefCell::default();
+}
+
+/// The bytes of request `id` are in (`None`: no such file): the request is answered. A page
+/// that is gone by now has WebView2 refuse the answer, and nothing else happens.
+fn file_read(id: u64, body: Option<Vec<u8>>) {
+    let answer = FILE_WAITS.with_borrow_mut(|(_, waits)| waits.remove(&id));
+    if let Some(answer) = answer {
+        answer(body);
+    }
 }
 
 /// How long each step of `WebFence::ready` took, for the log (and each step of the settings
@@ -338,6 +359,7 @@ impl WebFence {
         queue: CommandQueue,
         init: serde_json::Value,
         at: Option<String>,
+        post: Post,
     ) -> Rc<Self> {
         let web = Rc::new_cyclic(|me| Self {
             visual: stack.compositor.create_container_visual(),
@@ -364,6 +386,7 @@ impl WebFence {
             drag_inside: Cell::new(false),
             drag_data: RefCell::new(None),
             files: Rc::default(),
+            post,
         });
         // A browser that gives no answer while the page is made or closed is ended
         // (`hangwatch::watch_browser`).
@@ -475,6 +498,7 @@ impl WebFence {
         // The plugin's files, each with the fixed CSP.
         {
             let (plugin, origin, files) = (self.plugin.clone(), origin.clone(), self.files.clone());
+            let post = self.post.clone();
             // WebRTC (`webrtc`): its connections go to peers nobody knows ahead, which the
             // allowlist would refuse.
             let allow = (!plugin.asks.webrtc).then(|| plugin.allowlist());
@@ -538,29 +562,62 @@ impl WebFence {
                     let plain = path.split('/').all(|p| {
                         !p.is_empty() && p != "." && p != ".." && !p.contains(['\\', ':', '%'])
                     });
-                    let body = plain
-                        .then(|| crate::app::local_plugin::read_asset(&plugin.dir, path).ok())
-                        .flatten();
-                    tracing::debug!(path, found = body.is_some(), "web plugin: file asked for");
-                    let inline = match &body {
-                        Some(b) if mime(path).starts_with("text/html") => {
-                            pecofence_core::page_csp::inline_code(&String::from_utf8_lossy(b))
+                    let (path, dir) = (path.to_string(), plugin.dir.clone());
+                    let read = {
+                        let path = path.clone();
+                        let read = move || crate::app::local_plugin::read_asset(&dir, &path).ok();
+                        move || plain.then(read).flatten()
+                    };
+                    let (plugin, allow, asked) = (plugin.clone(), allow.clone(), Instant::now());
+                    let answer = move |body: Option<Vec<u8>>| {
+                        let (path, read_ms) = (path.as_str(), asked.elapsed().as_millis() as u64);
+                        tracing::debug!(
+                            path,
+                            found = body.is_some(),
+                            read_ms,
+                            "web plugin: file asked for"
+                        );
+                        let inline = match &body {
+                            Some(b) if mime(path).starts_with("text/html") => {
+                                pecofence_core::page_csp::inline_code(&String::from_utf8_lossy(b))
+                            }
+                            _ => pecofence_core::page_csp::InlineCode::default(),
+                        };
+                        let response = match body {
+                            Some(b) => WebResourceResponse::new(b).content_type(mime(path)),
+                            None => WebResourceResponse::new(Vec::new()).status(404, "Not Found"),
+                        };
+                        // nosniff: a file runs as a script only when it is one (a picture that
+                        // is also valid JavaScript does not).
+                        let response = response
+                            .header("Content-Security-Policy", &plugin.csp(&inline))
+                            .header("X-Content-Type-Options", "nosniff");
+                        match &allow {
+                            Some(allow) => response.header("Connection-Allowlist", allow),
+                            None => response,
                         }
-                        _ => pecofence_core::page_csp::InlineCode::default(),
                     };
-                    let response = match body {
-                        Some(b) => WebResourceResponse::new(b).content_type(mime(path)),
-                        None => WebResourceResponse::new(Vec::new()).status(404, "Not Found"),
+                    // The file is read on a thread of its own and the request waits for it
+                    // (WebView2's deferral): Windows can keep the file's open waiting (an
+                    // antivirus reads a file that was just written, a disk is busy), and read
+                    // here every fence stood that long (1,005 ms at a page's first file on a
+                    // new test PC, 0.5.6 and earlier). The answer is given on this thread
+                    // (`file_read`).
+                    let Ok(later) = req.later() else {
+                        return Some(answer(read()));
                     };
-                    // nosniff: a file runs as a script only when it is one (a picture that is
-                    // also valid JavaScript does not).
-                    let response = response
-                        .header("Content-Security-Policy", &plugin.csp(&inline))
-                        .header("X-Content-Type-Options", "nosniff");
-                    Some(match &allow {
-                        Some(allow) => response.header("Connection-Allowlist", allow),
-                        None => response,
-                    })
+                    let id = FILE_WAITS.with_borrow_mut(|(last, waits)| {
+                        *last += 1;
+                        let answer = move |body| drop(later.respond(answer(body)));
+                        waits.insert(*last, Box::new(answer) as FileAnswer);
+                        *last
+                    });
+                    let post = post.clone();
+                    std::thread::spawn(move || {
+                        let body = read();
+                        post(Box::new(move || file_read(id, body)));
+                    });
+                    None
                 })?,
             );
         }
