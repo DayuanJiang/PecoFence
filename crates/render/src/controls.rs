@@ -43,9 +43,8 @@ pub(super) enum Plate {
     Box,
     /// A drop-down.
     Select,
-    /// A box that cannot be typed in, a drop-down that cannot be opened: the fill of a
-    /// control that is off, the ring, and no line along its bottom. It does not answer the
-    /// pointer.
+    /// A box that cannot be typed in, a drop-down that cannot be opened: the frame of a box
+    /// without its fill and without the line along its bottom. It does not answer the pointer.
     ReadOnly,
     Button,
     /// The accent button (HTML's submit).
@@ -138,8 +137,11 @@ fn plate_look(
         true => held,
         false => lerp(rest, over, hot),
     };
-    // The ring of a box, a drop-down and a standard button, in every state; their fill.
+    // The ring of a standard button and the frame of a box and a drop-down, in every state;
+    // their fill. (A box's frame is the stronger stop of WinUI's elevation border: on a
+    // fence's plate the sides are told by it, on WinUI's page by the page.)
     let ring = of(look::CONTROL_STROKE_COLOR_DEFAULT);
+    let frame = of(look::CONTROL_STROKE_COLOR_SECONDARY);
     let fill = three([
         of(look::CONTROL_FILL_COLOR_DEFAULT),
         of(look::CONTROL_FILL_COLOR_SECONDARY),
@@ -153,13 +155,14 @@ fn plate_look(
         look::COLOR_SUBTLE_BACKGROUND_LIGHT_ALPHA_PRESSED,
     ];
     match plate {
-        // TextControlElevationBorderBrush: the ring, and the strong line along the bottom.
+        // TextControlElevationBorderBrush: the frame, and the strong line along the bottom.
         Plate::Field | Plate::Box | Plate::Select => (
             fill,
-            Some(ring),
+            Some(frame),
             Some(of(look::CONTROL_STRONG_STROKE_COLOR_DEFAULT)),
         ),
-        Plate::ReadOnly => (of(look::CONTROL_FILL_COLOR_DISABLED), Some(ring), None),
+        // The frame alone: no fill to type on, no line that says "type here".
+        Plate::ReadOnly => (ColorF::TRANSPARENT, Some(frame), None),
         // ControlElevationBorderBrush: the ring, and the stronger edge along the bottom in
         // light; ButtonBorderBrushPressed is the ring alone.
         Plate::Button => {
@@ -179,11 +182,23 @@ fn plate_look(
             (three([rest, of(over), of(held)]), None, None)
         }
         Plate::Accent => {
+            // AccentFillColorSecondary and Tertiary are the accent at 90 % and 80 % over
+            // WinUI's page; over a fence's see-through plate the fill stays opaque and goes
+            // that far towards black, so the label keeps its contrast while the button is held.
             let accent = theme.accent_beside_text();
+            let black = ColorF::from_rgba8(0, 0, 0, 0xFF);
             let fill = three([
                 accent,
-                with_alpha(accent, look::ACCENT_FILL_COLOR_SECONDARY_OPACITY),
-                with_alpha(accent, look::ACCENT_FILL_COLOR_TERTIARY_OPACITY),
+                lerp(
+                    accent,
+                    black,
+                    1.0 - look::ACCENT_FILL_COLOR_SECONDARY_OPACITY,
+                ),
+                lerp(
+                    accent,
+                    black,
+                    1.0 - look::ACCENT_FILL_COLOR_TERTIARY_OPACITY,
+                ),
             ]);
             // (AccentButtonBorderBrushPressed is transparent.)
             let edge = |shade: look::Shade| (!down).then(|| of(shade));
@@ -490,32 +505,33 @@ mod tests {
         let grey = |v: u8| rgba(v, v, v, 0xFF);
         let (light, dark) = (Theme::light(), Theme::dark());
         let (rest, over, held) = ((0.0, false), (1.0, false), (1.0, true));
-        // A box: WinUI's three fills, one ring and one bottom line in every state.
+        // A box: WinUI's three fills, one frame and one bottom line in every state.
         let (ring, line) = (rgba(0, 0, 0, 0x0F), rgba(0, 0, 0, 0x72));
+        let frame = rgba(0, 0, 0, 0x29);
         for plate in [Plate::Field, Plate::Box, Plate::Select] {
             let at = |theme: &Theme, state| plate_look(theme, plate, state);
             assert_eq!(
                 at(&light, rest),
-                (rgba(0xFF, 0xFF, 0xFF, 0xB3), Some(ring), Some(line))
+                (rgba(0xFF, 0xFF, 0xFF, 0xB3), Some(frame), Some(line))
             );
             assert_eq!(
                 at(&light, over),
-                (rgba(0xF9, 0xF9, 0xF9, 0x80), Some(ring), Some(line))
+                (rgba(0xF9, 0xF9, 0xF9, 0x80), Some(frame), Some(line))
             );
             assert_eq!(
                 at(&dark, held),
                 (
                     rgba(0xFF, 0xFF, 0xFF, 0x08),
-                    Some(rgba(0xFF, 0xFF, 0xFF, 0x12)),
+                    Some(rgba(0xFF, 0xFF, 0xFF, 0x18)),
                     Some(rgba(0xFF, 0xFF, 0xFF, 0x8B))
                 )
             );
         }
-        // A box that cannot be typed in: one fill whatever the pointer does, no bottom line.
+        // A box that cannot be typed in: the frame alone whatever the pointer does.
         for state in [rest, over, held] {
             assert_eq!(
                 plate_look(&light, Plate::ReadOnly, state),
-                (rgba(0xF9, 0xF9, 0xF9, 0x4D), Some(ring), None)
+                (ColorF::TRANSPARENT, Some(frame), None)
             );
         }
         // A standard button: the same fills; its stronger bottom edge in light until it is
@@ -547,15 +563,27 @@ mod tests {
         );
         assert_eq!(tool(&dark, over).0, grey(0x38));
         assert_eq!(tool(&dark, held).0, grey(0x2E));
-        // The accent button: the accent, at 90 % under the pointer and 80 % held, with its
-        // ring and bottom edge until it is held; its label is white on the dark shade and
-        // black on the light one.
+        // The accent button: the accent, a tenth of the way to black under the pointer and a
+        // fifth held, opaque in every state, with its ring and bottom edge until it is held;
+        // its label is white on the dark shade and black on the light one.
         for theme in [&light, &dark] {
             let accent = theme.accent_beside_text();
             let at = |state| plate_look(theme, Plate::Accent, state);
             assert_eq!(at(rest).0, accent);
-            assert_eq!(at(over).0, ColorF { a: 0.9, ..accent });
-            assert_eq!(at(held), (ColorF { a: 0.8, ..accent }, None, None));
+            let towards_black = |by: f32| ColorF {
+                r: accent.r * (1.0 - by),
+                g: accent.g * (1.0 - by),
+                b: accent.b * (1.0 - by),
+                a: 1.0,
+            };
+            let near = |a: ColorF, b: ColorF| {
+                [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a]
+                    .iter()
+                    .all(|d| d.abs() < 0.001)
+            };
+            assert!(near(at(over).0, towards_black(0.1)), "{:?}", at(over).0);
+            assert!(near(at(held).0, towards_black(0.2)), "{:?}", at(held).0);
+            assert_eq!((at(held).1, at(held).2), (None, None));
             assert!(at(rest).1.is_some() && at(rest).2.is_some());
         }
         assert_eq!(plate_ink(&light, Plate::Accent), grey(0xFF));

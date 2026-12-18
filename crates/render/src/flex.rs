@@ -50,6 +50,8 @@ struct Leaf {
     min_w: Option<f32>,
     /// Heights at the last widths asked: the width's bits and the height.
     heights: Vec<(u32, f32)>,
+    /// The range whose underline is off now: a link the pointer is on.
+    plain: Option<(u32, u32)>,
 }
 
 impl Leaf {
@@ -440,6 +442,7 @@ impl FenceChrome {
                 advance: m.width_including_trailing_whitespace,
                 min_w: None,
                 heights: Vec::new(),
+                plain: None,
             });
         }
         Ok(key)
@@ -1370,6 +1373,26 @@ impl FenceChrome {
             // brush, set on the layout at every painting (the brushes are this session's). A
             // link is in the colour of a link in a note.
             let marks = marks(row, TOOL_TEXT_SIZES[1] * p.tt.k).map_or(Vec::new(), |m| m.1);
+            // A link answers the pointer: how far its plate has faded in, and whether it is
+            // held. Under the pointer and held its underline is off (the kept layout's, put
+            // back when the pointer has left); held, its ink is at 70 %.
+            let link = |m: &Mark| m.takes && row.spans.get(m.at).is_some_and(|s| s.href.is_some());
+            let pointer = |m: &Mark| {
+                let at = (i, row.cells.len() + 1 + m.at);
+                (fade_of(p.hover, at), p.pressed == Some(at))
+            };
+            let on = |m: &&Mark| pointer(m).1 || pointer(m).0 >= 0.5;
+            let plain = (marks.iter().filter(|m| link(m) && m.underline).find(on))
+                .map(|m| (m.start, m.len));
+            if leaf.plain != plain {
+                if let Some((start, len)) = leaf.plain {
+                    leaf.layout.set_range_underline(start, len);
+                }
+                if let Some((start, len)) = plain {
+                    leaf.layout.clear_range_underline(start, len);
+                }
+                leaf.plain = plain;
+            }
             let mut tints = Vec::new();
             for m in marks.iter().filter(|m| m.tinted) {
                 let tint = row.spans.get(m.at).and_then(|s| {
@@ -1378,7 +1401,9 @@ impl FenceChrome {
                         .or_else(|| plugin_color(p.theme, s.color.as_deref()))
                         .or(s.href.is_some().then(|| p.theme.link_ink()))
                 });
-                tints.push((m, p.session.create_solid_brush(tint.unwrap_or(color))?));
+                let held = if link(m) && pointer(m).1 { 0.7 } else { 1.0 };
+                let tint = with_alpha(tint.unwrap_or(color), held);
+                tints.push((m, p.session.create_solid_brush(tint)?));
             }
             if let (Some((halo, down)), false) = (bare, row.blur) {
                 // The halo is the fence text's: a piece in a colour of its own has none.
@@ -1397,11 +1422,9 @@ impl FenceChrome {
             // A link under the pointer stands on a faint plate, as WinUI's HyperlinkButton
             // (fainter while it is held).
             let light_text = p.theme.text_primary.r > 0.5;
-            for m in marks.iter().filter(|m| m.takes) {
-                let at = (i, row.cells.len() + 1 + m.at);
-                let (hot, held) = (fade_of(p.hover, at), p.pressed == Some(at));
-                let link = row.spans.get(m.at).is_some_and(|s| s.href.is_some());
-                if !link || (hot <= 0.0 && !held) {
+            for m in marks.iter().filter(|m| link(m)) {
+                let (hot, held) = pointer(m);
+                if hot <= 0.0 && !held {
                     continue;
                 }
                 let fill = match held {

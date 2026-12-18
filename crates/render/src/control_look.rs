@@ -21,10 +21,14 @@
 //! (16 across, released in 0.3.0), drawn by one painter for notes and plugins, with the
 //! states of WinUI's CheckBox (the box fills under the pointer and dims while held).
 //!
-//! Two values are ours where WinUI's are made for an opaque page: a held button keeps its
+//! Four things are ours where WinUI's are made for an opaque page. A held button keeps its
 //! label's colour (ButtonForegroundPressed is TextFillColorSecondary, which is pale on a
-//! see-through plate), and a box that cannot be typed in has the fill of a control that is
-//! off with the text of one that is on (WinUI's text box has no look for IsReadOnly).
+//! see-through plate). The accent button under the pointer and held stays opaque and goes
+//! towards black by what WinUI takes off its opacity (at 90 % and 80 % the plate would show
+//! through and the label lose its contrast). A box's frame is ControlStrokeColorSecondary
+//! on all four sides (WinUI's ControlStrokeColorDefault is told from its page, not from a
+//! plate that may be as bright). A box that cannot be typed in is that frame alone, without
+//! the fill and the bottom line (WinUI's text box has no look for IsReadOnly).
 
 use windows_canvas::ColorF;
 
@@ -109,12 +113,8 @@ pub const SLIDER_INNER_THUMB_SCALE: [f32; 3] = [0.86, 1.167, 0.71];
 pub const CONTROL_FILL_COLOR_DEFAULT: Shade = Shade(0xB3FF_FFFF, 0x0FFF_FFFF);
 pub const CONTROL_FILL_COLOR_SECONDARY: Shade = Shade(0x80F9_F9F9, 0x15FF_FFFF);
 pub const CONTROL_FILL_COLOR_TERTIARY: Shade = Shade(0x4DF9_F9F9, 0x08FF_FFFF);
-/// ControlFillColorDisabled: TextControlBackgroundDisabled, here the fill of a box that
-/// cannot be typed in.
-pub const CONTROL_FILL_COLOR_DISABLED: Shade = Shade(0x4DF9_F9F9, 0x0BFF_FFFF);
-/// ControlStrokeColorDefault: the ring of TextControlElevationBorderBrush and of
-/// ControlElevationBorderBrush (a box, a drop-down, a standard button), in every state.
-/// Also CSS ButtonBorder.
+/// ControlStrokeColorDefault: the ring of ControlElevationBorderBrush (a standard button),
+/// in every state. Also CSS ButtonBorder.
 pub const CONTROL_STROKE_COLOR_DEFAULT: Shade = Shade(0x0F00_0000, 0x12FF_FFFF);
 /// ControlStrongStrokeColorDefault: the other stop of TextControlElevationBorderBrush, the
 /// line along the bottom of a box and of a drop-down.
@@ -137,7 +137,8 @@ pub const CONTROL_STRONG_FILL_COLOR_DEFAULT: Shade = Shade(0x7200_0000, 0x8BFF_F
 pub const CONTROL_SOLID_FILL_COLOR_DEFAULT: Shade = Shade(0xFFFF_FFFF, 0xFF45_4545);
 /// ControlStrokeColorSecondary: the stronger stop of ControlElevationBorderBrush, a
 /// standard button's bottom edge in light (in dark it is the top edge, a step of 2 % of
-/// white that does not show), and the ring of a slider's thumb (SliderThumbBorderBrush).
+/// white that does not show), the ring of a slider's thumb (SliderThumbBorderBrush), and
+/// here the frame of a box and of a drop-down.
 pub const CONTROL_STROKE_COLOR_SECONDARY: Shade = Shade(0x2900_0000, 0x18FF_FFFF);
 /// SubtleFillColorSecondary: ListViewItemBackgroundSelected, the chosen one of several
 /// (CSS SelectedItem), and HyperlinkButtonBackgroundPointerOver, a link under the pointer.

@@ -372,6 +372,15 @@ impl TextLayout {
         unsafe { _ = self.raw.SetUnderline(true, range) };
     }
 
+    /// Takes the underline off the `length` UTF-16 units from `start` again. PecoFence addition.
+    pub fn clear_range_underline(&self, start: u32, length: u32) {
+        let range = DWRITE_TEXT_RANGE {
+            startPosition: start,
+            length,
+        };
+        unsafe { _ = self.raw.SetUnderline(false, range) };
+    }
+
     /// Gives the `length` UTF-16 units from `start` a look of their own inside the layout: a
     /// weight, a slant, a size in DIPs, a line through them. What is None or false stays as
     /// the layout's format has it. PecoFence addition.
