@@ -29,6 +29,9 @@ const PEEK_SHELL_SETTLE: Duration = Duration::from_millis(500);
 /// The one late look of `peek_keyboard_left`: a window of the Peek lost the keyboard and no
 /// window had it yet.
 const PEEK_FRONT_LATE_MS: u32 = 30;
+/// `App::arm_held_retry`: the first pause and the longest one.
+const HELD_RETRY_FIRST_MS: u32 = 3_000;
+const HELD_RETRY_MAX_MS: u32 = 300_000;
 /// Frames between making a covered fence transparent and raising it over the window that hides
 /// it: the opacity reaches the compositor only when the message loop has run again, and the
 /// fence must not come over the window while it is still opaque on screen.
@@ -169,6 +172,9 @@ impl App {
                 hotkey::register(hwnd, HOTKEY_PEEK, c.mods | hotkey::mods::NOREPEAT, c.vk)
             });
             self.peek_hotkey = registered;
+            if registered != Some(h) {
+                self.arm_held_retry("the Peek shortcut");
+            }
             // Before the notices: with 「显示托盘图标」 off the icon stays while no shortcut
             // works (the notice names the tray menu) and leaves again once one does.
             self.apply_tray_wanted("peek shortcut");
@@ -208,6 +214,62 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// Something was held by another process when PecoFence asked for it (`what`: the chosen
+    /// Peek shortcut, the command line's pipe): it is asked for again after
+    /// `HELD_RETRY_FIRST_MS`, then after twice that, up to once every `HELD_RETRY_MAX_MS`.
+    /// Both were asked for only at the start and at a change of the settings: a previous copy
+    /// that had not quite ended, or a program that let the keys go later, left this run on
+    /// the fallback and without the command line until then (feedback #329).
+    pub(super) fn arm_held_retry(&mut self, what: &'static str) {
+        if self.held_retry_ms != 0 {
+            return;
+        }
+        self.held_retry_ms = HELD_RETRY_FIRST_MS;
+        tracing::info!(
+            what,
+            first_ms = HELD_RETRY_FIRST_MS,
+            max_ms = HELD_RETRY_MAX_MS,
+            "held by another process: it is asked for again later"
+        );
+        window::set_timer(self.control.hwnd(), TIMER_HELD_RETRY, HELD_RETRY_FIRST_MS);
+    }
+
+    /// `TIMER_HELD_RETRY`: see `arm_held_retry`.
+    pub(super) fn retry_held(&mut self) {
+        let hwnd = self.control.hwnd();
+        window::kill_timer(hwnd, TIMER_HELD_RETRY);
+        let after_ms = std::mem::take(&mut self.held_retry_ms);
+        if self._ipc.is_none()
+            && let Some(name) = self.ipc_pipe.clone()
+        {
+            self._ipc = IpcServer::start(&name, hwnd, self.ipc_pending.clone(), true);
+            if self._ipc.is_some() {
+                tracing::info!(after_ms, "the command line's pipe is free again: taken");
+            }
+        }
+        let peek = &self.state.config.settings.peek;
+        let want = (peek.enabled && !peek.double_ctrl).then(|| peek.chosen_hotkey());
+        // The settings page records a shortcut: `resume_hotkeys` asks for all of them.
+        if let Some(h) = want.filter(|_| !self.hotkeys_paused && want != self.peek_hotkey) {
+            // On a fallback only the chosen one is news; with none, any of them.
+            let free = self.hotkey_free(h)
+                || (self.peek_hotkey.is_none() && FALLBACKS.iter().any(|c| self.hotkey_free(*c)));
+            if free {
+                tracing::info!(after_ms, wanted = %h, "a Peek shortcut is free again: asked for");
+                self.sync_peek_hotkey();
+                self.push_settings_state();
+            }
+        }
+        let waits = (self._ipc.is_none() && self.ipc_pipe.is_some())
+            || (want.is_some() && want != self.peek_hotkey);
+        if waits {
+            self.held_retry_ms = after_ms.saturating_mul(2).clamp(1, HELD_RETRY_MAX_MS);
+            window::set_timer(hwnd, TIMER_HELD_RETRY, self.held_retry_ms);
+        } else {
+            tracing::info!(after_ms, "nothing is held by another process any more");
         }
     }
 

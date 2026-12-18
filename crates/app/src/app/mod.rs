@@ -256,6 +256,9 @@ const TIMER_SAVE_WRITTEN: usize = 104;
 const TIMER_SCRIPT_QUIET: usize = 131;
 /// Peek: the one late look at the window in front (`peek_keyboard_left`).
 const TIMER_PEEK_FRONT: usize = 173;
+/// `retry_held`: the chosen Peek shortcut and the command line's pipe, which something else
+/// held when they were asked for, are asked for again.
+const TIMER_HELD_RETRY: usize = 181;
 /// Search box: the typing pause before Everything is asked is over.
 const TIMER_EVERYTHING: usize = 68;
 /// 搜索整台电脑: Everything was installed or started; the settings card asks again.
@@ -657,6 +660,10 @@ pub struct App {
     ipc_pending: PendingQueue,
     /// The named-pipe listener; `None` when the pipe name was unavailable.
     _ipc: Option<IpcServer>,
+    /// The pipe's name, for a later try when another process had it at the start.
+    ipc_pipe: Option<String>,
+    /// The pause before the next `retry_held`, 0 while none is due.
+    held_retry_ms: u32,
     /// Warnings the CLI handler being run has queued for its reply (see `ipc.rs`).
     ipc_warnings: Vec<String>,
     /// What the reply of the request being handled still needs from the disk (`ipc::DiskPart`).
@@ -2068,6 +2075,7 @@ impl App {
                                 | TIMER_SCRIPT_QUIET
                                 | TIMER_EVERYTHING
                                 | TIMER_PEEK_FRONT
+                                | TIMER_HELD_RETRY
                                 | TIMER_EVERYTHING_STATUS
                                 | TIMER_EVERYTHING_SETUP
                                 | TIMER_DIALOG_OFFER
@@ -2112,6 +2120,7 @@ impl App {
                                             TIMER_SCRIPT_QUIET => app.show_long_script_runs(),
                                             TIMER_EVERYTHING => app.send_everything_query(),
                                             TIMER_PEEK_FRONT => app.peek_keyboard_left(true),
+                                            TIMER_HELD_RETRY => app.retry_held(),
                                             TIMER_EVERYTHING_STATUS => {
                                                 // Everything was started or installed: the
                                                 // smart fences waiting for it search now
@@ -2871,13 +2880,15 @@ impl App {
 
         // CLI named pipe: requests land in `ipc_pending`, the control window is poked.
         let ipc_pending: PendingQueue = Arc::new(Mutex::new(VecDeque::new()));
-        let ipc = match pecofence_platform::pipe::ipc_pipe_name(args.instance.as_deref()) {
-            Ok(name) => IpcServer::start(&name, control.hwnd(), ipc_pending.clone()),
+        let ipc_pipe = match pecofence_platform::pipe::ipc_pipe_name(args.instance.as_deref()) {
+            Ok(name) => Some(name),
             Err(error) => {
                 tracing::warn!(target: "pecofence::ipc", %error, "user SID unavailable; CLI disabled");
                 None
             }
         };
+        let ipc = (ipc_pipe.as_deref())
+            .and_then(|name| IpcServer::start(name, control.hwnd(), ipc_pending.clone(), false));
         let rating = rating::RatingPrompt::load(
             state.config_path().parent().unwrap_or(Path::new(".")),
             pecofence_platform::process::is_packaged(),
@@ -2934,6 +2945,8 @@ impl App {
             deleting: HashSet::new(),
             ipc_pending,
             _ipc: ipc,
+            ipc_pipe,
+            held_retry_ms: 0,
             ipc_warnings: Vec::new(),
             ipc_disk: None,
             ipc_subscribers: Vec::new(),
@@ -3151,6 +3164,9 @@ impl App {
             });
         }
         app.sync_peek_hotkey();
+        if app._ipc.is_none() && app.ipc_pipe.is_some() {
+            app.arm_held_retry("the command line's pipe");
+        }
         app.sync_windows_desktop_hotkey();
         app.sync_dialog_jump();
         app.sync_theme_watcher();
