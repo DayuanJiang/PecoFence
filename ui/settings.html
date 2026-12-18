@@ -1362,7 +1362,7 @@
       + (live.offerRealtime ? t("。打开下面的“动态壁纸实时渲染”，栅栏里就显示正在播放的壁纸") : '')
       // The Microsoft Store edition asks Windows before a live stream, and Windows asks the user
       // "Let PecoFence turn off the screenshot border ...?". The user answered No: no stream runs.
-      + (live.borderStays ? t("。Windows 没有允许 PecoFence 去掉截图边框，所以实时渲染没有开始。可以在 Windows 设置 › 隐私和安全性 › 屏幕截图边框 里允许") : '');
+      + (live.borderStays ? t("。Windows 没有允许 PecoFence 去掉截图边框，所以实时渲染没有开始。可以在 Windows 设置的“隐私和安全性”里，找到截图边框那一项来允许") : '');
     preview.classList.toggle('chameleon', !!settings.icons.chameleon);
     preview.style.setProperty('--preview-icon-size', previewIconPx(settings.iconSize || 48) + 'px');
     preview.style.setProperty('--preview-tint', settings.icons.tintRgb ? '#' + rgbToHex(settings.icons.tintRgb) : 'transparent');

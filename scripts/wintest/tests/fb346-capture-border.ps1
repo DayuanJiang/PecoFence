@@ -139,7 +139,7 @@ for ($i = 0; $i -lt 20 -and -not $note; $i++) {
   if (-not $note) { Start-Sleep -Milliseconds 500 }
 }
 Shot 'N-settings'
-Check 'N Settings says under 主题风格 that Windows did not allow it and where to change the answer' ("$note" -match '所以实时渲染没有开始。可以在 Windows 设置 › 隐私和安全性 › 屏幕截图边框 里允许') "$note"
+Check 'N Settings says under 主题风格 that Windows did not allow it and where to change the answer' ("$note" -match '所以实时渲染没有开始。可以在 Windows 设置的“隐私和安全性”里，找到截图边框那一项来允许') "$note"
 [G]::SetForegroundWindow($sw) | Out-Null; Start-Sleep -Milliseconds 300; Chord 0x12 0x73; Start-Sleep -Seconds 2
 PfQuit
 
