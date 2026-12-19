@@ -3881,15 +3881,15 @@ impl FenceWindow {
         });
     }
 
-    /// Marks the window as part of the desktop selection: a white ring just outside it (like
-    /// the drop outline), drawn with its shadow.
+    /// Marks the window as part of the desktop selection, or as the fence Settings › 「栅栏」
+    /// edits: a white ring just outside it (like the drop outline), drawn with its shadow.
     pub fn set_group_selected(&self, on: bool) {
         self.with_view(|v| {
             v.shadow.set_ring(on.then(|| selection_ring(&v.theme)));
             v.update_shadow();
             if v.is_clear() {
                 // The ring lives in the shadow, which a fully transparent plate hides at rest:
-                // a selected fence shows its plate.
+                // a fence of the desktop selection shows its plate (`plate_visible_target`).
                 let _ = v.redraw_chrome_only();
             }
         });

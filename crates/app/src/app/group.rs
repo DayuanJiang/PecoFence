@@ -600,11 +600,12 @@ impl App {
         }
         for (hwnd, id) in &old {
             if !selection.contains(&(*hwnd, *id))
-                && self.settings_ring != Some(*id)
                 && let Some(w) = self.fences.get(id)
                 && w.hwnd() == *hwnd
             {
-                w.set_group_selected(false);
+                // The fence Settings edits keeps its ring and is drawn again: only the
+                // selection holds the plate of a fully transparent fence.
+                w.set_group_selected(self.settings_ring == Some(*id));
             }
         }
         for (hwnd, id) in &selection {

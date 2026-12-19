@@ -1021,6 +1021,15 @@ impl FenceViewState {
         self.roll_target() && rolled_row_needs_plate(self.mouse_inside, &self.title)
     }
 
+    /// The fence is part of the desktop selection (a marquee on the desktop, Ctrl+click on
+    /// titles). The ring Settings › 「栅栏」 puts around the fence it edits is not one: with it
+    /// a fully transparent fence kept its plate for as long as the page was open, so 「全透明」
+    /// picked there looked like 「默认」 (feedback #327).
+    fn desktop_selected(&self) -> bool {
+        (self.behavior.selection.try_borrow())
+            .is_ok_and(|s| s.iter().any(|(hwnd, _)| *hwnd == self.hwnd))
+    }
+
     /// Whether the plate is shown right now: always, except on a fully transparent fence,
     /// whose plate appears while the pointer is over it, floats above other windows (Peek)
     /// or is selected with a desktop marquee (the ring is part of the shadow), while
@@ -1034,7 +1043,7 @@ impl FenceViewState {
         }
         !self.is_clear()
             || self.pointer_reveals()
-            || self.shadow.ring().is_some()
+            || self.desktop_selected()
             || self.rolled_plate()
             || self.behavior.floating.get()
             || self.merge_hint
