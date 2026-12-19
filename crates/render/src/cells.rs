@@ -670,6 +670,14 @@ impl FenceChrome {
             (Some(_), CellMark::Swatch(_)) => {
                 ((look::COLOR_SWATCH_SIZE + NOTE_BOX_GAP) * tt.k).round()
             }
+            // A switch alone ends where its track ends (it stands at a column's edge).
+            (Some(_), CellMark::Switch { .. }) => {
+                let gap = match cell.text.is_empty() {
+                    true => 0.0,
+                    false => look::TOGGLE_SWITCH_CONTENT_GAP,
+                };
+                ((look::TOGGLE_SWITCH_SIZE[0] + gap) * tt.k).round()
+            }
             (Some(_), _) => tt.todo_room(),
         }
     }

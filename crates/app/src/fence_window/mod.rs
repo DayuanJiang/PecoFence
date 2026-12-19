@@ -1210,6 +1210,8 @@ pub struct ScriptCellView {
 pub enum Control {
     /// `checkbox`: a click turns it over.
     Checkbox,
+    /// `checkbox` with `switch`: a check box drawn as a switch.
+    Switch,
     /// `range`: a slider from `min` to `max` in steps of `step`.
     Range { min: f64, max: f64, step: f64 },
     /// `radio`: one of the inputs of its `name` is chosen; its `value` and its own id.

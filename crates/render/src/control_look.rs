@@ -105,7 +105,31 @@ pub const SLIDER_INNER_THUMB_WIDTH: f32 = 12.0;
 /// The template's scale of SliderInnerThumb at rest, under the pointer and pressed.
 pub const SLIDER_INNER_THUMB_SCALE: [f32; 3] = [0.86, 1.167, 0.71];
 
+// controls/dev/CommonStyles/ToggleSwitch_themeresources.xaml
+
+/// OuterBorder: the track of a switch. SwitchKnobOn and SwitchKnobOff: its knob at rest, under
+/// the pointer and held, when it stands 3 from the track's end. The column between a switch
+/// and its content.
+pub const TOGGLE_SWITCH_SIZE: [f32; 2] = [40.0, 20.0];
+pub const TOGGLE_SWITCH_KNOB: [[f32; 2]; 3] = [[12.0, 12.0], [14.0, 14.0], [17.0, 14.0]];
+pub const TOGGLE_SWITCH_KNOB_HELD_MARGIN: f32 = 3.0;
+pub const TOGGLE_SWITCH_CONTENT_GAP: f32 = 12.0;
+
 // controls/dev/CommonStyles/Common_themeresources_any.xaml
+
+/// ControlAltFillColorSecondary, Tertiary and Quarternary: ToggleSwitchFillOff at rest, under
+/// the pointer and held. (ControlAltFillColorDisabled, a switch that is off and disabled,
+/// is clear.)
+pub const CONTROL_ALT_FILL_COLOR: [Shade; 3] = [
+    Shade(0x0600_0000, 0x1900_0000),
+    Shade(0x0F00_0000, 0x0BFF_FFFF),
+    Shade(0x1800_0000, 0x12FF_FFFF),
+];
+/// ControlStrongStrokeColorDisabled and AccentFillColorDisabled, the same two values:
+/// ToggleSwitchStrokeOffDisabled and ToggleSwitchFillOnDisabled.
+pub const CONTROL_STRONG_STROKE_COLOR_DISABLED: Shade = Shade(0x3700_0000, 0x28FF_FFFF);
+/// TextOnAccentFillColorDisabled: ToggleSwitchKnobFillOnDisabled.
+pub const TEXT_ON_ACCENT_FILL_COLOR_DISABLED: Shade = Shade(0xFFFF_FFFF, 0x87FF_FFFF);
 
 /// ControlFillColorDefault, Secondary and Tertiary: TextControlBackground,
 /// ComboBoxBackground and ButtonBackground at rest, under the pointer (PointerOver) and

@@ -608,8 +608,11 @@ fn clicks(view: &Value) -> Vec<(&'static str, Value)> {
             };
             match kind {
                 Some("checkbox") => {
-                    let on = input.get("checked").and_then(Value::as_bool) != Some(true);
-                    out.push(("change", json!({ "id": id, "checked": on })));
+                    // (A switch that is disabled takes no click.)
+                    let set = |name: &str| input.get(name).and_then(Value::as_bool) == Some(true);
+                    if !(set("switch") && set("disabled")) {
+                        out.push(("change", json!({ "id": id, "checked": !set("checked") })));
+                    }
                     continue;
                 }
                 Some("range") => {

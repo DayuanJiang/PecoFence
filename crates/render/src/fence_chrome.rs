@@ -5449,14 +5449,17 @@ pub enum CellShape {
     Glyph,
 }
 
-/// The box before a cell's text: a check box, a radio button (round, a dot when it is chosen)
-/// or the swatch of a colour.
+/// The box before a cell's text: a check box, a radio button (round, a dot when it is chosen),
+/// the swatch of a colour, or a switch (`disabled`: it takes no click).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum CellMark {
     #[default]
     Check,
     Radio,
     Swatch(ColorF),
+    Switch {
+        disabled: bool,
+    },
 }
 
 /// How far a plugin's blurred text is blurred (the Gaussian's deviation, DIPs).
@@ -7035,6 +7038,7 @@ struct TodoBrushes {
     check: Brush,
     ink: ColorF,
     accent_color: ColorF,
+    theme: Theme,
 }
 
 impl TodoBrushes {
@@ -7054,6 +7058,7 @@ impl TodoBrushes {
             })?,
             ink: theme.text_primary,
             accent_color: accent,
+            theme: *theme,
         })
     }
 
@@ -7128,6 +7133,36 @@ impl TodoBrushes {
                 self.ring.set_color(with_alpha(self.ink, ring_a));
                 let ring = Ellipse::circle(centre, (edge - px.hair()) / 2.0);
                 session.draw_ellipse(&ring, &self.ring, px.hair());
+            }
+            CellMark::Switch { disabled } => {
+                let [w, h] = look::TOGGLE_SWITCH_SIZE.map(|v| (v * tt.k).round());
+                let top = px.snap(at.1 + (line_h - h) / 2.0);
+                let track = Rect::from_xywh(px.snap(at.0), top, w, h);
+                let state = (!disabled).then_some(state);
+                let (fill, edge, knob, size) = controls::switch_look(&self.theme, done, state);
+                self.fill.set_color(fill);
+                session.fill_rounded_rect(&RoundedRect::uniform(track, h / 2.0), &self.fill);
+                if let Some(edge) = edge {
+                    self.ring.set_color(edge);
+                    session.draw_rounded_rect(&px.ring(track, h / 2.0), &self.ring, px.hair());
+                }
+                // The knob stands in the middle of the track's first or last square; held, it
+                // is wider and stands a little off the track's end.
+                let [kw, kh] = size.map(|v| v * tt.k);
+                let off = match state {
+                    Some(TodoBoxState::Pressed) => {
+                        look::TOGGLE_SWITCH_KNOB_HELD_MARGIN * tt.k + kw / 2.0
+                    }
+                    _ => h / 2.0,
+                };
+                let mid = if done {
+                    track.right - off
+                } else {
+                    track.left + off
+                };
+                let spot = Rect::from_xywh(mid - kw / 2.0, top + (h - kh) / 2.0, kw, kh);
+                self.fill.set_color(knob);
+                session.fill_rounded_rect(&RoundedRect::uniform(spot, kh / 2.0), &self.fill);
             }
             CellMark::Swatch(color) => {
                 // A swatch in the colour, a square with round corners, in a neutral hairline

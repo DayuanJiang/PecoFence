@@ -317,6 +317,7 @@ impl App {
                     let range = i.kind == "range";
                     let own = i.id.clone().or(r.id.clone());
                     let (control, id) = match i.kind.as_str() {
+                        "checkbox" if i.switch => (Control::Switch, own),
                         "checkbox" => (Control::Checkbox, own),
                         "range" => (Control::Range { min, max, step }, own),
                         "color" => (Control::Color(i.value.clone()), own),
@@ -331,7 +332,8 @@ impl App {
                     ScriptCellView {
                         text: r.text.clone(),
                         tip: r.tip.clone(),
-                        clickable: true,
+                        // (A switch that is disabled takes no click.)
+                        clickable: !(i.switch && i.disabled),
                         slider: range.then(|| ((at - min) / (max - min).max(1e-9)) as f32),
                         checkbox: (!range).then_some(i.checked),
                         id,
@@ -657,7 +659,10 @@ impl App {
         let id = c.id.clone();
         let (name, data) = match c.control.clone() {
             None => return false,
-            Some(Control::Checkbox) => {
+            Some(Control::Checkbox | Control::Switch) => {
+                if !c.clickable {
+                    return true;
+                }
                 let on = c.checkbox != Some(true);
                 c.checkbox = Some(on);
                 ("change", json!({ "id": id, "checked": on }))

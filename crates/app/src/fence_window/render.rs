@@ -2605,6 +2605,9 @@ impl FenceViewState {
                         image: picture(&self.script_images, key, c.image_height),
                         mark: match &c.control {
                             Some(super::Control::Radio { .. }) => CellMark::Radio,
+                            Some(super::Control::Switch) => CellMark::Switch {
+                                disabled: !c.clickable,
+                            },
                             Some(super::Control::Color(value)) => {
                                 (color_of(true, &Some(value.clone())))
                                     .map_or(CellMark::Check, CellMark::Swatch)

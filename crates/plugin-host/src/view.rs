@@ -1109,6 +1109,11 @@ pub struct Input {
     /// radios of one name one is chosen), `range` and `number` (`min`, `max`, `step`) and
     /// `color` (its value `#rrggbb`). A number may be written as a number or as a text.
     pub checked: bool,
+    /// `switch` on a `checkbox` (PecoFence 0.5.7, as WebKit's `<input type="checkbox" switch>`):
+    /// it is drawn as a switch and sends what a check box sends. `disabled`: a switch that
+    /// takes no click and is drawn pale.
+    pub switch: bool,
+    pub disabled: bool,
     pub name: Option<String>,
     #[serde(deserialize_with = "number")]
     pub min: Option<f64>,
@@ -2708,7 +2713,7 @@ mod tests {
     #[test]
     fn the_inputs_of_html_are_read_with_numbers_as_numbers_or_texts() {
         let (r, dropped) = rows(
-            r##"{"rows":[{"input":{"type":"checkbox","id":"wifi","checked":true},"text":"Wi-Fi"},
+            r##"{"rows":[{"input":{"type":"checkbox","id":"wifi","checked":true,"switch":true,"disabled":true},"text":"Wi-Fi"},
               {"input":{"type":"range","id":"vol","min":0,"max":"100","step":5,"value":40}},
               {"input":{"type":"radio","name":"unit","value":"c","checked":true},"text":"Celsius"},
               {"input":{"type":"number","id":"min","value":"25","min":5,"max":120,"step":5}},
@@ -2722,6 +2727,7 @@ mod tests {
         assert!(r[6].input.is_none() && r[6].text == "kept");
         let input = |i: usize| r[i].input.as_ref().expect("an input");
         assert!(input(0).checked && input(0).is_control() && !input(0).is_field());
+        assert!(input(0).switch && input(0).disabled && !input(1).switch && !input(1).disabled);
         assert!(!input(0).is_button() && !input(3).is_button());
         assert_eq!(
             (input(1).value.as_str(), input(1).span()),
