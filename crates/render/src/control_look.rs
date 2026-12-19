@@ -125,8 +125,8 @@ pub const CONTROL_ALT_FILL_COLOR: [Shade; 3] = [
     Shade(0x0F00_0000, 0x0BFF_FFFF),
     Shade(0x1800_0000, 0x12FF_FFFF),
 ];
-/// ControlStrongStrokeColorDisabled and AccentFillColorDisabled, the same two values:
-/// ToggleSwitchStrokeOffDisabled and ToggleSwitchFillOnDisabled.
+/// AccentFillColorDisabled: ToggleSwitchFillOnDisabled. (ControlStrongStrokeColorDisabled,
+/// ToggleSwitchStrokeOffDisabled, has the same two values and is not used: see switch_look.)
 pub const CONTROL_STRONG_STROKE_COLOR_DISABLED: Shade = Shade(0x3700_0000, 0x28FF_FFFF);
 /// TextOnAccentFillColorDisabled: ToggleSwitchKnobFillOnDisabled.
 pub const TEXT_ON_ACCENT_FILL_COLOR_DISABLED: Shade = Shade(0xFFFF_FFFF, 0x87FF_FFFF);

@@ -126,6 +126,10 @@ pub(crate) fn texts_on_fills(theme: &Theme) -> [(ColorF, ColorF); 3] {
 /// A switch as WinUI's ToggleSwitch has it, on or off, at rest, under the pointer, held, or
 /// disabled (`state` None): its track's fill and edge, its knob's colour, and the knob's width
 /// and height in DIPs. On, the track is the accent, which darkens as an accent button's does.
+/// Off, the edge is the secondary text's ink as the knob is (WinUI's ControlStrongStroke,
+/// black at 45 % and white at 55 %, receded over a bright part of the wallpaper): that ink is
+/// what a fence's plate and backing are made readable for. Disabled and off, the edge is as
+/// pale as the knob (ControlStrongStrokeColorDisabled left a track that could not be seen).
 pub(super) fn switch_look(
     theme: &Theme,
     on: bool,
@@ -148,7 +152,7 @@ pub(super) fn switch_look(
         ),
         (None, false) => {
             let dot = of(look::TEXT_FILL_COLOR_DISABLED);
-            (ColorF::TRANSPARENT, Some(pale), dot, knob)
+            (ColorF::TRANSPARENT, Some(dot), dot, knob)
         }
         (Some(_), true) => {
             let black = ColorF::from_rgba8(0, 0, 0, 0xFF);
@@ -169,13 +173,8 @@ pub(super) fn switch_look(
             )
         }
         (Some(_), false) => {
-            let edge = of(look::CONTROL_STRONG_STROKE_COLOR_DEFAULT);
-            (
-                of(look::CONTROL_ALT_FILL_COLOR[at]),
-                Some(edge),
-                theme.text_secondary,
-                knob,
-            )
+            let ink = theme.text_secondary;
+            (of(look::CONTROL_ALT_FILL_COLOR[at]), Some(ink), ink, knob)
         }
     }
 }
@@ -595,9 +594,9 @@ mod tests {
             Some(TodoBoxState::Hover),
             Some(TodoBoxState::Pressed),
         );
-        // Off: the alt fills, the strong edge, a knob in the secondary text's colour that
+        // Off: the alt fills, an edge and a knob in the secondary text's colour, a knob that
         // grows under the pointer and widens while held.
-        let edge = Some(rgba(0, 0, 0, 0x72));
+        let edge = Some(light.text_secondary);
         let off = |state| switch_look(&light, false, state);
         assert_eq!(
             off(rest),
@@ -611,7 +610,10 @@ mod tests {
         assert_eq!(off(held).3, [17.0, 14.0]);
         let white = |a: u8| rgba(0xFF, 0xFF, 0xFF, a);
         let off_dark = switch_look(&dark, false, over);
-        assert_eq!((off_dark.0, off_dark.1), (white(0x0B), Some(white(0x8B))));
+        assert_eq!(
+            (off_dark.0, off_dark.1),
+            (white(0x0B), Some(dark.text_secondary))
+        );
         // On: the accent without an edge, darker under the pointer and held, and the knob
         // in the colour of text on the accent.
         let on = |theme: &Theme, state| switch_look(theme, true, state);
@@ -619,18 +621,10 @@ mod tests {
         assert_eq!(on(&light, rest), (accent, None, white(0xFF), [12.0; 2]));
         assert!(on(&light, over).0.b < accent.b && on(&light, held).0.b < on(&light, over).0.b);
         assert_eq!(on(&dark, rest).2, rgba(0, 0, 0, 0xFF));
-        // Disabled: a clear track in a pale edge, or a pale fill; a pale knob.
-        let pale = rgba(0, 0, 0, 0x37);
+        // Disabled: a clear track with an edge as pale as its knob, or a pale fill.
+        let (pale, dot) = (rgba(0, 0, 0, 0x37), rgba(0, 0, 0, 0x5C));
         let no = |on| switch_look(&light, on, None);
-        assert_eq!(
-            no(false),
-            (
-                ColorF::TRANSPARENT,
-                Some(pale),
-                rgba(0, 0, 0, 0x5C),
-                [12.0; 2]
-            )
-        );
+        assert_eq!(no(false), (ColorF::TRANSPARENT, Some(dot), dot, [12.0; 2]));
         assert_eq!(no(true), (pale, None, white(0xFF), [12.0; 2]));
         assert_eq!(switch_look(&dark, true, None).2, white(0x87));
     }
