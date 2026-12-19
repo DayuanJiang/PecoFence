@@ -371,6 +371,8 @@ owner-settings-open 2  ec2    release owner-settings-host.ps1        --var Part=
 owner-settings-page 2  ec2    debug   owner-settings-host.ps1        --var Part=RDK
 issues-settings    2   ec2    debug   issues-settings.ps1
 owner-settings-ui  1   ec2    debug   owner-settings-ui.ps1
+# Small wishes of 0.5.7: the fence picker of Settings marks a fence hidden while empty (feedback #376); 关于 has the link 更新内容, which opens the running version's release page (feedback #281); the tip of an icon writes the size by its magnitude (feedback #262); a marker file beside the program makes a copy portable (feedback #326).
+wishes-a1          1   ec2    debug   wishes-a1.ps1
 owner-editor-A     2   ec2    debug   owner-smart-editor.ps1         --var Part=A
 owner-editor-B     2   ec2    debug   owner-smart-editor.ps1         --var Part=B
 shellext-delete    2   ec2    release shellext-fault.ps1             --extra @shellext --var Part=D
