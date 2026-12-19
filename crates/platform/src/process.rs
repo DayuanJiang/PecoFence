@@ -468,6 +468,18 @@ pub fn allow_foreground_handoff() {
         unsafe { crate::store_bindings::AllowSetForegroundWindow(crate::store_bindings::ASFW_ANY) };
 }
 
+/// The program file of the process at the server end of `pipe` (a connected client handle).
+pub fn pipe_server_image(pipe: &std::fs::File) -> Option<std::path::PathBuf> {
+    use std::os::windows::io::AsRawHandle;
+    windows_core::link!("kernel32.dll" "system" fn GetNamedPipeServerProcessId(pipe: HANDLE, pid: *mut u32) -> windows_core::BOOL);
+    let mut pid = 0u32;
+    // SAFETY: a plain FFI call on a live pipe handle.
+    unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut pid) }
+        .ok()
+        .ok()?;
+    image_path(pid)
+}
+
 /// How long ago the process at the server end of `pipe` (a connected client handle) started.
 pub fn pipe_server_age(pipe: &std::fs::File) -> Option<std::time::Duration> {
     use std::os::windows::io::AsRawHandle;

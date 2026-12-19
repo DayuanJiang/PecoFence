@@ -620,6 +620,9 @@ mod tests {
         assert_eq!(safe_text("error", blocked), "os error 1260");
         assert_eq!(safe_text("code", "Some(1260)"), "Some(1260)");
         assert_eq!(safe_text("code", "Some(-1073741819)"), "Some(-1073741819)");
+        // A second start's version comes from another process: numbers stay, text goes.
+        assert_eq!(safe_text("version", "0.5.7"), "0.5.7");
+        assert_eq!(safe_text("version", r"0.5.7 C:\Users\jane"), OMITTED);
     }
 
     #[test]

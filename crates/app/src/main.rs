@@ -326,7 +326,7 @@ fn show_running_settings(instance: Option<&str>, asked: bool) {
     const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
     const STARTUP: std::time::Duration = std::time::Duration::from_secs(30);
     pecofence_platform::process::allow_foreground_handoff();
-    let request = pecofence_ipc::Request::new(pecofence_ipc::Method::SettingsOpenUi);
+    let mut request = pecofence_ipc::Request::new(pecofence_ipc::Method::SettingsOpenUi);
     let Ok(name) = pecofence_platform::pipe::ipc_pipe_name(instance) else {
         return;
     };
@@ -342,6 +342,14 @@ fn show_running_settings(instance: Option<&str>, asked: bool) {
     {
         return;
     }
+    // For the running copy's log: which copy was started. This process writes no log.
+    let running = pecofence_platform::process::pipe_server_image(&pipe);
+    request.second_start = Some(pecofence_ipc::SecondStartNote {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        same_exe: running
+            .zip(std::env::current_exe().ok())
+            .map(|(running, this)| running.as_os_str().eq_ignore_ascii_case(this.as_os_str())),
+    });
     if let Ok(line) = serde_json::to_string(&request) {
         let _ = writeln!(pipe, "{line}");
     }

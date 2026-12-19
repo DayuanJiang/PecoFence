@@ -41,8 +41,26 @@ pub struct Request {
     /// without executing it.
     #[serde(default = "default_timeout")]
     pub timeout_ms: u32,
+    /// Left by a second start of `pecofence.exe` that hands over to the running copy, for the
+    /// running copy's log; the CLI sends none. A copy that does not know the key skips it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "describe", schemars(skip))]
+    pub second_start: Option<SecondStartNote>,
     #[serde(flatten)]
     pub method: Method,
+}
+
+/// Which copy of PecoFence was started while another one runs (feedback #303: a newer version
+/// started from its own folder only opens the running copy's settings window, and the running
+/// copy's log did not say that this had happened).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "describe", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SecondStartNote {
+    /// The version of the copy that was started.
+    pub version: String,
+    /// Whether it is the running copy's own program file; `None` when that could not be read.
+    pub same_exe: Option<bool>,
 }
 
 fn default_timeout() -> u32 {
@@ -54,6 +72,7 @@ impl Request {
         Self {
             protocol: PROTOCOL_VERSION,
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            second_start: None,
             method,
         }
     }
@@ -844,6 +863,28 @@ mod tests {
         let back: Request = serde_json::from_str(r#"{"protocol":1,"method":"peek.end"}"#).unwrap();
         assert_eq!(back.method, Method::PeekEnd);
         assert_eq!(back.timeout_ms, DEFAULT_TIMEOUT_MS);
+    }
+
+    #[test]
+    fn a_second_starts_note_travels_and_a_copy_without_the_key_skips_it() {
+        let mut request = Request::new(Method::SettingsOpenUi);
+        request.second_start = Some(SecondStartNote {
+            version: "0.5.7".into(),
+            same_exe: Some(false),
+        });
+        let text = serde_json::to_string(&request).unwrap();
+        assert!(
+            text.contains(r#""secondStart":{"version":"0.5.7","sameExe":false}"#),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
+        // The request type of 0.5.6 and before is this one without the key: a key the type
+        // does not have is skipped, so an older running copy still opens its settings window.
+        let unknown =
+            r#"{"protocol":1,"timeoutMs":15000,"aLaterKey":{"n":1},"method":"settings.openUi"}"#;
+        let read: Request = serde_json::from_str(unknown).unwrap();
+        assert_eq!(read.method, Method::SettingsOpenUi);
+        assert_eq!(read.second_start, None);
     }
 
     #[test]

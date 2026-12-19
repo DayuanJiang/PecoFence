@@ -689,6 +689,16 @@ impl App {
                 );
                 continue;
             }
+            if let Some(note) = &request.second_start {
+                // The version is another process's text: the shareable log keeps it only
+                // when it is numbers (`share_log::safe_text`).
+                tracing::info!(
+                    target: "pecofence::ipc",
+                    version = %note.version,
+                    same_exe = ?note.same_exe,
+                    "a second start of PecoFence handed over to this copy"
+                );
+            }
             let started = Instant::now();
             let response = match &request.method {
                 // Streams need the connection's channel; every other method is stateless.
