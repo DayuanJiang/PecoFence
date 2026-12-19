@@ -1223,6 +1223,8 @@ impl FenceViewState {
             self.lock_press = None;
             self.pulse_lock(if press.leave_only {
                 "edge drag out of a locked fence"
+            } else if self.tab_drag.is_some() {
+                "tab drag on a locked fence"
             } else {
                 "drag on a locked fence"
             });

@@ -441,7 +441,7 @@
   "鼠标悬停时显示": "On hover",
   "也可以在栅栏内按住 Ctrl 滚动鼠标滚轮": "You can also use Ctrl+mouse wheel inside a fence",
   "高度跟随内容行数，内容增减时平滑过渡": "Height adjusts smoothly as content rows change",
-  "边框不再可拖动缩放；标题仍可点击、右键、双击。鼠标移到栅栏上时，标题栏里会显示一个锁的图标": "The fence can't be moved or resized; you can still click, right-click and double-click the title. A lock icon shows in the title bar while the pointer is over the fence",
+  "栅栏不能再拖动或缩放，标签页也不能拖着换位置或拖出去；标题仍可点击、右键、双击。鼠标移到栅栏上时，标题栏里会显示一个锁的图标": "The fence can't be moved or resized, and its tabs can't be dragged to another place or out of it; you can still click, right-click and double-click the title. A lock icon shows in the title bar while the pointer is over the fence",
   "其他栅栏隐藏时，这个栅栏仍留在桌面上": "When you double-click the desktop to hide fences, this one stays",
   "贴到屏幕顶边并收起，鼠标悬停时展开，像一个下拉抽屉": "Dock and roll up at the top; hover to expand like a drawer",
   "悬停展开时显示在窗口前面": "Bring to front on hover",

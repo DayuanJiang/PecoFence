@@ -417,7 +417,7 @@
   "鼠标悬停时显示": "Beim Daraufzeigen",
   "也可以在栅栏内按住 Ctrl 滚动鼠标滚轮": "Auch mit Strg+Mausrad im Bereich änderbar",
   "高度跟随内容行数，内容增减时平滑过渡": "Höhe passt sich bei geänderter Zeilenzahl fließend an",
-  "边框不再可拖动缩放；标题仍可点击、右键、双击。鼠标移到栅栏上时，标题栏里会显示一个锁的图标": "Größenänderung sperren; Titelklicks und Kontextmenü bleiben verfügbar. Zeigt die Maus auf den Bereich, erscheint in der Titelleiste ein Schloss",
+  "栅栏不能再拖动或缩放，标签页也不能拖着换位置或拖出去；标题仍可点击、右键、双击。鼠标移到栅栏上时，标题栏里会显示一个锁的图标": "Der Bereich lässt sich nicht mehr verschieben oder in der Größe ändern, und seine Tabs lassen sich nicht umordnen oder herausziehen; Titelklicks und Kontextmenü bleiben verfügbar. Zeigt die Maus auf den Bereich, erscheint in der Titelleiste ein Schloss",
   "其他栅栏隐藏时，这个栅栏仍留在桌面上": "Dieser Bereich bleibt sichtbar, wenn die anderen ausgeblendet werden",
   "贴到屏幕顶边并收起，鼠标悬停时展开，像一个下拉抽屉": "Oben andocken und einklappen; klappt beim Daraufzeigen wie eine Schublade aus",
   "悬停展开时显示在窗口前面": "Beim Daraufzeigen nach vorne holen",

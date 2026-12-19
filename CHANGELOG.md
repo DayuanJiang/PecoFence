@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 「锁定位置和大小」 also holds the tabs of a fence (feedback #143: with 悬停展开 and 悬停切换标签页 on, a click on a tab that moved a little changed the order of the tabs or tore one off as a fence of its own, in a locked fence too; 0.5.6 and earlier). A drag on a tab of a locked fence, a tool's tab included, moves nothing: the lock glyph pulses and the pointer shows the "not allowed" sign, as for a drag on the title. A click still switches, the tab's menu still moves and splits tabs, and another fence can still be dropped on the title to become a tab. The option's line in 设置 › 栅栏 says it, in all 11 languages.
+  - For the desktop tests: the new steps file `fb143-locked-tabs.ps1` (the lines `locked-tabs` and `locked-tabs-150`).
 - A title row filled by its tabs keeps 24 px free before the fold arrow to move the fence by (feedback #286: with many tabs there was no place left to drag the fence; 0.5.6 and earlier). The tabs took every press in such a row: a drag there tore a tab off. The strip now ends 24 px sooner and scrolls that much sooner; a row whose tabs leave that much by themselves looks as before, and a fence too narrow for one tab beside the free piece keeps none.
   - For the desktop tests: the new steps file `fb286-tab-row-handle.ps1` (the lines `tab-row-handle` and `tab-row-handle-150`, 12 checks; 3 fail on 0.5.6). Unit test: `a_full_tab_row_keeps_a_handle`.
 - 排序方式 has 「升序」 and 「降序」 in place of 「倒序」, as File Explorer's Sort by does (feedback #217, point 2). With 倒序 ticked, a fence by 名称 began with Z, but a fence by 修改日期 began with the oldest file, and the word did not say which. The rows are in the fence menu and in the menu of a loose icon; Settings › 栅栏 › 布局 has the list 「排序方向」 in place of the switch. The order your fences have now stays.

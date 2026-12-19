@@ -135,6 +135,21 @@ pub(super) fn on_mousemove(
         }
         return Some(0);
     }
+    if v.locked && v.tab_drag.is_some() {
+        // 「锁定位置和大小」 holds the tabs too (feedback #143): the pressed tab of a locked fence
+        // stays in its slot and in its fence. The lock glyph's pulse and the pointer's sign came
+        // from `note_lock_drag` above; the tab's menu still splits a tab out. Let go over the
+        // tab it is a click, anywhere else nothing (a rolled-up fence opened after a refused
+        // drag).
+        if let Some(p) = v.pressed {
+            let inside = v.press_hit(p, x, y);
+            if inside != v.press_inside {
+                v.press_inside = inside;
+                v.redraw_for_press(p);
+            }
+        }
+        return Some(0);
+    }
     if let Some(td) = v.tab_drag.as_ref() {
         // A dragged tab is the drag handle: it keeps its pressed look while
         // it follows the pointer along the strip (TabView), so press_inside

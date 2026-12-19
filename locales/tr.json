@@ -441,7 +441,7 @@
   "鼠标悬停时显示": "Üzerine gelince",
   "也可以在栅栏内按住 Ctrl 滚动鼠标滚轮": "Kutu içinde Ctrl+fare tekerleğini de kullanabilirsiniz",
   "高度跟随内容行数，内容增减时平滑过渡": "İçerik satırları değiştikçe yükseklik yumuşakça ayarlanır",
-  "边框不再可拖动缩放；标题仍可点击、右键、双击。鼠标移到栅栏上时，标题栏里会显示一个锁的图标": "Kutu taşınamaz veya boyutlandırılamaz; başlığa yine tıklayabilir, sağ tıklayabilir ve çift tıklayabilirsiniz. İşaretçi kutunun üzerindeyken başlık çubuğunda kilit simgesi görünür",
+  "栅栏不能再拖动或缩放，标签页也不能拖着换位置或拖出去；标题仍可点击、右键、双击。鼠标移到栅栏上时，标题栏里会显示一个锁的图标": "Kutu taşınamaz veya boyutlandırılamaz, sekmeleri de sürüklenerek yer değiştiremez veya ayrılamaz; başlığa yine tıklayabilir, sağ tıklayabilir ve çift tıklayabilirsiniz. İşaretçi kutunun üzerindeyken başlık çubuğunda kilit simgesi görünür",
   "其他栅栏隐藏时，这个栅栏仍留在桌面上": "Kutuları gizlemek için masaüstüne çift tıkladığınızda bu kutu kalır",
   "贴到屏幕顶边并收起，鼠标悬停时展开，像一个下拉抽屉": "Üste yerleştir ve topla; üzerine gelince çekmece gibi açılsın",
   "悬停展开时显示在窗口前面": "Üzerine gelince öne getir",

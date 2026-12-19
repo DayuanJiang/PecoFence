@@ -417,7 +417,7 @@
   "鼠标悬停时显示": "Ao passar o mouse",
   "也可以在栅栏内按住 Ctrl 滚动鼠标滚轮": "Você também pode usar Ctrl+roda do mouse dentro de um grupo",
   "高度跟随内容行数，内容增减时平滑过渡": "A altura se ajusta suavemente ao número de linhas",
-  "边框不再可拖动缩放；标题仍可点击、右键、双击。鼠标移到栅栏上时，标题栏里会显示一个锁的图标": "Desativar redimensionamento; cliques e menu do título continuam disponíveis. Com o mouse sobre o grupo, a barra de título mostra um cadeado",
+  "栅栏不能再拖动或缩放，标签页也不能拖着换位置或拖出去；标题仍可点击、右键、双击。鼠标移到栅栏上时，标题栏里会显示一个锁的图标": "O grupo não pode mais ser movido nem redimensionado, e suas abas não podem ser reordenadas nem retiradas ao arrastar; cliques e menu do título continuam disponíveis. Com o mouse sobre o grupo, a barra de título mostra um cadeado",
   "其他栅栏隐藏时，这个栅栏仍留在桌面上": "Este grupo continua na área de trabalho quando os outros são ocultados",
   "贴到屏幕顶边并收起，鼠标悬停时展开，像一个下拉抽屉": "Prende o grupo recolhido na borda superior; ele se abre ao passar o mouse, como uma gaveta",
   "悬停展开时显示在窗口前面": "Trazer para frente ao passar o mouse",
