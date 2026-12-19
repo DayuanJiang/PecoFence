@@ -38,10 +38,26 @@ function SbStart([int]$away) {
   # Explorer that leaves quickly takes the taskbar's window with it.
   $shellPid = [uint32]0; [Sb]::GetWindowThreadProcessId($tray, [ref]$shellPid) | Out-Null
   [Sb]::PostMessageW($tray, 0x5B4, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  $leave = [Diagnostics.Stopwatch]::StartNew()
   for ($i = 0; $i -lt 40 -and $shellPid -and (Get-Process -Id $shellPid -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
+  $how = "left by itself after $([int]$leave.ElapsedMilliseconds) ms"
+  # A shell that has had a folder window does not leave: Windows keeps its process, with no shell window and
+  # no folder window, for seven minutes and more (measured 2026-12-19 on Server 2025 with no PecoFence on the
+  # box: a folder opened by a double-click's ShellExecute and closed by its X, then the exit command; with
+  # no folder window before, the process leaves in 0.7 s). A line that opens a folder from a fence's menu
+  # leaves a box that way (o2-hardening before this line: three checks failed here). The steps end that
+  # process then: the state under test is the one of a sign-in, no Explorer at all, and a new Explorer
+  # beside the old process starts otherwise (a folder window "Home", the tray icon after 7 s).
+  # It is ended by taskkill: Windows takes its exit code 1 for a shell that left on purpose. After
+  # Stop-Process (exit code -1) Windows had a new shell on screen within a second.
+  if ($shellPid -and (Get-Process -Id $shellPid -ErrorAction SilentlyContinue) -and [Sb]::GetShellWindow() -eq [IntPtr]::Zero) {
+    & taskkill.exe /f /pid $shellPid 2>&1 | Out-Null
+    for ($i = 0; $i -lt 20 -and (Get-Process -Id $shellPid -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
+    $how = "its shell window went, the process stayed 10 s (Windows keeps a shell that has had a folder window) and was ended by the steps"
+  }
   $left = [bool]$shellPid -and -not (Get-Process -Id $shellPid -ErrorAction SilentlyContinue)
   $others = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessId): $($_.CommandLine)" })
-  Check "$away s: Explorer left and there is no shell window" ($left -and [Sb]::GetShellWindow() -eq [IntPtr]::Zero) "the shell's process $shellPid left: $left, shell window $([Sb]::GetShellWindow()); other explorer.exe: $($others -join ' | ')"
+  Check "$away s: Explorer left and there is no shell window" ($left -and [Sb]::GetShellWindow() -eq [IntPtr]::Zero) "the shell's process $($shellPid): $how; shell window $([Sb]::GetShellWindow()); other explorer.exe: $($others -join ' | ')"
   $cur = PfLogPath
   if (Test-Path $cur) { New-Item -ItemType Directory -Force "$PfRun\logs" | Out-Null; Copy-Item $cur "$PfRun\logs\app-$(@(Get-ChildItem "$PfRun\logs\app-*.log" -ErrorAction SilentlyContinue).Count + 1).log" }
   if (-not (Test-Path "$PfApp\pecofence.exe")) { Copy-Item "$PfBin\*" $PfApp -Force }
