@@ -607,6 +607,21 @@ mod tests {
         assert_eq!(error_codes("expected value at line 1 column 1"), None);
     }
 
+    /// The fields of the lines a failed update writes (feedback #303): an HTTP status and an
+    /// exit code are numbers and stay; the error text of a refused download has no Windows
+    /// code and goes, so its status has a field of its own.
+    #[test]
+    fn a_failed_updates_numbers_are_written() {
+        let refused = "HTTP 403 from https://github.com/a/b/releases/download/v1/x.zip";
+        assert_eq!(safe_text("error", refused), OMITTED);
+        assert_eq!(safe_text("http_status", "Some(403)"), "Some(403)");
+        assert_eq!(safe_text("http_status", "None"), "None");
+        let blocked = "This program is blocked by group policy. (os error 1260)";
+        assert_eq!(safe_text("error", blocked), "os error 1260");
+        assert_eq!(safe_text("code", "Some(1260)"), "Some(1260)");
+        assert_eq!(safe_text("code", "Some(-1073741819)"), "Some(-1073741819)");
+    }
+
     #[test]
     fn source_locations_drop_the_build_machine_path() {
         assert_eq!(

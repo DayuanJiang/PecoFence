@@ -319,12 +319,18 @@ fn check(test_instance: bool, ui_language: &str) -> std::result::Result<Done, St
 /// installing (a damaged one fails, and the old copy is started again).
 fn download(release: &Release) -> std::result::Result<Done, String> {
     let setup = release.setup.as_ref().ok_or("the release has no setup")?;
-    let bytes = pecofence_platform::http::get(&setup.url, &user_agent(), "", MAX_SETUP_BYTES)?;
+    let bytes = pecofence_platform::http::get(&setup.url, &user_agent(), "", MAX_SETUP_BYTES)
+        .inspect_err(|e| {
+            tracing::warn!(error = %e, http_status = ?updates::http_status(e), "update: the setup was not downloaded");
+        })?;
     let dir = download_dir();
     let path = dir.join(&setup.name);
     std::fs::create_dir_all(&dir)
         .and_then(|()| std::fs::write(&path, &bytes))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+        .map_err(|e| {
+            tracing::warn!(error = %e, "update: the downloaded setup was not written");
+            format!("{}: {e}", path.display())
+        })?;
     Ok(Done::Downloaded(path))
 }
 
@@ -339,9 +345,11 @@ fn install_zip(
     mut lock: std::fs::File,
 ) -> std::result::Result<Done, String> {
     let started = Instant::now();
-    let replaced = unpack(release, dir)
-        .map_err(|e| (e, 0))
-        .and_then(|()| zip_update::apply(dir, &mut lock));
+    let replaced = unpack(release, dir).map_err(|e| (e, 0)).and_then(|()| {
+        zip_update::apply(dir, &mut lock).inspect_err(|(e, not_back)| {
+            tracing::warn!(error = %e, not_back, "update: the new files did not take the place of the old ones");
+        })
+    });
     match &replaced {
         Ok(files) => tracing::info!(files, "update: the new files are in place"),
         Err((_, 0)) => {
@@ -365,21 +373,36 @@ fn install_zip(
 }
 
 /// Downloads the release's zip, unpacks it into the folder's `TMP`, checks it and starts the
-/// new exe once.
+/// new exe once. Each step that fails writes its own line with the numbers Windows gave (feedback
+/// #303, a work laptop: "update failed error=<omitted>" would not say whether the download, the
+/// unpacking or the start of the new exe was refused).
 fn unpack(release: &Release, dir: &Path) -> std::result::Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let zip = release.zip.as_ref().ok_or("the release has no zip")?;
     let tmp = dir.join(zip_update::TMP);
-    let bytes = pecofence_platform::http::get(&zip.url, &user_agent(), "", MAX_SETUP_BYTES)?;
+    let bytes = pecofence_platform::http::get(&zip.url, &user_agent(), "", MAX_SETUP_BYTES)
+        .inspect_err(|e| {
+            tracing::warn!(error = %e, http_status = ?updates::http_status(e), "update: the zip was not downloaded");
+        })?;
     if bytes.len() as u64 != zip.size {
+        // A page of a proxy or a filter in the zip's place does not begin as a zip does.
+        tracing::warn!(
+            bytes = bytes.len(),
+            listed = zip.size,
+            zip = bytes.starts_with(b"PK"),
+            "update: the download is not the size the release lists"
+        );
         return Err(format!(
             "the zip has {} bytes, the release lists {}",
             bytes.len(),
             zip.size
         ));
     }
-    std::fs::write(tmp.join("new.zip"), &bytes).map_err(|e| format!("writing the zip: {e}"))?;
+    std::fs::write(tmp.join("new.zip"), &bytes).map_err(|e| {
+        tracing::warn!(error = %e, "update: the downloaded zip was not written");
+        format!("writing the zip: {e}")
+    })?;
     // Windows' own tar reads zip files and checks every file's CRC. It runs in the folder and
     // is given no path: its arguments go through the ANSI code page.
     let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
@@ -388,13 +411,21 @@ fn unpack(release: &Release, dir: &Path) -> std::result::Result<(), String> {
         .current_dir(&tmp)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| format!("tar: {e}"))?;
+        .map_err(|e| {
+            tracing::warn!(error = %e, "update: tar did not start");
+            format!("tar: {e}")
+        })?;
     if !tar.status.success() {
+        tracing::warn!(code = ?tar.status.code(), "update: tar did not unpack the zip");
         let said = String::from_utf8_lossy(&tar.stderr);
         return Err(format!("tar: {}", said.lines().next().unwrap_or_default()));
     }
     std::fs::remove_file(tmp.join("new.zip")).map_err(|e| format!("removing the zip: {e}"))?;
-    zip_update::stage(dir)?;
+    zip_update::stage(dir).inspect_err(|e| {
+        // tar unpacked the exe a moment ago: gone now, something removed it (an antivirus).
+        let exe = tmp.join(zip_update::EXE).is_file();
+        tracing::warn!(error = %e, exe, "update: the unpacked files were not taken");
+    })?;
     tracing::info!(bytes = bytes.len(), "update: the zip is unpacked");
     probe(&dir.join(zip_update::NEW).join(zip_update::EXE))
 }
@@ -404,13 +435,19 @@ fn unpack(release: &Release, dir: &Path) -> std::result::Result<(), String> {
 /// for; one that blocks or removes it stops the update here.
 fn probe(exe: &Path) -> std::result::Result<(), String> {
     let started = Instant::now();
+    let mut tries = 0u32;
     let mut child = loop {
+        tries += 1;
         match std::process::Command::new(exe)
             .arg("--update-probe")
             .spawn()
         {
             Ok(child) => break child,
             Err(e) if started.elapsed() > PROBE_WAIT => {
+                // Windows' reason as a number: 5 access denied, 225 a virus or unwanted
+                // software, 1260 blocked by group policy, 4551 blocked by an application
+                // control policy.
+                tracing::warn!(error = %e, code = ?e.raw_os_error(), tries, "update: Windows did not start the new exe");
                 return Err(format!("the new exe does not start: {e}"));
             }
             Err(_) => std::thread::sleep(std::time::Duration::from_millis(500)),
@@ -430,6 +467,14 @@ fn probe(exe: &Path) -> std::result::Result<(), String> {
             }
             other => {
                 let _ = child.kill();
+                let code = other.as_ref().ok().and_then(|ended| ended.as_ref()?.code());
+                tracing::warn!(
+                    code = ?code,
+                    in_time = !matches!(other, Ok(None)),
+                    waited_ms = started.elapsed().as_millis() as u64,
+                    tries,
+                    "update: the new exe started and did not end as it should"
+                );
                 return Err(format!("the new exe did not end well: {other:?}"));
             }
         }
@@ -1135,7 +1180,10 @@ impl App {
                 download_dir().join("setup.log").display()
             ))
             .spawn()
-            .map_err(|e| format!("{}: {e}", setup.display()))?;
+            .map_err(|e| {
+                tracing::warn!(error = %e, code = ?e.raw_os_error(), "update: Windows did not start the downloaded setup");
+                format!("{}: {e}", setup.display())
+            })?;
         tracing::info!(setup = %setup.display(), "update setup started; exiting");
         self.queue.push(Command::Quit("update"));
         Ok(())

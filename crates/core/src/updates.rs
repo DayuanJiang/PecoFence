@@ -335,9 +335,28 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
     }
 }
 
+/// The HTTP status in an error text of the platform's `http::get` (`HTTP 403 from <address>`),
+/// as a number for the log: the shareable log keeps no text of an error but its Windows codes,
+/// and a company's proxy that refuses a download answers with a status, not with such a code.
+pub fn http_status(error: &str) -> Option<u32> {
+    let (status, _) = error.strip_prefix("HTTP ")?.split_once(' ')?;
+    status.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_http_status_of_a_refused_download_is_read_from_the_error_text() {
+        let refused = format!("HTTP 403 from {BASE}v0.5.4/pecofence-v0.5.4-x64-portable.zip");
+        assert_eq!(http_status(&refused), Some(403));
+        assert_eq!(http_status("HTTP 407 from https://example.com/"), Some(407));
+        // WinHTTP's own failures carry a Windows code and no status.
+        assert_eq!(http_status("WinHttpSendRequest: (0x80072EFE)"), None);
+        assert_eq!(http_status("HTTP from nowhere"), None);
+        assert_eq!(http_status(""), None);
+    }
 
     const BASE: &str = "https://github.com/DayuanJiang/PecoFence/releases/download/";
 
