@@ -36,6 +36,18 @@ function ToolsPage() { $script:Cdp = $null; $ok = PfSettings; PageClick 'nav a[d
 function Local($id) { $c = Get-Content "$Config\config.json" -Raw -Encoding UTF8 | ConvertFrom-Json; if ($c.plugins -and $c.plugins.local) { return $c.plugins.local."$id" }; return $null }
 function Back() { return Js "(() => { const g = (i) => document.getElementById(i); if (g('plBack').hidden) return null; return { title: g('plTitle').textContent, by: g('plBy').textContent, does: g('plDoesBox').hidden ? [] : [...document.querySelectorAll('#plDoes li')].map(l => l.textContent) }; })()" }
 function WaitBack($sec = 12) { for ($i = 0; $i -lt $sec * 3; $i++) { $b = Back; if ($b) { return $b }; Start-Sleep -Milliseconds 330 }; return $null }
+# Clicks the question's button once it stands still. The question comes in with a move, and a click at the
+# place read meanwhile missed the button (case X on one box of a whole run, twice: 24 px under it, the
+# question stayed).
+function ClickOk() {
+  $at = $null
+  for ($i = 0; $i -lt 20; $i++) {
+    $r = PageRect '#plOk'
+    if ($r -and $at -and $r.cx -eq $at.cx -and $r.cy -eq $at.cy) { break }
+    $at = $r; Start-Sleep -Milliseconds 200
+  }
+  PageClick '#plOk'
+}
 function ToastText($sec = 6) { for ($i = 0; $i -lt $sec * 4; $i++) { $t = PageToast; if ($t.on) { return "$($t.text)" }; Start-Sleep -Milliseconds 250 }; return '' }
 function LoadFolder([string]$path) {
   PageClick '#plFolder'
@@ -84,7 +96,7 @@ $picked = LoadFolder $Src
 $b = WaitBack
 Log "question: $(ConvertTo-Json $b -Compress -Depth 4)"
 Check 'L the question names the plugin, its folder and says it was not reviewed' ($ok -and $picked -and $b -and $b.title -eq '加载“本地轻量”？' -and $b.by -match [regex]::Escape($Src) -and $b.by -match '未经官方审查') "$($b.title) / $($b.by)"
-PageClick '#plOk'
+ClickOk
 $ms = WaitShows 'local light one' 10
 Check 'L its fence is there and runs main.js from the folder' ($ms -ge 0 -and @(PluginFences 'local-light').Count -eq 1) "$(Shows) after $ms ms"
 $row = Row 'local-light'
@@ -150,7 +162,7 @@ Check 'P the log names what it asks for' ((LogText) -match 'plugin\.json asks fo
 $picked = LoadFolder $Src
 $b = WaitBack
 Check 'P loading it again asks with the new permission in the list' ($picked -and $b -and "$($b.does)" -match '剪贴板') "$($b.does)"
-PageClick '#plOk'
+ClickOk
 $ms = WaitShows 'local light three' 10
 Check 'P and it runs again in the same fence' ($ms -ge 0 -and @(PluginFences 'local-light').Count -eq 1) "$(Shows) after $ms ms"
 
@@ -210,7 +222,7 @@ PfStart -Lang zh-CN
 $ok = ToolsPage
 LoadFolder $Src | Out-Null
 $b = WaitBack
-PageClick '#plOk'
+ClickOk
 $ms = WaitShows 'local light six' 10
 Check 'S loaded again from its folder it runs in the fence it had' ($b -and $ms -ge 0 -and @(PluginFences 'local-light').Count -eq 1) "$(Shows) after $ms ms"
 
@@ -220,7 +232,7 @@ Js "(() => { const r = document.querySelector('.pl-row[data-plugin=""local-light
 Start-Sleep -Seconds 2
 Js "(() => { const b = [...document.querySelectorAll('.pl-detail[data-plugin=""local-light""] .actions button')].find(x => x.textContent === '移除'); if (b) { b.scrollIntoView({ block: 'center' }); b.click(); } return !!b; })()" | Out-Null
 $b = WaitBack 5
-PageClick '#plOk'
+ClickOk
 Start-Sleep -Seconds 3
 Check 'X its fence, the registration, the approval and the log file are gone' ($b -and @(PluginFences 'local-light').Count -eq 0 -and -not (Local 'local-light') -and -not (Test-Path "$Config\local-plugin-approvals\local-light.json") -and -not (Test-Path $LogFile)) "fences=$(@(PluginFences 'local-light').Count) log=$(Test-Path $LogFile)"
 Check 'X the folder is as it was' ((Test-Path "$Src\main.js") -and @(Get-ChildItem $Src -Recurse -Force).Count -eq $files0) ''
