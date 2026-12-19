@@ -244,7 +244,7 @@ fn css_alpha(color: &str) -> f32 {
         "buttonface" => least(look::CONTROL_FILL_COLOR_DEFAULT),
         "buttonborder" => least(look::CONTROL_STROKE_COLOR_DEFAULT),
         "selecteditem" => least(look::SUBTLE_FILL_COLOR_SECONDARY),
-        "scrollbar" => least(look::CONTROL_STRONG_FILL_COLOR_DEFAULT),
+        "scrollbar" => least(look::BAR_GROUND),
         "canvastext" | "graytext" | "accentcolor" | "selecteditemtext" => 1.0,
         c => pecofence_core::script_output::css_rgba(c, false)
             .map_or(0.0, |c| f32::from(c[3]) / 255.0),
@@ -300,9 +300,9 @@ fn css_color(theme: &Theme, color: &str) -> Option<ColorF> {
         "buttonborder" => Some(look::CONTROL_STROKE_COLOR_DEFAULT.of(dark)),
         // The chosen one of several (a segment, a chip), with the fence's text on it.
         "selecteditem" => Some(controls::selected_fill(theme)),
-        // The empty part of a bar (CSS 2's "scroll bar gray area"): a slider's rail, which is
-        // the track of WinUI's ProgressBar too (ControlStrongStrokeColorDefault, the same two).
-        "scrollbar" => Some(look::CONTROL_STRONG_FILL_COLOR_DEFAULT.of(dark)),
+        // The empty part of a bar that shows how full something is (CSS 2's "scroll bar gray
+        // area"): faint, so that the fill is what is read.
+        "scrollbar" => Some(look::BAR_GROUND.of(dark)),
         "canvastext" | "selecteditemtext" => Some(theme.text_primary),
         "graytext" => Some(theme.text_secondary),
         "accentcolor" => Some(theme.accent),
@@ -1517,7 +1517,8 @@ impl FenceChrome {
                 RoundedRect::uniform(r, bar_h / 2.0)
             };
             let bar_w = (content.right - x).max(1.0);
-            p.brush.set_color(with_alpha(p.theme.text_primary, 0.16));
+            let dark = p.theme.text_primary.r > 0.5;
+            p.brush.set_color(look::BAR_GROUND.of(dark));
             p.session.fill_rounded_rect(&bar(bar_w), p.brush);
             if done > 0.0 {
                 p.brush.set_color(row.color.unwrap_or(p.theme.accent));
@@ -1550,8 +1551,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_system_colour_is_drawn_and_a_bars_ground_is_the_sliders_rail() {
-        let rgba = |r: u8, g: u8, b: u8, a: u8| Some(ColorF::from_rgba8(r, g, b, a));
+    fn every_system_colour_is_drawn_and_a_bars_fill_reads_on_its_ground() {
         let (light, dark) = (Theme::light(), Theme::dark());
         for name in pecofence_core::script_output::SYSTEM_COLORS {
             assert!(
@@ -1559,12 +1559,28 @@ mod tests {
                 "{name}"
             );
         }
-        assert_eq!(css_color(&light, "Scrollbar"), rgba(0, 0, 0, 0x72));
-        assert_eq!(
-            css_color(&dark, " scrollbar "),
-            rgba(0xFF, 0xFF, 0xFF, 0x8B)
-        );
-        assert!((css_alpha("Scrollbar") - 114.0 / 255.0).abs() < 0.001);
+        // The plate and the accent's fill as measured on the sheets of the review: Fluent
+        // light on the Windows 10 kind, glass light, Fluent light, glass dark, Fluent dark.
+        let sheets = [
+            (&light, 0x51A9EC, 0x005A9E),
+            (&light, 0xA9CFE5, 0x0067C0),
+            (&light, 0xC0DCEB, 0x0067C0),
+            (&dark, 0x091224, 0x4CC2FF),
+            (&dark, 0x101828, 0x4CC2FF),
+        ];
+        for (theme, plate, fill) in sheets {
+            let rgb = |c: u32| ColorF::from_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 0xFF);
+            let (plate, ground) = (rgb(plate), css_color(theme, " Scrollbar ").unwrap());
+            let mix = |p: f32, g: f32| p + (g - p) * ground.a;
+            let (r, g, b) = (
+                mix(plate.r, ground.r),
+                mix(plate.g, ground.g),
+                mix(plate.b, ground.b),
+            );
+            let reads = crate::theme::contrast(rgb(fill), ColorF::new(r, g, b, 1.0));
+            assert!(reads >= 3.0, "{reads} on {plate:?}");
+        }
+        assert!((css_alpha("Scrollbar") - 41.0 / 255.0).abs() < 0.001);
     }
 
     #[test]

@@ -131,8 +131,7 @@ pub const ACCENT_FILL_COLOR_TERTIARY_OPACITY: f32 = 0.8;
 /// ring of an accent button and its bottom edge.
 pub const CONTROL_STROKE_COLOR_ON_ACCENT_DEFAULT: Shade = Shade(0x14FF_FFFF, 0x14FF_FFFF);
 pub const CONTROL_STROKE_COLOR_ON_ACCENT_SECONDARY: Shade = Shade(0x6600_0000, 0x2300_0000);
-/// ControlStrongFillColorDefault: SliderTrackFill, the empty part of a slider's rail. Also CSS
-/// Scrollbar, the empty part of a bar a plugin builds.
+/// ControlStrongFillColorDefault: SliderTrackFill, the empty part of a slider's rail.
 pub const CONTROL_STRONG_FILL_COLOR_DEFAULT: Shade = Shade(0x7200_0000, 0x8BFF_FFFF);
 /// ControlSolidFillColorDefault: SliderOuterThumbBackground.
 pub const CONTROL_SOLID_FILL_COLOR_DEFAULT: Shade = Shade(0xFFFF_FFFF, 0xFF45_4545);
@@ -272,6 +271,14 @@ pub const QUIET_STROKE_PRESSED: Shade = Shade(0x1F00_0000, 0x14FF_FFFF);
 /// The plate of a cell that is one glyph or sign, under the pointer: a square this wide, or
 /// the cell's bounds where they are smaller.
 pub const QUIET_GLYPH_PLATE: f32 = 28.0;
+
+/// The empty part of a bar nobody drags (CSS Scrollbar, a row's `progress`): PecoFence's own.
+/// A slider's rail (black at 45 %, white at 55 %) is nearly as strong as the fill beside it
+/// (1.0 to 1.5 : 1 on the sheets of the review of 2026-12-19, four of five reviews). Under
+/// dark text the accent is a dark blue with 2.8 to 4.0 : 1 on the plate itself, so no ground
+/// darker than the plate has 3 : 1 against it: a veil of white, as a box's fill is (4.5 : 1
+/// and more on those plates). Under light text white at 16 %, as the row's bar had (6 : 1).
+pub const BAR_GROUND: Shade = Shade(0x80FF_FFFF, 0x29FF_FFFF);
 
 /// The glyph at the right end of a date's and a time's field: the body text's size. WinUI's
 /// CalendarGlyph is 12, which reads small and pale on a fence's plate (four of five reviews).

@@ -6811,7 +6811,7 @@ impl FenceChrome {
                 let bar = |w: f32| {
                     RoundedRect::uniform(Rect::from_xywh(text_x, top, w, bar_h), bar_h / 2.0)
                 };
-                rule.set_color(with_alpha(theme.text_primary, 0.16));
+                rule.set_color(look::BAR_GROUND.of(theme.text_primary.r > 0.5));
                 session.fill_rounded_rect(&bar(bar_w), &rule);
                 rule.set_color(with_alpha(theme.text_primary, 0.14));
                 if done > 0.0 {
