@@ -259,9 +259,12 @@ const TERTIARY_REACH: f32 = 0.45;
 /// The way is gone in this many steps: a fence dragged over a wallpaper draws its content
 /// again only when a step changes ([`Theme::label_look`]).
 const QUIET_TEXT_STEPS: u8 = 6;
-/// A link in the text keeps as much of the accent's hue as it can: on a plate where the
-/// accent gives less than `LINK_BAR` : 1 (3.9 : 1, what names and rows need) it moves towards
-/// the text's colour, at most `LINK_REACH` of the way.
+/// A mark in the accent (the bar under the shown tab, a search folder's magnifier) keeps as
+/// much of the accent's hue as it can: on a plate where the accent gives less than `LINK_BAR`
+/// : 1 (3.9 : 1, what names and rows need) it moves towards the text's colour, at most
+/// `LINK_REACH` of the way. A link in a text is small text and is aimed as secondary text is
+/// (`SECONDARY_AIM`): at 3.9 the source link of a recipe read at about 3 : 1 on the Windows 10
+/// kind's blue plate.
 const LINK_BAR: f32 = 3.9;
 const LINK_REACH: f32 = 0.7;
 
@@ -1050,6 +1053,15 @@ impl Theme {
     /// worse than the text around it (the light shade 2.2 : 1 on a mid grey, where white has
     /// 3.9 : 1): there it moves towards the text's colour, as secondary text does.
     pub fn link_ink(&self) -> ColorF {
+        self.accent_ink(SECONDARY_AIM)
+    }
+
+    /// The accent of a mark that is no text: as [`Self::link_ink`], with the bar of names.
+    pub fn mark_ink(&self) -> ColorF {
+        self.accent_ink(LINK_BAR)
+    }
+
+    fn accent_ink(&self, bar: f32) -> ColorF {
         let accent = self.accent_beside_text();
         match self.plate {
             Some(plate) => quiet_ink(
@@ -1059,7 +1071,7 @@ impl Theme {
                     ..self.text_primary
                 },
                 [plate.r, plate.g, plate.b],
-                LINK_BAR,
+                bar,
                 LINK_REACH,
             ),
             None => accent,

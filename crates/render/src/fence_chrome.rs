@@ -3110,7 +3110,7 @@ impl FenceChrome {
         pop_strip_fade(session, layer);
         // `theme` is the title's foreground: the magnifier takes the accent as a link does,
         // in the shade that goes with the text picked for the plate.
-        let accent = session.create_solid_brush(with_alpha(theme.link_ink(), alpha))?;
+        let accent = session.create_solid_brush(with_alpha(theme.mark_ink(), alpha))?;
         session.draw_text("\u{E721}", &self.folder_badge_format, &r, &accent);
         let r2 = Rect::from_xywh(r.left + 0.5, r.top, r.width(), r.height());
         session.draw_text("\u{E721}", &self.folder_badge_format, &r2, &accent);
@@ -3867,7 +3867,7 @@ impl FenceChrome {
                     // The accent in the shade that goes with the text picked for the plate,
                     // as a link has it: the mode's own shade was light on a light plate in
                     // dark mode over a bright wallpaper (1.5 : 1).
-                    .unwrap_or_else(|| foreground.link_ink());
+                    .unwrap_or_else(|| foreground.mark_ink());
                 marker(x, w, color, title_a)?;
             }
             // A dragged tab (lens, marker and caption) is always above its neighbours, and
@@ -3951,7 +3951,7 @@ impl FenceChrome {
                     (tab.x, tab.w)
                 };
                 if pill.is_none() && tab.active {
-                    let color = tab.color.unwrap_or_else(|| foreground.link_ink());
+                    let color = tab.color.unwrap_or_else(|| foreground.mark_ink());
                     marker(marker_x, marker_w, color, ta)?;
                 } else if !tab.active
                     && let Some(color) = tab.color
