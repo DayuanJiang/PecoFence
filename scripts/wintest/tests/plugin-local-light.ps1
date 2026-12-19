@@ -36,9 +36,10 @@ function ToolsPage() { $script:Cdp = $null; $ok = PfSettings; PageClick 'nav a[d
 function Local($id) { $c = Get-Content "$Config\config.json" -Raw -Encoding UTF8 | ConvertFrom-Json; if ($c.plugins -and $c.plugins.local) { return $c.plugins.local."$id" }; return $null }
 function Back() { return Js "(() => { const g = (i) => document.getElementById(i); if (g('plBack').hidden) return null; return { title: g('plTitle').textContent, by: g('plBy').textContent, does: g('plDoesBox').hidden ? [] : [...document.querySelectorAll('#plDoes li')].map(l => l.textContent) }; })()" }
 function WaitBack($sec = 12) { for ($i = 0; $i -lt $sec * 3; $i++) { $b = Back; if ($b) { return $b }; Start-Sleep -Milliseconds 330 }; return $null }
-# Clicks the question's button once it stands still. The question comes in with a move, and a click at the
-# place read meanwhile missed the button (case X on one box of a whole run, twice: 24 px under it, the
-# question stayed).
+# Clicks the question's button once its place holds. On a box with Windows' animations on the question rose
+# 24 px while it faded in (the page's fault, put right with these steps' second change: it fades in place
+# now), and a click at the place read at its first frame missed the button: case X on one box of a whole
+# run, twice, 24 px under it, and the question stayed. The wait stays as the kit's way to a settled place.
 function ClickOk() {
   $at = $null
   for ($i = 0; $i -lt 20; $i++) {

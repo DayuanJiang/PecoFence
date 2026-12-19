@@ -580,8 +580,13 @@
   .pl-tall #plStoreReview { margin: 0 0 4px; }
   .pl-tall #plDoes { flex: 0 1 auto; min-height: 20px; overflow-y: auto; }
   .pl-tall.pl-flat #plDoesBox:not([hidden]), .pl-tall.pl-flat #plDoes { flex: none; overflow-y: visible; }
-  /* The warning fades in as the smart fence editor does. */
-  .pl-back:not([hidden]) { animation: se-in var(--fast) var(--decelerate); }
+  /* The plugin question (the dimmed layer .pl-back with its dialog) fades in, as the window of
+     the smart fence editor does (se-in). The layer is a direct child of its page's section,
+     and every such child comes in with the page's own motion, a fade with a rise of 24 px
+     (page-in, near the top of these styles). That rule's selector is the more specific one
+     and won over a plain .pl-back: layer and dialog slid up for a quarter of a second.
+     `.page.on >` makes this selector the more specific of the two. */
+  .page.on > .pl-back:not([hidden]) { animation: se-in var(--fast) var(--decelerate); }
   /* A card's details open and close as a card with a chevron does (333 ms open, 167 ms close). */
   .pl-detail { interpolate-size: allow-keywords; overflow-y: clip; }
   .pl-detail.pl-opening { animation: pl-open var(--slow) var(--decelerate); }
