@@ -1,8 +1,17 @@
 # 插件的轻量层, a box typed in on the fence itself (the setting tools.ownEditor): every letter
 # shows at once. 240 letters are typed into the box, each timed from its key to the first picture
-# of the box's rectangle that differs from the one before the key; none may take more than 50 ms
-# (the rectangle is grabbed every 30 ms or so on a test box, and the letter is in the first grab
-# after the key).
+# of the box's rectangle that differs from the one before the key; none may take more than 50 ms.
+# A grab of the screen returns with the session's next composed frame: on a test box, whose
+# remote session composes 32 frames a second, a letter that is in the first frame after its key
+# reads 31 or 32 ms and one that is a frame late 62 or 63.
+# The steps keep their own process out of the count. A new buffer for every grab was about
+# 11 MB of garbage by key 27, and there the one full garbage collection of the steps'
+# PowerShell process stopped it for 25 ms; when that fell between a key and the end of its
+# first grab (one run in about nine), the letter read 55 to 57 ms (three runs on 2026-12-19,
+# key 27 each time, with PecoFence's log showing the letter drawn 0.3 ms after the key). So the
+# grabs fill buffers made once, a collection is asked for before the first key, and a letter
+# that reads late with a collection in its watch is named and not judged (more than two of
+# them fail the check).
 # What makes the count mean something: the test plugin shows its view again at every `input`
 # and by its own timer every second, and PecoFence lets a plugin's view through at most ten times
 # a second, so for about one key in ten the plugin's view comes 20 to 110 ms after the key. The
@@ -31,12 +40,12 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 public static class Typ {
   public static int X, Y, W, H;
-  static int[] Grab() {
-    using (var b = new Bitmap(W, H, PixelFormat.Format32bppRgb)) {
-      using (var g = Graphics.FromImage(b)) g.CopyFromScreen(X, Y, 0, 0, new Size(W, H));
-      var d = b.LockBits(new Rectangle(0, 0, W, H), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
-      var a = new int[W * H]; Marshal.Copy(d.Scan0, a, 0, a.Length); b.UnlockBits(d); return a;
-    }
+  // One picture and two buffers for the whole run: a grab leaves no garbage of its size.
+  static Bitmap Picture; static int[] Before, Now;
+  static void Grab(int[] into) {
+    using (var g = Graphics.FromImage(Picture)) g.CopyFromScreen(X, Y, 0, 0, new Size(W, H));
+    var d = Picture.LockBits(new Rectangle(0, 0, W, H), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+    Marshal.Copy(d.Scan0, into, 0, into.Length); Picture.UnlockBits(d);
   }
   // Pixels that differ by more than 6 levels in a channel.
   static int Differ(int[] a, int[] b) {
@@ -49,16 +58,19 @@ public static class Typ {
     return n;
   }
   // Grabs the rectangle, runs act, and grabs for ms: { the ms of the first grab in which at
-  // least min pixels differ from the grab before act (-1: none), the ms a grab took }.
+  // least min pixels differ from the grab before act (-1: none), the ms a grab took, the
+  // garbage collections of this process between act and the last grab }.
   public static int[] Watch(int ms, Action act, int min) {
-    var before = Grab(); int first = -1, n = 0;
+    if (Picture == null) { Picture = new Bitmap(W, H, PixelFormat.Format32bppRgb); Before = new int[W * H]; Now = new int[W * H]; }
+    Grab(Before); int first = -1, n = 0;
+    int collections = GC.CollectionCount(0);
     var sw = Stopwatch.StartNew();
     act();
     while (sw.ElapsedMilliseconds < ms) {
-      var cur = Grab(); n++;
-      if (first < 0 && Differ(cur, before) >= min) first = (int)sw.ElapsedMilliseconds;
+      Grab(Now); n++;
+      if (first < 0 && Differ(Now, Before) >= min) first = (int)sw.ElapsedMilliseconds;
     }
-    return new[] { first, ms / Math.Max(1, n) };
+    return new[] { first, (int)(sw.ElapsedMilliseconds / Math.Max(1, n)), GC.CollectionCount(0) - collections };
   }
 }
 '@
@@ -91,19 +103,22 @@ Check 'the box opens as the setting says: typed in on the fence, or today''s pop
 Case 'a letter after its key'
 [G]::MoveTo($pt[0], $pt[1]); Start-Sleep -Milliseconds 700; [G]::Click($pt[0], $pt[1]); Start-Sleep -Milliseconds 1200
 $from = LogEnd
-$first = @(); $per = @(); $late = @()
+# The steps' process collects its garbage now and not between a key and its letter.
+[GC]::Collect()
+$first = @(); $per = @(); $late = @(); $own = @(); $collected = 0
 foreach ($n in 1..([int]$Keys)) {
   $vk = [uint16][int][char]('ABCDEFGHIJ'[($n - 1) % 10])
   $t = [Typ]::Watch(200, [Action]{ [G]::Press($vk) }, 2)
   $first += $t[0]; $per += $t[1]
-  if ($t[0] -lt 0 -or $t[0] -gt 50) { $late += "key $n $($t[0]) ms" }
+  if ($t[2] -gt 0) { $collected++ }
+  if ($t[0] -lt 0 -or $t[0] -gt 50) { if ($t[2] -gt 0) { $own += "key $n $($t[0]) ms" } else { $late += "key $n $($t[0]) ms" } }
   Start-Sleep -Milliseconds 80
   # The box is emptied every forty keys: the text stays inside it.
   if ($n % 40 -eq 0) { Chord 0x11 0x41; [G]::Press(0x08); Start-Sleep -Milliseconds 500 }
 }
 Log "every key (ms): $($first -join ' ')"
 $got = Got
-Check "of $($first.Count) letters none shows more than 50 ms after its key" ($first.Count -eq [int]$Keys -and $late.Count -eq 0) "late: $($late.Count) ($(($late | Select-Object -First 12) -join '; ')); median $(Pct $first 0.5) ms, 95th $(Pct $first 0.95), most $(($first | Measure-Object -Maximum).Maximum); a grab takes $(Pct $per 0.5) ms"
+Check "of $($first.Count) letters none shows more than 50 ms after its key" ($first.Count -eq [int]$Keys -and $late.Count -eq 0 -and $own.Count -le 2) "late: $($late.Count) ($(($late | Select-Object -First 12) -join '; ')); median $(Pct $first 0.5) ms, 95th $(Pct $first 0.95), most $(($first | Measure-Object -Maximum).Maximum); a grab takes $(Pct $per 0.5) ms, the time to the session's next frame; watches with a garbage collection of the steps' own process: $collected, late among them and not judged: $($own.Count) ($($own -join '; '))"
 $heard = if ($got -match ' inputs=(\d+) ') { [int]$Matches[1] } else { -1 }
 Check 'the plugin heard every key' ($heard -ge [int]$Keys) $got
 # From the log: the keys whose next drawing of the fence (the plugin's view) came more than
