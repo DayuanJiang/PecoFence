@@ -618,6 +618,7 @@
   .about-head .brand-mark { width: 56px; height: 56px; }
   .about-head .name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 20px; line-height: 28px; font-weight: 600; }
   .about-head .s { color: var(--text2); font-size: 12px; line-height: 16px; margin-top: 2px; }
+  .about-head .name button.link, .about-head .name button.link:active { min-width: 0; height: 20px; padding: 0 2px; border: 0; background: none; box-shadow: none; color: var(--accent); font-size: 13px; line-height: 20px; font-weight: 400; text-decoration: underline; }
   #ver { font-size: 12px; line-height: 18px; font-weight: 400; color: var(--text2); border: 1px solid var(--control-stroke); padding: 0 6px; border-radius: 4px; }
   code { font: 12px/16px "Cascadia Mono", Consolas, monospace; color: var(--text2); overflow-wrap: anywhere; user-select: text; }
 
@@ -1095,7 +1096,7 @@
       <header class="page-header"><h2>关于</h2></header>
       <div class="about-head">
         <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M27 8H14a6 6 0 0 0-6 6v13M37 8h13a6 6 0 0 1 6 6v13M8 37v13a6 6 0 0 0 6 6h13M56 37v13a6 6 0 0 1-6 6H37" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round"/><rect x="22" y="22" width="8" height="8" rx="2" fill="currentColor"/><rect x="35" y="22" width="8" height="8" rx="2" fill="currentColor" opacity=".65"/><rect x="22" y="35" width="8" height="8" rx="2" fill="currentColor" opacity=".65"/><rect x="35" y="35" width="8" height="8" rx="2" fill="currentColor"/></svg>
-        <div><div class="name">PecoFence <span id="ver"></span></div><div class="s">开源的 Windows 桌面整理工具</div><div class="s">Apache 2.0 许可证</div><div class="s" id="memDetail">—</div></div>
+        <div><div class="name">PecoFence <span id="ver"></span> <button class="link" id="releaseNotes">更新内容</button></div><div class="s">开源的 Windows 桌面整理工具</div><div class="s">Apache 2.0 许可证</div><div class="s" id="memDetail">—</div></div>
       </div>
       <div class="card" id="updateCard" hidden><div class="l"><span class="ic">&#xE895;</span><div><div class="t">更新</div><div class="s keep" id="updateStatus"></div></div></div><div class="actions"><button id="updateSite" hidden>打开下载页</button><button id="updateAction"></button></div></div>
       <div class="card" id="updateAutoCard" hidden><div class="l"><span class="ic">&#xE823;</span><div><div class="t">自动检查更新</div><div class="s">每天检查一次有没有新版本，有新版本时提醒一次</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="autoCheckUpdates"></div></div>
@@ -3517,6 +3518,7 @@
   document.getElementById('rateStore').onclick = () => send({ type: 'action', name: 'rateInStore' });
   document.getElementById('starRepo').onclick = () => send({ type: 'action', name: 'openRepository' });
   document.getElementById('openManual').onclick = () => send({ type: 'action', name: 'openManual' });
+  document.getElementById('releaseNotes').onclick = () => send({ type: 'action', name: 'openReleaseNotes' });
   // 整理规则 › AI 助手: the prompt names the CLI the way this edition runs it (on PATH in the
   // Store edition, else its full path). The page is no secure context, so it copies through
   // a selected text field.

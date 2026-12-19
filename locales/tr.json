@@ -628,6 +628,7 @@
   "有新版本 {0}": "{0} sürümü mevcut",
   "下载并安装": "İndir ve yükle",
   "打开下载页": "İndirme sayfasını aç",
+  "更新内容": "Yenilikler",
   "有新版本 {0}。安装时 PecoFence 会先退出，装好后自动重新打开。": "{0} sürümü mevcut. PecoFence güncelleme sırasında kapanır ve sonra yeniden açılır.",
   "正在下载新版本…": "Yeni sürüm indiriliyor…",
   "请稍后再试，或到 pecofence.jiang.jp 下载最新版本：没能连上 GitHub 和 PecoFence 网站，检查不了更新。": "Daha sonra tekrar deneyin veya en son sürümü pecofence.jiang.jp adresinden alın: güncellemeleri denetlemek için GitHub'a veya PecoFence web sitesine ulaşılamadı.",

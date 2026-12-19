@@ -246,6 +246,11 @@ pub fn parse_release(json: &str, download_base: &str) -> Result<Release, String>
     })
 }
 
+/// The GitHub page of the release of `version` ("0.5.7"), where its notes are.
+pub fn release_page(version: &str) -> String {
+    format!("https://github.com/{REPOSITORY}/releases/tag/v{version}")
+}
+
 /// The site's `update.json`: the latest published release's version, whether it has a setup,
 /// the size of its portable zip, and the first point of its Store notes per UI language.
 #[derive(Deserialize)]
@@ -347,6 +352,12 @@ mod tests {
             "assets": assets,
         })
         .to_string()
+    }
+
+    #[test]
+    fn a_versions_notes_are_on_its_release_page() {
+        let page = "https://github.com/DayuanJiang/PecoFence/releases/tag/v0.5.7";
+        assert_eq!(release_page("0.5.7"), page);
     }
 
     #[test]

@@ -1587,6 +1587,10 @@ impl App {
                     let url = pecofence_core::brand::REPOSITORY_URL;
                     super::items::open_detached(url, None, "repository", |_| ());
                 }
+                Some("openReleaseNotes") => {
+                    let url = pecofence_core::updates::release_page(env!("CARGO_PKG_VERSION"));
+                    super::items::open_detached(&url, None, "release notes", |_| ());
+                }
                 Some("openCliDocs") => {
                     let url = pecofence_core::brand::CLI_DOCS_URL;
                     super::items::open_detached(url, None, "command line guide", |_| ());

@@ -628,6 +628,7 @@
   "有新版本 {0}": "Version {0} ist verfügbar",
   "下载并安装": "Herunterladen und installieren",
   "打开下载页": "Downloadseite öffnen",
+  "更新内容": "Neuerungen",
   "有新版本 {0}。安装时 PecoFence 会先退出，装好后自动重新打开。": "Version {0} ist verfügbar. PecoFence wird während der Installation beendet und danach automatisch wieder geöffnet.",
   "正在下载新版本…": "Neue Version wird heruntergeladen…",
   "请稍后再试，或到 pecofence.jiang.jp 下载最新版本：没能连上 GitHub 和 PecoFence 网站，检查不了更新。": "Versuche es später noch einmal oder lade die neueste Version von pecofence.jiang.jp herunter: GitHub und die PecoFence-Website sind nicht erreichbar, daher konnte nicht nach Updates gesucht werden.",
