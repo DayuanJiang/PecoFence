@@ -253,37 +253,28 @@ pub fn windows_of_class(class: &str) -> Vec<HWND> {
 }
 
 /// The rectangles of other programs' windows that lie above every window of `fences` in the
-/// z-order: visible, not minimised, not cloaked, not click-through. A window among them that
-/// covers a monitor hides the fences there, whichever window has the foreground. During a
-/// Peek, and while Windows shows the desktop, the fences are above the other windows and the
-/// list is empty.
-///
-/// A window that shows nothing is left out as well (`shows_nothing`): it hides no fence. On a
-/// PC with a graphics card 0.5.6 never showed the stream beside a stand-in for such a window
-/// (2026-12-12). No program is known to have one: NVIDIA's overlay has it one pixel narrower
-/// than the screen, where it never counted. GitHub #327, a stream that stays closed after a
-/// game, is not explained by it.
+/// z-order and hide what is under them: visible, not minimised, not cloaked, not click-through,
+/// and solid (`solid_part`). A window among them that covers a monitor hides the fences
+/// there, whichever window has the foreground. During a Peek, and while Windows shows the
+/// desktop, the fences are above the other windows and the list is empty.
 pub fn windows_above(fences: &[HWND]) -> Vec<RECT> {
-    (above(fences).into_iter())
-        .map(crate::window::window_rect)
-        .collect()
+    above(fences).into_iter().map(|(_, solid)| solid).collect()
 }
 
 /// The first window of [`windows_above`] that covers `area` whole: its class, its program's
-/// file name and its rectangle, for the log lines of a live wallpaper stream that closes or
-/// stays closed because nothing shows.
+/// file name and its solid rectangle, for the log lines of a live wallpaper stream that closes
+/// or stays closed because nothing shows.
 pub fn cover_above(fences: &[HWND], area: &RECT) -> Option<(String, String, RECT)> {
-    let cover = above(fences).into_iter().find(|&hwnd| {
-        let c = crate::window::window_rect(hwnd);
+    let (cover, solid) = above(fences).into_iter().find(|(_, c)| {
         c.left <= area.left && c.top <= area.top && c.right >= area.right && c.bottom >= area.bottom
     })?;
     let module = crate::process::image_path(window_pid(cover))
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_default();
-    Some((class_name(cover), module, crate::window::window_rect(cover)))
+    Some((class_name(cover), module, solid))
 }
 
-fn above(fences: &[HWND]) -> Vec<HWND> {
+fn above(fences: &[HWND]) -> Vec<(HWND, RECT)> {
     let own = std::process::id();
     top_level_windows()
         .into_iter()
@@ -294,23 +285,54 @@ fn above(fences: &[HWND]) -> Vec<HWND> {
                 && !is_cloaked(hwnd)
                 && window_pid(hwnd) != own
                 && ex_style(hwnd) & WS_EX_TRANSPARENT as u32 == 0
-                && !shows_nothing(hwnd)
         })
+        .filter_map(|hwnd| Some((hwnd, solid_part(hwnd)?)))
         .collect()
 }
 
-/// A layered window whose whole-window alpha is 0: it is on screen and nothing of it shows.
-/// (A layered window that gets its picture with UpdateLayeredWindow has no such value, and
-/// what its picture shows cannot be asked: it counts as a window that shows.)
-pub fn shows_nothing(hwnd: HWND) -> bool {
-    if ex_style(hwnd) & WS_EX_LAYERED as u32 == 0 {
-        return false;
+/// The part of a window that hides what lies under it, in screen pixels; None for a window
+/// the desktop shows through. Windows itself tells both:
+/// - A layered window hides only when it is opaque as a whole. One with a whole-window alpha
+///   under 255, one with a colour key and one drawn with UpdateLayeredWindow (per-pixel
+///   alpha: Windows has no attributes for it, and none for a layered window that never got
+///   any, which is not drawn at all) show what is under them, and a click on a transparent
+///   pixel of the last two goes to the window below.
+/// - A window with a region hides inside its region only: the region's box when it is one
+///   rectangle (a maximised window cut to its monitor), nothing when it is made of several.
+///
+/// These are the rules of Chromium's occlusion tracker (IsWindowVisibleAndFullyOpaque in
+/// ui/gfx/win/hwnd_util.cc), without its rule that leaves out popup windows: a full-screen
+/// game is one. Before, only a whole-window alpha of 0 was left out. GitHub #327 (0.5.6): the
+/// stream of 动态壁纸实时渲染 stayed closed after a game while the user opened icons of a fence
+/// with the mouse, so what counted as the cover let the desktop show and a click through: one
+/// of the three kinds above. Which program's window it was is not known.
+pub fn solid_part(hwnd: HWND) -> Option<RECT> {
+    if ex_style(hwnd) & WS_EX_LAYERED as u32 != 0 {
+        let (mut alpha, mut flags) = (0u8, 0u32);
+        // SAFETY: out values of this frame; a window that is gone by now answers with an error.
+        let asked =
+            unsafe { GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)) };
+        let opaque = asked.as_bool()
+            && flags & LWA_COLORKEY as u32 == 0
+            && (flags & LWA_ALPHA as u32 == 0 || alpha == 255);
+        if !opaque {
+            return None;
+        }
     }
-    let (mut alpha, mut flags) = (0u8, 0u32);
-    // SAFETY: out values of this frame; a window that is gone by now answers with an error.
-    let asked =
-        unsafe { GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)) };
-    asked.as_bool() && flags & LWA_ALPHA as u32 != 0 && alpha == 0
+    let rect = crate::window::window_rect(hwnd);
+    let mut region = RECT::default();
+    // SAFETY: out value of this frame. 0: the window has no region; 2: one rectangle, in the
+    // window's own coordinates; 1 and 3: an empty region and one of several rectangles.
+    match unsafe { GetWindowRgnBox(hwnd, &mut region) } {
+        0 => Some(rect),
+        2 => Some(RECT {
+            left: rect.left + region.left,
+            top: rect.top + region.top,
+            right: rect.left + region.right,
+            bottom: rect.top + region.bottom,
+        }),
+        _ => None,
+    }
 }
 
 /// True when this process shows a dialog box (`#32770`) that another thread than the calling
@@ -921,15 +943,16 @@ mod anchor_tests {
         Ok(())
     }
 
-    /// A window with a whole-window alpha of 0 covers no fence (the cover of #327 is not known).
+    /// Only a window that is opaque as a whole hides what is under it, and one with a region
+    /// only inside the region (GitHub #327).
     #[test]
-    fn a_layered_window_with_alpha_0_shows_nothing() -> Result<()> {
-        let class = WindowClass::register("PecoFence.Test.ShowsNothing", ClassOptions::default())?;
+    fn a_window_the_desktop_shows_through_has_no_solid_part() -> Result<()> {
+        let class = WindowClass::register("PecoFence.Test.SolidPart", ClassOptions::default())?;
         let make = |ex| {
             WindowBuilder::new(&class)
                 .style(style::POPUP)
                 .ex_style(style::EX_TOOLWINDOW | style::EX_NOACTIVATE | ex)
-                .bounds(-32000, -32000, 8, 8)
+                .bounds(-32000, -32000, 80, 60)
                 .create(Box::new(|_, _, _, _| None))
         };
         let plain = make(0)?;
@@ -937,23 +960,57 @@ mod anchor_tests {
         for w in [&plain, &layered] {
             w.show_no_activate();
         }
-        assert!(!shows_nothing(plain.hwnd()), "a window that is not layered");
-        // No attributes yet (as a window drawn with UpdateLayeredWindow): it counts as shown.
-        assert!(!shows_nothing(layered.hwnd()), "layered, no attributes");
-        for (alpha, nothing) in [(0u8, true), (1, false), (255, false)] {
+        let whole = crate::window::window_rect(plain.hwnd());
+        assert_eq!(
+            solid_part(plain.hwnd()),
+            Some(whole),
+            "not layered, no region"
+        );
+        // No attributes (as a window drawn with UpdateLayeredWindow): Windows cannot say that
+        // it is opaque.
+        assert_eq!(solid_part(layered.hwnd()), None, "layered, no attributes");
+        for (alpha, solid) in [(0u8, false), (1, false), (254, false), (255, true)] {
             // SAFETY: our own off-screen fixture.
             unsafe {
                 SetLayeredWindowAttributes(layered.hwnd(), COLORREF(0), alpha, LWA_ALPHA as u32)
                     .ok()?
             };
-            assert_eq!(shows_nothing(layered.hwnd()), nothing, "alpha {alpha}");
+            assert_eq!(solid_part(layered.hwnd()).is_some(), solid, "alpha {alpha}");
         }
-        // A colour key alone hides only that colour.
+        // A colour key: where the window has that colour the desktop shows.
         // SAFETY: as above.
         unsafe {
-            SetLayeredWindowAttributes(layered.hwnd(), COLORREF(0), 0, LWA_COLORKEY as u32).ok()?
+            SetLayeredWindowAttributes(layered.hwnd(), COLORREF(0), 255, LWA_COLORKEY as u32)
+                .ok()?
         };
-        assert!(!shows_nothing(layered.hwnd()), "colour key");
+        assert_eq!(solid_part(layered.hwnd()), None, "colour key");
+        // One rectangle as the region: that part hides. Windows owns a region once it is set.
+        // SAFETY: our own fixture and regions made here.
+        unsafe {
+            let part = CreateRectRgn(10, 5, 50, 40);
+            SetWindowRgn(plain.hwnd(), Some(part), false);
+        }
+        let part = RECT {
+            left: whole.left + 10,
+            top: whole.top + 5,
+            right: whole.left + 50,
+            bottom: whole.top + 40,
+        };
+        assert_eq!(
+            solid_part(plain.hwnd()),
+            Some(part),
+            "a region of one rectangle"
+        );
+        // Two rectangles (a window with a hole or a shape): nothing counts.
+        // SAFETY: as above; the second region is only a source and is deleted here.
+        unsafe {
+            let shape = CreateRectRgn(0, 0, 20, 20);
+            let more = CreateRectRgn(40, 30, 80, 60);
+            CombineRgn(Some(shape), Some(shape), Some(more), RGN_OR);
+            let _ = DeleteObject(HGDIOBJ(more.0));
+            SetWindowRgn(plain.hwnd(), Some(shape), false);
+        }
+        assert_eq!(solid_part(plain.hwnd()), None, "a region of two rectangles");
         Ok(())
     }
 

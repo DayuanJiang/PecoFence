@@ -295,6 +295,11 @@
     // ---- layered windows (shadow window)
     SetLayeredWindowAttributes
     GetLayeredWindowAttributes
+    GetWindowRgnBox
+    SetWindowRgn
+    CreateRectRgn
+    CombineRgn
+    RGN_OR
     UpdateLayeredWindow
     UpdateWindow
     LWA_ALPHA

@@ -541,6 +541,8 @@ o6-livewall-page   3   ec2    debug   owner6-livewall.ps1            --var Part=
 o6-livewall-card   3   ec2    release owner6-livewall.ps1            --var Part=C
 # Feedback #265 (0.5.2): Windows.Graphics.Capture is asked only from Windows 11 26H2 on, and with the real-time switch off only for the settings page's line; before that build nothing of it is loaded.
 live-capture-gate  2   ec2    release live-capture-gate.ps1
+# GitHub #327: a window of another program through which the desktop shows (layered and not opaque as a whole, or cut to a region that leaves the fence out) covers no fence: the stream of the real-time live wallpaper and a web plugin's page go on under it. Read through a web plugin's page (a box has no stream); 9 of 25 checks fail on next-0.5.7 before the change.
+see-through-cover  1   ec2    release gh327-see-through-cover.ps1
 # Feedback #346: the Store edition drew a yellow line along the monitor's edges with 动态壁纸实时渲染 on: Windows' capture border, which a packaged program may leave out only after the user said yes to Windows' own question. The portable program streams without a line; the build as a loose package brings the question, runs no stream behind it, and streams without a line after Yes and at the next start. Manual: a Hyper-V guest of build 26300 or later with developer mode (hyperv/run-hyperv.sh --vm PF-Win11-4 --devmode --extra packaging/msix tests/fb346-capture-border.ps1); the EC2 boxes are build 26100, where no stream is asked for.
 capture-border     3   manual release fb346-capture-border.ps1       --extra packaging/msix --devmode
 # Bing Wallpaper's desktop widget in the wallpaper layer is no live wallpaper; players under it are (#247).
