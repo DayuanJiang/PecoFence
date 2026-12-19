@@ -130,7 +130,7 @@ fn parse_args() -> app::Args {
         light: has("--light"),
         dark: has("--dark"),
         wallpaper_override: value("--wallpaper"),
-        portable: has("--portable"),
+        portable: has("--portable") || state::portable_marker().is_some(),
         no_hide_icons: has("--no-hide-icons"),
         exit_after_ms: value("--exit-after").and_then(|v| v.parse().ok()),
         dump_stats: has("--dump-stats"),

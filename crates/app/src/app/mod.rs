@@ -1415,10 +1415,17 @@ impl App {
             None if state.first_run => "new",
             None => "config.json",
         };
+        // A portable copy: by the flag, or by the marker file beside the program.
+        let portable_by = match crate::state::portable_marker() {
+            _ if std::env::args().any(|a| a == "--portable") => "flag",
+            Some(marker) => marker,
+            None => "-",
+        };
         tracing::info!(
             path = %state.config_path().display(),
             storage = state.storage_kind(),
             folder_from = state.folder_from.as_str(),
+            portable_by,
             source,
             schema = state.config.schema_version,
             first_run = state.first_run,

@@ -208,6 +208,20 @@ fn portable_config_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("config"))
 }
 
+/// The marker file beside the program that makes a copy portable without `--portable`: an
+/// empty file named `.portable` (as Windows Terminal reads one) or `Portable` (as ShareX).
+/// The ZIP does not ship one: the user makes it.
+pub fn portable_marker() -> Option<&'static str> {
+    let exe = std::env::current_exe().ok()?;
+    portable_marker_in(exe.parent()?)
+}
+
+fn portable_marker_in(folder: &std::path::Path) -> Option<&'static str> {
+    [".portable", "Portable"]
+        .into_iter()
+        .find(|name| folder.join(name).is_file())
+}
+
 /// The configuration folder and how it was found: next to the program for `--portable`, else
 /// `PecoFence` in the roaming application data folder `roaming` gives
 /// (`shell::roaming_app_data`). Its error (no `APPDATA` in the environment, and Windows named
@@ -7177,6 +7191,23 @@ mod tests {
         assert_eq!(dir_prefix("d:\\users"), "d:\\users\\");
         assert!("d:\\users".starts_with(&dir_prefix("d:\\")));
         assert!(!"d:\\usersx".starts_with(&dir_prefix("d:\\users")));
+    }
+
+    /// Feedback #326: a file beside the program stands for `--portable`.
+    #[test]
+    fn a_marker_file_beside_the_program_makes_the_copy_portable() {
+        let folder = std::env::temp_dir().join(format!("pf-marker-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(portable_marker_in(&folder), None);
+        // A folder of that name is no marker; the file's content does not matter.
+        std::fs::create_dir(folder.join("Portable")).unwrap();
+        assert_eq!(portable_marker_in(&folder), None);
+        std::fs::remove_dir(folder.join("Portable")).unwrap();
+        std::fs::write(folder.join("portable"), "").unwrap();
+        assert_eq!(portable_marker_in(&folder), Some("Portable"));
+        std::fs::write(folder.join(".portable"), "any text").unwrap();
+        assert_eq!(portable_marker_in(&folder), Some(".portable"));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     /// GitHub #301: a start without APPDATA took the temporary folder for the configuration.
