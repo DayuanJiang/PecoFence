@@ -259,6 +259,11 @@ fn plate_look(
         // ControlElevationBorderBrush: the ring, and the stronger edge along the bottom in
         // light; ButtonBorderBrushPressed is the ring alone.
         Plate::Button => {
+            let fill = three([
+                of(look::CONTROL_FILL_COLOR_DEFAULT),
+                of(look::BUTTON_FILL_POINTER_OVER),
+                of(look::BUTTON_FILL_PRESSED),
+            ]);
             let edge = (!down && !light_text).then(|| of(look::CONTROL_STROKE_COLOR_SECONDARY));
             (fill, Some(ring), edge)
         }
@@ -681,8 +686,9 @@ mod tests {
             (rgba(0xF9, 0xF9, 0xF9, 0x4D), Some(ring), None)
         );
         assert_eq!(button(&dark, rest).0, rgba(0xFF, 0xFF, 0xFF, 0x0F));
-        assert_eq!(button(&dark, over).0, rgba(0xFF, 0xFF, 0xFF, 0x15));
-        assert_eq!(button(&dark, held).0, rgba(0xFF, 0xFF, 0xFF, 0x08));
+        // Beside light text the three are ours: WinUI's 6, 8 and 3 % of white are near twins.
+        assert_eq!(button(&dark, over).0, rgba(0xFF, 0xFF, 0xFF, 0x24));
+        assert_eq!(button(&dark, held).0, rgba(0, 0, 0, 0x59));
         assert_eq!(button(&dark, rest).2, None);
         // A tool button: nothing at rest; the quiet shape's fill and edge under the pointer
         // and held.

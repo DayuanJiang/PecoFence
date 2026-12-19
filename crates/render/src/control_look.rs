@@ -296,6 +296,14 @@ pub const QUIET_STROKE_PRESSED: Shade = Shade(0x1F00_0000, 0x14FF_FFFF);
 /// the cell's bounds where they are smaller.
 pub const QUIET_GLYPH_PLATE: f32 = 28.0;
 
+/// A standard button's fill under the pointer and held. Beside dark text WinUI's
+/// (ControlFillColorSecondary and Tertiary). Beside light text PecoFence's own: WinUI's three
+/// fills are white at 6, 8 and 3 %, which on a fence's dark plate are near twins (rest against
+/// pointer 1.07 : 1, two of five reviews). Under the pointer white at 14 %, held a veil of
+/// black, darker than the plate round it: each a clear step from rest (about 1.3 : 1).
+pub const BUTTON_FILL_POINTER_OVER: Shade = Shade(0x80F9_F9F9, 0x24FF_FFFF);
+pub const BUTTON_FILL_PRESSED: Shade = Shade(0x4DF9_F9F9, 0x5900_0000);
+
 /// The empty part of a bar nobody drags (CSS Scrollbar, a row's `progress`): PecoFence's own.
 /// A slider's rail (black at 45 %, white at 55 %) is nearly as strong as the fill beside it
 /// (1.0 to 1.5 : 1 on the sheets of the review of 2026-12-19, four of five reviews). Under
