@@ -731,6 +731,71 @@ pub fn place_desktop_icons(
     }
 }
 
+/// `IFolderView::ItemCount`: the selected items only.
+const SVGIO_SELECTION: u32 = 1;
+
+/// Takes the selection from Windows' own desktop icons while their list is hidden, on a thread
+/// of its own (Explorer answers the view's calls itself). Nothing is done when the list under
+/// `def_view` shows or none of its icons is selected.
+///
+/// Windows 11's desktop menu makes what its 新建 makes inside the icon that is selected when
+/// the menu opens: a new folder lands unseen in a selected folder, and with a file selected
+/// the menu ends in Explorer's box "无法创建文件夹 ... 文件系统错误 (16389)" (feedback #225;
+/// build 26100, with PecoFence not running too). A list on screen takes its selection away at
+/// the press that opens the menu. A hidden one gets no press and keeps its selection until
+/// the icons show again, and it gets one whenever Explorer's desktop takes a drop: the file
+/// let go there is selected.
+pub fn deselect_hidden_desktop_icons(def_view: HWND) {
+    let class = to_wide("SysListView32");
+    // SAFETY: plain FFI calls; the string outlives the call.
+    let hidden = unsafe {
+        let list = FindWindowExW(Some(def_view), None, PCWSTR(class.as_ptr()), PCWSTR::null());
+        !list.0.is_null() && !IsWindowVisible(list).as_bool()
+    };
+    if !hidden {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("pecofence-icons-deselect".into())
+        .spawn(|| {
+            let started = std::time::Instant::now();
+            let _com = crate::com::MtaGuard::init();
+            // SAFETY: COM calls on an interface this thread owns; every result is checked.
+            let outcome = unsafe {
+                desktop_view().and_then(|(view, _)| {
+                    let selected = view
+                        .ItemCount(SVGIO_SELECTION)
+                        .map_err(|e| ("ItemCount", e.to_string()))?;
+                    if selected > 0 {
+                        // No item, and every other one deselected.
+                        view.SelectItem(-1, SVSI_DESELECTOTHERS)
+                            .ok()
+                            .map_err(|e| ("SelectItem", e.to_string()))?;
+                    }
+                    Ok(selected)
+                })
+            };
+            let ms = started.elapsed().as_millis() as u64;
+            match outcome {
+                Ok(0) => {}
+                Ok(selected) => tracing::info!(
+                    selected,
+                    ms,
+                    "hidden desktop icons were selected (a drop on the bare desktop selects what it brings): the selection is taken away, for the desktop menu of Windows 11 makes its new items inside a selected icon"
+                ),
+                Err((step, error)) => tracing::info!(
+                    step,
+                    %error,
+                    ms,
+                    "hidden desktop icons: their selection was not read or not taken away"
+                ),
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "no thread to take the selection from the hidden desktop icons");
+    }
+}
+
 /// Reads [`DesktopIconPlaces`] from Explorer's desktop view (the desktop's top-level browser,
 /// its active view, `IFolderView`). Explorer answers these calls itself, so call it on a worker
 /// thread with COM initialized. The error is the step that failed (no desktop yet at sign-in,

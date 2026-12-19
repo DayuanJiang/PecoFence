@@ -53,6 +53,11 @@ const TIMER_SWITCH_FOLLOW_END: usize = 19;
 const SWITCH_FOLLOW_MS: u32 = 10_000;
 /// Explorer reordered windows while the anchor was busy (`on_shell_reorder` after all).
 const TIMER_REORDER_LATER: usize = 16;
+/// A hidden list of Explorer's reported a selection change: when no other has come for this
+/// long, the desktop's hidden icons lose their selection (`sync_reorder_hook`). A drop of many
+/// files selects them one by one.
+const TIMER_HIDDEN_SELECTION: usize = 21;
+const HIDDEN_SELECTION_MS: u32 = 100;
 /// Explorer's z-order changes are checked while the desktop is in front and this long after a
 /// foreground change: show desktop raises the desktop over the fences and lowers it again then.
 const SHELL_REORDER_WATCH_MS: u128 = 1000;
@@ -627,6 +632,8 @@ pub struct DesktopAnchor {
     /// The hook on Explorer's z-order changes and the process it is for (a new one after an
     /// Explorer restart).
     reorder_hook: Option<(u32, WinEventHook)>,
+    /// The hook on the selection changes in Explorer's lists, installed with `reorder_hook`.
+    selection_hook: Option<WinEventHook>,
     /// This anchor's own cell, for the callback of a reorder hook installed later.
     cell: std::rc::Weak<RefCell<Option<DesktopAnchor>>>,
     /// The classes of other programs' windows inside Explorer's desktop window that a click on
@@ -942,6 +949,7 @@ impl DesktopAnchor {
             asked_front: None,
             last_foreground_at: Instant::now(),
             reorder_hook: None,
+            selection_hook: None,
             cell: Rc::downgrade(&cell),
             foreign_desktop_hits: Vec::new(),
             wallpaper_layer_watch: None,
@@ -1020,6 +1028,28 @@ impl DesktopAnchor {
                 self.reorder_hook = None;
             }
         }
+        // Windows' own desktop icons can be selected while they are hidden (Explorer's desktop
+        // selects a file let go on it), and Windows 11's desktop menu then makes its new items
+        // inside the selected icon (`shell_icons::deselect_hidden_desktop_icons`). The hidden
+        // list reports the change; a folder window's list shows and is passed over.
+        self.selection_hook = WinEventHook::install_for(
+            winevent::OBJECT_SELECTION,
+            winevent::OBJECT_SELECTIONWITHIN,
+            pid,
+            Box::new(move |_event, hwnd| {
+                if desktop::class_name(hwnd) == "SysListView32" && !desktop::is_visible(hwnd) {
+                    window::set_timer(
+                        HWND(sentinel as *mut core::ffi::c_void),
+                        TIMER_HIDDEN_SELECTION,
+                        HIDDEN_SELECTION_MS,
+                    );
+                }
+            }),
+        )
+        .inspect_err(
+            |e| tracing::warn!(error = %e, pid, "hook on Explorer's selection changes failed"),
+        )
+        .ok();
     }
 
     /// Explorer changed the z-order. While the desktop is in front and right after a foreground
@@ -3799,6 +3829,7 @@ impl DesktopAnchor {
     pub fn end_hooks(&mut self) {
         self._hook = None;
         self.reorder_hook = None;
+        self.selection_hook = None;
     }
 
     /// At exit and at the end of the session: restores the icons, or with `keep_icons_hidden`
@@ -3980,6 +4011,12 @@ impl DesktopAnchor {
             TIMER_REORDER_LATER => {
                 self.sentinel.kill_timer(TIMER_REORDER_LATER);
                 self.on_shell_reorder();
+            }
+            TIMER_HIDDEN_SELECTION => {
+                self.sentinel.kill_timer(TIMER_HIDDEN_SELECTION);
+                if let Some(host) = self.host {
+                    shell_icons::deselect_hidden_desktop_icons(host.def_view);
+                }
             }
             TIMER_FOREGROUND_LATER => {
                 self.sentinel.kill_timer(TIMER_FOREGROUND_LATER);
