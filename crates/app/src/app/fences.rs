@@ -14,15 +14,24 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// One log line per monitor, at startup and after every display change.
+/// One log line per monitor, at startup and after every display change. `rotation`: the
+/// degrees Windows turns the picture by for a monitor set to portrait or upside down (feedback
+/// #80: a portrait monitor that went black with a second fence on it, and no line told a
+/// turned monitor from one whose own mode is taller than wide); left out when Windows'
+/// display configuration does not list the monitor.
 pub(super) fn log_monitors(areas: &[WorkArea]) {
+    let targets = monitors::display_targets();
     for w in areas {
+        let rotation = (targets.iter())
+            .find(|t| t.gdi_name == w.gdi_name)
+            .map(|t| t.rotation);
         tracing::info!(
             name = %w.device_path,
             dpi = w.dpi,
             origin = ?(w.mon_left, w.mon_top),
             size = ?(w.mon_right - w.mon_left, w.mon_bottom - w.mon_top),
             work = ?(w.left, w.top, w.right, w.bottom),
+            rotation,
             "monitor"
         );
     }
