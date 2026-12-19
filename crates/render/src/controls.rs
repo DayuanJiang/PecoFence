@@ -705,7 +705,7 @@ mod tests {
         assert_eq!(
             tool(&dark, held),
             (
-                rgba(0xFF, 0xFF, 0xFF, 0x0A),
+                rgba(0, 0, 0, 0x59),
                 Some(rgba(0xFF, 0xFF, 0xFF, 0x14)),
                 None
             )
@@ -721,7 +721,7 @@ mod tests {
         );
         assert_eq!(
             quiet_look(&dark, true, over).0,
-            rgba(0xFF, 0xFF, 0xFF, 0x1A)
+            rgba(0xFF, 0xFF, 0xFF, 0x24)
         );
         // The accent button: the accent, a tenth of the way to black under the pointer and a
         // fifth held, opaque in every state, with its ring and bottom edge until it is held;

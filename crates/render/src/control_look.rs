@@ -284,11 +284,14 @@ pub const STROKE_WIDTH_THICKEST: f32 = 4.0;
 // no row grows. No library has a button that small on a see-through plate: the values are
 // the medians of five reviews of the store's plugins (2026-12-18), and a tool button and a
 // cell that is one glyph take the same fills under the pointer and held, with nothing at rest.
+// Beside light text the fills under the pointer and held are the standard button's
+// (BUTTON_FILL_POINTER_OVER, BUTTON_FILL_PRESSED): the medians there, white at 10 and 4 %
+// against 6 % at rest, were near twins on a fence's dark plate, as WinUI's were for the button.
 
 /// The fill at rest, under the pointer and held.
 pub const QUIET_FILL: Shade = Shade(0x52FF_FFFF, 0x0FFF_FFFF);
-pub const QUIET_FILL_HOVER: Shade = Shade(0x8CFF_FFFF, 0x1AFF_FFFF);
-pub const QUIET_FILL_PRESSED: Shade = Shade(0x38FF_FFFF, 0x0AFF_FFFF);
+pub const QUIET_FILL_HOVER: Shade = Shade(0x8CFF_FFFF, BUTTON_FILL_POINTER_OVER.1);
+pub const QUIET_FILL_PRESSED: Shade = Shade(0x38FF_FFFF, BUTTON_FILL_PRESSED.1);
 /// The edge, a hairline, and held.
 pub const QUIET_STROKE: Shade = Shade(0x1400_0000, 0x14FF_FFFF);
 pub const QUIET_STROKE_PRESSED: Shade = Shade(0x1F00_0000, 0x14FF_FFFF);
