@@ -818,11 +818,17 @@ impl App {
 
     pub(super) fn settings_state_json(&self) -> String {
         let localization = pecofence_core::i18n::ui_payload();
+        // A fence that 为空时自动隐藏 keeps without a window now: the picker marks it.
+        let hidden = self.state.hidden_fences();
         let fences: Vec<serde_json::Value> = self
             .state
             .fences()
             .iter()
-            .map(|f| self.fence_options_json(f))
+            .map(|f| {
+                let mut options = self.fence_options_json(f);
+                options["hiddenNow"] = (f.hide_when_empty && hidden.contains(&f.id)).into();
+                options
+            })
             .collect();
         let mem_mb = pecofence_platform::memstats::MemoryStats::current()
             .map(|m| m.private_working_set as f64 / (1024.0 * 1024.0))
