@@ -495,7 +495,13 @@ pecofence-cli fence set Holidays scriptPath plugin:todo
 
 `fence create --script plugin:<id>` fails with `invalidValue` when the plugin is not installed. `fence get` of a
 plugin fence reports `script` with `path` (`plugin:<id>`) and `output`, the text of the rows the
-plugin shows now (or why it stopped). `settings set tools.allowSystem true` is Settings › 小工具 ›
+plugin shows now (or why it stopped; for a plugin that cannot run, the sentence its fence shows:
+not installed, taken down, or a local plugin whose folder is gone or whose `plugin.json` asks
+for more than was approved). A plugin loaded from a folder with Settings › 小工具 ›
+加载本地插件… (a light plugin from 0.5.7 on) starts again when its `main.js` or `plugin.json`
+is saved, and writes what it says with `console.log`, its errors and why it stopped into
+`<config folder>\local-plugin-logs\<id>.log`, a line an entry. The CLI has no command for
+loading a folder or for that log: read the file. `settings set tools.allowSystem true` is Settings › 小工具 ›
 「允许插件使用 Windows 底层功能」 (`false` by default): only with it on may a plugin that lists
 programs to start start them. A light plugin's text boxes are typed in on the fence itself;
 `settings set tools.ownEditor false` (`true` by default, no row in the settings window) brings

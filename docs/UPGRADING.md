@@ -321,6 +321,14 @@ fences and saves there: Windows hands a packaged program the real folder when it
 none of the same name (measured with the published 0.5.5 from the Microsoft Store). The folder
 `PecoFence.before-shared` in the package folder stays as it is; no version reads it.
 
+## Going back to 0.5.6
+
+A light plugin loaded from a local folder (Settings › 小工具 › 加载本地插件…) comes with 0.5.7;
+0.5.6 loads web plugins that way and no light ones. Back in 0.5.6 such a plugin does not run:
+its fences stay and say 这个插件还没有安装, and Settings asks for its folder again, which 0.5.6
+then refuses. Its registration, its approval, its fences and what it saved stay where they
+are for the later version. (Read from the code of 0.5.6; this trip was not run.)
+
 ## Going back to an earlier version from a later one
 
 Versions after 0.3.1 record at every save which version made it (`savedBy` in

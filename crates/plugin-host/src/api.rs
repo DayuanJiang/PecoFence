@@ -39,6 +39,11 @@ pub trait Host: Send + Sync + 'static {
     fn thread_time(&self) -> Option<std::time::Duration> {
         None
     }
+    /// A line for the plugin's author: `console.log` and its kin, an error that escaped a
+    /// handler, a field of a view that was left out, a call refused or failed, a start, a
+    /// stop. On the plugin thread. The app writes it into the log file of a local plugin;
+    /// the checker and the tests leave it.
+    fn log(&self, _fence: FenceId, _level: &str, _text: &str) {}
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -281,6 +281,8 @@ const CMD_FENCE_SCRIPT_FOLDER: u32 = 502;
 const CMD_FENCE_SCRIPT_INTERVAL_BASE: u32 = 1900;
 /// A plugin fence's 插件设置: the settings page at this fence's settings.
 const CMD_FENCE_PLUGIN_SETTINGS: u32 = 1930;
+/// A local plugin's fence: 打开插件日志, the file its author reads (`light_host::dev_log`).
+const CMD_FENCE_PLUGIN_LOG: u32 = 1931;
 /// The inbox's 为空时自动隐藏 (in place of 删除栅栏).
 const CMD_FENCE_HIDE_EMPTY: u32 = 305;
 const CMD_FENCE_DESKTOP_LAYOUT: u32 = 306;
@@ -1682,6 +1684,11 @@ impl App {
                     false,
                 )
                 .icon(glyph::REFRESH);
+                if self.state.config.plugins.local.contains_key(id) {
+                    let label = pecofence_core::i18n::text("打开插件日志");
+                    menu.item(CMD_FENCE_PLUGIN_LOG, label, false, false)
+                        .icon(glyph::DOCUMENT);
+                }
                 self.add_plugin_menu(&menu, fence, id, (x, y));
             } else {
                 let interval = spec.map_or(0, |s| s.interval_minutes);
@@ -2269,6 +2276,14 @@ impl App {
                 let id = spec.and_then(|s| super::plugins::plugin_id(&s.path));
                 if let Some(id) = id.map(str::to_string) {
                     self.show_plugin(&id, Some(fence));
+                }
+            }
+            CMD_FENCE_PLUGIN_LOG => {
+                let spec = self.state.config.scripts.get(&fence);
+                if let Some(id) = spec.and_then(|s| super::plugins::plugin_id(&s.path)) {
+                    let log = self.plugins.local_log(id);
+                    let started = std::process::Command::new("notepad.exe").arg(log).spawn();
+                    tracing::info!(%fence, ok = started.is_ok(), "plugin fence: its log opened in Notepad");
                 }
             }
             c if (CMD_FENCE_SCRIPT_INTERVAL_BASE

@@ -51,6 +51,39 @@ pub(super) struct AppHost {
     /// The keyboard focus and the caret as the focus thread last read them (10 times a second
     /// while a fence of a plugin that may know of them shows), for `pf.focus` and `pf.caret`.
     focus: Mutex<Seen>,
+    /// The fences that run a local plugin, each with the plugin's log file (`dev_log`).
+    pub(super) logs: Mutex<HashMap<FenceId, PathBuf>>,
+}
+
+/// The most bytes of a local plugin's log file: over it the older half goes.
+const MAX_LOG: u64 = 256 * 1024;
+
+/// A line for the author of a local plugin, into the plugin's log file `file`
+/// (`<config>\local-plugin-logs\<id>.log`, which 打开插件日志 in the fence's menu opens): the
+/// time, the level, the text. Never called on the UI thread: Windows can keep a file's open
+/// waiting.
+pub(super) fn dev_log(file: &Path, level: &str, text: &str) {
+    use std::io::Write;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.map_or(0, |d| d.as_millis() as i64);
+    let time = pecofence_platform::fileinfo::time_text(now, "seconds");
+    let line = format!("{time} {level} {}\r\n", text.replace('\n', "\r\n    "));
+    let _ = std::fs::create_dir_all(file.parent().unwrap_or(file));
+    if std::fs::metadata(file).is_ok_and(|m| m.len() > MAX_LOG)
+        && let Ok(old) = std::fs::read(file)
+    {
+        // The newer half, from the start of a line.
+        let half = &old[old.len() / 2..];
+        let from = half.iter().position(|&b| b == b'\n').map_or(0, |i| i + 1);
+        let _ = std::fs::write(file, &half[from..]);
+    }
+    let opened = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file);
+    if let Ok(mut f) = opened {
+        let _ = f.write_all(line.as_bytes());
+    }
 }
 
 /// What `pf.sys.gpu` keeps between calls.
@@ -129,6 +162,7 @@ impl AppHost {
             media: Default::default(),
             programs: Mutex::default(),
             focus: Mutex::default(),
+            logs: Mutex::default(),
         }
     }
 
@@ -1409,6 +1443,13 @@ impl pecofence_plugin_host::Host for AppHost {
     fn wants_notes(&self) -> bool {
         false
     }
+
+    fn log(&self, fence: FenceId, level: &str, text: &str) {
+        let file = (self.logs.lock().ok()).and_then(|logs| logs.get(&fence).cloned());
+        if let Some(file) = file {
+            dev_log(&file, level, text);
+        }
+    }
 }
 
 /// `pf.drop.text`: a dropped file's text. A file with a NUL or that is not UTF-8 is refused (a
@@ -1424,6 +1465,34 @@ fn drop_text(bytes: Vec<u8>) -> Result<String, String> {
 mod tests {
     use super::*;
     use pecofence_plugin_host::Host;
+
+    /// A local plugin's log file: a line an entry, a text of several lines indented under its
+    /// first, and a full file keeps its newer half from the start of a line.
+    #[test]
+    fn a_local_plugins_log_keeps_its_newer_half_when_it_is_full() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let file = dir.join("logs").join("p.log");
+        let long = "x".repeat(1000);
+        for i in 0..400 {
+            dev_log(&file, "log", &format!("line {i} {long}"));
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.len() as u64 <= MAX_LOG + 2000, "{}", text.len());
+        assert!(text.contains("line 399 ") && !text.contains("line 0 "));
+        let first = text.lines().next().unwrap();
+        assert!(
+            first.contains(" log line ") && first.ends_with('x'),
+            "{first}"
+        );
+        dev_log(&file, "error", "a\nb");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.ends_with(" error a\r\n    b\r\n"),
+            "{:?}",
+            &text[text.len() - 40..]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn gpu_counters_that_did_not_open_are_tried_again_a_minute_later() {

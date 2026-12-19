@@ -298,6 +298,13 @@ impl App {
         if let Ok(mut plugins) = api.plugins.lock() {
             plugins.insert(fence, m.clone());
         }
+        // A local plugin's author reads what it says and why it stopped in its log file.
+        if let Ok(mut logs) = api.logs.lock() {
+            match local {
+                true => logs.insert(fence, self.plugins.local_log(id)),
+                false => logs.remove(&fence),
+            };
+        }
         if self.light.thread.is_none() {
             let (out, control) = (self.light.out.clone(), self.control.hwnd().0 as isize);
             let full = AtomicBool::new(false);

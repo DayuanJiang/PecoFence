@@ -149,11 +149,14 @@ $text = PageOf 'teamdash'
 Check 'and it runs again in the same fence' ("$text" -like 'Team dashboard v2*' -and @(PluginFences 'teamdash').Count -eq 1) "$text fences=$(@(PluginFences 'teamdash').Count)"
 
 Case 'what is refused'
+# (A light plugin loads since 0.5.7: tests\plugin-local-light.ps1. Here its folder asks for a PecoFence
+# that does not exist yet.)
+[IO.File]::WriteAllText("$light\plugin.json", ([IO.File]::ReadAllText("$light\plugin.json") -replace '"minPecoFence": "0.4.0"', '"minPecoFence": "99.0.0"'))
 LoadFolder $light | Out-Null
 $t1 = ToastText
-Shot 'refused-light'
-Check 'a light plugin (main.js only) is refused with a message' ("$t1" -ne '' -and -not (WaitBack 1)) "$t1"
-Check 'that message is in the interface language (Chinese) and says what kind of plugin the folder holds' ("$t1" -notmatch 'Select a WebView plugin' -and "$t1" -match '这是 light 插件，本地只能加载网页插件') "$t1"
+Shot 'refused-newer'
+Check 'a plugin that needs a newer PecoFence is refused with a message' ("$t1" -ne '' -and -not (WaitBack 1)) "$t1"
+Check 'that message is in the interface language (Chinese) and names the version it needs' ("$t1" -notmatch 'Select a WebView plugin' -and "$t1" -match '这个插件需要 PecoFence 99\.0\.0 或更新的版本') "$t1"
 Start-Sleep -Seconds 4
 LoadFolder $clash | Out-Null
 $t2 = ToastText
@@ -175,7 +178,7 @@ Start-Sleep -Seconds 4
 # Feedback #375: the log of a problem report said "local plugin not loaded why=<omitted>". The shareable log
 # now has the reason of each refusal.
 $said = @(Get-Content ((PfLogPath) -replace '\.log$', '.share.log') -Encoding UTF8 | Where-Object { $_ -match 'plugins: local plugin not loaded' } | Select-Object -Last 4 | ForEach-Object { if ($_ -match 'reason=(.*?) why=') { $Matches[1] } else { '?' } })
-$want = @('the plugin is no web plugin (its layer is another)', 'a store plugin of this id is installed', 'the folder has no plugin.json', 'README.md is missing or cannot be read')
+$want = @('the plugin needs a newer PecoFence', 'a store plugin of this id is installed', 'the folder has no plugin.json', 'README.md is missing or cannot be read')
 Check 'the shareable log names the reason of each of the four refusals' (($said -join ' | ') -eq ($want -join ' | ')) ($said -join ' | ')
 
 Case 'a plugin that asks for much'

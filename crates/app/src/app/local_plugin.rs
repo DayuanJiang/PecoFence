@@ -1,5 +1,5 @@
-//! Local plugins: a web plugin in a folder of the user's, registered where it is and read from
-//! there each time its page loads.
+//! Local plugins: a plugin in a folder of the user's, registered where it is and read from
+//! there each time it starts (a light plugin's main.js) or its page loads (a web plugin).
 
 use pecofence_core::plugins as list;
 use std::fs::{File, Metadata, OpenOptions};
@@ -81,7 +81,7 @@ pub(crate) fn read_asset(root: &Path, name: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn web_manifest(bytes: &[u8]) -> std::result::Result<list::Manifest, Refused> {
+fn local_manifest(bytes: &[u8]) -> std::result::Result<list::Manifest, Refused> {
     let m = list::parse_manifest(bytes).map_err(|e| {
         (
             "plugin.json is no valid plugin.json",
@@ -91,19 +91,10 @@ fn web_manifest(bytes: &[u8]) -> std::result::Result<list::Manifest, Refused> {
     use pecofence_core::i18n;
     let app = list::running_version();
     // The one sentence for the cases without a sentence of their own (a newer interface
-    // number without a version to name, the id).
-    let general = || {
-        i18n::text("只能加载网页插件，并且它需要的 PecoFence 不能比现在这个版本新。").to_string()
-    };
-    let (reason, text) = if m.layer != "web" {
-        (
-            "the plugin is no web plugin (its layer is another)",
-            i18n::format(
-                "这是 {0} 插件，本地只能加载网页插件（plugin.json 里 layer 为 web）。",
-                std::slice::from_ref(&m.layer),
-            ),
-        )
-    } else if pecofence_core::updates::is_newer(&m.min_pecofence, app) {
+    // number without a version to name, the id). Both layers load: a light plugin's main.js
+    // and a web plugin's page (`parse_manifest` knows no other layer).
+    let general = || i18n::text("这个插件需要的 PecoFence 不能比现在这个版本新。").to_string();
+    let (reason, text) = if pecofence_core::updates::is_newer(&m.min_pecofence, app) {
         (
             "the plugin needs a newer PecoFence",
             i18n::format(
@@ -127,8 +118,8 @@ fn web_manifest(bytes: &[u8]) -> std::result::Result<list::Manifest, Refused> {
     Err((reason, text))
 }
 
-/// The plugin.json of the folder `path` when the folder can be a local plugin: a web plugin
-/// for this PecoFence with its page file and a README.md.
+/// The plugin.json of the folder `path` when the folder can be a local plugin: a plugin for
+/// this PecoFence with its main.js (light) or its page file (web) and a README.md.
 pub(super) fn from_dir(path: &Path) -> std::result::Result<list::Manifest, Refused> {
     if !path.join("plugin.json").is_file() {
         let text = pecofence_core::i18n::text("这个文件夹里没有 plugin.json。");
@@ -139,11 +130,12 @@ pub(super) fn from_dir(path: &Path) -> std::result::Result<list::Manifest, Refus
     let read = |name: &str, reason: &'static str| {
         read_asset(path, name).map_err(|e| (reason, format!("{name}: {e}")))
     };
-    let manifest = web_manifest(&read("plugin.json", "plugin.json cannot be read")?)?;
-    read(
-        manifest.main_file(),
-        "the page file is missing or cannot be read",
-    )?;
+    let manifest = local_manifest(&read("plugin.json", "plugin.json cannot be read")?)?;
+    let missing = match manifest.layer.as_str() {
+        "web" => "the page file is missing or cannot be read",
+        _ => "main.js is missing or cannot be read",
+    };
+    read(manifest.main_file(), missing)?;
     read("README.md", "README.md is missing or cannot be read")?;
     Ok(manifest)
 }
@@ -242,12 +234,14 @@ pub(super) mod tests {
         let kept = prepare(src.clone()).ok().unwrap();
         let refused = kept.load(|| Err("disk full".into())).err().unwrap();
         assert_eq!(refused.0, "the approval could not be kept");
-        // A light plugin (main.js only) is none for this way in.
+        // A light plugin loads with its main.js.
         raw["layer"] = "light".into();
         fs::write(src.join("plugin.json"), serde_json::to_vec(&raw).unwrap()).unwrap();
         let (reason, text) = why(&src);
-        assert_eq!(reason, "the plugin is no web plugin (its layer is another)");
-        assert!(text.contains("light"), "{text}");
+        assert_eq!(reason, "main.js is missing or cannot be read");
+        assert!(text.starts_with("main.js: "), "{text}");
+        fs::write(src.join("main.js"), b"pf.show({ rows: [] })").unwrap();
+        assert_eq!(prepare(src.clone()).ok().unwrap().manifest.layer, "light");
         raw["layer"] = "web".into();
         raw["minPecoFence"] = "99.0.0".into();
         fs::write(src.join("plugin.json"), serde_json::to_vec(&raw).unwrap()).unwrap();

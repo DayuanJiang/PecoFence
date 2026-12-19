@@ -211,6 +211,18 @@ impl App {
     /// 脚本栅栏 for `fence get` / `fence list`: the script and its last run.
     pub(super) fn script_dto(&self, id: FenceId) -> Option<pecofence_ipc::ScriptDto> {
         let spec = self.state.config.scripts.get(&id)?;
+        // A plugin that cannot run: the sentence its fence shows in place of rows.
+        let plugin = super::plugins::plugin_id(&spec.path);
+        if let Some(text) = plugin.and_then(|p| self.plugin_blocked_text(p)) {
+            return Some(pecofence_ipc::ScriptDto {
+                path: spec.path.clone(),
+                interval_minutes: spec.interval_minutes,
+                outcome: None,
+                output: Some(text),
+                last_run: None,
+                running: false,
+            });
+        }
         // A light plugin: the texts of its rows, or why it stopped.
         if let Some(view) = self.web_stopped_view(id).or_else(|| self.light_view(id)) {
             // A row of cells shows their texts (its own is not drawn), a row of spans theirs.

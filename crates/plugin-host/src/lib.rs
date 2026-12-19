@@ -597,7 +597,7 @@ impl Plugin {
             n.set("settings", s.init["settings"].to_string())?;
             n.set("fence", s.init["fence"].to_string())?;
             let (to, note_, plugin) = (shared.clone(), note.clone(), id.clone());
-            let by_user = click.clone();
+            let (by_user, says) = (click.clone(), host.clone());
             let show = move |json: String| {
                 if noting {
                     note_("show", json!([serde_json::from_str::<Value>(&json).unwrap_or_default()]));
@@ -608,6 +608,8 @@ impl Plugin {
                         for field in dropped {
                             if s.dropped.insert(field.clone()) {
                                 tracing::info!(%fence, plugin, field, "plugin view: a field of the wrong type is left out, the rest shows");
+                                let text = format!("pf.show: {field} has the wrong type and is left out, the rest shows");
+                                says.log(fence, "warn", &text);
                             }
                         }
                         // The user's action marks the view, and the view that takes the
@@ -620,6 +622,9 @@ impl Plugin {
                 }
             };
             n.set("show", Function::new(ctx.clone(), show)?)?;
+            let says = host.clone();
+            let log = move |level: String, text: String| says.log(fence, &level, &text);
+            n.set("log", Function::new(ctx.clone(), log)?)?;
             let to = shared.clone();
             let listen = move |name: String| {
                 let mut s = to.borrow_mut();
@@ -725,6 +730,7 @@ impl Plugin {
                 host.note(fence, n);
                 if let Some(why) = refused {
                     tracing::info!(%fence, plugin = id, name, why, "plugin call refused");
+                    host.log(fence, "warn", &format!("pf.{name} refused: {why}"));
                     return Err(Exception::throw_message(&ctx, &why));
                 }
                 let number = NEXT_CALL.fetch_add(1, Ordering::Relaxed);
@@ -844,6 +850,8 @@ impl Plugin {
         } else {
             tracing::debug!(%fence, plugin, run = what, error = message, "plugin error again");
         }
+        let said = format!("an error escaped {what}, the plugin goes on: {message} {at}");
+        self.host.log(fence, "error", &said);
         let what = what.to_string();
         self.host.note(fence, Note::Error { what, message, at });
     }
@@ -912,6 +920,7 @@ impl Plugin {
         };
         if let Err(why) = &result {
             tracing::info!(fence = %self.fence, name, why, "plugin call failed");
+            (self.host).log(self.fence, "warn", &format!("pf.{name} failed: {why}"));
         }
         let (ok, text) = match result.map(|v| v.to_string()) {
             Ok(text) if js_size(&text) > MAX_ANSWER_JSON => {
@@ -1112,6 +1121,7 @@ pub fn run(rx: Receiver<Command>, host: Arc<dyn Host>, format: Format, out: impl
                         let cached = p.shared.borrow().view.is_none();
                         let cached = cached.then(|| p.cache.as_deref().and_then(cached_view));
                         tracing::info!(%fence, ms = begun.elapsed().as_millis(), used, cached = matches!(cached, Some(Some(_))), "plugin started");
+                        host.log(fence, "info", "the plugin started: main.js ran to its end");
                         if let Some(Some(view)) = cached {
                             out(Output::Show(fence, number, view));
                         }
@@ -1181,6 +1191,17 @@ pub fn run(rx: Receiver<Command>, host: Arc<dyn Host>, format: Format, out: impl
                 (plugins[i].id.clone(), plugins[i].last_run.clone())
             });
             tracing::warn!(%fence, plugin, number, run, ?why, "plugin stopped by PecoFence");
+            let said = match &why {
+                Stopped::TooLong => "one run took more than 50 ms",
+                Stopped::TooBusy => "its runs took more than 200 ms of a second",
+                Stopped::TooMuchMemory => "it used more than 8 MB of memory",
+                Stopped::Error(e) => e,
+            };
+            host.log(
+                fence,
+                "error",
+                &format!("stopped by PecoFence in {run}: {said}"),
+            );
             if let Some(i) = at(fence, &plugins) {
                 plugins.remove(i).save_view(true);
             }
@@ -1235,6 +1256,8 @@ mod tests {
         delay: Duration,
         notes: Mutex<Vec<Note>>,
         ticks: Option<std::sync::atomic::AtomicU64>,
+        /// The lines for the plugin's author (`Host::log`), as "level text".
+        said: Mutex<Vec<String>>,
     }
 
     impl Host for Fake {
@@ -1251,6 +1274,10 @@ mod tests {
             self.notes.lock().unwrap().push(note);
         }
 
+        fn log(&self, _: FenceId, level: &str, text: &str) {
+            self.said.lock().unwrap().push(format!("{level} {text}"));
+        }
+
         fn thread_time(&self) -> Option<Duration> {
             let ticks = self.ticks.as_ref()?;
             Some(Duration::from_millis(ticks.fetch_add(1, Ordering::SeqCst)))
@@ -1259,6 +1286,50 @@ mod tests {
 
     fn format(ms: i64, kind: &str) -> String {
         format!("{kind} {ms}")
+    }
+
+    /// What the plugin's author reads (a local plugin's log file): console's lines with their
+    /// arguments joined (an object as JSON, an error with its message), a field of a view left
+    /// out, an error that escaped a timer, the start, and the stop with its reason.
+    #[test]
+    fn the_author_is_told_what_the_plugin_says_and_what_went_wrong() {
+        let host = Arc::new(Fake::default());
+        let code = r#"console.log("a", { b: 1 }, [2], undefined, null);
+            console.error(new Error("bad"));
+            pf.show({ rows: [{ text: "x", bold: "yes" }] });
+            pf.after(1, () => { throw new Error("boom"); });"#;
+        // (A timer waits a second at least.)
+        let wait = vec![Command::Shown(FenceId::nil(), true)];
+        run_with(code, Permissions::default(), host.clone(), true, 1300, wait);
+        let said = host.said.lock().unwrap().join("\n");
+        let wants = [
+            "log a {\"b\":1} [2] undefined null",
+            "error Error: bad",
+            "warn pf.show: ",
+            "info the plugin started",
+            "error an error escaped ",
+            "boom",
+        ];
+        for want in wants {
+            assert!(said.contains(want), "{want} is not in:\n{said}");
+        }
+        // A main.js that declares a console of its own runs with its own.
+        let own = Arc::new(Fake::default());
+        let code = "const console = { log() {} }; console.log(1); pf.show({ rows: [] });";
+        let out = run_with(code, Permissions::default(), own.clone(), true, 50, vec![]);
+        assert!(out.iter().any(|o| matches!(o, Output::Show(..))), "{out:?}");
+        assert!(!own.said.lock().unwrap().join(" ").contains("log 1"));
+        let broken = Arc::new(Fake::default());
+        run_with(
+            "this is (",
+            Permissions::default(),
+            broken.clone(),
+            true,
+            50,
+            vec![],
+        );
+        let said = broken.said.lock().unwrap().join("\n");
+        assert!(said.contains("error stopped by PecoFence in "), "{said}");
     }
 
     /// Runs `code` in a plugin thread for `ms` (after `then` was sent) and returns what came out.

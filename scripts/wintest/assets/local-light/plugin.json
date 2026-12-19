@@ -1,0 +1,16 @@
+{
+  "id": "local-light",
+  "version": "1.0.0",
+  "api": 1,
+  "layer": "light",
+  "name": {
+    "en": "Local light",
+    "zh-CN": "本地轻量"
+  },
+  "description": {
+    "en": "The local light plugin of tests/plugin-local-light.ps1."
+  },
+  "author": "Team",
+  "minPecoFence": "0.5.7",
+  "permissions": {}
+}
