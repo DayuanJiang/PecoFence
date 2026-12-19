@@ -129,6 +129,9 @@ pub struct Adapter {
     pub physical: bool,
     pub metric: u32,
     pub addresses: Vec<Ipv4Addr>,
+    /// The bytes it received and sent since Windows started (the adapter's counters).
+    pub received: u64,
+    pub sent: u64,
 }
 
 /// This PC's IPv4 address on the network: from a connected adapter with a default gateway (an
@@ -191,12 +194,15 @@ pub fn adapters() -> Vec<Adapter> {
             gateway |= ipv4_of(&ga.Address).is_some();
             g = ga.Next;
         }
+        let (physical, received, sent) = interface_row(a.Luid);
         out.push(Adapter {
             up: a.OperStatus == IfOperStatusUp,
             gateway,
-            physical: connector_present(a.Luid),
+            physical,
             metric: a.Ipv4Metric,
             addresses,
+            received,
+            sent,
         });
         at = a.Next;
     }
@@ -218,21 +224,22 @@ fn ipv4_of(address: &SOCKET_ADDRESS) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::from(u32::from_be(raw)))
 }
 
-/// Whether the adapter has a hardware connector (Get-NetAdapter's ConnectorPresent).
-fn connector_present(luid: IF_LUID) -> bool {
+/// The adapter's row of Windows: whether it has a hardware connector (Get-NetAdapter's
+/// ConnectorPresent), and the bytes it received and sent.
+fn interface_row(luid: IF_LUID) -> (bool, u64, u64) {
     let mut row = MIB_IF_ROW2 {
         InterfaceLuid: luid,
         ..Default::default()
     };
     // SAFETY: a live row with its LUID set.
     if unsafe { GetIfEntry2(&mut row) }.is_err() {
-        return false;
+        return (false, 0, 0);
     }
     // The flags are a C bit field: HardwareInterface, FilterInterface, ConnectorPresent, ...
     // Read as a byte (the binding's bool may hold other values than 0 and 1).
     // SAFETY: a one-byte field of the live row.
     let flags = unsafe { *std::ptr::addr_of!(row.InterfaceAndOperStatusFlags).cast::<u8>() };
-    flags & 0b100 != 0
+    (flags & 0b100 != 0, row.InOctets, row.OutOctets)
 }
 
 /// A graphics card: an adapter that renders on hardware with a driver of its own. Windows'
@@ -507,6 +514,19 @@ mod tests {
             physical,
             metric,
             addresses: ips.iter().map(|s| s.parse().unwrap()).collect(),
+            ..Adapter::default()
+        }
+    }
+
+    /// This PC's adapter that is up and has a gateway (a test machine has one) has received
+    /// and sent bytes since Windows started.
+    #[test]
+    fn the_connected_adapter_counts_its_bytes() {
+        let online: Vec<Adapter> = (adapters().into_iter())
+            .filter(|a| a.up && a.gateway)
+            .collect();
+        if let Some(a) = online.first() {
+            assert!(a.received > 0 && a.sent > 0, "{a:?}");
         }
     }
 

@@ -540,6 +540,7 @@ impl AppHost {
                     .map(|a| json!({
                         "up": a.up, "gateway": a.gateway, "physical": a.physical,
                         "addresses": a.addresses.iter().map(|ip| ip.to_string()).collect::<Vec<_>>(),
+                        "bytesReceived": a.received, "bytesSent": a.sent,
                     }))
                     .collect::<Vec<_>>()
             ),

@@ -173,7 +173,8 @@ impl Host for Fake {
             ])),
             "sys.ip" => Ok(json!("192.168.1.20")),
             "sys.network" => Ok(json!([{
-                "up": true, "gateway": true, "physical": true, "addresses": ["192.168.1.20"]
+                "up": true, "gateway": true, "physical": true, "addresses": ["192.168.1.20"],
+                "bytesReceived": 4_800_000_000u64, "bytesSent": 320_000_000u64
             }])),
             "sys.battery" => Ok(json!({ "percent": 80, "plugged": true })),
             "sys.gpu" => Ok(json!([
