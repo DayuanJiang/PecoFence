@@ -22,6 +22,13 @@ pub(super) enum CellPlace {
     },
 }
 
+/// How far a cell may stand past its room before it counts as not fitting, in DIPs. A row of
+/// cells in a container is measured first and gets its box then, whose edges are put on whole
+/// pixels: the box can be narrower than what the cells measured by up to a pixel (a DIP at
+/// 100 %). Counted as not fitting, a button was laid out again in that width and cut ("Open
+/// Task Manag…"), and a row's last cell went to a line of its own.
+const CELL_SNAP: f32 = 1.0;
+
 /// The room a row of cells stands in: its left and right edge, and the width between them.
 #[derive(Clone, Copy)]
 pub(super) struct CellsRoom {
@@ -273,7 +280,7 @@ impl FenceChrome {
                 if cell.fill {
                     w = slider_w;
                 }
-                if wrap && x > within.left && x + w > within.right {
+                if wrap && x > within.left && x + w > within.right + CELL_SNAP {
                     x = within.left;
                     y += cell_h + 2.0 * SCRIPT_ROW_PAD_Y;
                     lines += 1;
@@ -292,7 +299,7 @@ impl FenceChrome {
             // A column is as wide as its widest cell; a `fill=true` cell takes what is left and
             // ends its text with an ellipsis where it does not fit, as does a column wider than
             // the whole line (a check box's label in a narrow fence).
-            let squeeze = !cell.fill && wrap && group_w[leader[c]] > area;
+            let squeeze = !cell.fill && wrap && group_w[leader[c]] > area + CELL_SNAP;
             let w = if cell.fill {
                 slider_w
             } else if squeeze {
@@ -302,7 +309,9 @@ impl FenceChrome {
             };
             let (layout, shown) = if cell.fill || squeeze {
                 let format = if cell.bold { &tt.bold } else { &tt.body };
-                let shown = self.fit_width(cell.text, format, (w - room).max(1.0));
+                // (A button's glyph is drawn apart, in the room before the text.)
+                let label = Self::glyph_label(cell).map_or(cell.text, |(_, rest)| rest);
+                let shown = self.fit_width(label, format, (w - room).max(1.0));
                 let fitted = self.layout_in(
                     if shown.is_empty() { " " } else { &shown },
                     format,
@@ -315,7 +324,7 @@ impl FenceChrome {
             };
             let text_w = layout.metrics().width_including_trailing_whitespace;
             if !under {
-                if wrap && x > within.left && x + w > within.right {
+                if wrap && x > within.left && x + w > within.right + CELL_SNAP {
                     x = within.left;
                     y += cell_h + 2.0 * SCRIPT_ROW_PAD_Y;
                     lines += 1;
@@ -688,5 +697,70 @@ impl FenceChrome {
         let h = picture.height.max(8.0);
         let ratio = picture.image.width as f32 / picture.image.height.max(1) as f32;
         (width.map_or(h * ratio, |w| (w * k).round()), h)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plugin's button with this label.
+    fn button(text: &str) -> ScriptCellDraw<'_> {
+        ScriptCellDraw {
+            text,
+            color: None,
+            clickable: true,
+            slider: None,
+            width: None,
+            align: 0.0,
+            checked: false,
+            bold: false,
+            gap: None,
+            checkbox: None,
+            image: None,
+            fill: false,
+            under: false,
+            blur: false,
+            hover: false,
+            mark: CellMark::Check,
+            button: Some(ButtonKind::Quiet),
+            line: 0.0,
+            radius: None,
+            glyph: 0.0,
+            shape: CellShape::Plain,
+        }
+    }
+
+    #[test]
+    fn a_box_a_pixel_narrower_cuts_no_label_and_a_cut_label_has_no_glyph() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let chrome = FenceChrome::new().unwrap();
+        let tt = chrome.tool_text(1);
+        let laid = |cells: &[ScriptCellDraw<'_>], width: f32| {
+            let room = CellsRoom::from(0.0, width);
+            chrome.measure_cells(tt, room, 20.0, 0.0, cells).unwrap()
+        };
+        // A button with a glyph and words, as pc-status's: in a box put on whole pixels, up
+        // to a pixel narrower than the button measured, its words are whole.
+        let open = [button("\u{E8A7} Open Task Manager")];
+        let (natural, _) = chrome.cells_widths(tt, 20.0, &open).unwrap();
+        let shown = |width: f32| match &laid(&open, width).places[0] {
+            Some(CellPlace::Text { shown, .. }) => shown.clone(),
+            _ => panic!("the button is a text"),
+        };
+        assert_eq!((shown(natural), shown(natural - 0.9)), (None, None));
+        // In a box that is too narrow the words are cut, and the glyph, which is drawn apart
+        // before them, is not among them (it was, and showed twice).
+        let cut = shown(natural - 40.0).expect("cut to fit");
+        assert!(
+            cut.starts_with("Open") && cut != "Open Task Manager",
+            "{cut}"
+        );
+        assert!(!cut.contains('\u{E8A7}'), "{cut}");
+        // Two commands in a room a pixel short stay on one line; in a narrow one they wrap.
+        let two = [button("Copy"), button("Clear")];
+        let (wide, _) = chrome.cells_widths(tt, 20.0, &two).unwrap();
+        assert_eq!(laid(&two, wide - 0.9).height, laid(&two, wide).height);
+        assert!(laid(&two, wide - 20.0).height > laid(&two, wide).height);
     }
 }
