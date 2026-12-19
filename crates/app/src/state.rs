@@ -470,6 +470,23 @@ impl AppState {
             LoadOutcome::Recovered(c, from) => (c, false, Some(from)),
             LoadOutcome::Fresh(c) => (c, report.locked.is_none(), None),
         };
+        // A first start shows the icons as large as the Windows desktop had them (feedback
+        // #368, #325): 默认图标大小, which the first fences and 「桌面」 take, starts at the size
+        // File Explorer saved for the desktop. A configuration that exists keeps its own.
+        let mut config = config;
+        if first_run {
+            let windows = pecofence_platform::shell_icons::windows_desktop_icon_size();
+            let size = windows.map_or(
+                config.settings.icon_size,
+                pecofence_core::model::icon_size_nearest,
+            );
+            tracing::info!(
+                windows = ?windows,
+                size,
+                "first start: the default icon size follows the Windows desktop"
+            );
+            config.settings.icon_size = size;
+        }
         // 菜单样式 at this start: the default (no file, or a file from before the setting), 紧凑
         // once for the Windows 11 look that 0.5.4 saved as its default, or what the file says.
         tracing::info!(

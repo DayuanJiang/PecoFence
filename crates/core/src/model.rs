@@ -27,10 +27,15 @@ pub const ICON_SIZE_STEP: u32 = 4;
 /// The lowest `idleOpacity`: a fence at rest can still be seen and found again.
 pub const IDLE_OPACITY_MIN: f32 = 0.1;
 
+/// The icon size a fence takes that is nearest to `size`.
+pub fn icon_size_nearest(size: u32) -> u32 {
+    let size = size.clamp(ICON_SIZE_MIN, ICON_SIZE_MAX);
+    (size + ICON_SIZE_STEP / 2) / ICON_SIZE_STEP * ICON_SIZE_STEP
+}
+
 /// An icon size edited by hand loads as the nearest size in range.
 fn icon_size_in_range<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
-    let size = u32::deserialize(d)?.clamp(ICON_SIZE_MIN, ICON_SIZE_MAX);
-    Ok((size + ICON_SIZE_STEP / 2) / ICON_SIZE_STEP * ICON_SIZE_STEP)
+    Ok(icon_size_nearest(u32::deserialize(d)?))
 }
 
 /// Label lines edited by hand load as 3 at most.
@@ -3838,6 +3843,12 @@ mod tests {
         assert_eq!(view(50, 4), (52, 3));
         assert_eq!(view(16, 255), (24, 3));
         assert_eq!(view(256, 1), (128, 1));
+        // The sizes of the Windows desktop a first start takes: 小 / 中 / 大图标 as they are, a
+        // Ctrl+wheel size to the nearest step, the largest ones to the largest a fence takes.
+        let windows = [(32, 32), (48, 48), (96, 96), (57, 56), (16, 24), (256, 128)];
+        for (size, takes) in windows {
+            assert_eq!(icon_size_nearest(size), takes);
+        }
         let mut json = serde_json::to_value(Settings::default()).unwrap();
         json["iconSize"] = 70.into();
         assert_eq!(

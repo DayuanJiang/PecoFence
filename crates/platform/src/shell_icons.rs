@@ -46,6 +46,21 @@ pub fn desktop_icons_hidden() -> bool {
     shell_flags(SSF_HIDEICONS as u32) & HIDE_ICONS_BIT != 0
 }
 
+/// The icon size File Explorer has saved for the Windows desktop (查看 › 大图标 / 中等图标 /
+/// 小图标 are 96 / 48 / 32, Ctrl+wheel any size from 16 to 256), in the same units at every
+/// display scale (48 at 100 % and at 150 %). `None` when Explorer has saved none. Explorer
+/// writes the value when it ends at the latest, and not always when the size changes: measured
+/// on Server 2025, it still read 48 forty-five seconds after 大图标 and after Ctrl+wheel in the
+/// Explorer of the sign-in, read 96 once that Explorer had ended, and followed a change within
+/// two seconds in an Explorer started again. So this can be the size of the last sign-in.
+pub fn windows_desktop_icon_size() -> Option<u32> {
+    crate::shell::reg_dword(
+        HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\Shell\Bags\1\Desktop",
+        "IconSize",
+    )
+}
+
 /// True when Explorer opens items with a single click (Folder Options › "Single-click to open
 /// an item (point to select)"), as the desktop then does.
 pub fn single_click_open() -> bool {
