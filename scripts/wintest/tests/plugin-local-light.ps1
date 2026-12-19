@@ -5,6 +5,8 @@
 # is in one text file, local-plugin-logs\<id>.log, which 打开插件日志 in the fence's menu opens.
 #   L  load: the question, the fence, the row among the local plugins, the approval, the log's first lines
 #   E  main.js saved: the fence shows the new view, no question
+#   N  a save by rename, as many editors and agents' file tools save: main.js.tmp written beside it and
+#      moved over main.js; and a new file put in its place with a backup of the old one
 #   B  a broken main.js: the fence and the log say why; the next save runs again; console, an error that
 #      escaped a timer and a field left out are in the log
 #   J  plugin.json saved with another version: taken at once
@@ -99,6 +101,21 @@ Main 'two'
 $ms = WaitShows 'local light two' 8
 Check 'E the fence shows the saved main.js within three seconds, with no question' ($ms -ge 0 -and $ms -lt 3000 -and -not (Back)) "$(Shows) after $ms ms"
 Check 'E the log says that the plugin started again for the save' ((LogText) -match 'main\.js was saved: the plugin starts again') (LogTail)
+
+Case 'N a save by rename'
+# The folder's watch takes a new name as it takes a write: the file main.js is new, whatever it was called.
+$text = [IO.File]::ReadAllText("$Src\main.js") -replace '"two"', '"two-renamed"'
+[IO.File]::WriteAllText("$Src\main.js.tmp", $text)
+Move-Item "$Src\main.js.tmp" "$Src\main.js" -Force
+$ms = WaitShows 'local light two-renamed' 8
+Check 'N a main.js.tmp moved over main.js shows in the fence within three seconds' ($ms -ge 0 -and $ms -lt 3000 -and -not (Test-Path "$Src\main.js.tmp")) "$(Shows) after $ms ms"
+$text = $text -replace '"two-renamed"', '"two-replaced"'
+[IO.File]::WriteAllText("$Src\main.js.new", $text)
+[IO.File]::Replace("$Src\main.js.new", "$Src\main.js", "$Src\main.js.bak")
+$ms = WaitShows 'local light two-replaced' 8
+Check 'N so does a new file put in its place with a backup of the old one' ($ms -ge 0 -and $ms -lt 3000 -and (Test-Path "$Src\main.js.bak")) "$(Shows) after $ms ms"
+Remove-Item "$Src\main.js.bak" -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 1
 
 Case 'B a broken main.js, and what the log tells'
 [IO.File]::WriteAllText("$Src\main.js", "pf.on(`"start`", () => {`n  pf.show({ rows: [{ text: `"never`" }] });`n});`nthis is not javascript (`n")
