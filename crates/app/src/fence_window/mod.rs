@@ -787,7 +787,9 @@ pub struct NoteEditView {
 
 impl ScriptView {
     /// Whether the view holds a control: a box, a drop-down, a button, a slider, another of
-    /// HTML's inputs, or a plate (a card, a chip, a text with a background of its own). The
+    /// HTML's inputs, or a plate (a card, a chip, a text with a background of its own); or a
+    /// plugin's grey text, the weakest a view has (over a wallpaper's bright part the passed
+    /// row of a countdown read at 2.1 : 1 and next month's days of a calendar at 2.7 : 1). The
     /// backing behind a fence's rows is for such a view; a view of plain rows, text pieces
     /// and to-dos has none and looks as the note, clock and folder fences beside it.
     pub fn has_controls(&self) -> bool {
@@ -808,6 +810,7 @@ impl ScriptView {
             r.input.as_ref().is_some_and(|i| i.kind != "note")
                 || r.cells.iter().any(cell)
                 || (holds && r.style.as_ref().is_some_and(filled))
+                || (r.plugin && grey_text(r))
         })
     }
 
@@ -817,6 +820,25 @@ impl ScriptView {
     pub fn controls_after(&self, was: bool) -> bool {
         if self.quiet { was } else { self.has_controls() }
     }
+}
+
+/// Whether a plugin's row shows a text in grey (`color: "gray"`, a style's `GrayText`): its
+/// own, a cell's, a piece's or a drawing's.
+fn grey_text(r: &ScriptRowView) -> bool {
+    let grey = |c: &Option<String>| {
+        let c = c.as_deref().unwrap_or_default().trim().to_ascii_lowercase();
+        matches!(c.as_str(), "gray" | "grey" | "graytext")
+    };
+    let styled = |s: &Option<host_view::Style>| s.as_ref().is_some_and(|s| grey(&s.color));
+    fn drawn(steps: &[host_view::Step], grey: &dyn Fn(&Option<String>) -> bool) -> bool {
+        let inside = |s: &host_view::Step| drawn(s.g.as_deref().unwrap_or_default(), grey);
+        (steps.iter()).any(|s| (s.text.is_some() && grey(&s.color)) || inside(s))
+    }
+    grey(&r.color)
+        || styled(&r.style)
+        || r.cells.iter().any(|c| grey(&c.color))
+        || (r.spans.iter()).any(|s| grey(&s.color) || styled(&s.style))
+        || (r.canvas.as_ref()).is_some_and(|c| drawn(&c.draw, &grey))
 }
 
 /// One row of a script fence as drawn (see `pecofence_core::script_output`).

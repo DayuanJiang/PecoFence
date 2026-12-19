@@ -238,14 +238,21 @@ const WEAK_PLATE_SHARE: f32 = 0.125;
 const WEAK_PLATE_KEEP: f32 = 0.06;
 /// Secondary text (resting tabs, a clock's date, the details header, footers, counts, done
 /// to-dos) follows the plate like primary text: where its own strength gives less than
-/// `SECONDARY_BAR` : 1 against the plate (4.5 : 1, WCAG's figure for small text and what
-/// Windows' own secondary text keeps on Mica), it moves towards the primary text (its alpha,
+/// `SECONDARY_BAR` : 1 against the plate (4.5 : 1, WCAG's figure for small text), it moves
+/// towards the primary text (its alpha,
 /// and its colour in a theme file whose secondary text has one of its own) as far as the bar
 /// needs, at most `SECONDARY_REACH` of the way, so it never reads as primary text. On a
 /// plate of middle brightness that end is reached first; the halo of a weak plate covers the
 /// rest, as for primary text. Tertiary text (the count of a rolled fence, the chevron) the
 /// same with 3 : 1, WCAG's figure for large text and the parts of a control.
+///
+/// The secondary text is judged on the plate's mean colour and stands on places darker or
+/// brighter than the mean, so it is given `SECONDARY_AIM` : 1 there: aimed at the bar itself,
+/// the grey text of plugins on a plate of middle brightness (dark text over the Windows 10
+/// kind's blue wallpaper) measured 4.3 to 4.8 : 1 on screen. (Windows' own secondary text has
+/// 5.7 : 1 on its light window background.)
 const SECONDARY_BAR: f32 = 4.5;
+const SECONDARY_AIM: f32 = 5.0;
 const SECONDARY_REACH: f32 = 0.6;
 const TERTIARY_BAR: f32 = 3.0;
 const TERTIARY_REACH: f32 = 0.45;
@@ -898,7 +905,7 @@ impl Theme {
             self.text_secondary,
             primary,
             plate,
-            SECONDARY_BAR,
+            SECONDARY_AIM,
             SECONDARY_REACH,
         );
         self.text_tertiary = quiet_ink(
@@ -1645,7 +1652,7 @@ mod tests {
                 // At its bar, or as strong as its reach allows.
                 let c2 = against(&theme, second, wallpaper);
                 assert!(
-                    c2 >= SECONDARY_BAR || second.a >= most2 - 1e-4,
+                    c2 >= SECONDARY_AIM || second.a >= most2 - 1e-4,
                     "{grey}: {c2} at {}",
                     second.a
                 );

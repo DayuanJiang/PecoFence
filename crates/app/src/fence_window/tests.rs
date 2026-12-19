@@ -2640,6 +2640,58 @@ fn a_view_holds_a_control_with_a_box_a_button_a_slider_an_input_or_a_cards_plate
         };
         assert!(!view(vec![text("a row"), hidden]).has_controls());
     }
+    // A plugin's grey text, in each place it can stand; a script's grey is a colour of its own.
+    let grey = Some("gray".to_string());
+    let plugin = |row: ScriptRowView| ScriptRowView {
+        plugin: true,
+        ..row
+    };
+    let colored = |row: ScriptRowView| ScriptRowView {
+        color: grey.clone(),
+        ..row
+    };
+    let piece = host_view::Span {
+        color: Some("Grey".into()),
+        ..host_view::Span::default()
+    };
+    let step = host_view::Step {
+        text: Some("9".into()),
+        color: grey.clone(),
+        ..host_view::Step::default()
+    };
+    let group = host_view::Step {
+        g: Some(vec![step]),
+        ..host_view::Step::default()
+    };
+    let greys = [
+        colored(text("passed")),
+        cell(ScriptCellView {
+            color: grey.clone(),
+            ..ScriptCellView::default()
+        }),
+        ScriptRowView {
+            spans: vec![piece],
+            ..ScriptRowView::default()
+        },
+        ScriptRowView {
+            style: Some(host_view::Style {
+                color: Some("GrayText".into()),
+                ..host_view::Style::default()
+            }),
+            ..text("styled")
+        },
+        ScriptRowView {
+            canvas: Some(std::rc::Rc::new(host_view::Canvas {
+                draw: vec![group],
+                ..host_view::Canvas::default()
+            })),
+            ..ScriptRowView::default()
+        },
+    ];
+    for row in greys {
+        assert!(!view(vec![row.clone()]).has_controls(), "{row:?}");
+        assert!(view(vec![plugin(row.clone())]).has_controls(), "{row:?}");
+    }
     // A card: a container with a background and a row in it.
     let inside = ScriptRowView {
         parent: Some(0),
