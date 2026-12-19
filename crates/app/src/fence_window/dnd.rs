@@ -197,8 +197,21 @@ pub(super) fn note_default_drop_effect() {
 /// or Ctrl+Shift link; without a key the user's `DefaultDropEffect` when Windows has one)
 /// clipped to what the source allows, so a COPY|LINK-only source (a zip folder, a browser's
 /// download shelf) gets Copy for a plain drag instead of a Move it never offered.
-pub(super) fn effect_for(key_state: u32, allowed: u32, same_volume: bool) -> DropEffect {
-    let desired = dragdrop::file_drag_effect(key_state, same_volume, USER_DEFAULT_EFFECT.get());
+///
+/// `preferred`: the effect the source names as the one it would like (`Preferred DropEffect`).
+/// Without a key held it decides, as in Explorer: the folder dragged out of an Explorer
+/// window's address bar becomes a shortcut where a file of the same volume is moved.
+pub(super) fn effect_for(
+    key_state: u32,
+    allowed: u32,
+    same_volume: bool,
+    preferred: Option<DropEffect>,
+) -> DropEffect {
+    let keys = dragdrop::MK_CONTROL | dragdrop::MK_SHIFT | dragdrop::MK_ALT;
+    let desired = match preferred.filter(|_| key_state & keys == 0) {
+        Some(preferred) => preferred,
+        None => dragdrop::file_drag_effect(key_state, same_volume, USER_DEFAULT_EFFECT.get()),
+    };
     dragdrop::resolve(desired, allowed)
 }
 
@@ -209,11 +222,12 @@ pub(super) fn folder_effect(
     key_state: u32,
     allowed: u32,
     same_volume: bool,
+    preferred: Option<DropEffect>,
 ) -> DropEffect {
     if folder.is_some_and(pecofence_platform::shell::is_recycle_bin_path) {
         dragdrop::resolve(DropEffect::Move, allowed)
     } else {
-        effect_for(key_state, allowed, same_volume)
+        effect_for(key_state, allowed, same_volume, preferred)
     }
 }
 
@@ -489,6 +503,13 @@ pub(super) struct FenceDropHandler {
     /// The drag holds real files or folders (`CF_HDROP` paths): dropped on a program or its
     /// shortcut, they open with it, as on the Windows desktop (#198).
     pub(super) path_drag: bool,
+    /// The effect another program's drag would like best (`dragdrop::preferred_effect`, read
+    /// at DragEnter); none for a drag of PecoFence's own icons.
+    pub(super) preferred: Option<DropEffect>,
+    /// A drive is among the dragged paths (`C:\` out of This PC, which offers copy and link):
+    /// only a shortcut is made of it, as on File Explorer's desktop. A copy was the whole
+    /// drive into the desktop folder.
+    pub(super) drive: bool,
     /// Cache both accepted and rejected shortcuts for this hover (no repeated disk/COM
     /// lookup at mouse-message rate). Dropping the target balances its DragEnter.
     pub(super) shortcut_hover: Option<(PathBuf, Option<dragdrop::ShortcutDropTarget>)>,
@@ -665,6 +686,16 @@ impl FenceDropHandler {
         })
     }
 
+    /// The effects a drag of another program's files may have here: what its source allows,
+    /// and for a drive the link alone.
+    fn files_allowed(&self, allowed: u32) -> u32 {
+        if self.drive {
+            allowed & DropEffect::Link.to_raw()
+        } else {
+            allowed
+        }
+    }
+
     /// Resolves the target under `pt`, updates the highlights and returns the effect to report
     /// (plus the badge text for it). `allowed` is the source's effect mask.
     pub(super) fn feedback(
@@ -790,7 +821,9 @@ impl FenceDropHandler {
                     let dest = v.drop_folder(&spot).or_else(|| self.desktop.clone());
                     let same =
                         dragdrop::same_volume(self.source_volume.as_deref(), dest.as_deref());
-                    folder_effect(folder, key_state, allowed, same)
+                    let preferred = self.preferred.filter(|_| internal.is_none());
+                    let allowed = self.files_allowed(allowed);
+                    folder_effect(folder, key_state, allowed, same, preferred)
                 }
             }
         };
@@ -969,6 +1002,11 @@ impl DropHandler for FenceDropHandler {
         );
         self.path_drag =
             self.kind == DropKind::Files && hdrop.as_ref().is_some_and(|paths| !paths.is_empty());
+        self.preferred = (!internal)
+            .then(|| dragdrop::preferred_effect(data))
+            .flatten();
+        self.drive =
+            !internal && (hdrop.iter().flatten()).any(|p| p.parent().is_none() && p.has_root());
         // A plugin fence: what it takes of the drag (`Files` with files, `Url` with only a text
         // or a link), or nothing.
         let plugin = self
@@ -1201,6 +1239,7 @@ impl DropHandler for FenceDropHandler {
                 h.drop(data, pt, effect);
             }
         };
+        let mut moves_itself = false;
         let effect = 'resolve: {
             let Some((spot, active, tab_fence, folder, hwnd, dest, free, let_go)) = resolved else {
                 break 'resolve DropEffect::None;
@@ -1314,7 +1353,7 @@ impl DropHandler for FenceDropHandler {
                         // every effect, so `allowed` never clips them).
                         let paths = filter_folder_paths(d.paths, &folder);
                         let mut effect =
-                            folder_effect(Some(&folder), key_state, allowed, same_volume);
+                            folder_effect(Some(&folder), key_state, allowed, same_volume, None);
                         if right && effect != DropEffect::None && !paths.is_empty() {
                             drop_image(effect);
                             effect =
@@ -1380,7 +1419,7 @@ impl DropHandler for FenceDropHandler {
                         // The target is a portal, a folder: the modifiers decide (Ctrl copies,
                         // Alt links) as for a drop onto a folder item.
                         let paths = filter_folder_paths(d.paths, &dest);
-                        let mut effect = folder_effect(None, key_state, allowed, same_volume);
+                        let mut effect = folder_effect(None, key_state, allowed, same_volume, None);
                         if right && effect != DropEffect::None && !paths.is_empty() {
                             drop_image(effect);
                             effect = right_drop_into_folder(hwnd, pt, effect, None, allowed);
@@ -1411,8 +1450,15 @@ impl DropHandler for FenceDropHandler {
                     if paths.is_empty() {
                         break 'resolve DropEffect::None;
                     }
-                    let mut effect =
-                        folder_effect(folder.as_deref(), key_state, allowed, same_volume);
+                    let preferred = self.preferred;
+                    let allowed = self.files_allowed(allowed);
+                    let mut effect = folder_effect(
+                        folder.as_deref(),
+                        key_state,
+                        allowed,
+                        same_volume,
+                        preferred,
+                    );
                     if effect == DropEffect::None {
                         // The source offers nothing we can do with files (LINK-only, say).
                         break 'resolve DropEffect::None;
@@ -1451,6 +1497,8 @@ impl DropHandler for FenceDropHandler {
                             tracing::info!(
                                 files = paths.len(),
                                 ?mode,
+                                allowed,
+                                preferred = preferred.map_or(0, DropEffect::to_raw),
                                 index = place.at.map_or(-1, |i| i as i64),
                                 glide = place.from.is_some(),
                                 "files of another program let go on a fence"
@@ -1463,11 +1511,18 @@ impl DropHandler for FenceDropHandler {
                             })
                         }
                     }
+                    // PecoFence moves the files itself: the source is told so, in the two
+                    // ways the shell knows (`tell_target_moves`), and must not finish a move
+                    // of its own.
+                    moves_itself = effect == DropEffect::Move;
                     effect
                 }
             }
         };
         drop_image(effect);
+        if moves_itself {
+            dragdrop::tell_target_moves(data);
+        }
         let spent = drop_started.elapsed();
         if spent > Duration::from_millis(8) {
             tracing::info!(
@@ -1476,7 +1531,11 @@ impl DropHandler for FenceDropHandler {
                 "slow Drop handler"
             );
         }
-        effect
+        if moves_itself {
+            DropEffect::None
+        } else {
+            effect
+        }
     }
 }
 

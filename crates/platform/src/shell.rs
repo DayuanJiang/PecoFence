@@ -3168,10 +3168,14 @@ pub fn create_shortcut(target: &Path, dir: &Path) -> Result<PathBuf> {
     if !target.is_absolute() && !is_namespace_path(target) {
         return Err(windows_core::Error::from_hresult(E_INVALIDARG));
     }
-    let name = target
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    // A drive's root has no file name: Explorer names its shortcut by the drive's display name
+    // without the colon ("Windows (C) - Shortcut").
+    let name = match target.file_name() {
+        Some(n) => n.to_string_lossy().into_owned(),
+        None => normal_display_name(target)
+            .unwrap_or_default()
+            .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], ""),
+    };
     let base = if target.is_dir() {
         name
     } else {

@@ -2153,6 +2153,35 @@ unsafe extern "system" fn source_query_continue_drag(
     }
 }
 
+static PREFERRED_EFFECT_FORMAT: OnceLock<u16> = OnceLock::new();
+static PERFORMED_EFFECT_FORMAT: OnceLock<u16> = OnceLock::new();
+
+/// The effect the source would like best (`Preferred DropEffect`), when it names one. A drop
+/// without a key held takes it, as File Explorer's own folders do: the folder dragged out of
+/// an Explorer window's address bar offers move, copy and link and prefers the link, and
+/// Explorer makes a shortcut of it (feedback #381).
+pub fn preferred_effect(data: &IDataObject) -> Option<DropEffect> {
+    let raw = data_dword(data, "Preferred DropEffect", &PREFERRED_EFFECT_FORMAT)?;
+    Some(DropEffect::from_raw(raw)).filter(|e| *e != DropEffect::None)
+}
+
+/// Tells the source that the target moves the files itself (an optimized move): `Performed
+/// DropEffect` is set to none, and the caller returns another effect than Move from its Drop.
+/// A source that is told "moved" takes the move for one it has to finish and deletes what was
+/// dragged: Explorer's address bar put the folder into the Recycle Bin before PecoFence's own
+/// move of it began (feedback #381).
+pub fn tell_target_moves(data: &IDataObject) {
+    let told = crate::clipboard::set_dword(
+        data,
+        "Performed DropEffect",
+        &PERFORMED_EFFECT_FORMAT,
+        DROPEFFECT_NONE as u32,
+    );
+    if let Err(error) = told {
+        tracing::debug!(%error, "Performed DropEffect not taken by the source");
+    }
+}
+
 static IS_SHOWING_LAYERED_FORMAT: OnceLock<u16> = OnceLock::new();
 static DRAG_WINDOW_FORMAT: OnceLock<u16> = OnceLock::new();
 

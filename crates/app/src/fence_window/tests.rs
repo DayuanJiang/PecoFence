@@ -597,27 +597,48 @@ fn right_drag_choices_follow_source_and_target() {
     assert_eq!(transfer_mode(DropEffect::None), None);
     // Modifier table clipped to the source mask.
     assert_eq!(
-        effect_for(dragdrop::MK_ALT, DropEffect::Copy.to_raw(), true),
+        effect_for(dragdrop::MK_ALT, DropEffect::Copy.to_raw(), true, None),
         DropEffect::Copy
     );
-    assert_eq!(effect_for(0, dragdrop::ALL_EFFECTS, true), DropEffect::Move);
+    assert_eq!(
+        effect_for(0, dragdrop::ALL_EFFECTS, true, None),
+        DropEffect::Move
+    );
     // From another drive a plain drag copies; Shift still moves.
     assert_eq!(
-        effect_for(0, dragdrop::ALL_EFFECTS, false),
+        effect_for(0, dragdrop::ALL_EFFECTS, false, None),
         DropEffect::Copy
     );
     assert_eq!(
-        effect_for(dragdrop::MK_SHIFT, dragdrop::ALL_EFFECTS, false),
+        effect_for(dragdrop::MK_SHIFT, dragdrop::ALL_EFFECTS, false, None),
+        DropEffect::Move
+    );
+    let both = dragdrop::MK_CONTROL | dragdrop::MK_SHIFT;
+    assert_eq!(
+        effect_for(both, dragdrop::ALL_EFFECTS, true, None),
+        DropEffect::Link
+    );
+    // The effect the source prefers decides a drag without a key (the folder out of an
+    // Explorer window's address bar: move, copy and link offered, the link preferred; feedback
+    // #381), on the same volume and from another; a key decides as before, and a preferred
+    // effect the source does not offer after all gives the usual one.
+    let link = Some(DropEffect::Link);
+    for same_volume in [true, false] {
+        assert_eq!(
+            effect_for(0, dragdrop::ALL_EFFECTS, same_volume, link),
+            DropEffect::Link
+        );
+    }
+    assert_eq!(
+        effect_for(dragdrop::MK_SHIFT, dragdrop::ALL_EFFECTS, true, link),
         DropEffect::Move
     );
     assert_eq!(
-        effect_for(
-            dragdrop::MK_CONTROL | dragdrop::MK_SHIFT,
-            dragdrop::ALL_EFFECTS,
-            true
-        ),
-        DropEffect::Link
+        effect_for(dragdrop::MK_CONTROL, dragdrop::ALL_EFFECTS, true, link),
+        DropEffect::Copy
     );
+    let no_link = DropEffect::Move.to_raw() | DropEffect::Copy.to_raw();
+    assert_eq!(effect_for(0, no_link, true, link), DropEffect::Move);
 }
 
 /// A link dropped in never tells its source "moved".

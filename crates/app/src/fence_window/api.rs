@@ -480,6 +480,8 @@ impl FenceWindow {
                 source_volume: None,
                 desktop: None,
                 path_drag: false,
+                preferred: None,
+                drive: false,
                 shortcut_hover: None,
             }),
         )
@@ -817,6 +819,8 @@ impl FenceWindow {
             source_volume: None,
             desktop: None,
             path_drag: false,
+            preferred: None,
+            drive: false,
             shortcut_hover: None,
         };
         let entered = handler.drag_enter(data, key_state, pt, allowed);

@@ -119,7 +119,7 @@ pub fn set_parsed_files(files: &dragdrop::ParsedFiles, cut: bool) -> Result<()> 
 
 /// Writes one of the shell's DWORD formats (`Preferred DropEffect`, `Paste Succeeded`) onto
 /// `data`.
-fn set_dword(
+pub(crate) fn set_dword(
     data: &IDataObject,
     name: &'static str,
     slot: &'static OnceLock<u16>,
