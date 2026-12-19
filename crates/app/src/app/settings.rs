@@ -1072,6 +1072,20 @@ impl App {
             if changed {
                 tracing::info!(old = ?self.store_startup_state, new = ?state, "startup task state");
                 self.store_startup_state = Some(state);
+                // A policy state comes from two values of Windows, with or without a group
+                // policy: the log says them (-1: the value is not there).
+                use pecofence_platform::store::StartupState;
+                if matches!(
+                    state,
+                    StartupState::DisabledByPolicy | StartupState::EnabledByPolicy
+                ) {
+                    let policy = pecofence_platform::store::startup_policy();
+                    tracing::info!(
+                        enable = policy.enable.map_or(-1, i64::from),
+                        support = policy.support.map_or(-1, i64::from),
+                        "startup task: Windows gives a policy state; its two values for a packaged desktop program's startup task under HKLM Policies\\System (enable: EnableFullTrustStartupTasks, 0 switches it off, 1 on, 2 or none leaves it to the user; support: SupportFullTrustStartupTasks, 0 or none switches it off, 1 is Windows' own)"
+                    );
+                }
                 // The first read of a run comes here too: every start renews the task.
                 follow_signin_task(state.is_on());
             }

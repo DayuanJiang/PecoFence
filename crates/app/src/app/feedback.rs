@@ -446,6 +446,22 @@ fn autostart_words(entry: pecofence_platform::autostart::ProductEntry) -> String
     format!(", Run entry {run}, Windows' switch {windows}")
 }
 
+/// What starts the Store edition at sign-in, in a report's `startup` fact: the state Windows
+/// keeps for the package's startup task, and with a policy state Windows' two values behind it
+/// (`pecofence_platform::store::StartupPolicy`).
+fn store_startup_words(
+    state: pecofence_platform::store::StartupState,
+    policy: pecofence_platform::store::StartupPolicy,
+) -> String {
+    use pecofence_platform::store::StartupState;
+    match state {
+        StartupState::DisabledByPolicy | StartupState::EnabledByPolicy => {
+            format!(", startup task {state:?} ({})", policy.words())
+        }
+        _ => format!(", startup task {state:?}"),
+    }
+}
+
 /// One line on what starts the installer or ZIP edition at sign-in: at the start, and after
 /// 「随 Windows 启动」 was switched (`switched`). Feedback #355 said that PecoFence does not
 /// start with Windows although the setting is on, and neither the log nor the report's facts
@@ -818,6 +834,13 @@ impl App {
             startup.push_str(&autostart_words(
                 pecofence_platform::autostart::product_entry(),
             ));
+        } else if let Some(state) = self.store_startup_state {
+            // The Store edition: Windows' switch for the package, and for a policy state the
+            // two values of Windows that give it (forum linux.do 3135080 #37).
+            startup.push_str(&store_startup_words(
+                state,
+                pecofence_platform::store::startup_policy(),
+            ));
         }
         // Files the start could not use, by their OS error (the log may be unreadable too).
         for (what, _, error) in &self.state.load_failures {
@@ -1141,6 +1164,24 @@ mod tests {
 
     /// Feedback #355: the report's facts say what starts PecoFence at sign-in, not only that
     /// the setting is on.
+    #[test]
+    fn the_startup_fact_names_the_store_task_and_the_values_behind_a_policy_state() {
+        use pecofence_platform::store::{StartupPolicy, StartupState};
+        let policy = |enable, support| StartupPolicy { enable, support };
+        assert_eq!(
+            store_startup_words(StartupState::Enabled, policy(Some(2), Some(1))),
+            ", startup task Enabled"
+        );
+        assert_eq!(
+            store_startup_words(StartupState::DisabledByPolicy, policy(Some(0), Some(1))),
+            ", startup task DisabledByPolicy (enable 0, support 1)"
+        );
+        assert_eq!(
+            store_startup_words(StartupState::DisabledByPolicy, policy(Some(2), None)),
+            ", startup task DisabledByPolicy (enable 2, support none)"
+        );
+    }
+
     #[test]
     fn the_startup_fact_names_the_run_entry_and_windows_switch() {
         use pecofence_platform::autostart::ProductEntry;
