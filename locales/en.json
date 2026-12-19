@@ -833,6 +833,7 @@
   "双击标题就只留一行标题，鼠标停在标题上会自动展开。": "Double-click a title and only the title row stays. Rest the pointer on the title and the fence expands by itself.",
   "双击标题就只留一行标题，再双击一次就展开。": "Double-click a title and only the title row stays. Double-click it again to expand the fence.",
   "知道了": "Got it",
+  "栅栏已隐藏": "Fences are hidden",
   "把常用的文件夹放到桌面上": "Put a folder you use often on the desktop",
   "你常从栅栏打开“{0}”。右键它 → 在桌面显示此文件夹，就能直接在桌面上浏览里面的文件。": "You often open “{0}” from a fence. Right-click it and choose Show this folder on the desktop to browse its files right on the desktop.",
   "试一试": "Try it",

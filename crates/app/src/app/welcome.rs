@@ -13,7 +13,9 @@
 //!   three files of one extension were dragged into one fence in a run. A card that cannot show
 //!   (another card is up) waits for the next such moment; the two offers take the place of a
 //!   tip (a first-start tip, the 收起 card), which comes back afterwards, and the 收起 card
-//!   waits until the name box of the fence just made has closed.
+//!   waits until the name box of the fence just made has closed. A fourth card of the kind,
+//!   once ever: the first time a double-click on the desktop hides the fences, it says how
+//!   they come back, and it leaves when they do (`offer_hide_tip`, feedback #339).
 //!
 //! - Liquid Glass over a live wallpaper whose picture cannot be read (Wallpaper Engine's scene
 //!   wallpapers): one card says what the fences look like and why, with 「改用 Fluent」 and
@@ -73,6 +75,8 @@ struct Saved {
     live_wallpaper_told: Vec<String>,
     /// The card that says the fences' files show on the Windows desktop too was shown.
     icons_twice_shown: bool,
+    /// The card that says how hidden fences come back was shown (`offer_hide_tip`).
+    hide_tip_shown: bool,
     /// The undo cards that were shown (`first_undo_card`): each kind shows once.
     undo_delete_shown: bool,
     undo_rules_shown: bool,
@@ -117,6 +121,9 @@ pub(super) enum Welcome {
     DialogJumpOn,
     /// 功能提示: fences roll up.
     RollTip,
+    /// 功能提示: a double-click on the desktop has hidden the fences for the first time; how
+    /// they come back.
+    HideTip,
     /// 功能提示: `dir`, opened from `fence` again and again (`name` as the fence shows it), can
     /// be shown on the desktop.
     FolderTip {
@@ -162,6 +169,7 @@ impl Welcome {
             Welcome::DialogJump { .. } => "dialog_jump_offer",
             Welcome::DialogJumpOn => "dialog_jump_on",
             Welcome::RollTip => "roll_tip",
+            Welcome::HideTip => "hide_tip",
             Welcome::FolderTip { .. } => "folder_tip",
             Welcome::RuleTip { .. } => "rule_tip",
             Welcome::RuleAdded { .. } => "rule_added",
@@ -520,6 +528,12 @@ impl App {
                     text("知道了"),
                 )
             }
+            // The body is the first-start tip's sentence (`Tip::Hide`).
+            Welcome::HideTip => (
+                text("栅栏已隐藏").to_string(),
+                text("双击桌面空白处，所有栅栏都会隐藏。再双击一次，栅栏就回来。").to_string(),
+                text("知道了"),
+            ),
             Welcome::FolderTip { name, .. } => (
                 text("把常用的文件夹放到桌面上").to_string(),
                 format(
@@ -839,7 +853,7 @@ impl App {
                 crate::dialog_jump::jump_to(HWND(dialog as *mut core::ffi::c_void), dir);
                 self.show_welcome(Welcome::DialogJumpOn);
             }
-            Welcome::RollTip => {}
+            Welcome::RollTip | Welcome::HideTip => {}
             Welcome::FolderTip { fence, dir, .. } => {
                 // Beside the fence it was opened from, as 在桌面显示此文件夹 places it.
                 let (x, y) = self.window_for(fence).map_or_else(
@@ -1070,6 +1084,33 @@ impl App {
         }
     }
 
+    /// A double-click on the bare desktop has just hidden the fences (feedback #339: "all of
+    /// the fences disappeared", with nothing on screen saying where they went): the first
+    /// time ever, one card says how they come back. Like the other 功能提示 it follows that
+    /// switch and waits for the next such double-click while another card is up; a
+    /// first-start tip gives way to it and comes back after it.
+    pub(super) fn offer_hide_tip(&mut self) {
+        let mut saved = self.load_notices();
+        if saved.hide_tip_shown || !self.feature_tip_allowed("hide") {
+            return;
+        }
+        self.show_welcome(Welcome::HideTip);
+        if matches!(self.welcome, Some((_, Welcome::HideTip))) {
+            tracing::info!("hide tip shown");
+            saved.hide_tip_shown = true;
+            self.save_notices(&saved);
+        }
+    }
+
+    /// The fences show again: the card that said how leaves.
+    pub(super) fn hide_tip_leaves(&mut self) {
+        if let Some((notice, _)) = self.welcome.take_if(|(_, w)| *w == Welcome::HideTip) {
+            tracing::info!("hide tip leaves: the fences show again");
+            notice.leave();
+            self.resume_displaced_tip();
+        }
+    }
+
     /// After a folder item (or a shortcut to a folder) opened in Explorer from `from`: the
     /// folder tip once it was opened [`FOLDER_TIP_OPENS`] times and no folder fence shows it.
     pub(super) fn offer_folder_tip(&mut self, item: ItemId, from: FenceId, dir: &Path) {
@@ -1232,6 +1273,7 @@ fn welcome_kind(which: &Welcome) -> String {
         Welcome::DialogJump { dialog, .. } => format!("DialogJump(dialog={dialog})"),
         Welcome::DialogJumpOn => "DialogJumpOn".into(),
         Welcome::RollTip => "RollTip".into(),
+        Welcome::HideTip => "HideTip".into(),
         Welcome::FolderTip { .. } => "FolderTip".into(),
         Welcome::RuleTip { count, .. } => format!("RuleTip(count={count})"),
         Welcome::RuleAdded { already, .. } => format!("RuleAdded(already={already})"),

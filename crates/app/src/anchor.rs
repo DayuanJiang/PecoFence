@@ -424,6 +424,11 @@ pub enum MarqueeEvent {
     /// the App, which owns that mode, ends it (the anchor showing the fences by itself left
     /// them over Windows' own icons, with the fences kept on quick hide still away).
     DoubleClickInWindowsDesktop,
+    /// The double-click on the bare desktop has hidden the fences (the card that says how they
+    /// come back, the first time: `App::offer_hide_tip`).
+    HiddenByDoubleClick,
+    /// Fences that were hidden show again, whoever asked.
+    FencesShown,
     /// The right button came up on the bare desktop, at this point: Windows' desktop menu opens
     /// there.
     MenuAt(POINT),
@@ -3490,6 +3495,9 @@ impl DesktopAnchor {
             return;
         }
         self.toggle_fences_hidden_by("double-click on the desktop");
+        if self.quick.fences_hidden {
+            self.emit_marquee(MarqueeEvent::HiddenByDoubleClick);
+        }
     }
 
     /// `reason` (a fixed text) goes to the log.
@@ -3518,6 +3526,7 @@ impl DesktopAnchor {
             self.peek_shown.clear();
             self.reanchor("fences shown again");
             crate::commands::fences_shown_again();
+            self.emit_marquee(MarqueeEvent::FencesShown);
         }
         tracing::info!(
             hidden = hide,

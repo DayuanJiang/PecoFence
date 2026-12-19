@@ -98,7 +98,8 @@ from a few central places of the program:
   taken). Version 0.4.0 records only Ctrl+G, as `hotkey`.
 - **`notice`**, when a card in the corner was clicked or went away, with the card and how:
   `undo`, `tip`, `whats_new`, `dialog_jump_offer`, `dialog_jump_on`, `roll_tip`, `folder_tip`,
-  `rule_tip`, `rule_added`, `live_wallpaper`, `icons_twice` (from 0.5.2: the card that says a
+  `rule_tip`, `rule_added`, `hide_tip` (from 0.5.7: the card that says how fences hidden by a
+  double-click come back), `live_wallpaper`, `icons_twice` (from 0.5.2: the card that says a
   fence's files also have an icon on the Windows desktop), `found_layout` (from 0.5.6: the card
   of a first start that offers the layout of an earlier copy, and the Store edition's one
   question about the layout it kept in its package folder), `update`, `update_failed` (the card after the

@@ -833,6 +833,7 @@
   "双击标题就只留一行标题，鼠标停在标题上会自动展开。": "Double-cliquez sur un titre : seule la ligne de titre reste. Placez le pointeur sur le titre et le groupe se déplie tout seul.",
   "双击标题就只留一行标题，再双击一次就展开。": "Double-cliquez sur un titre : seule la ligne de titre reste. Double-cliquez à nouveau pour déplier le groupe.",
   "知道了": "Compris",
+  "栅栏已隐藏": "Groupes masqués",
   "把常用的文件夹放到桌面上": "Placer un dossier fréquent sur le Bureau",
   "你常从栅栏打开“{0}”。右键它 → 在桌面显示此文件夹，就能直接在桌面上浏览里面的文件。": "Vous ouvrez souvent « {0} » depuis un groupe. Faites un clic droit dessus et choisissez Afficher ce dossier sur le Bureau pour parcourir ses fichiers directement sur le Bureau.",
   "试一试": "Essayer",

@@ -256,6 +256,8 @@ impl App {
             MarqueeEvent::DoubleClickInWindowsDesktop => {
                 self.set_windows_desktop(false, "double-click on the desktop");
             }
+            MarqueeEvent::HiddenByDoubleClick => self.offer_hide_tip(),
+            MarqueeEvent::FencesShown => self.hide_tip_leaves(),
             MarqueeEvent::MenuAt(pt) => {
                 tracing::debug!(
                     ?pt,
