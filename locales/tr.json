@@ -536,6 +536,7 @@
   "已按规则整理 {0} 个项目。": "Kurallar uygulandı. Sıralanan öğe: {0}",
   "没有需要整理的项目，图标都已按规则放好。": "Sıralanacak bir şey yok: simgeler zaten kuralların koyduğu yerde.",
   "\n大小: {0}": "\nBoyut: {0}",
+  "{0} 字节": "{0} bayt",
   "打开\tEnter": "Aç\tEnter",
   "\n修改日期: {0}": "\nDeğiştirme tarihi: {0}",
   "\n位置: {0}": "\nKonum: {0}",

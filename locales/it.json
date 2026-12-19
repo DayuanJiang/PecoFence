@@ -535,6 +535,7 @@
   "已按规则整理 {0} 个项目。": "Regole applicate. Elementi organizzati: {0}",
   "没有需要整理的项目，图标都已按规则放好。": "Niente da ordinare: le icone sono già dove le mettono le regole.",
   "\n大小: {0}": "\nDimensione: {0}",
+  "{0} 字节": "{0} byte",
   "打开\tEnter": "Apri\tInvio",
   "\n修改日期: {0}": "\nData di modifica: {0}",
   "\n位置: {0}": "\nPercorso: {0}",

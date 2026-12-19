@@ -512,6 +512,7 @@
   "已按规则整理 {0} 个项目。": "Itens organizados por regras: {0}",
   "没有需要整理的项目，图标都已按规则放好。": "Nada para organizar: os ícones já estão onde as regras os colocam.",
   "\n大小: {0}": "\nTamanho: {0}",
+  "{0} 字节": "{0} bytes",
   "打开\tEnter": "Abrir\tEnter",
   "\n修改日期: {0}": "\nData de modificação: {0}",
   "\n位置: {0}": "\nLocal: {0}",

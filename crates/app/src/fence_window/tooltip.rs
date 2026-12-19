@@ -331,10 +331,11 @@ impl FenceViewState {
                 // Namespace items (Recycle Bin, ...) have neither a size nor a date.
                 if !pecofence_platform::shell::is_namespace_path(&it.path) {
                     if !it.is_folder {
-                        s.push_str(&pecofence_core::i18n::format(
-                            "\n大小: {0}",
-                            &[fileinfo::format_size_kb(it.size, false).to_string()],
-                        ));
+                        // As File Explorer's tip: by its magnitude (the 大小 column is in KB).
+                        let size = fileinfo::format_size(it.size).unwrap_or_else(|| {
+                            pecofence_core::i18n::format("{0} 字节", &[it.size.to_string()])
+                        });
+                        s.push_str(&pecofence_core::i18n::format("\n大小: {0}", &[size]));
                     }
                     s.push_str(&pecofence_core::i18n::format(
                         "\n修改日期: {0}",
