@@ -16,6 +16,8 @@
 #   a build made before the release's version commit reports the release before and counts as
 #   0.5.7 for a plugin, so the test plugins, which declare 0.5.7, run in it, and a copy that
 #   declares the version after that does not start;
+#   a button with a glyph and words at the right end of a row in a grid is drawn as the same
+#   button at top level (its glyph once, its words whole);
 #   frames of hovering compute no boxes. Pictures of the two lines of text.
 # Part examples (--extra <folder with translator-before, translator-after, calendar-before,
 #   calendar-after, cards-before, cards-after, devices.json>): the three examples of the plan in
@@ -114,7 +116,7 @@ function Size($w, $h) { return "$([int]($w * $K)),$([int]([math]::Min($h * $K, 8
 if ($Part -eq 'demo') {
   Case 'setup'
   CloseWindows
-  PfPlacePlugin "$Assets\flexdemo" 'flexdemo'; PfPlacePlugin "$Assets\flexold" 'flexold'; PfPlacePlugin "$Assets\flexcells" 'flexcells'; PfPlacePlugin "$Assets\flexblur" 'flexblur'
+  PfPlacePlugin "$Assets\flexdemo" 'flexdemo'; PfPlacePlugin "$Assets\flexold" 'flexold'; PfPlacePlugin "$Assets\flexcells" 'flexcells'; PfPlacePlugin "$Assets\flexblur" 'flexblur'; PfPlacePlugin "$Assets\flexbutton" 'flexbutton'
   # The floor: what this build reports, what it counts as for a plugin's minPecoFence
   # (plugins::running_version in the program), and a copy of the test plugin that declares
   # the version after that.
@@ -333,6 +335,37 @@ if ($Part -eq 'demo') {
   FenceShot $script:B 'blur-turned-on'
   Check 'after the view that blurs them the two texts show as smudges' ($on -and $sharp[0] -gt 100 -and $sharp[1] -gt 50 -and $smudge[0] -gt 30 -and $smudge[1] -gt 15) "ink of the text cut to an ellipsis and of the plain text: sharp $($sharp -join ', '), blurred $($smudge -join ', ')"
   Pf fence delete $script:B | Out-Null
+
+  Case 'a button with a glyph and words in a grid'
+  # A row of cells is measured first and gets its box then, whose edges are put on whole pixels: a box a
+  # fraction of a pixel narrower than the button made the button lay its label out again, cut, with the glyph
+  # a second time among the words (found 2026-12-19 in the store's pc-status at 150 %: "Open Task Manag…").
+  # The box is narrower only at a scale that is not whole (--var Scale=150): at 100 % a button measures whole
+  # pixels, and this case passed before the fix too.
+  ClearFences | Out-Null
+  $script:G = PfPluginFence 'Buttons' "60,20,$(Size 420 560)" 'flexbutton'
+  Check 'the test plugin shows six buttons at top level and the same six in a grid' (WaitOut $script:G 'event: buttons' 10) (FenceOut $script:G)
+  ParkMouse; Start-Sleep -Milliseconds 800
+  # The columns of a button's area that hold ink (its glyph and its words), from its left edge.
+  function InkCols($row, $wide) {
+    $r = Hit 'Buttons' $row; $p = Pt 'Buttons' $r.l $r.t
+    $g = [Px]::Grab($p[0], $p[1], $wide, [int](($r.b - $r.t) * $K)); $ink = [Px]::Ink($g, 0, $g.Height - 1); $g.Dispose()
+    return @($ink | ForEach-Object { $_ -ge 60 })
+  }
+  $off = @(); $inked = @()
+  for ($n = 0; $n -lt 6; $n++) {
+    $a = Hit 'Buttons' (1 + 2 * $n); $b = Hit 'Buttons' (15 + 3 * $n)
+    if (-not $a -or -not $b) { $off += 999; continue }
+    $wide = [int]([math]::Min($a.r - $a.l, $b.r - $b.l) * $K) - 2
+    $ca = InkCols (1 + 2 * $n) $wide; $cb = InkCols (15 + 3 * $n) $wide
+    # (A column counts where one has ink and the other has none there nor beside it: the two stand a
+    # fraction of a pixel apart, which moves the edge of a letter by a column.)
+    $near = { param($c, $x) $c[$x] -or ($x -gt 0 -and $c[$x - 1]) -or ($x + 1 -lt $wide -and $c[$x + 1]) }
+    $d = 0; for ($x = 0; $x -lt $wide; $x++) { if (($ca[$x] -and -not (& $near $cb $x)) -or ($cb[$x] -and -not (& $near $ca $x))) { $d++ } }
+    $off += $d; $inked += @($ca | Where-Object { $_ }).Count
+  }
+  FenceShot $script:G 'buttons-in-a-grid'
+  Check 'each button in the grid is drawn as the same button at top level: its glyph once, its words whole' (@($off | Where-Object { $_ -gt 12 }).Count -eq 0 -and @($inked | Where-Object { $_ -lt 20 }).Count -eq 0) "columns of ink that differ, by button: $($off -join ', '); columns with ink at top level: $($inked -join ', ')"
   Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
 }
 
