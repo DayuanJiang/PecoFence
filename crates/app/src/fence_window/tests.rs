@@ -405,6 +405,29 @@ fn rolled_count_gives_way_to_a_strip_that_scrolls() {
     assert!(!strip_leaves_count_room(two, exact - 1.0, 0.0, count));
 }
 
+/// Feedback #286 point 7: a title row filled by its tabs keeps 24 DIPs free before the chevron's
+/// room. A strip that leaves that much by itself ends where it did, and so does a row too narrow
+/// for one tab beside the handle.
+#[test]
+fn a_full_tab_row_keeps_a_handle() {
+    let six = tab_strip_span(&[56.0; 6], None);
+    // A 240 DIP fence: the strip's room ends at 240 - 44.
+    assert_eq!(strip_end_with_handle(196.0, six), 196.0 - TAB_HANDLE_W);
+    // The tabs fit with the handle to spare: nothing moves.
+    let two = tab_strip_span(&[56.0; 2], None);
+    assert_eq!(strip_end_with_handle(196.0, two), 196.0);
+    assert_eq!(
+        strip_end_with_handle(TAB_LEFT + two + TAB_HANDLE_W, two),
+        TAB_LEFT + two + TAB_HANDLE_W
+    );
+    // They fit, but with less than the handle free: the strip ends sooner and scrolls.
+    let end = TAB_LEFT + two + TAB_HANDLE_W - 1.0;
+    assert_eq!(strip_end_with_handle(end, two), end - TAB_HANDLE_W);
+    // No room for one tab beside the handle: no handle.
+    let narrow = TAB_LEFT + TAB_HANDLE_W + TAB_MIN_W - 1.0;
+    assert_eq!(strip_end_with_handle(narrow, six), narrow);
+}
+
 /// A scrolled title-row strip keeps every pill at its natural width, `TAB_GAP` apart, and the
 /// merge gap opens a slot in it.
 #[test]
