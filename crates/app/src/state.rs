@@ -1542,30 +1542,35 @@ impl AppState {
     /// The fences kept without a window: 为空时自动隐藏 is on and they show no items (a
     /// portal only at its root folder and a regular fence not while it shows a folder opened in
     /// it, so opening an empty folder keeps it), and the inbox while 显示 Windows 桌面图标时隐藏
-    /// “桌面”栅栏 is on and the Windows icons show. Only a window of its own hides (a tab, or a
-    /// host of tabs, stays).
+    /// “桌面”栅栏 is on and the Windows icons show. A group of tabs goes while every tab of it
+    /// is empty and has the option, and is back with the first icon of any of them (feedback
+    /// #377); a tab never leaves the strip. Beside the Windows icons only a window of its own
+    /// hides.
     pub fn hidden_fences(&self) -> Vec<FenceId> {
         let settings = &self.config.settings;
         // 像桌面一样排列 draws the loose icons where Windows shows its own: with the Windows
         // icons shown they would be there twice, so 「桌面」 goes as with the option below.
         let for_windows_icons = !settings.hide_real_icons;
         let areas = self.loose_areas();
+        let empty = |f: &Fence| {
+            f.hide_when_empty
+                && f.tool.is_none()
+                && !self.can_go_up(f.id)
+                && self.unsorted_held_items_of(f).next().is_none()
+        };
         self.fences()
             .iter()
             .filter(|f| {
-                let empty = f.hide_when_empty
-                    && f.tool.is_none()
-                    && !self.can_go_up(f.id)
-                    && self.unsorted_held_items_of(f).next().is_none();
+                let tabs = self.tabs_of(f.id);
+                let all_empty = tabs.iter().all(|t| self.fence(*t).is_some_and(empty));
                 let beside_windows_icons = for_windows_icons
                     && (areas.contains(&f.id)
                         || (f.kind == FenceKind::Inbox && settings.hide_inbox_when_icons_shown));
                 // A tool that is switched off shows nothing (tool fences never join tabs).
                 let tool_off = f.tool.is_some_and(|t| !t.enabled(&settings.tools));
                 tool_off
-                    || ((empty || beside_windows_icons)
-                        && f.tab_host.is_none()
-                        && self.tabs_of(f.id).len() <= 1)
+                    || (f.tab_host.is_none()
+                        && (all_empty || (beside_windows_icons && tabs.len() <= 1)))
             })
             .map(|f| f.id)
             .collect()
@@ -7150,9 +7155,18 @@ mod tests {
         assert!(state.hidden_fences().is_empty());
         state.config.items.get_mut(&gone).unwrap().orphaned_since = Some(1);
         assert_eq!(state.hidden_fences(), vec![inbox]);
-        // As a tab, or with tabs of its own, it is part of a window that stays.
+        // As a tab, or with tabs of its own, it is part of a window that stays while a tab
+        // holds an icon or has no option. The group's window goes while every tab is empty
+        // and has the option (feedback #377).
         state.attach_tab(other, inbox);
         assert!(state.hidden_fences().is_empty());
+        state.set_hide_when_empty(other, true);
+        assert!(state.hidden_fences().is_empty(), "a tab holds an icon");
+        state.config.items.get_mut(&item).unwrap().orphaned_since = Some(1);
+        assert_eq!(state.hidden_fences(), vec![inbox], "every tab is empty");
+        state.set_hide_when_empty(other, false);
+        assert!(state.hidden_fences().is_empty(), "a tab without the option");
+        state.config.items.get_mut(&item).unwrap().orphaned_since = None;
         state.detach_tab(other);
         assert_eq!(state.hidden_fences(), vec![inbox]);
         state.set_hide_when_empty(inbox, false);

@@ -945,3 +945,5 @@ allow-overlap-page 1   ec2    debug   gh310-allow-overlap.ps1        --var Part=
 upward-column      2   ec2    release fb378-upward-column.ps1
 # The same at 125 % (a session of 2000x1125): every place and length of the steps times 1.25.
 upward-column-125  3   resize release free-placement.ps1             --part A --steps fb378-upward-column.ps1 --var Scale=125
+# Feedback #377: 为空时自动隐藏 on a group of tabs. The group's window goes while every tab is empty and has the option and is back where it stood, with every tab, with the first icon; a tab without the option keeps it; a fence of its own as before. 3 of the 17 checks fail on 0.5.6.
+empty-tab-group    1   ec2    release fb377-empty-tab-group.ps1
