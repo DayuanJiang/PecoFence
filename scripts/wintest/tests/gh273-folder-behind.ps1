@@ -3,7 +3,8 @@
 # comes (a second click because nothing seemed to happen). Windows then refuses the window the
 # foreground, reports the request as a foreground event all the same, and shows the window later
 # at the bottom of the windows: under every fence. 0.5.6 found it there at its next anchor check
-# (0.4 to 1.2 s later in these trials, 2 s at most).
+# (0.4 to 1.2 s later in these trials, 2 s at most); in a Peek the Peek stayed over the window,
+# dimmed behind the fences, until it was ended by hand.
 # It needs a folder window of another process than the desktop's (the desktop's own Explorer gets
 # the foreground whatever was pressed since): Explorer's "Launch folder windows in a separate
 # process", which these steps switch on, or any program started from a fence.
@@ -17,8 +18,10 @@
 #      Enter): no fence lies over the window for more than 200 ms, and the log names the request
 #      and the look that found the window. The window does not get the foreground: Windows'
 #      rule, and PecoFence passes the foreground on only under show desktop (GitHub #339).
+#   B  the same from a Peek: the Peek ends as with any open and the window stands above the
+#      fences (it is in front about a second later, when the open's hidden owner is gone)
 #   C  no other press: the window is in front as it shows (as before)
-#   run.sh --var HoldMs=600 holds the process that long; --var Only=A1-third-click,C2-enter runs those trials
+#   run.sh --var HoldMs=600 holds the process that long; --var Only=A1,B1 runs those trials
 Add-Type -ReferencedAssemblies System.Drawing @'
 using System; using System.Collections.Generic; using System.Diagnostics; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices; using System.Text; using System.Threading;
 public static class Fb273 {
@@ -198,8 +201,8 @@ function SepProcess([int]$on) {
 function NewLines([int]$from, [string]$regex) { return @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Skip $from | Where-Object { $_ -match $regex }) }
 
 # One open. $Open does the user's steps and calls Mk right before the input that opens.
-# $Kind: 'press' (one more press on a fence: Windows refuses the window the foreground) or
-# 'plain' (no other press).
+# $Kind: 'press' (one more press on a fence: Windows refuses the window the foreground),
+# 'peek' (the same from a Peek) or 'plain' (no other press).
 function Trial([string]$Name, [string]$Kind, [scriptblock]$Open) {
   if ($Only -and (($Only -split ',') -notcontains $Name)) { return }
   trap { PfTrap $_; continue }
@@ -227,6 +230,9 @@ function Trial([string]$Name, [string]$Kind, [scriptblock]$Open) {
     Check "$($Name): Windows refused the folder window the foreground: it asked and is not in front as it shows (the trial is the case)" ($st.shown -ge 0 -and $st.asked -and ($st.fg -lt 0 -or $st.fg -gt 300)) "$detail; its request reported: $($st.asked)"
     Check "$($Name): no fence lies over the folder window for more than 200 ms, none at the end" ($st.shown -ge 0 -and $st.longest -le 200 -and $st.endOver -eq 0) $detail
     Check "$($Name): the log names the refused request and the look that found the window" ($asked -ge 1 -and $found -ge 1) "lines: request $asked, window found $found"
+    if ($Kind -eq 'peek') {
+      Check "$($Name): the Peek ended, as with any open from it" ($st.end -match 'topmost=0') "at the end: $($st.end)"
+    }
   }
   if ([Fb273]::Sig() -match 'topmost=[1-9]') { [G]::Press(0x1B); Start-Sleep -Milliseconds 500 }
   CloseMenus
@@ -272,6 +278,9 @@ Trial 'A3-other-fence' 'press' { Mk; DblClick $a[0] $a[1]; Nap 60; [G]::MoveTo(1
 Trial 'A4-press-held' 'press' { Mk; DblClick $a[0] $a[1]; Nap 60; [G]::MoveTo($z[0], $z[1]); Nap 60; MDown; [Fb273]::Mark('press'); Nap 1500; MUp; [Fb273]::Mark('release') }
 Trial 'A5-enter-then-click' 'press' { [G]::Click($a[0], $a[1]); Start-Sleep -Milliseconds 700; [G]::MoveTo($z[0], $z[1]); Nap 80; Mk; [G]::Press(0x0D); Nap 60; MDown; Nap 30; MUp; [Fb273]::Mark('click') }
 
+Case 'B the same from a Peek'
+Trial 'B1-peek-third-click' 'peek' { PeekKey; Start-Sleep -Milliseconds 900; Mk; DblClick $a[0] $a[1]; Nap 100; MDown; Nap 30; MUp; [Fb273]::Mark('click') }
+
 Case 'C no other press'
 Trial 'C1-double-click' 'plain' { Mk; DblClick $a[0] $a[1] }
 Trial 'C2-enter' 'plain' { [G]::Click($a[0], $a[1]); Start-Sleep -Milliseconds 700; Mk; [G]::Press(0x0D) }
@@ -282,5 +291,5 @@ Case 'end'
 if ($null -eq $sepWas) { Remove-ItemProperty $AdvKey -Name SeparateProcess -ErrorAction SilentlyContinue; [Fb273]::ShellStateChanged() } else { SepProcess ([int]$sepWas) }
 CloseFolders; EndFolderProcesses
 foreach ($r in $script:Results) { Log "SUMMARY $r" }
-Check 'every trial ran' ($script:Results.Count -eq $(if ($Only) { @($Only -split ',').Count } else { 8 })) "$($script:Results.Count) trials"
+Check 'every trial ran' ($script:Results.Count -eq $(if ($Only) { @($Only -split ',').Count } else { 9 })) "$($script:Results.Count) trials"
 PfQuit

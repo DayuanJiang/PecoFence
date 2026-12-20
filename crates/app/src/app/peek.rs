@@ -1027,9 +1027,16 @@ impl App {
                 self.peek_left_held = Some(reason);
                 return;
             }
-            // The same change, reported after the Peek got the keyboard.
+            // The same change, reported after the Peek got the keyboard. Not after an open
+            // made from this Peek (`peek_open`): then it is the opened window's request, which
+            // Windows refused because a press on a fence came after the open. Kept, the Peek
+            // stayed over that window, dimmed behind it, until the user ended it (GitHub #273);
+            // it ends as it does when the opened window comes to the front.
             let front = desktop::foreground_window();
-            if reason == "another window came to the front" && self.peek_window_in_front(front) {
+            if reason == "another window came to the front"
+                && self.peek_window_in_front(front)
+                && self.peek_open.is_none()
+            {
                 tracing::info!(
                     reason,
                     class = %desktop::class_name(front),
