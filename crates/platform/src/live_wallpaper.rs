@@ -179,6 +179,37 @@ pub fn capture<T>(
     }
 }
 
+/// Mean brightness (0 to 255) of BGRA pixels, from about 4096 of them.
+pub fn mean_brightness(bgra: &[u8]) -> u32 {
+    let every = (bgra.len() / 4 / 4096).max(1);
+    let (mut sum, mut count) = (0u64, 0u64);
+    for px in bgra.as_chunks::<4>().0.iter().step_by(every) {
+        sum += (px[0] as u64 * 29 + px[1] as u64 * 150 + px[2] as u64 * 77) >> 8;
+        count += 1;
+    }
+    (sum / count.max(1)) as u32
+}
+
+/// [`mean_brightness`] of what Explorer's own wallpaper window shows, as PrintWindow reads
+/// it. The fences' backdrop is built from the wallpaper's file, so the two tell whether the
+/// fences got the picture the desktop shows (feedback #313: white fences, and the log could
+/// not say whether the desktop was white). The window: Explorer's wallpaper layer once the
+/// icon view has left Progman (Windows 10 and Windows 11 up to 23H2), else the `WorkerW`
+/// inside Progman (Windows 11 24H2, whose Progman has no redirection bitmap), else Progman
+/// with the icons on it; measured on builds 17763 and 26100. An error says why there are no
+/// pixels (see [`capture`]). Waits like `capture`: call it off the UI thread.
+pub fn explorer_wallpaper_brightness() -> Result<u32, &'static str> {
+    let progman = shell_window();
+    let inside = next_child(Some(progman), None, Some("WorkerW"));
+    let hwnd = crate::desktop::wallpaper_layer()
+        .or((!inside.0.is_null()).then_some(inside))
+        .unwrap_or(progman);
+    if hwnd.0.is_null() {
+        return Err("no desktop window");
+    }
+    capture(hwnd, |bgra, _, _| mean_brightness(bgra)).map(|(_, brightness)| brightness)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

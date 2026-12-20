@@ -599,16 +599,56 @@ pub(super) fn backdrop_signature(
 /// and tinted, for the "backdrops ready" line: a report of white fences (feedback #313) had that
 /// line and nothing that told a white backdrop from any other.
 fn backdrop_brightness(images: &[Image]) -> u32 {
-    let Some(image) = images.first() else {
-        return 0;
-    };
-    let every = (image.bgra.len() / 4 / 4096).max(1);
-    let (mut sum, mut count) = (0u64, 0u64);
-    for px in image.bgra.as_chunks::<4>().0.iter().step_by(every) {
-        sum += (px[0] as u64 * 29 + px[1] as u64 * 150 + px[2] as u64 * 77) >> 8;
-        count += 1;
+    images.first().map_or(0, |image| {
+        pecofence_platform::live_wallpaper::mean_brightness(&image.bgra)
+    })
+}
+
+/// The last [`check_backdrop`]: the backdrop's brightness and Explorer's own (-1: not read).
+static BACKDROP_CHECK: [std::sync::atomic::AtomicI32; 2] =
+    [const { std::sync::atomic::AtomicI32::new(-1) }; 2];
+
+/// What [`check_backdrop`] is given for the backdrop just built (`images`, of `recipes`): its
+/// brightness and how many monitors got a picture. None with a live wallpaper's capture:
+/// Explorer's window is then not what the monitor shows.
+fn backdrop_to_check(recipes: &[MonitorRecipe], images: &[Image]) -> Option<(u32, usize)> {
+    (!images.is_empty() && recipes.iter().all(|r| r.live.is_none())).then(|| {
+        (
+            backdrop_brightness(images),
+            recipes.iter().filter(|r| r.path.is_some()).count(),
+        )
+    })
+}
+
+/// One log line with the brightness of a backdrop just built ([`backdrop_to_check`]) beside
+/// that of Explorer's own wallpaper window. The backdrop is built from the file the wallpaper
+/// read names; when the two are far apart the fences got another picture than the desktop
+/// shows (the dark look's tint leaves a backdrop within about 15 of its picture, the light
+/// look's lifts it by up to 50). Feedback #313 reported white fences in dark mode and
+/// nothing in its log told a white desktop from a wrong read. For the decoding thread, after
+/// it handed the backdrop over: reading the window waits for Windows' compositor.
+fn check_backdrop((backdrop, pictures): (u32, usize)) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let desktop = pecofence_platform::live_wallpaper::explorer_wallpaper_brightness();
+    BACKDROP_CHECK[0].store(backdrop as i32, Relaxed);
+    BACKDROP_CHECK[1].store(desktop.map_or(-1, |d| d as i32), Relaxed);
+    tracing::info!(
+        backdrop,
+        desktop = desktop.map_or(-1, |d| d as i32),
+        readable = desktop.is_ok(),
+        pictures,
+        "backdrop check: the backdrop's brightness beside that of Explorer's own wallpaper window (desktop; -1: no pixels of it)"
+    );
+}
+
+/// The last [`check_backdrop`] for a report: `backdrop 233, desktop 58`.
+pub(super) fn backdrop_check_words() -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    match BACKDROP_CHECK.each_ref().map(|v| v.load(Relaxed)) {
+        [-1, _] => "backdrop not checked".to_string(),
+        [backdrop, -1] => format!("backdrop {backdrop}, desktop unread"),
+        [backdrop, desktop] => format!("backdrop {backdrop}, desktop {desktop}"),
     }
-    (sum / count.max(1)) as u32
 }
 
 /// E_PENDING: the monitor topology or the wallpaper is not ready yet.
@@ -692,6 +732,8 @@ impl StartupBackdrops {
                         images,
                     })
                 });
+                let to_check = (outcome.as_ref().ok())
+                    .and_then(|built| backdrop_to_check(&built.recipes, &built.images));
                 let notify = match slot.lock() {
                     Ok(mut slot) => {
                         slot.outcome = Some(outcome.map_err(|error| error.to_string()));
@@ -708,6 +750,9 @@ impl StartupBackdrops {
                         0,
                         0,
                     );
+                }
+                if let Some(built) = to_check {
+                    check_backdrop(built);
                 }
             }
         };
@@ -1403,9 +1448,14 @@ impl App {
                         .collect::<Result<Vec<_>>>()
                 })
                 .map_err(|error| error.to_string());
+            let to_check =
+                (images.as_ref().ok()).and_then(|images| backdrop_to_check(&recipes, images));
             let job: super::light_host::UiJob =
                 Box::new(move |app: &mut App| then(app, recipes, images));
             Self::post_job(&jobs, control, job);
+            if let Some(built) = to_check {
+                check_backdrop(built);
+            }
         };
         let spawned = std::thread::Builder::new()
             .name("pecofence-wallpaper-decode".into())

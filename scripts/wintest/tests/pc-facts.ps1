@@ -63,12 +63,12 @@ $said = @(Lines | Where-Object { $_ -match 'a fully transparent fence has the po
 Check 'one line in this run, however often the pointer comes: the plate shows, the fence does not keep clear' ($said.Count -eq 1 -and $said[0] -match 'plate_shows=true keeps_clear=false peeking=false floating=false') "lines before $n, now $($said.Count): $($said[0] -replace '^\S+\s+\S+\s+\S+\s+', '')"
 
 Case '5 自动隐藏滚动条 in the start line and in the system block'
-Check 'off as installed: the start line and the block say so' ((Line 'settings at start') -match ' hide_scrollbar=false ' -and "$($fi.system.theme)" -match ', hideScrollbar off$') "start line: $((Line 'settings at start') -replace '^.*(autostart=\S+ hide_scrollbar=\S+).*$', '$1'); block: $($fi.system.theme)"
+Check 'off as installed: the start line and the block say so' ((Line 'settings at start') -match ' hide_scrollbar=false ' -and "$($fi.system.theme)" -match ', hideScrollbar off, ') "start line: $((Line 'settings at start') -replace '^.*(autostart=\S+ hide_scrollbar=\S+).*$', '$1'); block: $($fi.system.theme)"
 Pf settings set rollUp.hideInactiveScrollbar true | Out-Null
 PfQuit
 PfStart @('sleep 5000', 'feedback-info', 'sleep 3600000')
 $fi = FeedbackInfo 30
-Check 'switched on: the next start''s line and the block say so' ((Line 'settings at start') -match ' hide_scrollbar=true ' -and "$($fi.system.theme)" -match ', hideScrollbar on$') "start line: $((Line 'settings at start') -replace '^.*(autostart=\S+ hide_scrollbar=\S+).*$', '$1'); block: $($fi.system.theme)"
+Check 'switched on: the next start''s line and the block say so' ((Line 'settings at start') -match ' hide_scrollbar=true ' -and "$($fi.system.theme)" -match ', hideScrollbar on, ') "start line: $((Line 'settings at start') -replace '^.*(autostart=\S+ hide_scrollbar=\S+).*$', '$1'); block: $($fi.system.theme)"
 
 Case '4 a delete''s outcome names the place'
 $p = ItemAt 'Clear' 'pc-fact'

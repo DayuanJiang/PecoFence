@@ -32,6 +32,10 @@
 #      desktop is its solid colour. 0.5.6 no longer asked Explorer about such a file and
 #      tried to decode it: a warning at every check and the theme's solid fill behind the
 #      fences. They follow the desktop's colour again, as up to 0.5.5. W2 and W3 fail on 0.5.6.
+#   C  the log and the report say what the desktop itself shows: after each build of a backdrop
+#      one line has its brightness beside that of Explorer's own wallpaper window, and the
+#      feedback form's theme line ends with the two numbers. #313's log said "backdrops ready"
+#      and nothing told a white desktop from a read of the wrong picture.
 # The checks marked (new) fail on 0.5.5 on a box of Windows build 26100 (on one monitor, 17763, 19045 and
 # 20348 answer the same for a file that is gone, whatever is asked: G5 and P have nothing to show there;
 # Windows 10 with two monitors does it too, tests/wallpaper-two-monitors.ps1); the others hold what
@@ -39,7 +43,7 @@
 # by how many reads a box's timing puts before Windows' icons are hidden (G1 starts with
 # Explorer's record on, G5 with the record off, as an earlier read may have left it).
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'GPMRW' }
+if (-not $Part) { $Part = 'GPMRWC' }
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -293,6 +297,25 @@ function WrCannotShow() {
   Check 'W3 (new since 0.5.6) no decode is tried and failed, no warning' ($warned.Count -eq 0 -and $failed.Count -eq 0) "warnings: $($warned.Count), failed decodes: $($failed.Count)"
 }
 if ($Part -match 'W') { WrCannotShow }
+
+function WrChecked() {
+  trap { PfTrap $_; continue }
+  Case 'C the backdrop beside the desktop itself'
+  WrSet "$PfRun\wr-blue.png"
+  Start-Sleep -Seconds 8
+  PfStart -Script @('sleep 14000', 'feedback-info', 'sleep 3600000')
+  Pf settings set featureTips false | Out-Null
+  Pf settings set theme dark | Out-Null
+  $fi = FeedbackInfo 30
+  $line = @(WrLog '^\S+\s+INFO pecofence::app::visuals: backdrop check: ') | Select-Object -Last 1
+  $b = if ("$line" -match 'backdrop=(-?\d+)') { [int]$Matches[1] } else { -2 }
+  $d = if ("$line" -match 'desktop=(-?\d+)') { [int]$Matches[1] } else { -2 }
+  $told = "$line" -replace '^.*no pixels of it. ', ''
+  PfQuit
+  Check 'C1 (new) the log has the backdrop''s brightness beside the desktop''s own, and in the dark look they are close' ("$line" -match 'readable=true' -and $b -ge 0 -and $d -ge 0 -and [Math]::Abs($b - $d) -le 20) "$told (Windows build $build)"
+  Check 'C2 (new) the feedback form''s theme line ends with the two numbers' ("$($fi.system.theme)" -match "backdrop $b, desktop $d`$") "theme: $($fi.system.theme)"
+}
+if ($Part -match 'C') { WrChecked }
 
 Case 'end'
 if ($WrWas) { WrSet $WrWas }

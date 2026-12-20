@@ -44,6 +44,8 @@ const KEY_MESSAGES: &[&str] = &[
     "quitting",
     "work area changed",
     "icon host changed",
+    // Logged when what the backdrop is built from changes, not at every new picture.
+    "wallpaper read",
     "show desktop",
     "fences visibility toggled",
     "double-click on empty desktop",
@@ -890,7 +892,7 @@ impl App {
             // With 自动隐藏滚动条 (设置 › 外观; off as installed: the bar of a fence that scrolls
             // always shows). It stands here because the settings line is at its 200 characters.
             "theme": format!(
-                "{}{}, {}, hideScrollbar {}",
+                "{}{}, {}, hideScrollbar {}, {}",
                 if self.ctx.theme.borrow().liquid_glass { "LiquidGlass" } else { "Fluent" },
                 match (settings.custom_theme.as_deref(), &self.custom_theme_error) {
                     (None, _) => String::new(),
@@ -902,7 +904,9 @@ impl App {
                     },
                 },
                 if self.theme_mode == ThemeMode::Dark { "dark" } else { "light" },
-                on_off(settings.roll_up.hide_inactive_scrollbar)
+                on_off(settings.roll_up.hide_inactive_scrollbar),
+                // The backdrop's brightness beside the desktop's own (feedback #313).
+                super::visuals::backdrop_check_words(),
             ),
             "workspace": format!(
                 "{} fences, {} items, {} fully transparent ({} keep clear under the pointer)",
