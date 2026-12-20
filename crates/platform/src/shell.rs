@@ -2842,10 +2842,41 @@ pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Re
         in_its_folder = dir_w.is_some(),
         "shell_execute"
     );
+    // The monitor the open is asked from is named to Windows, as its own desktop names the
+    // monitor of the icon: the owner's (a fence, or the hidden window made at the place the
+    // open comes from), else the pointer's. File Explorer opens a folder's window on the
+    // monitor named and on the primary monitor when none is named; the owner, the pointer
+    // and the window's last place do not count (measured on Windows Server 2022, the
+    // Windows 10 desktop, feedback #164: with a small primary monitor beside a big one,
+    // every folder opened from a fence on the big one came up on the small one, each time
+    // anew). A program's first window already follows the owner's monitor.
+    const SEE_MASK_HMONITOR: u32 = 0x0020_0000; // not in the generated bindings
+    let monitor = match owner {
+        Some(owner) => crate::monitors::monitor_from_window(owner),
+        None => {
+            let at = crate::window::cursor_pos();
+            crate::monitors::monitor_from_point(at.x, at.y)
+        }
+    };
+    if let Some(on) = crate::monitors::query(monitor) {
+        tracing::info!(
+            by_owner = owner.is_some(),
+            primary = on.primary,
+            left = on.bounds.left,
+            top = on.bounds.top,
+            width = on.bounds.right - on.bounds.left,
+            height = on.bounds.bottom - on.bounds.top,
+            dpi = on.dpi,
+            "open: the monitor named to Windows for the window that opens (by_owner: the monitor of the window the open is asked from, else the pointer's); a folder's window opens on it"
+        );
+    }
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: (SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC) as u32,
+        fMask: (SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC) as u32 | SEE_MASK_HMONITOR,
         hwnd: owner.unwrap_or_default(),
+        Anonymous: SHELLEXECUTEINFOW_0 {
+            hMonitor: HANDLE(monitor.0),
+        },
         lpVerb: verb_w
             .as_ref()
             .map(|v| PCWSTR(v.as_ptr()))
