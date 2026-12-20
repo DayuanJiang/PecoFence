@@ -2411,7 +2411,7 @@ pub fn delete_items(
     };
     if let Some(path) = refused {
         return in_explorer("delete", path, "this process may not", started, || {
-            delete_in_explorer(paths)
+            delete_in_explorer(paths, permanent)
         });
     }
     let done = delete_here(paths, owner, permanent, recycled);
@@ -2423,7 +2423,7 @@ pub fn delete_items(
                 path,
                 "the administrator step failed",
                 started,
-                || delete_in_explorer(paths),
+                || delete_in_explorer(paths, permanent),
             );
         }
     }
@@ -3331,10 +3331,24 @@ unsafe fn with_text<R>(text: &str, call: impl FnOnce(&VARIANT) -> R) -> R {
 }
 
 /// Has File Explorer delete `paths` as its own Delete key does (to the Recycle Bin, with its
-/// questions), one operation per folder, and returns when Explorer is done. For the Store
+/// questions), one operation per folder, and returns when Explorer is done. A delete for good
+/// (`permanent`) is Explorer's to decide by the Shift key, and the log says so. For the Store
 /// edition: Windows' step for an administrator's permission ends with "Class not registered"
 /// in a process with a package's identity (feedback #380, #345), and Explorer has none.
-fn delete_in_explorer(paths: &[PathBuf]) -> Result<bool> {
+fn delete_in_explorer(paths: &[PathBuf], permanent: bool) -> Result<bool> {
+    if permanent {
+        // Explorer's Delete cannot be told "for good": Explorer goes by the Shift key at the
+        // moment it gets the operation, as on its own desktop. Held, it asks whether to
+        // delete for good; let go by then, the items go to the Recycle Bin.
+        const VK_SHIFT: i32 = 0x10;
+        // SAFETY: plain FFI call.
+        let shift_held = unsafe { GetAsyncKeyState(VK_SHIFT) } < 0;
+        tracing::info!(
+            count = paths.len(),
+            shift_held,
+            "delete for good handed to File Explorer: with Shift still held it asks and deletes for good, else the items go to the Recycle Bin (shift_held: at this moment; Explorer reads the key a moment later)"
+        );
+    }
     // SHCONTF_FOLDERS, SHCONTF_NONFOLDERS, SHCONTF_INCLUDEHIDDEN.
     const EVERY_ITEM: i32 = 0x20 | 0x40 | 0x80;
     let mut folders: Vec<(&Path, Vec<String>)> = Vec::new();
