@@ -149,6 +149,12 @@ fence-menus        2   ec2    release fence-menu-and-tips.ps1        --var Part=
 tips               2   ec2    release fence-menu-and-tips.ps1        --var Part=T
 tips-chinese       2   ec2    release fence-menu-and-tips.ps1        --var Part=TZ
 tips-off           2   ec2    release fence-menu-and-tips.ps1        --var Part=S
+# Feedback #339: the card 「栅栏已隐藏」 the first time a double-click on the bare desktop hides the fences. It comes with that hide and leaves when the fences show again (a second double-click, the command line); once ever (a second hide, a hide after the next start); not with 功能提示 off; not for a hide from the command line; 「知道了」 closes it and the fences stay hidden; over a first-start tip it takes the tip's place and the tip is back after it. Seven checks fail on a build without the change (no card).
+hide-tip           4   ec2    release fb339-hide-tip.ps1
+# Its title in each of the eleven languages.
+hide-tip-lang      3   ec2    release fb339-hide-tip.ps1             --var Part=L
+# The checks at 150 % (a session of 2400x1350).
+hide-tip-150       5   resize release free-placement.ps1             --part ABCDEF --steps fb339-hide-tip.ps1 --var Scale=150
 tips-switch        2   ec2    debug   fence-menu-and-tips.ps1        --var Part=P
 menus-foreground   5   ec2    release menus-foreground.ps1
 frame-pacing       2   ec2    release frame-pacing.ps1
