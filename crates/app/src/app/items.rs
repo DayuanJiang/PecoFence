@@ -2615,6 +2615,12 @@ impl App {
                     let users_choice = (!is_folder)
                         .then(|| shell::kind_has_user_choice(target.as_deref().unwrap_or(&path)))
                         .flatten();
+                    // Feedback #161: the program registered for the kind is gone (uninstalled,
+                    // or updated into another folder). ShellExecute would end in Windows' box
+                    // 「找不到应用程序」 and nothing more; File Explorer's double-click brings
+                    // Windows' "Open with" window, where another program is picked. So does a
+                    // fence. A shortcut is Windows' to resolve ("Problem with Shortcut").
+                    let program_gone = !is_folder && ext != "lnk" && shell::kind_program_gone(&path);
                     tracing::info!(
                         file_ext = ext.as_str(),
                         target_ext = target_ext.as_deref(),
@@ -2622,9 +2628,11 @@ impl App {
                         folder = is_folder,
                         fence_icon = item.is_some(),
                         users_choice,
-                        "open: the item goes to Windows with its default verb; Windows shows its own Open with window when no program or several can open the kind and the user picked none (users_choice), and once after a new program announced itself for the kind"
+                        program_gone,
+                        "open: the item goes to Windows with its default verb; Windows shows its own Open with window when no program or several can open the kind and the user picked none (users_choice), and once after a new program announced itself for the kind; a kind whose registered program file is gone (program_gone) is handed to that window, as File Explorer's double-click does"
                     );
-                    shell::shell_execute(&path, None, Some(owner.hwnd()))
+                    let verb = program_gone.then_some("openas");
+                    shell::shell_execute(&path, verb, Some(owner.hwnd()))
                         .err()
                         .map(|e| e.to_string())
                 };

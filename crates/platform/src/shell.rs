@@ -307,6 +307,44 @@ pub fn integrity_label(dir: &Path) -> &'static str {
     }
 }
 
+/// One string of the registration that opens files of `path`'s kind (its default verb), as
+/// Windows resolves it for this user: the user's pick first, then the classes.
+fn kind_string(path: &Path, what: ASSOCSTR) -> Result<String> {
+    let ext = path.extension().unwrap_or_default().to_string_lossy();
+    let assoc = to_wide(&format!(".{ext}"));
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: COM calls on a live object; the string and the buffer outlive the calls, and
+    // `len` is the buffer's length.
+    unsafe {
+        let qa = AssocCreate::<IQueryAssociations>(CLSID_QueryAssociations)?;
+        qa.Init(ASSOCF::default(), PCWSTR(assoc.as_ptr()), None, None)
+            .ok()?;
+        qa.GetString(
+            ASSOCF::default(),
+            what,
+            PCWSTR::null(),
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+        .ok()?;
+    }
+    Ok(crate::wide::from_wide(&buf))
+}
+
+/// Whether the program registered for files of `path`'s kind is gone: the kind has a command
+/// line and Windows answers the question for its program file with "application not found"
+/// (`CO_E_APPNOTFOUND`), as after an uninstall or an update into another folder that left the
+/// registration behind. ShellExecute then ends in Windows' box 「找不到应用程序」; File
+/// Explorer's own double-click brings Windows' "Open with" window instead (feedback #161).
+/// COM must be initialized on the calling thread; reads the registry and asks the disk.
+pub fn kind_program_gone(path: &Path) -> bool {
+    // Not in the generated bindings.
+    const ASSOCSTR_EXECUTABLE: ASSOCSTR = 2;
+    const CO_E_APPNOTFOUND: HRESULT = HRESULT(0x800401F5_u32 as i32);
+    kind_string(path, ASSOCSTR_EXECUTABLE).is_err_and(|e| e.code() == CO_E_APPNOTFOUND)
+}
+
 /// Where `path` is, as fixed words for the log (the path itself may name the user): its
 /// [`drive_kind`], then `+system` on the Windows drive, `+cloud` in a OneDrive folder,
 /// `+public` in the folders all accounts share (the Public Desktop: a change there asks

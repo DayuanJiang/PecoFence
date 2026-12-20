@@ -746,6 +746,8 @@ uac-prompt-held    3   uac    release 284-uac-prompt.ps1            --var Held=2
 open-off-ui        4   uac    release open-off-ui.ps1
 # Feedback #296 (0.5.4): an icon opens from a fence as Windows itself opens the file (a kind with one program, with two and no pick, with none, a shortcut), and the log names the kind of file.
 fb296-open-kinds   1   ec2    release fb296-open-with.ps1
+# Feedback #161 (0.2.5, Store edition: Windows' box 「…\OneDrive\桌面\六级词汇.docx 找不到应用程序」) and #363: a kind whose registered program file is gone opens Windows' "Open with" window from a fence as it does from File Explorer (a fence ended in Windows' box "Application not found", with nothing to pick).
+open-program-gone  1   ec2    release fb161-program-gone.ps1
 # An icon that is opened stays still (the dip of 0.5.2 to 0.5.4 is gone): by a double-click, Enter, in the list and details views, by Windows' single click.
 st-launch-still    1   ec2    release stress-launch.ps1              --var Part=P
 stress-menus       5   ec2    release stress-menus.ps1
