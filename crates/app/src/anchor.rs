@@ -25,6 +25,9 @@ const WM_ICON_HOVERED: u32 = msg::WM_APP + 2;
 /// How long a press waits for that answer at most: the thread that asks gives up after 200 ms
 /// and says so.
 const PRESS_ANSWER_LIMIT: Duration = Duration::from_millis(500);
+/// How long a window of another program inside the desktop that did not answer is left
+/// unasked (`note_foreign_desktop_window`): each question waits a tenth of a second.
+const FOREIGN_ASK_AGAIN: Duration = Duration::from_secs(10);
 /// To the sentinel window: Explorer's answer how many of Windows' desktop icons are selected
 /// (`shell_icons::ask_desktop_selected_count`; wParam the question's number, lParam the count
 /// or -1).
@@ -637,8 +640,12 @@ pub struct DesktopAnchor {
     /// This anchor's own cell, for the callback of a reorder hook installed later.
     cell: std::rc::Weak<RefCell<Option<DesktopAnchor>>>,
     /// The classes of other programs' windows inside Explorer's desktop window that a click on
-    /// the desktop went to (`note_foreign_desktop_window`): each is logged once.
-    foreign_desktop_hits: Vec<String>,
+    /// the desktop went to (`note_foreign_desktop_window`), each with whether its program
+    /// answered when it was last asked, and when that was: logged once, and at every change.
+    foreign_desktop_hits: Vec<(String, bool, Instant)>,
+    /// A click went to Windows' stand-in for a desktop that does not answer
+    /// (`note_desktop_stand_in`): logged once a run.
+    desktop_stand_in_told: bool,
     /// When the icon view left Progman (`watch_wallpaper_layer`): the checks look for
     /// Explorer's wallpaper layer for a while from then on.
     wallpaper_layer_watch: Option<Instant>,
@@ -952,6 +959,7 @@ impl DesktopAnchor {
             selection_hook: None,
             cell: Rc::downgrade(&cell),
             foreign_desktop_hits: Vec::new(),
+            desktop_stand_in_told: false,
             wallpaper_layer_watch: None,
             wallpaper_layer_seen: false,
             wallpaper_layer_asked: None,
@@ -3007,6 +3015,8 @@ impl DesktopAnchor {
         if bare {
             self.note_foreign_desktop_window(hit, "right button up");
             self.emit_marquee(MarqueeEvent::MenuAt(pt));
+        } else {
+            self.note_desktop_stand_in(hit, "right button up");
         }
     }
 
@@ -3070,15 +3080,65 @@ impl DesktopAnchor {
             return;
         }
         let class = desktop::class_name(hit);
-        if self.foreign_desktop_hits.contains(&class) {
+        // A desktop organizer opens a menu of its own for the click (腾讯桌面整理, whose window
+        // classes are `TXMiniSkin` and, since its version 5, Qt's): while its program does not
+        // answer, no menu comes at all, with PecoFence running or not.
+        // Asked of the window itself, for a tenth of a second at most, and after a failure
+        // not again for ten seconds: Windows' own word (`IsHungAppWindow`) stayed "answers"
+        // for that program's window inside the desktop while its process was suspended.
+        let known = self
+            .foreign_desktop_hits
+            .iter()
+            .position(|(c, _, _)| *c == class);
+        if let Some(i) = known
+            && let (_, false, asked) = &self.foreign_desktop_hits[i]
+            && asked.elapsed() < FOREIGN_ASK_AGAIN
+        {
+            return;
+        }
+        let answers = shell_icons::desktop_view_answers(hit, 100);
+        let entry = (class.clone(), answers, Instant::now());
+        let told = match known {
+            Some(i) => std::mem::replace(&mut self.foreign_desktop_hits[i], entry).1 == answers,
+            None => {
+                self.foreign_desktop_hits.push(entry);
+                false
+            }
+        };
+        if told {
             return;
         }
         tracing::info!(
             what,
             class = %class,
-            "a click on the desktop went to a window of another program inside Explorer's desktop window: Windows opens no desktop menu over it"
+            answers,
+            "a click on the desktop went to a window of another program inside Explorer's desktop window: Windows opens no desktop menu over it (answers: whether that program takes messages; while it does not, it opens no menu of its own either)"
         );
-        self.foreign_desktop_hits.push(class);
+    }
+
+    /// A click where the desktop is went to Windows' stand-in for a window that does not
+    /// answer (class `Ghost`). Windows shows it in the place of Explorer's desktop window when
+    /// a window of another program inside the desktop stops taking messages, since the two
+    /// share their input: no desktop menu comes, and a press there is none on the desktop
+    /// for us, so no rectangle is drawn and the double-click hides nothing, until that
+    /// program answers again or ends. Feedback #270, made on a test PC with 腾讯桌面整理's
+    /// program suspended. Logged once a run, with the class of that program's window.
+    fn note_desktop_stand_in(&mut self, hit: HWND, what: &'static str) {
+        let top = desktop::root_ancestor(hit);
+        if self.desktop_stand_in_told || desktop::class_name(top) != "Ghost" {
+            return;
+        }
+        let stood_for = desktop::hung_window_of_ghost(top);
+        if !self.is_desktop_window(stood_for) {
+            return;
+        }
+        let class = desktop::foreign_class_inside(stood_for).unwrap_or_default();
+        tracing::info!(
+            what,
+            class = %class,
+            "a click where the desktop is went to Windows' stand-in for a window that does not answer: Explorer's desktop window takes no clicks while a window of another program inside it (class; empty: none found) does not answer; no desktop menu and no rectangle until it does"
+        );
+        self.desktop_stand_in_told = true;
     }
 
     /// No window is in front any more and the button is down: a press on the desktop that
@@ -3155,6 +3215,7 @@ impl DesktopAnchor {
                 explorer = desktop::window_pid(root) == desktop::window_pid(desktop::shell_window()),
                 "press not taken as one on the bare desktop"
             );
+            self.note_desktop_stand_in(hit, "left press");
             self.quick.marquee_origin = None;
             self.quick.marquee_live = false;
             return false;

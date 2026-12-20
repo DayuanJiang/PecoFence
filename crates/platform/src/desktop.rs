@@ -200,6 +200,35 @@ pub fn window_from_point(x: i32, y: i32) -> HWND {
     unsafe { WindowFromPoint(POINT { x, y }) }
 }
 
+/// The window that Windows' stand-in `ghost` is shown for. Windows puts a window of class
+/// `Ghost` (drawn by dwm.exe) in the place of a top-level window whose program does not
+/// answer, and the clicks there go to the stand-in. Null when `ghost` is no such window.
+pub fn hung_window_of_ghost(ghost: HWND) -> HWND {
+    windows_core::link!("user32.dll" "system" fn HungWindowFromGhostWindow(ghost: HWND) -> HWND);
+    // SAFETY: plain FFI call on a window handle.
+    unsafe { HungWindowFromGhostWindow(ghost) }
+}
+
+/// The class of the first visible window of another program anywhere inside `top` (a desktop
+/// organizer or a wallpaper player puts its window into Explorer's desktop window).
+pub fn foreign_class_inside(top: HWND) -> Option<String> {
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> windows_core::BOOL {
+        // SAFETY: `lparam` is the pointer `foreign_class_inside` passed for this call alone.
+        let found = unsafe { &mut *(lparam.0 as *mut (u32, Option<String>)) };
+        if is_visible(hwnd) && window_pid(hwnd) != found.0 {
+            found.1 = Some(class_name(hwnd));
+            return false.into();
+        }
+        true.into()
+    }
+    let mut found = (window_pid(top), None);
+    // SAFETY: the callback only runs inside this call, while `found` lives.
+    unsafe {
+        let _ = EnumChildWindows(Some(top), Some(each), LPARAM(&mut found as *mut _ as isize));
+    }
+    found.1
+}
+
 /// Detects the desktop window generation by capability (Lively + Rainmeter probes).
 pub fn detect_generation() -> Generation {
     let shell = shell_window();
