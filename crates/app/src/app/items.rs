@@ -2628,6 +2628,18 @@ impl App {
                         .err()
                         .map(|e| e.to_string())
                 };
+                // A program that did not open: what it asks Windows for at its start says which
+                // of Windows' rules it met (feedback #384 could not be read from its log).
+                if error.is_some()
+                    && let Some((_, asks)) = shell::program_asks(&path)
+                {
+                    tracing::info!(
+                        admin = asks.admin,
+                        ui_access = asks.ui_access,
+                        store_edition = pecofence_platform::process::is_packaged(),
+                        "open: a program did not open; what its manifest asks Windows for at its start (admin: administrator rights; ui_access: uiAccess; Windows refuses the two together to a package's process, which the Store edition is)"
+                    );
+                }
                 let ms = crate::share_log::millis(started.elapsed());
                 if ms >= 1000.0 && decide_again.is_none() {
                     let ext = shell::log_ext(&path);

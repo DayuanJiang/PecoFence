@@ -2793,6 +2793,31 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
 /// path, one without an extension (a folder `Foo`, a file `README`) was completed with `.com`,
 /// `.exe`, `.bat`, `.lnk`… first, so a `Foo.lnk` beside it opened instead (feedback #51).
 pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Result<()> {
+    // Feedback #384: the Store edition is a package's process, and to such a process Windows
+    // refuses a program that asks for administrator rights together with uiAccess (Lenovo
+    // Legion Toolkit 2.36 and later): its box "The request is not supported", then the open
+    // ends as cancelled. Explorer's own process opens it: the UAC prompt comes to the front
+    // then, while the prompt of a rundll32 child waits in the taskbar (measured with UAC
+    // asking), which is left for when Explorer cannot be asked.
+    if verb.is_none()
+        && crate::process::is_packaged()
+        && let Some((program, asks)) = program_asks(path)
+        && asks.refused_to_a_package()
+    {
+        let asked = run_verb_in_explorer(path, "open");
+        let by_explorer = asked.is_ok();
+        let outcome =
+            asked.or_else(|_| shell_execute_outside(path).map_err(windows_core::Error::from));
+        let place = path_place(&program);
+        tracing::info!(
+            place,
+            by_explorer,
+            started = outcome.is_ok(),
+            error = outcome.as_ref().err().map(|e| e.to_string()),
+            "open: the program asks for administrator rights with uiAccess; Windows refuses that to the Store edition, a package's process (its box: The request is not supported), so Explorer's own process opens it (by_explorer: false, Explorer could not be asked and a rundll32 child opens it)"
+        );
+        return outcome;
+    }
     let file = path_wide(path);
     let verb_w = verb.map(to_wide);
     let mut pidl: LPITEMIDLIST = std::ptr::null_mut();
@@ -2844,6 +2869,113 @@ pub fn shell_execute(path: &Path, verb: Option<&str>, owner: Option<HWND>) -> Re
         unsafe { ILFree(Some(pidl)) };
     }
     result
+}
+
+/// What a program's manifest asks Windows for when the program starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProgramAsks {
+    /// Administrator rights (`requireAdministrator`, or `highestAvailable`, which is the
+    /// same for an administrator).
+    pub admin: bool,
+    /// `uiAccess="true"`: it may drive the windows of programs with more rights.
+    pub ui_access: bool,
+}
+
+impl ProgramAsks {
+    fn of(manifest: &str) -> Self {
+        let level = manifest.find("requestedExecutionLevel").map(|at| {
+            let element = &manifest[at..];
+            &element[..element.find('>').unwrap_or(element.len())]
+        });
+        let asks = |name: &str, values: &[&str]| {
+            level
+                .and_then(|element| attribute(element, name))
+                .is_some_and(|v| values.iter().any(|w| v.eq_ignore_ascii_case(w)))
+        };
+        Self {
+            admin: asks("level", &["requireAdministrator", "highestAvailable"]),
+            ui_access: asks("uiAccess", &["true"]),
+        }
+    }
+
+    /// Windows refuses to start the program for a process that has a package identity, with
+    /// its box "The request is not supported". Measured (feedback #384, Windows Server 2025
+    /// build 26100 and Windows 11 build 26300) with a process that has the Store edition's
+    /// package identity: Lenovo Legion Toolkit 2.38 and test programs that ask for
+    /// `requireAdministrator` or `highestAvailable` with uiAccess are refused, whether
+    /// they name a package of their own or not; a program that asks for administrator rights
+    /// without uiAccess starts, and so does one with uiAccess and no administrator rights
+    /// (Windows' On-Screen Keyboard), which is refused in its turn when the "runas" verb
+    /// elevates it ([`run_as_admin_file`]). A process without a package identity, a child of
+    /// the packaged one included, starts every one of them.
+    pub fn refused_to_a_package(&self) -> bool {
+        self.admin && self.ui_access
+    }
+}
+
+/// The value of the attribute `name` in the text of one XML element.
+fn attribute<'a>(element: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = element;
+    while let Some(at) = rest.find(name) {
+        rest = &rest[at + name.len()..];
+        if let Some(value) = rest.trim_start().strip_prefix('=') {
+            let value = value.trim_start();
+            let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            let value = &value[1..];
+            return value.find(quote).map(|end| &value[..end]);
+        }
+    }
+    None
+}
+
+/// The program that `path` (a program, or a shortcut to one) starts, and what its manifest
+/// asks for. None for every other file and for a program without a manifest. The program's
+/// file is opened for it: call it off the UI thread.
+pub fn program_asks(path: &Path) -> Option<(PathBuf, ProgramAsks)> {
+    let is = |p: &Path, ext: &str| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
+    let program = match path {
+        p if is(p, "exe") => p.to_path_buf(),
+        p if is(p, "lnk") => shortcut_target_expanded(p).filter(|t| is(t, "exe"))?,
+        _ => return None,
+    };
+    let asks = ProgramAsks::of(&program_manifest(&program)?);
+    Some((program, asks))
+}
+
+/// The manifest in the resources of the program at `exe` (the one Windows reads when it
+/// starts the program), as text. The file is mapped as data: nothing of it runs.
+fn program_manifest(exe: &Path) -> Option<String> {
+    windows_core::link!("kernel32.dll" "system" fn FreeLibrary(module: HMODULE) -> windows_core::BOOL);
+    // LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE; the manifest's resource type
+    // (RT_MANIFEST) and the id a program's own manifest has.
+    const AS_DATA: u32 = 0x2 | 0x20;
+    const MANIFEST: usize = 24;
+    const OF_PROGRAM: usize = 1;
+    let file = path_wide(exe);
+    // SAFETY: the file is mapped for its resources only; the resource's bytes are copied
+    // before the mapping is given back.
+    unsafe {
+        let module = LoadLibraryExW(PCWSTR(file.as_ptr()), None, AS_DATA);
+        if module.0.is_null() {
+            return None;
+        }
+        let found = FindResourceW(
+            Some(module),
+            PCWSTR(OF_PROGRAM as *const u16),
+            PCWSTR(MANIFEST as *const u16),
+        );
+        let text = (!found.0.is_null())
+            .then(|| {
+                let size = SizeofResource(Some(module), found) as usize;
+                let data = LockResource(LoadResource(Some(module), found)) as *const u8;
+                (!data.is_null() && size > 0).then(|| {
+                    String::from_utf8_lossy(std::slice::from_raw_parts(data, size)).into_owned()
+                })
+            })
+            .flatten();
+        let _ = FreeLibrary(module);
+        text
+    }
 }
 
 /// Whether Windows has the "runas" verb for files of `path`'s type: programs, batch files and
@@ -2949,8 +3081,16 @@ pub fn is_user_cancelled(error: &windows_core::Error) -> bool {
 /// way than that menu, so the shell helper starts it in a process of its own
 /// ([`run_app_shortcut_as_admin`]).
 ///
-/// `Ok` names the way taken, for the log: `shortcut target` or `file`.
+/// The Store edition and a program with uiAccess (feedback #384): to a process that has a
+/// package identity Windows starts no such program elevated, with its box "The request is not
+/// supported", whether the program's manifest asks for administrator rights or the verb does.
+/// Explorer's own process runs the verb then ([`run_verb_in_explorer`]).
+///
+/// `Ok` names the way taken, for the log: `shortcut target`, `file` or `Explorer`.
 pub fn run_as_admin_file(path: &Path, owner: Option<HWND>) -> Result<&'static str> {
+    if crate::process::is_packaged() && program_asks(path).is_some_and(|(_, asks)| asks.ui_access) {
+        return run_verb_in_explorer(path, "runas").map(|()| "Explorer");
+    }
     if let Some((target, arguments, directory)) = shortcut_launch_info(path, owner)? {
         return execute_elevated(&target, arguments.as_deref(), directory.as_deref(), owner)
             .map(|()| "shortcut target");
@@ -3123,15 +3263,26 @@ pub fn run_verb_in_explorer(path: &Path, verb: &str) -> Result<()> {
     // SAFETY: COM calls on interfaces this function owns; every result is checked.
     unsafe {
         let explorer = explorer_application()?;
-        with_text(verb, |operation| {
-            explorer.ShellExecute(
-                &windows_core::BSTR::from(path.to_string_lossy().as_ref()),
-                &VARIANT::default(),
-                &VARIANT::default(),
-                operation,
-                &VARIANT::default(),
-            )
-        })
+        // What Explorer shows for it (a window, the UAC prompt) may come to the front as
+        // after a click here.
+        crate::window::allow_foreground(crate::desktop::window_pid(crate::desktop::shell_window()));
+        let run = |directory: &VARIANT| {
+            with_text(verb, |operation| {
+                explorer.ShellExecute(
+                    &windows_core::BSTR::from(path.to_string_lossy().as_ref()),
+                    &VARIANT::default(),
+                    directory,
+                    operation,
+                    &VARIANT::default(),
+                )
+            })
+        };
+        // The file's folder is where a program starts, as from a double-click (a shortcut's
+        // own "Start in" wins).
+        match path.parent() {
+            Some(dir) if path.is_absolute() => with_text(&dir.to_string_lossy(), run),
+            _ => run(&VARIANT::default()),
+        }
         .ok()
     }
 }
@@ -4348,6 +4499,45 @@ mod recycle_tests {
 #[cfg(test)]
 mod admin_tests {
     use super::*;
+
+    /// Feedback #384: which programs the Store edition has a process outside its package
+    /// start. Lenovo Legion Toolkit 2.38's manifest asks for administrator rights with
+    /// uiAccess; a program that asks for one of the two starts from the Store edition itself.
+    /// A system program's manifest is read from its file.
+    #[test]
+    fn a_program_that_asks_for_administrator_rights_with_ui_access() {
+        for (rights, ui_access, outside) in [
+            ("requireAdministrator", "true", true),
+            ("highestAvailable", "true", true),
+            ("requireAdministrator", "false", false),
+            ("asInvoker", "true", false),
+        ] {
+            let manifest = format!(
+                r#"<assembly><requestedExecutionLevel level="{rights}" uiAccess="{ui_access}" /></assembly>"#
+            );
+            let asks = ProgramAsks::of(&manifest);
+            assert_eq!(asks.refused_to_a_package(), outside, "{manifest}");
+        }
+        // As Lenovo Legion Toolkit 2.38 writes it, and with the other quotes and a prefix.
+        let asks = ProgramAsks::of(
+            r#"<requestedExecutionLevel  level="requireAdministrator" uiAccess="true" /> <msix xmlns="urn:schemas-microsoft-com:msix.v1"   publisher="CN=LenovoLegionToolkit" />"#,
+        );
+        assert!(asks.admin && asks.ui_access);
+        let asks =
+            ProgramAsks::of("<v3:requestedExecutionLevel uiAccess = 'TRUE' level='asInvoker'/>");
+        assert!(!asks.admin && asks.ui_access);
+        assert!(!ProgramAsks::of("<assembly/>").refused_to_a_package());
+        let windows = std::env::var_os("SystemRoot")
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        let regedit =
+            program_manifest(&windows.join("regedit.exe")).expect("regedit.exe has a manifest");
+        let asks = ProgramAsks::of(&regedit);
+        assert!(asks.admin && !asks.ui_access, "{regedit}");
+        let (osk, asks) = program_asks(&windows.join("System32").join("osk.exe")).unwrap();
+        assert!(osk.ends_with("osk.exe") && !asks.admin && asks.ui_access);
+        assert!(program_manifest(&windows.join("win.ini")).is_none());
+        assert!(program_asks(&windows.join("win.ini")).is_none());
+    }
 
     /// A shortcut keeps the target, arguments and working directory that "Run as
     /// administrator" must pass on; only programs and shortcuts to programs are offered.
