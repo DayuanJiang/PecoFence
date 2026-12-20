@@ -113,6 +113,8 @@ fn watch(
         sessions.is_some()
     };
     let (mut watching, mut last) = (false, now.lock().ok().and_then(|n| n.clone()));
+    // Reads that failed in a row.
+    let mut unread = 0_u32;
     loop {
         let ask = if watching {
             rx.recv_timeout(READ_EVERY)
@@ -144,11 +146,22 @@ fn watch(
             continue;
         };
         let read = match s.current(last.as_ref()) {
-            Ok(read) => read,
+            Ok(read) => {
+                unread = 0;
+                read
+            }
             Err(e) => {
                 tracing::debug!(error = %e, "media session not read this time: its manager is made again on the next read");
                 sessions = None;
-                continue;
+                unread += 1;
+                // One failed read may be a late answer: what shows stays. After a second one in
+                // a row nothing is known to play, and the song of a session that may have ended
+                // must not stay in a fence.
+                if unread != 2 {
+                    continue;
+                }
+                tracing::info!(error = %e, "media session: not read twice in a row, plugins see nothing playing until a read works");
+                None
             }
         };
         if !alike(&read, &last) {

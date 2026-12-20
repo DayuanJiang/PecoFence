@@ -210,6 +210,8 @@ plugin-file-held   1   ec2    release plugin-file-held.ps1
 # pf.caret through UI Automation text patterns (PR #288): Explorer's address box, Windows Terminal, the search box of Settings; the caret follows the typing, also after a rest.
 plugin-caret-text  3   ec2    debug   plugin-caret-text.ps1
 plugin-media       2   ec2    debug   plugin-media.ps1
+# The media session of a stand-in player (assets/media-standin.ps1): a player in front that has published nothing shows without texts and with its buttons, and the song of the session before does not stay, also after that session ended (0.5.0 to 0.5.6 kept it for good); an artist without a title, a title, a pause, the end.
+plugin-media-standin 1 ec2    release plugin-media-standin.ps1
 plugin-ui          3   ec2    debug   plugin-ui.ps1
 # Containers in a light plugin's view (CSS flexbox, PecoFence 0.5.7): 19 kinds of row (three rows of cells among them) in a column container against the same rows at top level, pixel for pixel at 100 %, at two widths in four looks; a card with a button, a text box, a to-do and a blurred text: clicks, tips, the menu, hover "event", the box typed in where it stands and while the fence is made narrower (the popup closes with its text there), the view without the box, the two lines of a container that cannot be shown.
 plugin-flex-rows   3   ec2    debug   plugin-flex-rows.ps1
