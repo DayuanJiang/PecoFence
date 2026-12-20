@@ -2387,7 +2387,7 @@ impl App {
             )
             .hint("Pass the full path of a folder for --portal"));
         }
-        let canonical = crate::state::canonical_path(folder);
+        let canonical = super::portals::portal_folder(folder);
         let wanted = canonical.to_string_lossy().to_lowercase();
         let existing_portal = |app: &App| {
             app.state

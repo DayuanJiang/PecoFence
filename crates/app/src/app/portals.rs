@@ -57,6 +57,23 @@ pub(super) fn open_folder_in_explorer(dir: &std::path::Path) -> bool {
     shell::shell_execute(dir, None, None).is_ok()
 }
 
+/// `folder` as a folder fence keeps it: the way the file system spells it
+/// (`state::canonical_path`). Where that is another path than the one picked (a drive letter
+/// that stands for a folder or for a share, a link to another folder), programs opened from the
+/// fence get the other path: a document on a mapped drive opens as `\\server\share\…`, and a
+/// batch file there starts in the Windows folder, since cmd.exe takes no share as its current
+/// folder (measured for feedback #338). The log says which of the two a fence is.
+pub(super) fn portal_folder(folder: PathBuf) -> PathBuf {
+    let real = crate::state::canonical_path(folder.clone());
+    let key = crate::state::folder_key;
+    tracing::info!(
+        as_picked = key(&real) == key(&folder),
+        place = shell::path_place(&real),
+        "folder fence: its folder is kept as the file system spells it (as_picked false: another path than the one picked: a drive letter that stands for a folder or a share, a link to another folder)"
+    );
+    real
+}
+
 impl App {
     /// Pushes the shown fence's portal decorations (folder glyph, up button, navigate flag) and
     /// its display title into the host window. A regular fence showing a folder gets them too,
@@ -335,7 +352,7 @@ impl App {
         // asked on a thread of its own (79 s without an answer in a test); the fence is made
         // when the answer is back.
         let look = |folder: PathBuf| match folder.is_dir() {
-            true => Ok(crate::state::canonical_path(folder)),
+            true => Ok(portal_folder(folder)),
             false => Err(folder),
         };
         if sync::on_share(&folder) {
