@@ -487,6 +487,7 @@
   "此文件夹中已有同名项目。": "Bu klasörde aynı adda bir öğe zaten var.",
   "改变扩展名可能让文件打不开。再按一次 Enter 就照这样改。": "Uzantıyı değiştirmek dosyayı kullanılamaz hale getirebilir. Yine de yeniden adlandırmak için tekrar Enter'a basın.",
   "重命名失败：{0}": "Yeniden adlandırılamadı: {0}",
+  "删除失败：{0}": "Silinemedi: {0}",
   "导出失败：{0}": "Dışa aktarılamadı: {0}",
   "无法使用此文件：{0}": "Bu dosya kullanılamıyor: {0}",
   "无法创建 Internet 快捷方式：{0}": "İnternet kısayolu oluşturulamadı: {0}",

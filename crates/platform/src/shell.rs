@@ -245,15 +245,16 @@ pub fn drive_kind(path: &Path) -> &'static str {
     }
 }
 
+windows_core::link!("advapi32.dll" "system" fn GetNamedSecurityInfoW(name: PCWSTR, kind: u32, info: u32, owner: *mut *mut core::ffi::c_void, group: *mut *mut core::ffi::c_void, dacl: *mut *mut core::ffi::c_void, sacl: *mut *mut u8, descriptor: *mut *mut core::ffi::c_void) -> u32);
+windows_core::link!("kernel32.dll" "system" fn LocalFree(memory: *mut core::ffi::c_void) -> *mut core::ffi::c_void);
+const SE_FILE_OBJECT: u32 = 1;
+
 /// The integrity label on the folder `dir` itself, in fixed words: `low`, `medium`, `high`,
 /// `none` (no label, which counts as medium) or `unreadable`. Windows takes the files of a
 /// folder labelled low for files from the internet: every open from it asks ("打开文件 -
 /// 安全警告") or is refused ("Internet 安全设置阻止打开文件"), in File Explorer as in a fence
 /// (GitHub #282, feedback #363). Asks the disk: not for the UI thread.
 pub fn integrity_label(dir: &Path) -> &'static str {
-    windows_core::link!("advapi32.dll" "system" fn GetNamedSecurityInfoW(name: PCWSTR, kind: u32, info: u32, owner: *mut *mut core::ffi::c_void, group: *mut *mut core::ffi::c_void, dacl: *mut *mut core::ffi::c_void, sacl: *mut *mut u8, descriptor: *mut *mut core::ffi::c_void) -> u32);
-    windows_core::link!("kernel32.dll" "system" fn LocalFree(memory: *mut core::ffi::c_void) -> *mut core::ffi::c_void);
-    const SE_FILE_OBJECT: u32 = 1;
     const LABEL_SECURITY_INFORMATION: u32 = 0x10;
     const SYSTEM_MANDATORY_LABEL_ACE_TYPE: u8 = 0x11;
     let name = to_wide(&dir.to_string_lossy());
@@ -2394,14 +2395,29 @@ pub fn delete_items(
     permanent: bool,
     recycled: &std::sync::Arc<AtomicBool>,
 ) -> Result<bool> {
-    const FOFX_RECYCLEONDELETE: u32 = 0x0008_0000;
-    // Ask before an item that does not fit the bin is deleted for good, as Explorer does.
-    const FOF_WANTNUKEWARNING: u32 = 0x4000;
     let sources: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
     if let Some(done) = files_outside("delete", &sources, "", permanent, !permanent, owner) {
         recycled.store(done.recycled, Ordering::Relaxed);
         return done.result;
     }
+    let started = std::time::Instant::now();
+    let done = delete_here(paths, owner, permanent, recycled);
+    if let (Err(error), Some(path)) = (&done, paths.first()) {
+        log_refused("delete", path, error, started);
+    }
+    done
+}
+
+/// [`delete_items`] by Windows' file operation in this process.
+fn delete_here(
+    paths: &[PathBuf],
+    owner: Option<HWND>,
+    permanent: bool,
+    recycled: &std::sync::Arc<AtomicBool>,
+) -> Result<bool> {
+    const FOFX_RECYCLEONDELETE: u32 = 0x0008_0000;
+    // Ask before an item that does not fit the bin is deleted for good, as Explorer does.
+    const FOF_WANTNUKEWARNING: u32 = 0x4000;
     // SAFETY: COM calls on objects created here; the caller's thread has COM initialized.
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL as u32)?;
@@ -2444,6 +2460,98 @@ pub fn delete_items(
         performed.ok()?;
         Ok(true)
     }
+}
+
+/// The error of this process's own open of `path` for deleting it; `None` when it opens.
+/// Windows' file operation meets the same refusal: at ERROR_ACCESS_DENIED it asks for an
+/// administrator's permission, at a sharing violation it names the program that has the file.
+fn delete_refusal(path: &Path) -> Option<u32> {
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let wide = long_path_wide(path);
+    // SAFETY: the path is NUL-terminated and outlives the call; the handle is closed here.
+    unsafe {
+        let handle = CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            DELETE,
+            (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE) as u32,
+            None,
+            OPEN_EXISTING as u32,
+            FILE_FLAG_BACKUP_SEMANTICS as u32 | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        );
+        if handle == INVALID_HANDLE_VALUE || handle.0.is_null() {
+            return Some(GetLastError());
+        }
+        let _ = CloseHandle(handle);
+        None
+    }
+}
+
+/// Who owns `path`, in fixed words for the log: `user` (the account this process runs as),
+/// `administrators`, `system`, `service` (Windows' installer service among them), `other`
+/// or `unreadable`.
+fn owned_by(path: &Path) -> &'static str {
+    const OWNER_SECURITY_INFORMATION: u32 = 1;
+    let name = long_path_wide(path);
+    let (mut owner, mut descriptor) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: the name is a terminated string; Windows writes a pointer into the descriptor
+    // it allocates, which is freed below, and the SID's text is freed here too.
+    let sid = unsafe {
+        let error = GetNamedSecurityInfoW(
+            PCWSTR(name.as_ptr()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        );
+        if error != 0 {
+            return "unreadable";
+        }
+        let mut text = PWSTR::null();
+        let read = ConvertSidToStringSidW(PSID(owner), &mut text).as_bool();
+        let sid = read.then(|| text.to_string().unwrap_or_default());
+        LocalFree(text.0.cast());
+        LocalFree(descriptor);
+        sid
+    };
+    match sid.as_deref() {
+        None => "unreadable",
+        Some(sid) if crate::pipe::current_user_sid().is_ok_and(|user| user == sid) => "user",
+        Some("S-1-5-32-544") => "administrators",
+        Some("S-1-5-18") => "system",
+        Some(sid) if sid.starts_with("S-1-5-80-") => "service",
+        Some(_) => "other",
+    }
+}
+
+/// One line for a delete or rename that Windows' file operation did not make (feedback
+/// #380): `error` is the operation's, `direct` what this process's own open of the item for
+/// deleting it answers now (0: it opens; 5: access denied, where Windows asks for an
+/// administrator's permission; 32: another program has it open), `owned_by` who owns it
+/// ([`owned_by`]), `window_shown` whether Windows showed a window of the operation (its
+/// question or its progress). An item its user owns that answers 5 is refused by something
+/// else than its rights: a security program, for one.
+fn log_refused(
+    verb: &'static str,
+    path: &Path,
+    error: &windows_core::Error,
+    started: std::time::Instant,
+) {
+    tracing::warn!(
+        verb,
+        error = %error,
+        direct = delete_refusal(path).unwrap_or(0),
+        owned_by = owned_by(path),
+        window_shown = crate::progress_front::window_shown_since(started),
+        packaged = crate::process::is_packaged(),
+        place = path_place(path),
+        ms = started.elapsed().as_millis() as u64,
+        "file operation refused: Windows did not make it (direct: this process's own open of the item for deleting it; window_shown: Windows showed its question or progress)"
+    );
 }
 
 /// The name `path` gets in the folder [`transfer_to_folder`] moves or copies it to.
@@ -2513,6 +2621,16 @@ pub fn rename_with_prompt(path: &Path, new_name: &str, owner: Option<HWND>) -> R
     if let Some(done) = files_outside("rename", &[path], new_name, false, true, owner) {
         return done.result;
     }
+    let started = std::time::Instant::now();
+    let done = rename_here(path, new_name, owner);
+    if let Err(error) = &done {
+        log_refused("rename", path, error, started);
+    }
+    done
+}
+
+/// [`rename_with_prompt`] by Windows' file operation in this process.
+fn rename_here(path: &Path, new_name: &str, owner: Option<HWND>) -> Result<bool> {
     let name = to_wide(new_name);
     // SAFETY: COM calls on objects created here; the caller's thread has COM initialized and
     // `name` outlives the operation.

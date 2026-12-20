@@ -6,6 +6,8 @@ use crate::bindings::HWND;
 use crate::winevent::{self, WinEventHook};
 use crate::{desktop, window};
 use std::cell::RefCell;
+use std::sync::Mutex;
+use std::time::Instant;
 
 /// The window in which Windows shows the progress of a file operation.
 const PROGRESS_CLASS: &str = "OperationStatusWindow";
@@ -45,6 +47,18 @@ pub fn watch(note_front: fn(HWND), front_before: fn() -> HWND) -> Option<WinEven
     hook.ok()
 }
 
+/// When Windows last showed a window of a file operation of this process: its question (for
+/// an administrator's permission, for a file in use) or its progress.
+static SHOWN_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Whether Windows showed a window of a file operation of this process since `started`: for
+/// the log line of an operation that was refused (`shell::log_refused`).
+pub fn window_shown_since(started: Instant) -> bool {
+    SHOWN_AT
+        .lock()
+        .is_ok_and(|at| at.is_some_and(|at| at >= started))
+}
+
 thread_local! {
     /// The progress windows that came to the front already (`first_coming`).
     static CAME_TO_FRONT: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
@@ -77,6 +91,11 @@ fn on_own_foreground(front: HWND, note_front: fn(HWND), front_before: fn() -> HW
         })
     });
     let shows = desktop::is_visible(front);
+    if (!first || shows)
+        && let Ok(mut at) = SHOWN_AT.lock()
+    {
+        *at = Some(Instant::now());
+    }
     let still_front = desktop::foreground_window() == front;
     let candidates = [
         front_before(),

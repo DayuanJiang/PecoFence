@@ -463,6 +463,7 @@
   "此文件夹中已有同名项目。": "Ya existe un elemento con este nombre en la carpeta.",
   "改变扩展名可能让文件打不开。再按一次 Enter 就照这样改。": "Si cambia la extensión, es posible que el archivo no se pueda abrir. Pulse Intro otra vez para cambiarla de todos modos.",
   "重命名失败：{0}": "Error al cambiar el nombre: {0}",
+  "删除失败：{0}": "Error al eliminar: {0}",
   "导出失败：{0}": "Error al exportar: {0}",
   "无法使用此文件：{0}": "No se puede usar este archivo: {0}",
   "无法创建 Internet 快捷方式：{0}": "No se pudo crear el acceso directo de Internet: {0}",

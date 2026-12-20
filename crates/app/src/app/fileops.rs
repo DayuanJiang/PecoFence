@@ -679,7 +679,12 @@ impl App {
                         )
                     }
                     Err(e) => {
-                        tracing::warn!(error = %e, count, place, ms, "shell delete failed")
+                        tracing::warn!(error = %e, count, place, ms, "shell delete failed");
+                        // Said as a failed rename is: until 0.5.6 the icons just stayed.
+                        self.toast(pecofence_core::i18n::format(
+                            "删除失败：{0}",
+                            std::slice::from_ref(e),
+                        ));
                     }
                 }
                 // Folder changes held back while the delete ran (`holds_for_own_delete`) are

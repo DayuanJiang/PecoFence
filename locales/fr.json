@@ -487,6 +487,7 @@
   "此文件夹中已有同名项目。": "Un élément de ce nom existe déjà dans ce dossier.",
   "改变扩展名可能让文件打不开。再按一次 Enter 就照这样改。": "Si vous changez l'extension, le fichier risque de ne plus s'ouvrir. Appuyez encore sur Entrée pour le renommer quand même.",
   "重命名失败：{0}": "Échec du renommage : {0}",
+  "删除失败：{0}": "Échec de la suppression : {0}",
   "导出失败：{0}": "Échec de l’export : {0}",
   "无法使用此文件：{0}": "Impossible d’utiliser ce fichier : {0}",
   "无法创建 Internet 快捷方式：{0}": "Impossible de créer le raccourci Internet : {0}",

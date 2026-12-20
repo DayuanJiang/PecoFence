@@ -83,6 +83,7 @@ const CODE_TEXT_FIELDS: &[&str] = &[
     "new",
     "old",
     "outcome",
+    "owned_by",
     "payload",
     "place",
     "position",
@@ -802,6 +803,9 @@ mod tests {
         ("outcome", "outcome.kind()"), // scripts::Outcome::kind: fixed names
         ("outcome", "?outcome"),       // dialogs::JumpOutcome enum (dialog_jump.rs)
         ("outcome", "outcome"),        // fixed words: log_route outcomes, search menu choice
+        // shell::owned_by: fixed words for who owns a file (user, administrators, system, ...).
+        ("owned_by", "owned_by(path)"),
+        ("place", "path_place(path)"), // shell::path_place of a refused operation's item
         ("payload", "payload"),        // panic payload when `&'static str`
         ("position", "?snapshot.position"), // WallpaperPosition enum
         ("prop", "prop"),              // fence property key from our settings page
