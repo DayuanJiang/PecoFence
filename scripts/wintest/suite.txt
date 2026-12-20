@@ -686,6 +686,12 @@ stress-marquee-D   4   ec2    release stress-marquee.ps1             --var Part=
 sort-chevron       2   ec2    release fb217-sort-chevron.ps1
 # List and details views: a click and a drag on the icon, the name, another column's text and the empty parts of a row (feedback #218).
 row-blank          2   ec2    release fb218-row-blank.ps1
+# Feedback #279 point 1, #291: in the icons view a drag that begins on the empty part of an icon's cell (beside or under the name's own text, above the band at the icon's height) draws a selection rectangle, and a drag from the icon, from beside the icon and from the name drags the file; a click selects the icon at each of the six places. What counts as the icon is what File Explorer's own desktop takes a press on (measured on Server 2025). Three drags and the log line fail on a build without the change, where every drag dragged the file.
+cell-blank-drag    2   ec2    release fb291-cell-blank-drag.ps1
+# The same at 150 % (a session of 2400x1350).
+cell-blank-drag-150 3  resize release free-placement.ps1             --part C --steps fb291-cell-blank-drag.ps1 --var Scale=150
+# The same with the fence's 图标间距 at its largest (32, a cell of 112 x 120 DIPs): the 32 DIPs beside the icon still drag the file, and the wider room beside and under the name begins a rectangle.
+cell-blank-drag-wide 2 ec2    release fb291-cell-blank-drag.ps1      --var Spacing=32
 # GitHub #318: two presses on a folder in a fence, 250 and 700 ms apart and 0, 3 and 8 px apart, on the name, the icon and the blank part of a row (the name and the icon of a cell), unselected and selected before. Within the double-click time the folder opens up to the distance at which a drag begins (Windows itself reports a double-click only within 4 x 4 px, so 0.5.5 opened the name box or did nothing at 3 px); farther away nothing happens and no name box opens; after the double-click time the second click on the name opens the name box.
 dblclick-list      3   ec2    release gh318-double-click.ps1         --var Want=1 --var View=list --var Gaps=250,700 --var Offs=0,3,8
 dblclick-icons     2   ec2    release gh318-double-click.ps1         --var Want=1 --var View=icons --var Gaps=250,700 --var Offs=0,3,8
