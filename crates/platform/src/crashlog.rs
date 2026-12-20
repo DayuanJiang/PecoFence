@@ -548,15 +548,28 @@ fn walk(ctx: *mut CONTEXT) -> Vec<String> {
         let _ = SymInitializeW(process, PCWSTR::null(), true);
         let mut context: CONTEXT = *ctx;
         let mut frame = STACKFRAME64::default();
-        frame.AddrPC.Offset = context.Rip;
+        #[cfg(target_arch = "x86_64")]
+        {
+            frame.AddrPC.Offset = context.Rip;
+            frame.AddrFrame.Offset = context.Rbp;
+            frame.AddrStack.Offset = context.Rsp;
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            frame.AddrPC.Offset = context.Pc;
+            frame.AddrFrame.Offset = context.Anonymous.Anonymous.Fp;
+            frame.AddrStack.Offset = context.Sp;
+        }
         frame.AddrPC.Mode = AddrModeFlat;
-        frame.AddrFrame.Offset = context.Rbp;
         frame.AddrFrame.Mode = AddrModeFlat;
-        frame.AddrStack.Offset = context.Rsp;
         frame.AddrStack.Mode = AddrModeFlat;
         for _ in 0..48 {
+            #[cfg(target_arch = "x86_64")]
+            let machine = IMAGE_FILE_MACHINE_AMD64 as u32;
+            #[cfg(target_arch = "aarch64")]
+            let machine = 0xAA64u32; // IMAGE_FILE_MACHINE_ARM64
             let ok = StackWalk64(
-                IMAGE_FILE_MACHINE_AMD64 as u32,
+                machine,
                 process,
                 GetCurrentThread(),
                 &mut frame,

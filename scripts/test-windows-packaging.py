@@ -84,10 +84,11 @@ def main():
     parser.add_argument("--target-dir", type=Path, default=ROOT / "target/package")
     parser.add_argument("--repository", default=os.getenv("GITHUB_REPOSITORY") or "DayuanJiang/PecoFence")
     parser.add_argument("--iscc", help="ISCC.exe; default: the ISCC variable, PATH, then common install folders")
+    parser.add_argument("--arch", choices=("x64", "arm64"), default=os.getenv("PACKAGE_ARCH") or "x64")
     args = parser.parse_args()
     iscc = find_iscc(args.iscc)
     version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
-    base = f"pecofence-v{version}-x64"
+    base = f"pecofence-v{version}-{args.arch}"
     dist = ROOT / "dist"
     payload = dist / ".staging" / f"{base}-installed"
     passed = []
@@ -103,8 +104,8 @@ def main():
                      "WebView2Loader.dll"):
             portable_bytes = archive.read(name)
             assert portable_bytes == (payload / name).read_bytes(), f"Different binaries: {name}"
-            source = (ROOT / "third_party/webview2/WebView2Loader.x64.dll" if name.endswith(".dll")
-                      else args.target_dir / "release" / name)
+            source = (ROOT / f"third_party/webview2/WebView2Loader.{'arm64' if args.arch == 'arm64' else 'x64'}.dll"
+                      if name.endswith(".dll") else args.target_dir / "release" / name)
             assert portable_bytes == source.read_bytes(), f"Stale payload: {name}"
     passed.append("ZIP and setup payloads, identical build outputs and both checksums")
 

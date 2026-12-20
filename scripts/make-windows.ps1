@@ -8,6 +8,7 @@ param(
   [string]$Python = "python",
   [string]$Repository = "",
   [string]$Iscc = "",
+  [ValidateSet("x64", "arm64")][string]$Arch = "x64",
   [switch]$SkipBuild
 )
 Set-StrictMode -Version Latest
@@ -70,13 +71,14 @@ try {
 
   $distRoot = Join-Path $root "dist"
   $stagingRoot = [IO.Path]::GetFullPath((Join-Path $distRoot ".staging"))
-  $baseName = "pecofence-v$Version-x64"
+  $baseName = "pecofence-v$Version-$Arch"
   $common = Join-Path $stagingRoot "$baseName-common"
   Reset-Stage $common
   foreach ($exe in @("pecofence.exe", "pecofence-watchdog.exe", "pecofence-shell.exe", "pecofence-cli.exe")) {
     Copy-Item -LiteralPath (Join-Path $release $exe) -Destination $common
   }
-  Copy-Item -LiteralPath "third_party/webview2/WebView2Loader.x64.dll" -Destination (Join-Path $common "WebView2Loader.dll")
+  $loader = if ($Arch -eq "arm64") { "third_party/webview2/WebView2Loader.arm64.dll" } else { "third_party/webview2/WebView2Loader.x64.dll" }
+  Copy-Item -LiteralPath $loader -Destination (Join-Path $common "WebView2Loader.dll")
   Copy-Item -LiteralPath "third_party/webview2/LICENSE.txt" -Destination (Join-Path $common "LICENSE-WebView2Loader.txt")
   Copy-Item -LiteralPath "LICENSE" -Destination $common
   Copy-Item -LiteralPath "docs/UPGRADING.md" -Destination (Join-Path $common "UPGRADING.md")
@@ -96,7 +98,7 @@ try {
       Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
       Write-Checksum $zip
     } else {
-      & $Iscc --quiet "--define=PayloadDir=$stage" "--define=AppVersion=$Version" "--define=Repository=$Repository" "--output-dir=$distRoot" "--output-filename=$baseName-setup" packaging/inno/pecofence.iss
+      & $Iscc --quiet "--define=PayloadDir=$stage" "--define=AppVersion=$Version" "--define=Repository=$Repository" "--define=ArchName=$Arch" "--output-dir=$distRoot" "--output-filename=$baseName-setup" packaging/inno/pecofence.iss
       if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
       Write-Checksum (Join-Path $distRoot "$baseName-setup.exe")
     }

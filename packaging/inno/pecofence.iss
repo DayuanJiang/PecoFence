@@ -8,6 +8,9 @@
 #ifndef Repository
   #error Repository is required
 #endif
+#ifndef ArchName
+  #define ArchName "x64"
+#endif
 #define NumericVersion Copy(AppVersion, 1, Pos('-', AppVersion + '-') - 1)
 #define ProductId "DayuanJiang.PecoFence"
 #define ProductName "PecoFence"
@@ -38,7 +41,7 @@ DefaultGroupName={#ProductName}
 PrivilegesRequired=lowest
 UsePreviousAppDir=yes
 DisableProgramGroupPage=yes
-ArchitecturesAllowed=x64compatible
+ArchitecturesAllowed=x64compatible,arm64
 ArchitecturesInstallIn64BitMode=x64compatible
 ; Windows 10 1809 (build 17763: LTSC 2019, Server 2019) and later. 1809 is the first build
 ; with the Composition clip the fences are drawn with (CompositionGeometricClip); PecoFence
@@ -47,7 +50,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 SetupIconFile=..\..\crates\app\assets\pecofence.ico
 UninstallDisplayIcon={app}\pecofence.exe
-OutputBaseFilename=pecofence-v{#AppVersion}-x64-setup
+OutputBaseFilename=pecofence-v{#AppVersion}-{#ArchName}-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

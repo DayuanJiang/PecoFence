@@ -3,3 +3,6 @@
 # dependencies (policy 10.2.4.1), and portable users no longer need the redistributable.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

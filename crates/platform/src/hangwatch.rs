@@ -570,10 +570,16 @@ fn thread_stack_addresses(thread: u32, (low, high): (u64, u64)) -> Vec<u64> {
                 ContextFlags: CONTEXT_FULL,
                 ..Default::default()
             });
-            if GetThreadContext(handle, &mut ctx.0).as_bool() && (low..high).contains(&ctx.0.Rsp) {
-                rip = ctx.0.Rip;
-                words = (((high - ctx.0.Rsp) / 8) as usize).min(copy.len());
-                std::ptr::copy_nonoverlapping(ctx.0.Rsp as *const u64, copy.as_mut_ptr(), words);
+            if GetThreadContext(handle, &mut ctx.0).as_bool() {
+                #[cfg(target_arch = "x86_64")]
+                let (sp, pc) = (ctx.0.Rsp, ctx.0.Rip);
+                #[cfg(target_arch = "aarch64")]
+                let (sp, pc) = (ctx.0.Sp, ctx.0.Pc);
+                if (low..high).contains(&sp) {
+                    rip = pc;
+                    words = (((high - sp) / 8) as usize).min(copy.len());
+                    std::ptr::copy_nonoverlapping(sp as *const u64, copy.as_mut_ptr(), words);
+                }
             }
             ResumeThread(handle);
         }

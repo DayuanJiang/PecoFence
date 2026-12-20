@@ -10,8 +10,12 @@ permissions:
   actions: write
 
 jobs:
-  release:
+  package:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -46,31 +50,51 @@ jobs:
         shell: pwsh
         env:
           PACKAGE_REPOSITORY: ${{ github.repository }}
-        run: ./scripts/make-windows.ps1 -Repository $env:PACKAGE_REPOSITORY
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: ./scripts/make-windows.ps1 -Repository $env:PACKAGE_REPOSITORY -Arch $env:PACKAGE_ARCH
       - name: Package and installer smoke tests
         env:
           PACKAGE_REPOSITORY: ${{ github.repository }}
+          PACKAGE_ARCH: ${{ matrix.arch }}
         run: python scripts/test-windows-packaging.py --repository "$env:PACKAGE_REPOSITORY"
+      - name: Upload release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: pecofence-${{ matrix.arch }}
+          path: |
+            dist/pecofence-${{ github.ref_name }}-${{ matrix.arch }}-portable.zip
+            dist/pecofence-${{ github.ref_name }}-${{ matrix.arch }}-portable.zip.sha256
+            dist/pecofence-${{ github.ref_name }}-${{ matrix.arch }}-setup.exe
+            dist/pecofence-${{ github.ref_name }}-${{ matrix.arch }}-setup.exe.sha256
+
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
       - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          $base = "dist/pecofence-$env:GITHUB_REF_NAME-x64"
-          $assets = @("$base-portable.zip", "$base-portable.zip.sha256", "$base-setup.exe", "$base-setup.exe.sha256")
+          $assets = @()
+          foreach ($arch in @('x64', 'arm64')) {
+            $base = "dist/pecofence-$env:GITHUB_REF_NAME-$arch"
+            $assets += @("$base-portable.zip", "$base-portable.zip.sha256", "$base-setup.exe", "$base-setup.exe.sha256")
+          }
           foreach ($asset in $assets) {
             if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Missing release asset: $asset" }
           }
           gh release create $env:GITHUB_REF_NAME @assets --verify-tag --generate-notes --title "PecoFence $env:GITHUB_REF_NAME"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # The website's update.json (what the app asks when GitHub's API gives it no answer) is
       # written from the latest published release whenever the site is built: build it again
       # now. A failure here leaves the release as it is; docs/RELEASING.md has the command.
       - name: Rebuild the website for update.json
         if: github.repository == 'DayuanJiang/PecoFence'
         continue-on-error: true
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
