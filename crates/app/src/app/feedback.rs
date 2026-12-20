@@ -887,8 +887,10 @@ impl App {
             "state": fact(windows),
             "startup": fact(startup),
             "language": pecofence_core::i18n::language().tag(),
+            // With 自动隐藏滚动条 (设置 › 外观; off as installed: the bar of a fence that scrolls
+            // always shows). It stands here because the settings line is at its 200 characters.
             "theme": format!(
-                "{}{}, {}",
+                "{}{}, {}, hideScrollbar {}",
                 if self.ctx.theme.borrow().liquid_glass { "LiquidGlass" } else { "Fluent" },
                 match (settings.custom_theme.as_deref(), &self.custom_theme_error) {
                     (None, _) => String::new(),
@@ -899,7 +901,8 @@ impl App {
                         ready => format!(" ({ready})"),
                     },
                 },
-                if self.theme_mode == ThemeMode::Dark { "dark" } else { "light" }
+                if self.theme_mode == ThemeMode::Dark { "dark" } else { "light" },
+                on_off(settings.roll_up.hide_inactive_scrollbar)
             ),
             "workspace": format!(
                 "{} fences, {} items, {} fully transparent ({} keep clear under the pointer)",

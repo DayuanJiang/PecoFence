@@ -5,6 +5,8 @@
 #     settings at every open): a line at the start, and in the system block when it is low
 #   3 a fully transparent fence under the pointer (feedback #327): the count in the system block, one line a run
 #   4 a delete's outcome with the place of the files (feedback #345)
+#   5 自动隐藏滚动条 (feedback #286: the report did not say whether the switch was on): in the start line of the
+#     settings and in the system block's theme line, off as installed and on
 # The steps change Windows' wheel setting and the Desktop folder's label and put both back.
 trap { PfTrap $_; continue }
 Add-Type @'
@@ -59,6 +61,14 @@ $p = ItemAt 'Clear' 'pc-fact'
 [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 800; ParkMouse; Start-Sleep -Milliseconds 600; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 800
 $said = @(Lines | Where-Object { $_ -match 'a fully transparent fence has the pointer over it' -and $_ -notmatch 'feedback-info \{' })
 Check 'one line in this run, however often the pointer comes: the plate shows, the fence does not keep clear' ($said.Count -eq 1 -and $said[0] -match 'plate_shows=true keeps_clear=false peeking=false floating=false') "lines before $n, now $($said.Count): $($said[0] -replace '^\S+\s+\S+\s+\S+\s+', '')"
+
+Case '5 自动隐藏滚动条 in the start line and in the system block'
+Check 'off as installed: the start line and the block say so' ((Line 'settings at start') -match ' hide_scrollbar=false ' -and "$($fi.system.theme)" -match ', hideScrollbar off$') "start line: $((Line 'settings at start') -replace '^.*(autostart=\S+ hide_scrollbar=\S+).*$', '$1'); block: $($fi.system.theme)"
+Pf settings set rollUp.hideInactiveScrollbar true | Out-Null
+PfQuit
+PfStart @('sleep 5000', 'feedback-info', 'sleep 3600000')
+$fi = FeedbackInfo 30
+Check 'switched on: the next start''s line and the block say so' ((Line 'settings at start') -match ' hide_scrollbar=true ' -and "$($fi.system.theme)" -match ', hideScrollbar on$') "start line: $((Line 'settings at start') -replace '^.*(autostart=\S+ hide_scrollbar=\S+).*$', '$1'); block: $($fi.system.theme)"
 
 Case '4 a delete''s outcome names the place'
 $p = ItemAt 'Clear' 'pc-fact'

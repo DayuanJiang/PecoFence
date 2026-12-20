@@ -1133,6 +1133,10 @@ fn log_start_state(state: &AppState) {
         custom_theme = s.custom_theme.is_some(),
         icon_size = s.icon_size,
         autostart = s.autostart,
+        // 自动隐藏滚动条: off, a fence's scroll bar always shows; on, it goes 2 s after the
+        // pointer left (feedback #286: 「滚动条在鼠标离开栅栏后不能自动隐藏」, the report did not
+        // say which).
+        hide_scrollbar = s.roll_up.hide_inactive_scrollbar,
         // The Desktop folder seen at the last run is kept once one run saved it; it does not
         // say that the desktop moved.
         desktop_path_saved = s.desktop_path.is_some(),
