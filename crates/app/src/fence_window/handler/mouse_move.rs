@@ -253,10 +253,10 @@ pub(super) fn on_mousemove(
         // rectangle, as in File Explorer's details view; the file is dragged by its icon,
         // its name or the text of another column. The whole row dragged the file, so in a
         // fence full of rows a rectangle had nowhere to begin (feedback #218).
-        // The icons view the same (feedback #279, #291): a drag that began beside or under
-        // the name, or between the rows, draws a rectangle; the icon is dragged by the band
-        // at its height and by its name, as on File Explorer's desktop. The press itself
-        // still selects the icon, wherever in the cell it lands.
+        // The icons view the same (feedback #279, #291): a drag that began beside the icon,
+        // beside or under the name, or between the rows, draws a rectangle; the icon is
+        // dragged by itself (4 DIPs around it count) and by its name. The press itself still
+        // selects the icon, wherever in the cell it lands.
         if !right_drag && !v.on_item_content(item, sx, sy) {
             let ctrl = wparam & msg::MK_CONTROL as usize != 0;
             let shift = wparam & msg::MK_SHIFT as usize != 0;

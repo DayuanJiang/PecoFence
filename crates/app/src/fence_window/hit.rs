@@ -1113,9 +1113,10 @@ impl FenceViewState {
 
     /// Is the client-pixel point on something item `i` shows? 列表 and 详细信息: its icon, its
     /// name, the text of another column, each with 4 DIPs around it; the rest of the row is its
-    /// empty part. The icons view: what File Explorer's desktop takes a press on (`icon_band`,
-    /// and the name's own text); the rest of the cell is its empty part. Always true in 「桌面」
-    /// arranged like the desktop, whose press test leaves the empty part out already.
+    /// empty part. The icons view: the icon with 4 DIPs around it and the name's own text, as
+    /// 「桌面」 arranged like the desktop takes a press on the icon (`icon_box`); the rest of the
+    /// cell is its empty part, the room beside the icon included. Always true in that 「桌面」,
+    /// whose press test leaves the empty part out already.
     pub(super) fn on_item_content(&self, i: usize, x_px: i32, y_px: i32) -> bool {
         const SLACK: f32 = 4.0;
         let Some(item) = self.items.get(i) else {
@@ -1131,7 +1132,7 @@ impl FenceViewState {
             }
             let x = (x_px - self.content_x) as f32 / scale;
             let y = (y_px - self.content_y) as f32 / scale - layout.fixed_top() + self.scroll_y;
-            return icon_band(&self.grid_metrics(), &layout.cell(i)).contains(x, y)
+            return icon_box(&self.grid_metrics(), &layout.cell(i)).contains(x, y)
                 || self.label_hit(x_px, y_px, i);
         };
         let cols = self.columns_for(width_dip);
@@ -1162,22 +1163,6 @@ impl FenceViewState {
         cell(cols.date, &item.date_label, false)
             || cell(cols.type_, &item.type_label, false)
             || cell(cols.size, &item.size_label, true)
-    }
-}
-
-/// The part of `cell` beside and above its icon that counts as the icon, in content DIPs: as
-/// wide as the cell, from 2 DIPs above the icon to the name. Measured on File Explorer's own
-/// desktop (Server 2025, medium icons, at 100 % and 150 %): the list view gives the icon a band
-/// as wide as the cell that begins 2 px above the icon and ends 2 px under it, where the name
-/// begins (76 x 52 px in a cell of 76 at 100 %, 114 x 76 px at 150 %), and the name only its
-/// own text. Beside and under a short name, and between the rows, a rectangle begins there.
-fn icon_band(m: &GridMetrics, cell: &CellRect) -> CellRect {
-    let top = cell.y + m.icon_top - 2.0;
-    CellRect {
-        x: cell.x,
-        y: top,
-        w: cell.w,
-        h: m.label_rect(*cell).y - top,
     }
 }
 
