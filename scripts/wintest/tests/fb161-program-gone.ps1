@@ -1,11 +1,17 @@
-# Feedback #161 (0.2.5, Store edition: "…\OneDrive\桌面\六级词汇.docx 找不到应用程序"): an open
-# from a fence that ends in a box of Windows instead of a program.
+# Feedback #161 (0.2.5, Store edition: "…\OneDrive\桌面\六级词汇.docx 找不到应用程序") and feedback
+# #363 (0.5.6, Store edition: Windows' box that the Internet security settings do not allow a
+# file to be opened): an open from a fence that ends in a box of Windows instead of a program.
 #   - A kind whose registered program file is gone (uninstalled, or updated into another folder,
 #     the registration left): a double-click in File Explorer brings Windows' "Open with" window,
 #     where another program is picked. A fence handed the file to ShellExecute, which ends in
 #     Windows' box "<path> / Application not found" with one OK button and nothing to pick: with
 #     「隐藏桌面图标」 on, the file could not be opened at all. A fence now brings the same
 #     "Open with" window as File Explorer, and the log says program_gone=true.
+#   - Such an open left only "launch failed ... error=0x800704C7" in the log (a box was closed;
+#     not which). After an open that did not end in a program the log now says what Windows
+#     makes of the file: a shortcut marked as downloaded (Zone.Identifier, zone 3) is asked
+#     about in "Open File - Security Warning"; closed, the log has zone=3 launch=1 marked=true.
+#   - A plain file that opens writes no such line.
 # The boxes and the window are Windows' own. The kind is a test extension registered for pf
 # alone; all of it is removed at the end.
 trap { PfTrap $_; continue }
@@ -47,6 +53,7 @@ function ExplorerPt($top, $name) {
   $r = $el.Current.BoundingRectangle
   return @([int]($r.X + [Math]::Min(40, $r.Width / 2)), [int]($r.Y + $r.Height / 2))
 }
+function FactLines() { return @(PfLogAll | Where-Object { $_ -match 'open: it did not end in a program' }) }
 
 Case 'setup'
 CloseWindows
@@ -55,7 +62,10 @@ Set-Item "$Class\PfFb161.Gone\shell\open\command" ('"' + "$PfRun\fb161-gone-prog
 New-Item "$Class\.pffb161" -Force | Out-Null
 Set-Item "$Class\.pffb161" 'PfFb161.Gone'
 [Fb161]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
+$marked = DeskLink 'fb161 marked.lnk'
+Set-Content -LiteralPath $marked -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
 $gone = DeskFile 'fb161 gone.pffb161'
+$plain = DeskFile 'fb161 plain.txt'
 PfStart
 Pf settings set featureTips false | Out-Null
 Start-Sleep -Seconds 3
@@ -67,7 +77,7 @@ Pf item move --glob 'fb161*' --to FB | Out-Null
 Pf fence set --all sort name | Out-Null
 Start-Sleep -Milliseconds 2500
 CloseNotice | Out-Null
-Check 'the fence holds the file' (@(@(PfJson item list --fence FB) | Where-Object { $_ -and $_.fileName }).Count -eq 1) ''
+Check 'the fence holds the three files' (@(@(PfJson item list --fence FB) | Where-Object { $_ -and $_.fileName }).Count -eq 3) ''
 
 Case 'a kind whose program file is gone'
 (New-Object -ComObject Shell.Application).Open($PfDesk)
@@ -87,10 +97,29 @@ Check 'the fence''s double-click brings the same window, not the box that no app
 $line = PfWaitLog 'open: the item goes to Windows.*file_ext="?pffb161' 10
 Check 'the log says that the kind''s program is gone' ("$line" -match 'program_gone=true') "$($line -replace '^.*?file_ext', 'file_ext')"
 
+Case 'a shortcut marked as downloaded'
+$n0 = @(FactLines).Count
+$p = ItemPt 'FB' 'fb161 marked'
+$fe = Outcome { DoubleClick $p[0] $p[1] }
+Check 'Windows asks in a box of its own' ($fe -like 'box *') "fence: $fe"
+PfWaitLog 'launch failed' 10 | Out-Null
+$line = @(FactLines) | Select-Object -Skip $n0 | Select-Object -Last 1
+Check 'the log says the zone, the launch setting and the mark' ("$line" -match 'zone=3 ' -and "$line" -match 'launch=1 ' -and "$line" -match 'marked=true') "$($line -replace '^.*?file_ext', 'file_ext' -replace ' "?open:.*$', '')"
+Check 'the shareable log keeps the line with its numbers' (@(Get-Content (ShareLog) -Encoding UTF8 | Where-Object { $_ -match 'open: it did not end in a program' -and $_ -match 'zone=3' -and $_ -match 'marked=true' }).Count -ge 1) ''
+
+Case 'a plain file that opens'
+$n0 = @(FactLines).Count
+$p = ItemPt 'FB' 'fb161 plain'
+DoubleClick $p[0] $p[1]
+$np = WaitWin 'Notepad' 15
+Check 'Notepad opens it' ($np -ne [IntPtr]::Zero) ''
+Start-Sleep -Seconds 1
+Check 'no such line for an open that ended in a program' (@(FactLines).Count -eq $n0) "lines: $(@(FactLines).Count)"
+
 Case 'cleanup'
 CloseWindows
 PfQuit
-foreach ($f in @($gone)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+foreach ($f in $marked, $gone, $plain) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
 foreach ($k in 'PfFb161.Gone', '.pffb161') { Remove-Item "$Class\$k" -Recurse -Force -ErrorAction SilentlyContinue }
 Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pffb161' -Recurse -Force -ErrorAction SilentlyContinue
 [Fb161]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)

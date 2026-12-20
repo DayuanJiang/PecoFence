@@ -2632,9 +2632,29 @@ impl App {
                         "open: the item goes to Windows with its default verb; Windows shows its own Open with window when no program or several can open the kind and the user picked none (users_choice), and once after a new program announced itself for the kind; a kind whose registered program file is gone (program_gone) is handed to that window, as File Explorer's double-click does"
                     );
                     let verb = program_gone.then_some("openas");
-                    shell::shell_execute(&path, verb, Some(owner.hwnd()))
+                    let error = shell::shell_execute(&path, verb, Some(owner.hwnd()))
                         .err()
-                        .map(|e| e.to_string())
+                        .map(|e| e.to_string());
+                    if error.is_some() {
+                        // 0x800704C7 says only that Windows showed a box of its own and it
+                        // was closed. Which box it can have been is in what Windows makes of
+                        // the file (feedback #363, #161).
+                        let f = shell::open_facts(&path, target.as_deref().unwrap_or(&path));
+                        tracing::info!(
+                            file_ext = ext.as_str(),
+                            place = shell::path_place(&path),
+                            zone = f.zone,
+                            launch = f.launch,
+                            marked = f.marked,
+                            low_label = f.low_label,
+                            command = f.command,
+                            program_gone = f.program_gone,
+                            app = f.app,
+                            handler_object = f.handler_object,
+                            "open: it did not end in a program; what Windows makes of the file. zone: its security zone (0 this computer, 3 internet, 4 restricted sites; a file here is in zone 3 when it is marked as downloaded (marked) or its integrity label is low (low_label)). launch: Windows' setting for starting programs from that zone (0 allow, 1 ask: its security warning, 3 disable: its box that the Internet security settings prevented the file from being opened, for programs and shortcuts, in File Explorer too). The kind's program: command (its verb has a command line), program_gone (the program file of that line is not there, as this process sees it), app (a Store app opens the kind), handler_object (a handler object does)"
+                        );
+                    }
+                    error
                 };
                 // A program that did not open: what it asks Windows for at its start says which
                 // of Windows' rules it met (feedback #384 could not be read from its log).

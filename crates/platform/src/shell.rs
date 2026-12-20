@@ -307,6 +307,140 @@ pub fn integrity_label(dir: &Path) -> &'static str {
     }
 }
 
+/// What Windows makes of a file at an open that did not end in a program ([`open_facts`]),
+/// as numbers and booleans for the log (feedback #363: Windows' box about the Internet
+/// security settings; feedback #161: the kind's program).
+pub struct OpenFacts {
+    /// The security zone Windows counts the file to: 0 this computer, 1 local intranet,
+    /// 2 trusted sites, 3 internet, 4 restricted sites; -1 when Windows did not say.
+    pub zone: i32,
+    /// Windows' setting 「启动应用程序和不安全文件」 as it applies to the file: 0 allow, 1 ask,
+    /// 3 disable; -1 when Windows did not say. In zone 3 or 4, "ask" brings the security
+    /// warning or SmartScreen and "disable" the box that the file cannot be opened, for
+    /// programs and shortcuts, in File Explorer as in a fence.
+    pub launch: i32,
+    /// The file carries a `Zone.Identifier` stream (a download, or unpacked from one).
+    /// Without one, a zone other than 0 comes from where the file is: a network place, or a
+    /// low integrity label.
+    pub marked: bool,
+    /// The file's own integrity label is low ([`integrity_label`]).
+    pub low_label: bool,
+    /// The kind's verb has a command line (a program file and its arguments).
+    pub command: bool,
+    /// The program file of that command line is not there ([`kind_program_gone`]).
+    pub program_gone: bool,
+    /// The kind opens with an app of a package (a Store app).
+    pub app: bool,
+    /// The kind's verb is a handler object (`DelegateExecute`) and no command line.
+    pub handler_object: bool,
+}
+
+/// [`OpenFacts`] of `path`; `kind_of` is the file whose kind decides the program (a
+/// shortcut's target, else the file itself). Asks the disk, the registry and urlmon: for the
+/// thread of the open, after it failed.
+pub fn open_facts(path: &Path, kind_of: &Path) -> OpenFacts {
+    type Create = unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+        u32,
+    ) -> HRESULT;
+    type MapUrlToZone =
+        unsafe extern "system" fn(*mut core::ffi::c_void, PCWSTR, *mut u32, u32) -> HRESULT;
+    type ProcessUrlAction = unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        PCWSTR,
+        u32,
+        *mut u32,
+        u32,
+        *const u8,
+        u32,
+        u32,
+        u32,
+    ) -> HRESULT;
+    type Release = unsafe extern "system" fn(*mut core::ffi::c_void) -> u32;
+    // IInternetSecurityManager's methods after IUnknown's three: SetSecuritySite,
+    // GetSecuritySite, MapUrlToZone, GetSecurityId, ProcessUrlAction.
+    const RELEASE: usize = 2;
+    const MAP_URL_TO_ZONE: usize = 5;
+    const PROCESS_URL_ACTION: usize = 7;
+    // "Launching applications and unsafe files"; no box of its own, the name is a file's.
+    const URLACTION_SHELL_EXECUTE_HIGHRISK: u32 = 0x1806;
+    const PUAF_NOUI_ISFILE: u32 = 0x1 | 0x2;
+    let (mut zone, mut launch) = (-1, -1);
+    let file = path_wide(path);
+    let urlmon = to_wide("urlmon.dll");
+    // SAFETY: a system library loaded by name from System32 (Windows' own open has loaded it
+    // already) and its documented export; the manager's table has the methods of
+    // IInternetSecurityManager in the order Windows fixes; the strings and the out values
+    // outlive the calls, and the manager is released once.
+    unsafe {
+        let dll = LoadLibraryExW(
+            PCWSTR(urlmon.as_ptr()),
+            None,
+            LOAD_LIBRARY_SEARCH_SYSTEM32 as u32,
+        );
+        let create = (!dll.0.is_null())
+            .then(|| {
+                GetProcAddress(
+                    dll,
+                    windows_core::PCSTR(c"CoInternetCreateSecurityManager".as_ptr().cast()),
+                )
+            })
+            .flatten()
+            .map(|p| std::mem::transmute::<unsafe extern "system" fn() -> isize, Create>(p));
+        let mut manager = std::ptr::null_mut();
+        if let Some(create) = create
+            && create(std::ptr::null_mut(), &mut manager, 0).is_ok()
+            && !manager.is_null()
+        {
+            let table = *(manager as *const *const usize);
+            let map: MapUrlToZone = std::mem::transmute(*table.add(MAP_URL_TO_ZONE));
+            let action: ProcessUrlAction = std::mem::transmute(*table.add(PROCESS_URL_ACTION));
+            let release: Release = std::mem::transmute(*table.add(RELEASE));
+            let mut z = 0u32;
+            if map(manager, PCWSTR(file.as_ptr()), &mut z, 0).is_ok() {
+                zone = z as i32;
+            }
+            let mut policy = 0u32;
+            // S_OK allows, S_FALSE asks or refuses: the policy says which.
+            if action(
+                manager,
+                PCWSTR(file.as_ptr()),
+                URLACTION_SHELL_EXECUTE_HIGHRISK,
+                &mut policy,
+                size_of::<u32>() as u32,
+                std::ptr::null(),
+                0,
+                PUAF_NOUI_ISFILE,
+                0,
+            )
+            .is_ok()
+            {
+                launch = (policy & 0xF) as i32;
+            }
+            release(manager);
+        }
+    }
+
+    let query = |what: ASSOCSTR| kind_string(kind_of, what);
+    OpenFacts {
+        zone,
+        launch,
+        marked: std::fs::metadata(format!("{}:Zone.Identifier", path.display())).is_ok(),
+        low_label: integrity_label(path) == "low",
+        command: query(ASSOCSTR_COMMAND).is_ok(),
+        program_gone: kind_program_gone(kind_of),
+        app: query(ASSOCSTR_PROGID).is_ok_and(|id| id.starts_with("AppX")),
+        handler_object: query(ASSOCSTR_DELEGATEEXECUTE).is_ok(),
+    }
+}
+
+// Not in the generated bindings.
+const ASSOCSTR_COMMAND: ASSOCSTR = 1;
+const ASSOCSTR_EXECUTABLE: ASSOCSTR = 2;
+const ASSOCSTR_DELEGATEEXECUTE: ASSOCSTR = 18;
+const ASSOCSTR_PROGID: ASSOCSTR = 20;
+
 /// One string of the registration that opens files of `path`'s kind (its default verb), as
 /// Windows resolves it for this user: the user's pick first, then the classes.
 fn kind_string(path: &Path, what: ASSOCSTR) -> Result<String> {
@@ -339,8 +473,6 @@ fn kind_string(path: &Path, what: ASSOCSTR) -> Result<String> {
 /// Explorer's own double-click brings Windows' "Open with" window instead (feedback #161).
 /// COM must be initialized on the calling thread; reads the registry and asks the disk.
 pub fn kind_program_gone(path: &Path) -> bool {
-    // Not in the generated bindings.
-    const ASSOCSTR_EXECUTABLE: ASSOCSTR = 2;
     const CO_E_APPNOTFOUND: HRESULT = HRESULT(0x800401F5_u32 as i32);
     kind_string(path, ASSOCSTR_EXECUTABLE).is_err_and(|e| e.code() == CO_E_APPNOTFOUND)
 }
@@ -3052,8 +3184,6 @@ fn program_manifest(exe: &Path) -> Option<String> {
 /// shows "Run as administrator" for; an installer package (`.msi`), a document and a folder have
 /// none. Read from the file association in the registry: no shell extension is loaded for it.
 fn has_runas_verb(path: &Path) -> bool {
-    // Not in the generated bindings.
-    const ASSOCSTR_COMMAND: ASSOCSTR = 1;
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
