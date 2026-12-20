@@ -209,6 +209,8 @@ if ($Part -eq 'A') {
     Start-Sleep -Seconds 3
     Check 'every icon is where it was before the restart' ((FiAll) -eq $before) "before $before | now $(FiAll)"
     Check 'the Windows desktop is not read again' ((FiLogLines 'reading the Windows desktop').Count -eq 1) ((FiLogLines 'reading the Windows desktop') -join ' | ')
+    $kept = @(FiLogLines 'has saved cells, so the Windows desktop.s icon places are not read')
+    Check 'the log says the saved cells were kept and Windows'' places not read' ($kept.Count -eq 1 -and $kept[0] -match 'cells=8 icons=8') ($kept -join ' | ')
 
     Case 'a sort lines the icons up and is not undone'
     Pf fence set inbox sort name | Out-Null
@@ -268,6 +270,17 @@ if ($Part -eq 'A') {
     $readLine = @(FiLogLines 'Windows desktop icon places read') | Select-Object -Last 1
     Check 'the log says Windows arranges its icons itself' ($readLine -match 'auto_arrange=true') $readLine
     Shot 'a4-auto-arrange'
+
+    # Feedback #357: the saved cells stay through a show and a hide of Windows' icons (the
+    # places on Windows' desktop are taken only when no cell is saved), and the log says so.
+    Case 'Windows icons shown and hidden again'
+    $before = FiAll
+    Pf settings set hideRealIcons false | Out-Null; Start-Sleep -Seconds 3
+    Pf settings set hideRealIcons true | Out-Null; Start-Sleep -Seconds 3
+    Park
+    Check 'every icon is in the cell it had before Windows'' icons were shown' ((FiAll) -eq $before) "before $before | now $(FiAll)"
+    $switched = @(FiLogLines 'Windows desktop icons switched: ' | Select-Object -Last 2)
+    Check 'the log says at both switches that the saved cells are kept' ($switched.Count -eq 2 -and $switched[0] -match 'hidden=false icons=\d+ saved_cells=\d+' -and $switched[1] -match 'hidden=true icons=\d+ saved_cells=\d+ desktop_layout=true free_placement=true') ($switched -join ' | ')
     PfQuit
     [DeskIcons]::SetFlags(1, 0) | Out-Null
   }

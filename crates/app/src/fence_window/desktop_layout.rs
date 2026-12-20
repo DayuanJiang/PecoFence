@@ -563,6 +563,9 @@ impl FenceViewState {
                 rows = grid.rows,
                 covered = area.covered.len(),
                 first = ?changes.first().map(|c| c.1),
+                // Whether the added icons had their places on the Windows desktop to go by;
+                // without them (and without a right-click) they take the first free cells.
+                windows_places = area.windows.is_some(),
                 "free placement: cells placed"
             );
             self.queue.push(Command::DesktopCellsPlaced {

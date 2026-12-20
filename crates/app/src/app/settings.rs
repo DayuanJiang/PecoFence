@@ -1661,6 +1661,20 @@ impl App {
     /// The special desktop items (Recycle Bin, ...) enter or leave the inbox fence together
     /// with the hide-real-icons setting: resync now rather than at the next folder event.
     pub(super) fn desktop_icons_setting_changed(&mut self) {
+        // What 「桌面」 shows after the switch, either way: the cells it has saved. The places
+        // the icons have on the Windows desktop are taken only when it has none
+        // (`windows_places_for`), so icons moved there while Windows showed them stand
+        // elsewhere in 「桌面」 (feedback #357).
+        if let Some(f) = self.state.inbox_id().and_then(|id| self.state.fence(id)) {
+            tracing::info!(
+                hidden = self.state.config.settings.hide_real_icons,
+                icons = f.items.len(),
+                saved_cells = f.desktop_cells.len(),
+                desktop_layout = f.desktop_layout,
+                free_placement = f.free_placement,
+                "Windows desktop icons switched: 「桌面」 keeps the cells it has saved, the icons' places on the Windows desktop are not read"
+            );
+        }
         self.sync_desktop_if_available("hide-real-icons toggled");
         self.refresh_all();
         self.push_workspace_summary();

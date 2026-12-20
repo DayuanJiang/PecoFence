@@ -79,12 +79,19 @@ impl App {
         let cells = free.as_ref()?;
         let icons = self.state.fence(inbox).map_or(0, |f| f.items.len());
         if !cells.is_empty() {
-            if let Stage::Read(places) = &self.windows_places.state {
-                tracing::info!(
+            match &self.windows_places.state {
+                Stage::Read(places) => tracing::info!(
                     places = places.places.len(),
                     cells = cells.len(),
                     "free placement: Windows desktop places used, cells saved"
-                );
+                ),
+                // Once a start, and once each time 自由摆放 or 像桌面一样排列 is switched on.
+                Stage::Wanted => tracing::info!(
+                    cells = cells.len(),
+                    icons,
+                    "free placement: 「桌面」 has saved cells, so the Windows desktop's icon places are not read (they are taken only when no cell is saved); an icon without a cell takes the first free one"
+                ),
+                Stage::Reading(_) | Stage::Done => {}
             }
             self.windows_places.state = Stage::Done;
             return None;
