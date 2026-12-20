@@ -3,7 +3,9 @@
 //! another program does inside PecoFence (GitHub #167, #178).
 //!
 //! Beside the DLL:
-//!   calls.log  one line per call: time, host program, process and thread id, entry point
+//!   calls.log  one line per call: time, host program, process and thread id, entry point;
+//!              QueryContextMenu's line also has the menu's flags and `windows=` with the
+//!              version Windows tells an extension in that host (GetVersionExW)
 //!   fault.txt  `<entry> [<wait ms>]`: that entry point waits and then reads from an address
 //!              that is never mapped (an access violation), only inside pecofence.exe and its
 //!              helper pecofence-shell.exe;
@@ -144,6 +146,7 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetModuleFileNameW(module: isize, buffer: *mut u16, size: u32) -> u32;
+    fn GetVersionExW(info: *mut u32) -> i32;
     fn GetCurrentThreadId() -> u32;
     fn LoadLibraryW(name: *const u16) -> isize;
     fn FreeLibrary(module: isize) -> i32;
@@ -738,7 +741,16 @@ unsafe extern "system" fn query_menu(
     _last: u32,
     flags: u32,
 ) -> Hresult {
-    enter("QueryContextMenu", &format!("flags={flags:#x}"));
+    // `windows`: the version Windows tells this process (GetVersionExW): the real one only in
+    // a program whose manifest names that Windows as supported, else 6.2.9200.
+    let mut v = [0u32; 69];
+    v[0] = 276;
+    // SAFETY: an OSVERSIONINFOW of the size its first field says.
+    unsafe { GetVersionExW(v.as_mut_ptr()) };
+    enter(
+        "QueryContextMenu",
+        &format!("flags={flags:#x} windows={}.{}.{}", v[1], v[2], v[3]),
+    );
     const CMF_DEFAULTONLY: u32 = 1;
     const MF_BYPOSITION: u32 = 0x400;
     if flags & CMF_DEFAULTONLY != 0 {

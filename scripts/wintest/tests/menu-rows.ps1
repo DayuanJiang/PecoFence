@@ -144,6 +144,18 @@ $Known = @(
   @('^fence background \| top \| only in this build: row\|[^|]*\|(Filter…|筛选…) ~ Ctrl\+F$', '筛选… in the menu of an ordinary fence: Ctrl+F and this row filter every fence that shows icons in a frame since PR #333 (GitHub #332); the last release had them in folder fences and smart fences only.'),
   @('^fence background \| New \| only in this build: row\|[^|]*\|(Rich Text Document|RTF 文档|RTF 格式)$', 'RTF 文档 in the fence menu''s 新建 where Windows offers it (Windows 10: File Explorer''s own 新建 has it): its starting content is text in the registry, and the last release read starting bytes alone and left the kind out.')
 )
+# On a box with WinRAR (the twelve real programs): the last release's helper told the
+# extensions Windows 6.2, and WinRAR put its entries straight into the menu; this build's has
+# them in the submenu 「WinRAR」 File Explorer's menu has (feedback #372). The menu's widest row
+# went with them, so every row of the top menu is narrower. Until the next release is the
+# baseline.
+if (Test-Path 'C:\Program Files\WinRAR\RarExt.dll') {
+  $rar = 'WinRAR''s entries in one submenu, as in File Explorer''s menu: the shell helper names Windows 10 and 11 in its manifest, and WinRAR is told the Windows the PC runs (the last release: 6.2, for which WinRAR puts them straight into the menu; feedback #372)'
+  $Known += , @('\| top \| only in this build: sub\|\|WinRAR$', $rar)
+  $Known += , @('\| top \| missing in this build: row\|\|(添加到压缩文件|添加到 ".*\.rar"|压缩并通过邮件发送|压缩到 ".*\.rar" 并通过邮件发送|用 WinRAR 打开|解压文件|解压到)', $rar)
+  $Known += , @('\| WinRAR \| only in this build: row\|\|', $rar)
+  $Known += , @('\| top \| another size \(\d+x(\d+) -> \d+x\1\): ', 'the top menu is narrower without WinRAR''s four entries, the widest of which was its widest row (feedback #372)')
+}
 if (-not $Old) { $Old = "$PfExtra\last-release" }
 # --var Dark=1: PecoFence's dark theme in both builds (its menus are dark, and what Windows and
 # the extensions give a dark program shows: the picture of 「共享」 is white there).
