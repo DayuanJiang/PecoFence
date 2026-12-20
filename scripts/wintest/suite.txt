@@ -941,3 +941,7 @@ allow-overlap-150  4   resize release free-placement.ps1             --part A --
 allow-overlap-merge 1  ec2    release gh310-allow-overlap.ps1        --var Part=M
 # The fence picked in Settings › 栅栏 comes in front: the way to reach a fence that lies wholly under another.
 allow-overlap-page 1   ec2    debug   gh310-allow-overlap.ps1        --var Part=P
+# Feedback #378: three rolled fences with 向上展开 in a column on the taskbar. Each opens upward in full (the command line, the pointer resting on its row, a click on its arrow) and the fences above it go up out of its way, none past the work area; the middle one opens where the open lowest one holds it; a fence without the option opens downward over a rolled one with it; all are back at the roll-up and the saved places are the same. 10 of the 25 checks fail on 0.5.6 (the lowest opened 2 px).
+upward-column      2   ec2    release fb378-upward-column.ps1
+# The same at 125 % (a session of 2000x1125): every place and length of the steps times 1.25.
+upward-column-125  3   resize release free-placement.ps1             --part A --steps fb378-upward-column.ps1 --var Scale=125

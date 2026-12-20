@@ -655,10 +655,7 @@ impl App {
             .map(|(_, o)| {
                 let r = o.resting_rect();
                 let hwnd = o.hwnd();
-                match pushed
-                    .iter()
-                    .find(|p| p.hwnd == hwnd && p.top == r.top && by_a_peek(p))
-                {
+                match pushed.iter().find(|p| p.is_at(hwnd, &r) && by_a_peek(p)) {
                     Some(p) => {
                         kept += 1;
                         RECT {

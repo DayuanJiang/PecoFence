@@ -311,8 +311,10 @@ pub const OPENING_SHOWS: std::time::Duration = std::time::Duration::from_secs(12
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pushed {
     pub hwnd: HWND,
-    /// Window top the pass gave it.
+    /// Window top the pass gave it, and for a fence that opened upward the bottom edge too:
+    /// that is the edge its height keeps.
     pub top: i32,
+    pub bottom: Option<i32>,
     /// How far below its resting top that is (negative: above it).
     pub dy: i32,
     /// The fences that pushed it, directly or through the ones in between.
@@ -321,6 +323,14 @@ pub struct Pushed {
     /// fence that pushed it), and the largest shift (px) of this push so far: for the log lines.
     pub blocked: bool,
     pub max_dy: i32,
+}
+
+impl Pushed {
+    /// `hwnd` at `rect` is still where the pass put it, so its shift stands: by its top, or
+    /// by its bottom edge for a fence that opened upward (its top moves with its height).
+    pub fn is_at(&self, hwnd: HWND, rect: &RECT) -> bool {
+        self.hwnd == hwnd && (self.top == rect.top || self.bottom == Some(rect.bottom))
+    }
 }
 
 /// A window in the system move / size loop and, for a title drag, the selection moving along.
@@ -491,12 +501,7 @@ impl Behavior {
 
     /// `rect`, `hwnd`'s window rectangle, without the push shift: what the layout records.
     pub fn resting_rect(&self, hwnd: HWND, mut rect: RECT) -> RECT {
-        if let Some(p) = self
-            .pushed
-            .borrow()
-            .iter()
-            .find(|p| p.hwnd == hwnd && p.top == rect.top)
-        {
+        if let Some(p) = self.pushed.borrow().iter().find(|p| p.is_at(hwnd, &rect)) {
             rect.top -= p.dy;
             rect.bottom -= p.dy;
         }

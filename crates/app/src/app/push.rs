@@ -4,7 +4,8 @@
 //! of the fence below as it shows. A fence with 向上展开 that opened upward keeps its bottom edge:
 //! the fences stacked above it slide up instead, none past the top of the screen. Which way it
 //! opens depends on how far they can go (`Behavior::expand_room`, kept here). A fence with
-//! 向上展开 is never pushed itself.
+//! 向上展开 is pushed and lifted like any other (feedback #378: it stayed where it was, so of a
+//! column of such fences on the taskbar only the top one could open).
 //!
 //! The layout keeps the resting positions. The pass moves the windows and notes each shift in
 //! `Behavior::pushed`; every rectangle the layout records has the shift taken out first
@@ -22,8 +23,7 @@ enum Role {
     /// Pushed out of the way, also when locked (feedback #52): a push only moves the window
     /// for a while, and the fence keeps its saved place.
     Free,
-    /// Stays at its resting place: no spot on these monitors yet, or has 向上展开 (never
-    /// pushed).
+    /// Stays at its resting place: no spot on these monitors yet.
     Fixed,
     /// Stays where it is: in the user's hands (dragged, or resized when `pushes`), or pushed by
     /// a fence that is being dragged (it makes room again once that fence is dropped).
@@ -53,8 +53,8 @@ struct Slot {
     /// above pushes it down, the fences under its title row go down by the same amount, so
     /// one that lies on it stays on it and one below it keeps its gap.
     passes: bool,
-    /// Its title row is at its bottom edge, which stays put (a 向上展开 fence that opened
-    /// upward), and `base` is just its top now.
+    /// Its title row is at its bottom edge, which is the one its height keeps (a 向上展开 fence
+    /// that opened upward); `base` is its top without the shift of a push, as for every fence.
     upward: bool,
     /// Has 向上展开: it picks its side from the room `rooms` finds above it.
     chooses: bool,
@@ -76,7 +76,7 @@ impl Slot {
     /// Top of its title row at rest.
     fn row_top(&self) -> i32 {
         if self.upward {
-            self.top + self.h - self.title_h
+            self.base + self.h - self.title_h
         } else {
             self.base
         }
@@ -85,7 +85,7 @@ impl Slot {
     /// Top and bottom of the rect it rests at (its title row, or its expanded rect).
     fn rest_top(&self) -> i32 {
         if self.upward {
-            self.top + self.h - self.rest_h
+            self.base + self.h - self.rest_h
         } else {
             self.base
         }
@@ -132,12 +132,14 @@ fn stack(slots: &mut [Slot], enabled: bool) {
         let mut binding = None;
         if enabled && b.role == Role::Free {
             for (i, a) in slots[..j].iter().enumerate() {
-                // `b` is below `a` when it rests under `a`'s title row.
+                // `b` is below `a` when it rests under `a`'s title row. Not a fence that
+                // opened upward into the place `a` rests at: that one lifts `a` (below).
                 let below = (a.pushes || (a.passes && a.y != a.base))
                     && a.work.map(|w| w.0) == b.work.map(|w| w.0)
                     && a.left < b.right
                     && b.left < a.right
-                    && b.base >= a.base + a.title_h;
+                    && b.base >= a.base + a.title_h
+                    && !(b.upward && rests_above(a, b) && a.rest_bottom() > b.base);
                 if !below {
                     continue;
                 }
@@ -177,16 +179,19 @@ fn stack(slots: &mut [Slot], enabled: bool) {
     for k in 0..order.len() {
         let j = order[k];
         let f = &slots[j];
-        if f.role != Role::Free || f.upward {
+        if f.role != Role::Free {
             continue;
         }
+        // What goes up: the rect it rests at, or the whole window of a fence that opened
+        // upward (its bottom edge is its title row's).
+        let span = if f.upward { f.h } else { f.rest_h };
         let mut lift = None;
         for &i in &order[..k] {
             let g = &slots[i];
             if !g.lifts || !rests_above(f, g) {
                 continue;
             }
-            let need = g.y - up_slack(f, g) - f.rest_h;
+            let need = g.y - up_slack(f, g) - span;
             if need < lift.map_or(f.y, |(y, _)| y) {
                 lift = Some((need, i));
             }
@@ -232,7 +237,7 @@ fn rooms(slots: &[Slot]) -> Vec<(HWND, i32)> {
             }
         }
         floor[j] = match s.role {
-            Role::Free if !s.upward => reach,
+            Role::Free => reach,
             Role::Held => s.top,
             _ => s.rest_top(),
         };
@@ -336,7 +341,8 @@ fn rooms_below(slots: &[Slot]) -> (Vec<(HWND, i32)>, Vec<HWND>) {
             }
         }
         deepest[j] = match a.role {
-            Role::Free if !a.upward => (reach - a.rest_h).max(a.base),
+            Role::Free if a.upward => (reach - a.h).max(a.base),
+            Role::Free => (reach - a.rest_h).max(a.base),
             Role::Held => a.top,
             _ => a.base,
         };
@@ -450,14 +456,14 @@ impl App {
                 if h <= 0 {
                     continue;
                 }
-                let prev = pushed.iter().find(|p| p.hwnd == hwnd && p.top == r.top);
+                let prev = pushed.iter().find(|p| p.is_at(hwnd, &r));
                 let base = prev.map_or(r.top, |p| r.top - p.dy);
                 let by = prev.map(|p| p.by.clone()).unwrap_or_default();
                 let fence = self.state.fence(id);
                 // Opened upward, it keeps the bottom edge where it is: nothing below it has to
-                // make room (the ones above do). A fence with 向上展开 is not pushed either way
-                // (its top moving up as it expands must not read as a fence resting under the
-                // ones above).
+                // make room (the ones above do). It is pushed and lifted like any other
+                // fence; its top moves as it opens, so its shift is known by its bottom edge
+                // (`Pushed::is_at`).
                 let chooses = fence.is_some_and(|f| f.expand_upward);
                 let upward = w.row_at_bottom();
                 let row = if upward { r.bottom - title_h } else { base };
@@ -478,7 +484,7 @@ impl App {
                 let settles = settling.contains(&id);
                 let role = if is_dragged || frozen || sized == Some(hwnd) {
                     Role::Held
-                } else if settles || chooses || upward {
+                } else if settles {
                     Role::Fixed
                 } else {
                     Role::Free
@@ -554,6 +560,7 @@ impl App {
             next.push(Pushed {
                 hwnd: s.hwnd,
                 top: s.y,
+                bottom: s.upward.then_some(s.y + s.h),
                 dy: s.y - s.base,
                 by: s.by.clone(),
                 blocked,
@@ -802,7 +809,6 @@ mod tests {
             upward: true,
             chooses: true,
             pushes: false,
-            role: Role::Fixed,
             ..slot(n, x, top, h, rest_h)
         }
     }
@@ -923,8 +929,8 @@ mod tests {
     }
 
     /// A fence in the user's hands limits nothing (it is settled where it is dropped), one that
-    /// is never pushed (向上展开) stops the fence above it, and a column at rest keeps every
-    /// height.
+    /// stays put (it has no spot of its own yet) stops the fence above it, and a column at rest
+    /// keeps every height.
     #[test]
     fn held_and_fixed_fences_below() {
         let mut s = vec![slot(1, 0, 100, TITLE, 300), slot(2, 0, 144, 200, 200)];
@@ -1229,10 +1235,77 @@ mod tests {
         assert_eq!(room_below(&s, 2), Some(700 - 36 - 8 - 452));
     }
 
+    /// Feedback #378: three rolled fences with 向上展开 in a column on the taskbar, 10 px
+    /// apart. Each was held where it rested, so the lowest had 38 px of room and only the top
+    /// one could open. They are lifted like any other fence, and come back.
+    #[test]
+    fn a_column_of_upward_fences_opens_one_after_the_other() {
+        let column = |h3: i32, h2: i32| {
+            vec![
+                upward(1, 0, 808, TITLE, TITLE),
+                upward(2, 0, 854, h2, TITLE),
+                upward(3, 0, 900, h3, TITLE),
+            ]
+        };
+        let mut s = column(TITLE, TITLE);
+        // The two above can go up to the top of the work area, 8 px apart.
+        assert_eq!(room(&s, 3), Some(936 - 88));
+        assert_eq!(room(&s, 2), Some(890 - 44));
+        stack(&mut s, true);
+        assert_eq!(ys(&s, &[1, 2, 3]), vec![808, 854, 900]);
+        // The lowest opens 300 px tall: its top is at 636, the rows above it at 592 and 548.
+        let mut s = column(300, TITLE);
+        stack(&mut s, true);
+        assert_eq!(ys(&s, &[1, 2, 3]), vec![548, 592, 636]);
+        assert_eq!(get(&mut s, 1).by, vec![hwnd(2), hwnd(3)]);
+        // The middle one opens 200 px tall where the lowest holds it: its bottom edge stays
+        // 8 px over the lowest (window 428..628), and the top one goes up with it.
+        let mut s = column(300, 200);
+        stack(&mut s, true);
+        assert_eq!(ys(&s, &[1, 2, 3]), vec![384, 428, 636]);
+        // The lowest rolls up: the open one is back over its own row (690..890).
+        let mut s = column(TITLE, 200);
+        stack(&mut s, true);
+        assert_eq!(ys(&s, &[1, 2, 3]), vec![646, 690, 900]);
+        let mut s = column(TITLE, TITLE);
+        stack(&mut s, true);
+        assert_eq!(ys(&s, &[1, 2, 3]), vec![808, 854, 900]);
+        // Never past the top of the work area: an explicit height taller than the room.
+        let mut s = column(900, TITLE);
+        stack(&mut s, true);
+        assert_eq!(ys(&s, &[1, 2]), vec![0, 0]);
+    }
+
+    /// The other way: a fence that opens downward pushes a fence with 向上展开 under it, rolled
+    /// or standing open, as it pushes any other, and it comes back. One that opened upward
+    /// into the place the upper fence rests at is not pushed by it: it lifts that fence.
+    #[test]
+    fn an_upward_fence_is_pushed_down_like_any_other() {
+        let mut s = vec![slot(1, 0, 100, 150, TITLE), upward(2, 0, 146, TITLE, TITLE)];
+        stack(&mut s, true);
+        assert_eq!(ys(&s, &[1, 2]), vec![100, 258]);
+        assert_eq!(room_below(&s, 1), Some(1000 - 36 - 8 - 100));
+        get(&mut s, 1).h = TITLE;
+        stack(&mut s, true);
+        assert_eq!(ys(&s, &[1, 2]), vec![100, 146]);
+        // Standing open upward (336..536, its row at 500) under a peek of 250 px.
+        let mut s = vec![slot(1, 0, 100, 250, TITLE), upward(2, 0, 500, 200, 200)];
+        stack(&mut s, true);
+        assert_eq!(ys(&s, &[1, 2]), vec![100, 358]);
+        get(&mut s, 1).h = TITLE;
+        stack(&mut s, true);
+        assert_eq!(ys(&s, &[1, 2]), vec![100, 336]);
+        // An open fence rests at 100..400; the one under it peeks upward from its row at 600
+        // to 336, into that place: the upper one is lifted clear of it and it stays.
+        let mut s = vec![slot(1, 0, 100, 300, 300), upward(2, 0, 600, 300, TITLE)];
+        stack(&mut s, true);
+        assert_eq!(ys(&s, &[1, 2]), vec![28, 336]);
+    }
+
     #[test]
     fn downward_pushes_are_unchanged_next_to_an_upward_fence() {
-        // A downward fence peeking at 100 pushes the one under it; the upward fence beside
-        // them is neither pushed nor lifts anything.
+        // A downward fence peeking at 100 pushes the one under it; the upward fence in the
+        // next column is neither pushed nor lifts anything.
         let mut s = vec![
             slot(1, 0, 100, 150, TITLE),
             slot(2, 0, 146, TITLE, TITLE),
