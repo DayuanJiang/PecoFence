@@ -1946,7 +1946,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         const WM_ENTERIDLE: u32 = 0x0121;
         const MSGF_MENU: usize = 2;
         if msg == WM_ENTERIDLE && wparam.0 == MSGF_MENU {
-            crate::tray::menu_idle();
+            crate::tray::menu_idle(HWND(lparam.0 as *mut core::ffi::c_void));
         }
         // A submenu of the open popup menu opens: one whose rows come from the shell helper
         // is filled now. No menu extension of another program is in this process to pass a

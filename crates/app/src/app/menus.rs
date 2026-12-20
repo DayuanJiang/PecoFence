@@ -1086,7 +1086,10 @@ impl App {
         own.push(("properties", CMD_ITEM_PROPERTIES));
         own.extend(admin.then_some(("runas", 0)));
         let part = id.map(|id| ShellPart::add(&menu, id, &entries, own));
-        let shell_items = entries.len();
+        // For the log: what Windows sent (`shell_ids`), and what of it is in the menu
+        // (`shell_rows`: without the rows our own stand for, the rows with nothing to show
+        // and doubled separators).
+        let (shell_items, shell_rows) = (entries.len(), menu.len());
         let verbs_done = started.elapsed();
         menu.insert_from(0);
         // PecoFence's own entries have a glyph each, as in the fence menu and the tray menu.
@@ -1313,6 +1316,8 @@ impl App {
                 tracing::info!(
                     items = items.len(),
                     shell_ids = shell_items,
+                    shell_rows,
+                    rows = menu.len(),
                     own_location = false,
                     ms = total.as_millis() as u64,
                     paths_ms,
@@ -1326,6 +1331,8 @@ impl App {
                 tracing::info!(
                     items = items.len(),
                     shell_ids = shell_items,
+                    shell_rows,
+                    rows = menu.len(),
                     own_location = true,
                     ms = total.as_millis() as u64,
                     paths_ms,

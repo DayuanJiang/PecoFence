@@ -1,5 +1,5 @@
 # Feedback #372 (0.5.6): 「檔案右鍵清單沒有全部出現」, the right-click menu of a file does not show
-# all its entries; no log, no contact. What came out of it:
+# all its entries; no log, no contact. Two things came out of it.
 #   V  The shell helper tells the menu extensions the real Windows. Without a manifest entry for
 #      Windows 10, Windows tells whoever asks in pecofence-shell.exe that it is version 6.2
 #      (Windows 8), and an extension that asks takes its choices for an old Windows: WinRAR put
@@ -8,6 +8,13 @@
 #      1600 x 900 screen; 51 and 6 with the submenu). The kit's test extension writes the
 #      version it is told into calls.log (QueryContextMenu's line, `windows=`): it is the
 #      box's own. The released 0.5.6: 6.2.9200.
+#   L  The log says how big the menu was. `item menu built` has `shell_rows` (the rows of
+#      Windows' part that are in the menu) and `rows` (all rows), `popup menu closed` has
+#      `rows`, `rows_outside` (rows the menu has to scroll to: it was taller than the screen),
+#      `height` and `screen_height`, as the menu was at its last idle moment: each is what the
+#      menu on screen measures. The released 0.5.6 writes none of them. On the box with the
+#      twelve real programs (tests/real-programs.sh <box> install) the same steps see a menu
+#      that scrolls.
 #   run.sh --extra target/wintest-shellext scripts/wintest/tests/fb372-menu-said.ps1
 trap { PfTrap $_; continue }
 
@@ -33,6 +40,8 @@ $ExtDir = "$PfRun\ext"
 $ExtClsid = '{7C0F1E5A-51B6-4E0C-9C55-70F5C0F3A167}'
 $ExtKey = 'HKCU\Software\Classes\*\shellex\ContextMenuHandlers\PfFaultTest'
 function RegHas($key) { & reg.exe query $key 2>$null | Out-Null; return ($LASTEXITCODE -eq 0) }
+function MsNum($line, $name) { if ("$line" -match " $name=(-?\d+)") { return [int]$Matches[1] }; return -1 }
+function MsLast($regex) { return (@(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match $regex }) | Select-Object -Last 1) }
 
 Case 'setup'
 CloseWindows
@@ -75,6 +84,16 @@ $real = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 $want = "$($real.CurrentMajorVersionNumber).$($real.CurrentMinorVersionNumber).$($real.CurrentBuildNumber)"
 $told = @(Get-Content "$ExtDir\calls.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match 'host=pecofence-shell\.exe .* QueryContextMenu .*windows=' } | ForEach-Object { if ($_ -match 'windows=(\S+)') { $Matches[1] } } | Sort-Object -Unique)
 Check 'V an extension in the shell helper is told the Windows the box runs' ($told.Count -eq 1 -and $told[0] -eq $want) "told: $($told -join ', '); the box runs $want"
+
+Case 'L the log says how big the menu was'
+$built = MsLast 'item menu built'
+$closed = MsLast 'popup menu closed'
+$ids = MsNum $built 'shell_ids'; $shellRows = MsNum $built 'shell_rows'; $rows = MsNum $built 'rows'
+# A text file in a fence of its own: 9 rows are PecoFence's (four commands, 移动到栅栏 and its two
+# neighbours, two separators; 7 to 11 pass). A packaged program's command that answers after the menu is on
+# screen can take its row out again, so the menu read a second later may have a row or two less.
+Check 'L item menu built: the rows of the menu and of Windows'' part' ($shellRows -gt 5 -and $shellRows -le $ids -and $rows - $shellRows -ge 7 -and $rows - $shellRows -le 11 -and $rows -ge $size[0] -and $rows -le $size[0] + 3) "log: shell_ids=$ids shell_rows=$shellRows rows=$rows; the menu on screen a second later had $($size[0]) rows"
+Check 'L popup menu closed: rows, rows outside the window, height, the screen''s height' ((MsNum $closed 'rows') -eq $size[0] -and (MsNum $closed 'rows_outside') -eq $size[1] -and (MsNum $closed 'height') -eq $size[2] -and (MsNum $closed 'screen_height') -eq $screen) "log: $($closed -replace '^.*popup menu closed', ''); on screen: rows $($size[0]), outside $($size[1]), height $($size[2]), screen $screen"
 
 Case 'cleanup'
 CloseMenus

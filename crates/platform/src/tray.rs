@@ -1426,6 +1426,13 @@ impl PopupMenu {
                 Some(check_menu_foreground),
             );
             MENU_ON_SCREEN.with(|at| at.set(None));
+            let menu = self.hmenu.0 as isize;
+            MENU_SIZE.with(|size| {
+                size.set(MenuSize {
+                    menu,
+                    ..MenuSize::default()
+                })
+            });
             let shown = Instant::now();
             let cmd = TrackPopupMenuEx(
                 self.hmenu,
@@ -1448,6 +1455,9 @@ impl PopupMenu {
             let on_screen_ms = menu_on_screen_at().map_or(-1, |at| {
                 at.saturating_duration_since(shown).as_millis() as i64
             });
+            // The menu's size at its last idle moment ([`menu_size`]); zeros when it closed
+            // before the first. `rows_outside` above 0: the menu was taller than the screen.
+            let size = MENU_SIZE.with(|size| size.get());
             tracing::info!(
                 cmd = cmd.0,
                 open_ms = open.as_millis() as u64,
@@ -1455,6 +1465,10 @@ impl PopupMenu {
                 foreground_step = foreground_step.unwrap_or(0),
                 check_timer = timer != 0,
                 closed_for_lost_foreground = lost,
+                rows = size.rows,
+                rows_outside = size.rows_outside,
+                height = size.height,
+                screen_height = size.screen_height,
                 "popup menu closed"
             );
             cmd.0 as u32
@@ -1481,11 +1495,81 @@ thread_local! {
     static MENU_ON_SCREEN: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
-/// The open popup menu has nothing left to do for the first time (its owner's
-/// `WM_ENTERIDLE`): it is on screen, and what the user waited for after the click is over.
-pub(crate) fn menu_idle() {
+/// The open popup menu has nothing left to do (its owner's `WM_ENTERIDLE`, which names the
+/// menu's window). The first time: it is on screen, and what the user waited for after the
+/// click is over.
+pub(crate) fn menu_idle(menu_window: HWND) {
     if MENU_ON_SCREEN.with(|at| at.get()).is_none() {
         MENU_ON_SCREEN.with(|at| at.set(Some(Instant::now())));
+    }
+    MENU_SIZE.with(|size| {
+        if let Some(now) = menu_size(menu_window, size.get()) {
+            size.set(now);
+        }
+    });
+}
+
+/// A popup menu's size on screen, for the log: its rows (separators too), how many of them
+/// are not inside its window, its window's height and its monitor's. A menu taller than the
+/// screen shows the rows that fit and an arrow to the rest (feedback #372: 「檔案右鍵清單沒有
+/// 全部出現」, with nothing in the log to tell such a menu from a whole one). `menu`: the
+/// handle of the menu that is shown, whose window is the one to measure.
+#[derive(Clone, Copy, Default)]
+struct MenuSize {
+    menu: isize,
+    rows: i32,
+    rows_outside: i32,
+    height: i32,
+    screen_height: i32,
+}
+
+thread_local! {
+    /// [`menu_size`] of the popup menu this thread showed last, at its last idle moment:
+    /// Windows' part can change a moment after the menu is on screen (a packaged program's
+    /// command that answers late), and Windows lays the menu out again.
+    static MENU_SIZE: Cell<MenuSize> = const {
+        Cell::new(MenuSize {
+            menu: 0,
+            rows: 0,
+            rows_outside: 0,
+            height: 0,
+            screen_height: 0,
+        })
+    };
+}
+
+/// [`MenuSize`] of the menu in `window`; none when that is a submenu's window, and when the
+/// rows and the height are as `known` has them (an idle moment follows every move of the
+/// pointer). Windows gives every row's place as if the menu showed them all, so a row
+/// outside the window is one the menu has to scroll to.
+fn menu_size(window: HWND, known: MenuSize) -> Option<MenuSize> {
+    const MN_GETHMENU: u32 = 0x01E1;
+    let mut win = RECT::default();
+    // SAFETY: plain FFI calls on the menu window Windows named; the rects are locals.
+    unsafe {
+        let hmenu = SendMessageW(window, MN_GETHMENU, WPARAM(0), LPARAM(0)).0;
+        if hmenu == 0 || hmenu != known.menu || !GetWindowRect(window, &mut win).as_bool() {
+            return None;
+        }
+        let hmenu = HMENU(hmenu as *mut core::ffi::c_void);
+        let rows = GetMenuItemCount(Some(hmenu)).max(0);
+        let height = win.bottom - win.top;
+        if rows == known.rows && height == known.height {
+            return None;
+        }
+        let outside = |pos: &i32| {
+            let mut row = RECT::default();
+            GetMenuItemRect(None, hmenu, *pos as u32, &mut row).as_bool()
+                && (row.top < win.top || row.bottom > win.bottom)
+        };
+        let monitor = crate::monitors::query(crate::monitors::monitor_from_window(window));
+        Some(MenuSize {
+            menu: known.menu,
+            rows,
+            rows_outside: (0..rows).filter(outside).count() as i32,
+            height,
+            screen_height: monitor.map_or(0, |m| m.bounds.bottom - m.bounds.top),
+        })
     }
 }
 
