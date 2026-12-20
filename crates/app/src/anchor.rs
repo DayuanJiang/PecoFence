@@ -623,15 +623,17 @@ pub struct DesktopAnchor {
     /// A window of another program that asked for the foreground under show desktop while a
     /// fence had it (`hand_front_over`).
     asked_front: Option<isize>,
-    /// A window of another program that asked for the foreground while a window of ours kept
-    /// it, and when: Windows refused it. Someone started a program or opened a folder from a
-    /// fence and pressed on a fence once more before its window came (a second click because
-    /// nothing seemed to happen). Windows reports the request as a foreground event, and
-    /// shows the window later at the bottom of the windows: under every fence, with no event,
-    /// until the next anchor check found it there, 0.4 to 1.2 s later in the trials and 2 s
-    /// at most (GitHub #273: "a folder opens a window that may appear behind the fences";
-    /// measured on build 26100 with folder windows in a process of their own, 0.5.6). Looked
-    /// for every `REFUSED_FRONT_LOOK_MS` until it shows; the fences then go under it at once.
+    /// A window of another program that asked for the foreground while a window of ours had
+    /// it, and when. Windows grants the request a moment later, or refuses it: someone opened
+    /// a folder or started a program from a fence and pressed on a fence once more before its
+    /// window came (a second click because nothing seemed to happen). Windows reports the
+    /// request as a foreground event either way, and shows a refused window later at the
+    /// bottom of the windows: under every fence, with no event, until the next anchor check
+    /// found it there, 0.3 to 1.2 s later in the trials and 2 s at most (GitHub #273: "a
+    /// folder opens a window that may appear behind the fences"; measured on build 26100 with
+    /// folder windows in a process of their own, which ask while the window is still hidden;
+    /// 0.5.6). Looked for every `REFUSED_FRONT_LOOK_MS` until it shows; the fences then go
+    /// under it at once.
     refused_front: Option<(isize, Instant)>,
     /// Looks at the foreground left after a virtual-desktop switch (`TIMER_FOREGROUND_AFTER_SWITCH`).
     switch_looks: u8,
@@ -2245,11 +2247,13 @@ impl DesktopAnchor {
             // this event, which is watched anyway.
             self.parked_over_raised = false;
         }
-        // Windows reports a window's request for the foreground when it refuses it, too: a
-        // window of ours is still in front. That window shows later, under the fences.
+        // Windows reports a window's request for the foreground before it grants it, and when
+        // it refuses it, too: a window of ours is still in front. A refused window shows
+        // later, under the fences.
         let own = std::process::id();
         let front = desktop::root_ancestor(desktop::foreground_window());
-        if desktop::window_pid(root) != own
+        if !root.0.is_null()
+            && desktop::window_pid(root) != own
             && desktop::window_pid(front) == own
             && !self.is_desktop_window(hwnd)
         {
@@ -2261,7 +2265,7 @@ impl DesktopAnchor {
                 shows = desktop::has_visible_surface(root),
                 peeking = self.peeking,
                 show_desktop = self.show_desktop_active,
-                "a window of another program asked for the foreground while a window of ours has it (Windows refuses a request that comes after a press on a fence, and shows such a window under the fences): it is looked for until it shows, and the fences are placed then"
+                "a window of another program asked for the foreground while a window of ours has it (Windows grants that a moment later, or refuses it when a press on a fence came after the open and shows the window under the fences): it is looked for until it shows, and the fences are placed then"
             );
         }
         if self.peeking {
@@ -4148,7 +4152,7 @@ impl DesktopAnchor {
                     waited_ms = waited.as_millis() as u64,
                     in_front = desktop::root_ancestor(desktop::foreground_window()) == window,
                     peeking = self.peeking,
-                    "the window that asked for the foreground while a window of ours had it shows, and the fences are placed now (shows: false, it is gone or did not show in 10 s)"
+                    "the window that asked for the foreground while a window of ours had it shows, and the fences are placed now (in_front: false, Windows refused it the foreground; shows: false, it is gone or did not show in 10 s)"
                 );
                 if shows {
                     self.ensure_anchored("a window that asked for the foreground shows");
