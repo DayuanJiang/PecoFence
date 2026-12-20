@@ -447,9 +447,10 @@ fn box_blur_v(src: &[u8], dst: &mut [u8], w: u32, h: u32, r: i32) {
 /// to 0.335). With the middle taken instead, the picture in a fence lay a sixth of those rows
 /// above the desktop's own: a line of the wallpaper showed twice in a 更透明 Liquid Glass fence
 /// and broke at the edge of every other one.
-/// 跨区 cuts the same third on build 26100 and takes the middle on build 17763 (one monitor
-/// each). Not measured: 跨区 over several monitors on any build, and builds 19045 and 22000 to
-/// 22631; there 跨区 keeps the middle, as it always had (the caller of `map_span` chooses).
+/// 跨区 cuts the same third on builds 26100 and 26300 and takes the middle on builds 17763 and
+/// 19045 (one monitor each; 填充 cuts the third on all four). Not measured: 跨区 over several
+/// monitors on any build, and builds 22000 to 22631; there 跨区 keeps the middle, as it always
+/// had (the caller of `map_span` chooses).
 pub const FILL_TOP_SHARE: f32 = 1.0 / 3.0;
 
 /// Maps a wallpaper onto a monitor of `mon_w` x `mon_h` pixels the way Explorer does, producing
