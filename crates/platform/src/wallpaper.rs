@@ -684,11 +684,15 @@ fn background_setting() -> [u8; 3] {
 /// the file is gone or is no picture any more (the copy whose record names the file, else the
 /// copy of the one picture all monitors share; a copy that is itself no picture is left out),
 /// or once another picture was saved over the file ([`shown_file`], which the flag says).
-fn shown_picture(set_from: &Path) -> (PathBuf, bool) {
+/// None when Windows has no picture to show either: the desktop is then its solid colour. A
+/// program can name a file Windows cannot show (`SystemParametersInfo` takes a WebP, HEIC or
+/// AVIF picture on a Windows without that codec, and Windows' copy is then empty); 0.5.6
+/// tried to decode that file at every check and left the fences in the theme's solid fill.
+fn shown_picture(set_from: &Path) -> Option<(PathBuf, bool)> {
     if is_picture(set_from) {
-        return shown_file(set_from.to_path_buf());
+        return Some(shown_file(set_from.to_path_buf()));
     }
-    let copy = windows_copy(set_from)
+    windows_copy(set_from)
         .map(|(copy, _)| copy)
         .filter(|copy| is_picture(copy))
         .or_else(|| {
@@ -696,8 +700,7 @@ fn shown_picture(set_from: &Path) -> (PathBuf, bool) {
                 .join(r"Microsoft\Windows\Themes\TranscodedWallpaper");
             is_picture(&shared).then_some(shared)
         })
-        .unwrap_or_else(|| set_from.to_path_buf());
-    (copy, false)
+        .map(|copy| (copy, false))
 }
 
 /// Explorer's record of the picture, put back on once in a run while the picture's file is gone
@@ -751,7 +754,7 @@ pub fn picture_back_in() -> Option<std::time::Duration> {
 /// the wallpaper without Explorer's word on the monitors. With them: how many show Windows'
 /// copy because another picture was saved over the setting's file ([`shown_file`]).
 fn monitors_of_windows(set_from: Option<&Path>) -> (Vec<MonitorWallpaper>, u32) {
-    let (picture, replaced) = set_from.map(shown_picture).unzip();
+    let (picture, replaced) = set_from.and_then(shown_picture).unzip();
     let monitors: Vec<MonitorWallpaper> = crate::monitors::enumerate()
         .into_iter()
         .map(|monitor| MonitorWallpaper {

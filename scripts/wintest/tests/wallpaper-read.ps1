@@ -27,6 +27,11 @@
 #      Explorer meanwhile: a new wallpaper object makes build 26100 read the file, and the
 #      desktop then changes whenever Explorer draws it next. R2, R3 and R4 fail on the code
 #      before on both builds.
+#   W  the setting names a file Windows cannot show (SystemParametersInfo takes any file: a
+#      WebP picture on a Windows without that codec, here a file that is no picture). The
+#      desktop is its solid colour. 0.5.6 no longer asked Explorer about such a file and
+#      tried to decode it: a warning at every check and the theme's solid fill behind the
+#      fences. They follow the desktop's colour again, as up to 0.5.5. W2 and W3 fail on 0.5.6.
 # The checks marked (new) fail on 0.5.5 on a box of Windows build 26100 (on one monitor, 17763, 19045 and
 # 20348 answer the same for a file that is gone, whatever is asked: G5 and P have nothing to show there;
 # Windows 10 with two monitors does it too, tests/wallpaper-two-monitors.ps1); the others hold what
@@ -34,7 +39,7 @@
 # by how many reads a box's timing puts before Windows' icons are hidden (G1 starts with
 # Explorer's record on, G5 with the record off, as an earlier read may have left it).
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'GPMR' }
+if (-not $Part) { $Part = 'GPMRW' }
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -262,6 +267,32 @@ function WrReplaced() {
   Check 'R5 the same file set again: the desktop shows its new picture and the fence follows' ((WrNear $d @(30, 70, 170)) -and -not (WrNear $f $refFence)) "desktop $($d -join ' '), fence $($f -join ' '), with the first picture $($refFence -join ' ')"
 }
 if ($Part -match 'R') { WrReplaced }
+
+function WrCannotShow() {
+  trap { PfTrap $_; continue }
+  Case 'W a file Windows cannot show'
+  # The fence over the desktop's solid colour, for comparison.
+  WrSet ''
+  Start-Sleep -Seconds 8
+  WrStart
+  Start-Sleep -Seconds 7
+  $refFence = WrFence; $refDesk = WrDesk
+  PfQuit
+  [IO.File]::WriteAllBytes("$PfRun\wr-cannot.png", [byte[]](1..200))
+  WrSet "$PfRun\wr-cannot.png"
+  Start-Sleep -Seconds 8
+  WrStart
+  Start-Sleep -Seconds 13
+  $d = WrDesk; $f = WrFence
+  Crop 'W-a-file-windows-cannot-show' 100 90 700 290 | Out-Null
+  $warned = @(WrLog ' WARN .*(wallpaper|backdrop)')
+  $failed = @(WrLog 'backdrops ready.*ok=false')
+  PfQuit
+  Check 'W1 the desktop shows its solid colour' (WrNear $d $refDesk) "desktop $($d -join ' '), with no picture chosen $($refDesk -join ' ')"
+  Check 'W2 (new since 0.5.6) the fence is as over that colour' (WrNear $f $refFence) "fence $($f -join ' '), with no picture chosen $($refFence -join ' '); the solid fill of light mode is 244 244 244"
+  Check 'W3 (new since 0.5.6) no decode is tried and failed, no warning' ($warned.Count -eq 0 -and $failed.Count -eq 0) "warnings: $($warned.Count), failed decodes: $($failed.Count)"
+}
+if ($Part -match 'W') { WrCannotShow }
 
 Case 'end'
 if ($WrWas) { WrSet $WrWas }
