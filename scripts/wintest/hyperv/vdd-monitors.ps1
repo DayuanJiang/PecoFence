@@ -107,6 +107,13 @@ $want = @("$Spec" -split ';' | Where-Object { $_ } | ForEach-Object {
 $all = @(([VddN]::Displays()) -split "\n" | ForEach-Object { $p = $_.Trim() -split '\|'; [pscustomobject]@{ name = $p[0]; text = $p[1]; on = ($p[2] -eq '1') } })
 $virt = @($all | Where-Object { $_.text -match 'Virtual|MTT|Idd' -and $_.on })
 $other = @($all | Where-Object { $_.text -notmatch 'Virtual|MTT|Idd' -and $_.on })
+if ($virt.Count -lt $want.Count) {
+  # A virtual monitor an earlier run took out of the desktop comes back only with the whole set extended again (every display at 800 x 600, the basic one too).
+  Log "fewer virtual monitors in the desktop than wanted ($($virt.Count) of $($want.Count)): all displays extended again: $([Mon2]::Topology(4))"; Start-Sleep -Seconds 8
+  $all = @(([VddN]::Displays()) -split "`n" | ForEach-Object { $p = $_.Trim() -split '\|'; [pscustomobject]@{ name = $p[0]; text = $p[1]; on = ($p[2] -eq '1') } })
+  $virt = @($all | Where-Object { $_.text -match 'Virtual|MTT|Idd' -and $_.on })
+  $other = @($all | Where-Object { $_.text -notmatch 'Virtual|MTT|Idd' -and $_.on })
+}
 Log "session: $((query user 2>&1 | Out-String).Trim() -replace "\r?\n", ' / ')"
 Log "displays: $(($all | ForEach-Object { "$($_.name) $($_.text) on=$($_.on)" }) -join '; ')"
 St 'start'

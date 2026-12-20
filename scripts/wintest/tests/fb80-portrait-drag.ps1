@@ -5,8 +5,11 @@
 # Fluent and Liquid Glass, the picture as Fill, Fit and Span, under Peek, two fences dragged
 # together, three fences on the monitor beforehand): a box draws by software, and what is left is
 # the graphics driver with a turned monitor. What the round added is the monitor's rotation in the
-# log's "monitor" line (the check marked (new)), so that the next report says whether the monitor
-# is turned by Windows (90 or 270) or has a portrait mode of its own (0).
+# log's "monitor" line, so that the next report says whether the monitor is turned by Windows (90
+# or 270) or has a portrait mode of its own (0), and a line for a fence the user dragged onto
+# another monitor (a user's own drag had no line): which monitor, how it is turned, how many
+# fences stand there, whether Peek is on, how many of PecoFence's windows are as large as the
+# monitor. The checks marked (new) fail on 0.5.6.
 # The steps: 20 small fences, four of them dragged by real mouse input from the primary monitor
 # onto the right portrait one (the fourth half onto it), the second dragged away again. At each
 # step, with the button held and after the drop, the whole virtual screen is grabbed: the right
@@ -279,9 +282,17 @@ foreach ($d in @(@('first', $d1), @('second', $d2), @('third', $d3), @('fourth (
 }
 $on = @('D1', 'D2', 'D3') | Where-Object { $r = FenceRect $_; $r[0] -ge $R.l }
 Check 'the dragged fences are on the right monitor' (@($on).Count -eq 3) "on it: $($on -join ' ')"
+# (new) A user's own drag that ends on another monitor has a line in the log.
+$cross = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'fence dragged onto another monitor' -and $_ -notmatch 'feedback-info \{' } | ForEach-Object { $_ -replace '^.*fence dragged onto another monitor ', '' })
+$onto = @($cross | Where-Object { $_ -match 'rotation=90 ' })
+$pk = if ("$Peek" -eq '1') { 'true' } else { 'false' }; $cov = if ("$Peek" -eq '1') { 1 } else { 0 }
+$last = 0; if ($onto.Count -and $onto[-1] -match 'fences_there=(\d+)') { $last = [int]$Matches[1] }
+Check "(new) the log has a line for each fence dragged onto the right monitor: turned by 90, $(3 + [int]$Pre) fences there at the end, peek=$pk, $cov of PecoFence's windows as large as the monitor" ($onto.Count -ge 3 -and $last -eq (3 + [int]$Pre) -and @($onto | Where-Object { $_ -notmatch "peek=$pk covering=$cov$" }).Count -eq 0) "$($cross -join ' | ')"
 # Away again.
 $back = DragFence 'D2' ($px + 1500) ($py + 990) 'second fence dragged away'
 Check 'the right monitor shows its picture after the second fence left' ((RightLuma $back[1] 'all') -gt $limit) "$($back[1])"
+$cross = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'fence dragged onto another monitor' -and $_ -notmatch 'feedback-info \{' } | ForEach-Object { $_ -replace '^.*fence dragged onto another monitor ', '' })
+Check '(new) and a line for the fence dragged back onto the primary monitor, which is not turned' ("$($cross[-1])" -match 'monitor_to=0 rotation=0 ') "$($cross[-1])"
 if ("$Peek" -eq '1') { Pf peek end | Out-Null; Start-Sleep -Seconds 2 }
 # With the fences hidden: is the wallpaper itself as it was?
 Pf fence list | Out-Null

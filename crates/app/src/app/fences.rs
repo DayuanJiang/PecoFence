@@ -99,6 +99,57 @@ fn monitor_id(gdi_name: &str, target: Option<&monitors::DisplayTarget>) -> Strin
 }
 
 impl App {
+    /// A fence the user dragged came to rest on another monitor than it stood on: one line
+    /// with what a report about that monitor's picture needs (feedback #80: 「monitor goes
+    /// black when dragging a 2nd fence to it」, whose log held nothing of the drags, since a
+    /// user's own move is not logged): both monitors by their place in the list of the
+    /// `monitor` lines, how far Windows turns the new one, how many fence windows stand on it
+    /// now, whether Peek is on, and how many of PecoFence's own visible windows are as large
+    /// as that monitor's work area (Peek's dimming is one such window per monitor; any other
+    /// would cover the monitor).
+    pub(super) fn log_monitor_crossing(&self, from: &RECT, to: &RECT) {
+        let areas = &self.state.work_areas;
+        let on = |r: &RECT| {
+            let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            (areas.iter()).position(|w| {
+                x >= w.mon_left && x < w.mon_right && y >= w.mon_top && y < w.mon_bottom
+            })
+        };
+        let (Some(monitor_from), Some(monitor_to)) = (on(from), on(to)) else {
+            return;
+        };
+        if monitor_from == monitor_to {
+            return;
+        }
+        let area = &areas[monitor_to];
+        let rotation = (monitors::display_targets().iter())
+            .find(|t| t.gdi_name == area.gdi_name)
+            .map(|t| t.rotation);
+        let fences_there = (self.fences.values())
+            .filter(|w| on(&window::window_rect(w.hwnd())) == Some(monitor_to))
+            .count();
+        let own = desktop::window_pid(self.control.hwnd());
+        let covering = (desktop::top_level_windows().into_iter())
+            .filter(|&h| desktop::window_pid(h) == own && desktop::is_visible(h))
+            .filter(|&h| {
+                let r = window::window_rect(h);
+                r.left <= area.left
+                    && r.top <= area.top
+                    && r.right >= area.right
+                    && r.bottom >= area.bottom
+            })
+            .count();
+        tracing::info!(
+            monitor_from,
+            monitor_to,
+            rotation,
+            fences_there,
+            peek = self.peek.is_some(),
+            covering,
+            "fence dragged onto another monitor"
+        );
+    }
+
     /// Creates/destroys/updates fence windows to match the state.
     pub(super) fn sync_fence_windows(&mut self) {
         // Portal folders are re-read by their watchers / on_fs_changed / startup, not here:

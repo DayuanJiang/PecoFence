@@ -4338,9 +4338,11 @@ impl App {
                 self.settings_follow_dock(fence, was_docked);
                 // A move or resize (a roll keeps the expanded rect): Ctrl+Z puts it back.
                 if let Some(before) = before
-                    && saved(&self.state).is_some_and(|after| after != before)
+                    && let Some(after) = saved(&self.state)
+                    && after != before
                 {
                     self.note_bounds_for_undo(fence, before);
+                    self.log_monitor_crossing(&before, &after);
                 }
                 self.schedule_save();
                 self.apply_auto_height(fence);
