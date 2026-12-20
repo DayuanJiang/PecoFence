@@ -33,6 +33,80 @@ pub(super) fn top_for_height(row_bottom: bool, r: &RECT, h: i32) -> i32 {
     if row_bottom { r.bottom - h } else { r.top }
 }
 
+/// Horizontal inset from the expanded rect's left edge to a width `w` anchored by `align`.
+fn width_offset(align: HorizontalAnchor, ref_w: i32, w: i32) -> i32 {
+    match align {
+        HorizontalAnchor::Left => 0,
+        HorizontalAnchor::Right => ref_w - w,
+        HorizontalAnchor::Center => (ref_w - w) / 2,
+    }
+}
+
+/// Left edge of a `w`-wide window compacted inside expanded rect `r` with horizontal anchor `align`.
+pub(crate) fn compact_left_for_width(align: HorizontalAnchor, r: &RECT, w: i32) -> i32 {
+    r.left + width_offset(align, r.right - r.left, w)
+}
+
+/// Left edge of window rect `r` when a width animation (with reference expanded width `ref_w` and
+/// horizontal anchor `align`) steps to width `w`. Uses a telescoping offset difference so `Center`
+/// has zero rounding drift across frames while still following concurrent window drags.
+pub(super) fn left_for_width_step(align: HorizontalAnchor, r: &RECT, ref_w: i32, w: i32) -> i32 {
+    let cur_w = r.right - r.left;
+    r.left + width_offset(align, ref_w, w) - width_offset(align, ref_w, cur_w)
+}
+
+/// Expanded horizontal span `(left, right)` reconstructed from a narrowed window rect `r` whose
+/// expanded width is `expanded_w` and horizontal anchor is `align`. Exact inverse of
+/// [`compact_left_for_width`], and a no-op when `r` already has width `expanded_w`.
+pub(crate) fn expanded_span_for_width(
+    align: HorizontalAnchor,
+    r: &RECT,
+    expanded_w: i32,
+) -> (i32, i32) {
+    let cur_w = r.right - r.left;
+    let left = r.left - width_offset(align, expanded_w, cur_w);
+    (left, left + expanded_w)
+}
+
+/// Horizontal anchor of `rect` on its monitor's work area, falling back to `fallback` when the
+/// monitor cannot be queried.
+fn compact_align_at(rect: &RECT, fallback: HorizontalAnchor) -> HorizontalAnchor {
+    let cx = (rect.left + rect.right) / 2;
+    let cy = (rect.top + rect.bottom) / 2;
+    let Some(m) = monitors::query(monitors::monitor_from_point(cx, cy)) else {
+        return fallback;
+    };
+    let wa = pecofence_core::geometry::WorkArea {
+        device_path: String::new(),
+        gdi_name: String::new(),
+        left: m.work_area.left,
+        top: m.work_area.top,
+        right: m.work_area.right,
+        bottom: m.work_area.bottom,
+        dpi: m.dpi,
+        mon_left: m.work_area.left,
+        mon_top: m.work_area.top,
+        mon_right: m.work_area.right,
+        mon_bottom: m.work_area.bottom,
+    };
+    let px = pecofence_core::geometry::PxRect {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    };
+    pecofence_core::geometry::horizontal_anchor(px, &wa)
+}
+
+/// Width component of a roll animation: the tween, which horizontal edge stays still, and the
+/// expanded reference width used for drift-free centre stepping.
+#[derive(Clone, Copy)]
+pub(super) struct WidthAnim {
+    pub(super) width: Tween,
+    pub(super) align: HorizontalAnchor,
+    pub(super) ref_w: i32,
+}
+
 /// Roll-up / expand: the window height itself moves, which only the app can animate (an
 /// HWND has no compositor properties), so this is a client tween ticked by the frame clock.
 /// While it runs nothing is re-rasterised but the chrome (the content surface is frozen at its
@@ -40,8 +114,8 @@ pub(super) fn top_for_height(row_bottom: bool, r: &RECT, h: i32) -> i32 {
 /// cross-fades on the compositor).
 pub(super) struct RollAnim {
     pub(super) height: Tween,
-    /// A fence with a left tab column collapses to that column: its width moves too.
-    pub(super) width: Option<Tween>,
+    /// A fence with a left tab column or `rollUp.compactRolled`: its width moves too.
+    pub(super) width: Option<WidthAnim>,
     pub(super) rolled_at_end: bool,
 }
 
@@ -514,15 +588,24 @@ impl FenceViewState {
             .map(|a| a.height)
             .or(self.height_anim)
             .map_or(cur.1, |t| t.value_at(soon).round() as i32 - off);
-        let next_w = self
+        let (next_w, width_align) = self
             .roll_anim
             .as_ref()
             .and_then(|a| a.width)
-            .map_or(cur.0, |t| t.value_at(soon).round() as i32);
+            .map_or((cur.0, HorizontalAnchor::Left), |wa| {
+                (wa.width.value_at(soon).round() as i32, wa.align)
+            });
         let w = cur.0.min(before.0).min(next_w).max(1);
         let h = cur.1.min(before.1).min(next_h).max(1);
         let mut out = r;
-        out.right = r.left + w;
+        match width_align {
+            HorizontalAnchor::Left => out.right = r.left + w,
+            HorizontalAnchor::Right => out.left = r.right - w,
+            HorizontalAnchor::Center => {
+                out.left = r.left + (cur.0 - w) / 2;
+                out.right = out.left + w;
+            }
+        }
         // The edge the animation keeps still.
         if self.anim_upward {
             out.top = r.bottom - h;
@@ -582,23 +665,37 @@ impl FenceViewState {
         self.roll_anim.is_some() || self.height_anim.is_some()
     }
 
-    /// How far the fence reaches beyond its window rect `rest` once it opens, to the right and
-    /// below (see `FenceWindow::open_hang_px`).
-    pub(super) fn open_hang_px(&self, rest: &RECT) -> (i32, i32) {
+    /// How far the fence reaches beyond its window rect `rest` once it opens, to the left,
+    /// to the right, and below (see `FenceWindow::open_hang_px`).
+    pub(super) fn open_hang_px(&self, rest: &RECT) -> crate::layout::clearance::OpenHang {
         if !(self.roll_target() || self.peeking) {
-            return (0, 0);
+            return crate::layout::clearance::OpenHang::default();
         }
-        let right = if self.narrowed() {
-            (rest.left + self.expanded_w_px - rest.right).max(0)
+        let extra = if self.narrowed() {
+            (self.expanded_w_px - (rest.right - rest.left)).max(0)
         } else {
             0
+        };
+        let (left, right) = if extra == 0 {
+            (0, 0)
+        } else if self.column_collapsed {
+            (0, extra)
+        } else {
+            match compact_align_at(rest, self.compact_align) {
+                HorizontalAnchor::Left => (0, extra),
+                HorizontalAnchor::Right => (extra, 0),
+                HorizontalAnchor::Center => {
+                    let l = extra / 2;
+                    (l, extra - l)
+                }
+            }
         };
         let below = if self.expand_upward || self.row_bottom {
             0
         } else {
             (rest.top + self.expanded_h_px - rest.bottom).max(0)
         };
-        (right, below)
+        crate::layout::clearance::OpenHang { left, right, below }
     }
 
     pub(super) fn rolled_at_rest(&self) -> bool {
@@ -1025,12 +1122,12 @@ impl FenceViewState {
             || self.title_renaming
     }
 
-    /// End width (device px) of a collapse to (or expand from) a left tab column in flight.
-    pub(super) fn width_target_px(&self) -> Option<i32> {
+    /// End width (device px) and horizontal anchor of a width roll animation in flight.
+    pub(super) fn width_target_px(&self) -> Option<(i32, HorizontalAnchor)> {
         self.roll_anim
             .as_ref()
             .and_then(|a| a.width)
-            .map(|w| w.target().round() as i32)
+            .map(|wa| (wa.width.target().round() as i32, wa.align))
     }
 
     /// End height (device px) of the roll / auto-height tween in flight.
@@ -1154,7 +1251,12 @@ impl FenceViewState {
     /// travels there in 167 ms on the curve of a roll-up, as its width does when a fence
     /// rolls up to its title or to its tab column. False when it takes the width at once:
     /// Windows' animations are off, or the window does not show.
-    pub(super) fn start_rolled_width_anim(&mut self, from_w: i32, to_w: i32) -> bool {
+    pub(super) fn start_rolled_width_anim(
+        &mut self,
+        from_w: i32,
+        to_w: i32,
+        align: HorizontalAnchor,
+    ) -> bool {
         if !self.motion.enabled() || !desktop::is_visible(self.hwnd) {
             return false;
         }
@@ -1164,19 +1266,24 @@ impl FenceViewState {
         self.height_anim_begins(false);
         self.roll_anim = Some(RollAnim {
             height: self.motion.tween(h, h, motion::FAST, Curve::Smooth, now),
-            width: Some(self.motion.tween(
-                from_w as f32,
-                to_w as f32,
-                motion::FAST,
-                Curve::Smooth,
-                now,
-            )),
+            width: Some(WidthAnim {
+                width: self.motion.tween(
+                    from_w as f32,
+                    to_w as f32,
+                    motion::FAST,
+                    Curve::Smooth,
+                    now,
+                ),
+                align,
+                ref_w: self.expanded_w_px,
+            }),
             rolled_at_end: true,
         });
         tracing::debug!(
             fence = %self.fence_id,
             from_w,
             to_w,
+            ?align,
             "rolled row travels to its new width"
         );
         self.frames.request();
@@ -1234,6 +1341,11 @@ impl FenceViewState {
                 self.expanded_w_px
             }
         });
+        let width_align = if self.tabs_on_rail() || self.column_collapsed {
+            HorizontalAnchor::Left
+        } else {
+            self.compact_align
+        };
         self.column_collapsed = rolled && self.tabs_on_rail();
         self.compact_collapsed = rolled && self.compacts();
         self.capped_h_px = None;
@@ -1350,7 +1462,11 @@ impl FenceViewState {
             height: self
                 .motion
                 .tween(cur_h as f32, to_h as f32, dur, curve, now),
-            width: to_w.map(|w| self.motion.tween(cur_w as f32, w as f32, dur, curve, now)),
+            width: to_w.map(|w| WidthAnim {
+                width: self.motion.tween(cur_w as f32, w as f32, dur, curve, now),
+                align: width_align,
+                ref_w: self.expanded_w_px,
+            }),
             rolled_at_end: rolled,
         });
         // A fence that gets smaller: its shadow sets out a frame before the plate does
