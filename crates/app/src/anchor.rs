@@ -2249,11 +2249,13 @@ impl DesktopAnchor {
         }
         // Windows reports a window's request for the foreground before it grants it, and when
         // it refuses it, too: a window of ours is still in front. A refused window shows
-        // later, under the fences.
+        // later, under the fences. A window that is gone by now has no process (200 windows
+        // of one program that end at once are reported one after the other).
         let own = std::process::id();
         let front = desktop::root_ancestor(desktop::foreground_window());
-        if !root.0.is_null()
-            && desktop::window_pid(root) != own
+        let asker = desktop::window_pid(root);
+        if asker != 0
+            && asker != own
             && desktop::window_pid(front) == own
             && !self.is_desktop_window(hwnd)
         {
