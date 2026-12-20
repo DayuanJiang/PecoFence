@@ -643,7 +643,7 @@
   "里面没有图标时就不显示；桌面上一出现新图标，它会自己回来": "Resta nascosto quando non contiene icone e riappare non appena compare una nuova icona sul desktop",
   "里面没有图标时就不显示；有图标归到这里时，它会自己回来": "Resta nascosto quando non contiene icone e riappare non appena gli viene assegnata un’icona",
   "向上展开": "Espandi verso l’alto",
-  "上方放得下时向上展开，放不下就向下展开；标题栏留在原处。适合放在任务栏上方的栅栏": "Si espande verso l’alto se sopra c’è spazio, altrimenti verso il basso; la barra del titolo resta dov’è. Utile per i riquadri sopra la barra delle applicazioni",
+  "上方放得下时向上展开，放不下就向下展开。向上展开时标题栏移到栅栏顶部，收起后回到原来的位置。适合放在任务栏上方的栅栏": "Si espande verso l’alto se sopra c’è spazio, altrimenti verso il basso. Espanso verso l’alto, il riquadro ha la barra del titolo in cima; quando si comprime, la barra torna dov’era. Utile per i riquadri sopra la barra delle applicazioni",
   "只给标题栏上色": "Colora solo la barra del titolo",
   "关闭后，整个栅栏都会染上色调": "Se disattivata, la tinta verrà applicata all’intero riquadro",
   "标签页颜色": "Colore della scheda",

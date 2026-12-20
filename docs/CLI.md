@@ -175,7 +175,8 @@ left/center/right (center: a row of icons that does not fill the fence width, th
 sits in the middle; right: every row fills from the right edge, its first icon at the right and
 the next one to its left; icons view only; left by default), `autoHeight`,
 `locked`, `expandUpward` (rolled up, it opens upward from its title row where it fits
-above it, else downward, for fences resting on the taskbar; the row stays where it is;
+above it, else downward, for fences resting on the taskbar; opened upward, the row stands at
+the top of the fence, and it is back at its place when the fence rolls up;
 `bottomAnchored` in `fence get` says whether the bottom edge is the one that stays put, which
 `fence resize --h` and `fence fit` keep), `raiseOnHover` (off by default, temporarily raises a
 top-docked fence above normal windows when the pointer expands it, without taking keyboard focus;

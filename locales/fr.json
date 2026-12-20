@@ -644,7 +644,7 @@
   "里面没有图标时就不显示；桌面上一出现新图标，它会自己回来": "Reste masqué tant qu’il ne contient aucune icône et réapparaît dès qu’une nouvelle icône arrive sur le Bureau",
   "里面没有图标时就不显示；有图标归到这里时，它会自己回来": "Reste masqué tant qu’il ne contient aucune icône et réapparaît dès qu’une icône y est rangée",
   "向上展开": "Déplier vers le haut",
-  "上方放得下时向上展开，放不下就向下展开；标题栏留在原处。适合放在任务栏上方的栅栏": "Se déplie vers le haut s’il y a de la place au-dessus, sinon vers le bas ; la barre de titre reste où elle est. Pratique au-dessus de la barre des tâches",
+  "上方放得下时向上展开，放不下就向下展开。向上展开时标题栏移到栅栏顶部，收起后回到原来的位置。适合放在任务栏上方的栅栏": "Se déplie vers le haut s’il y a de la place au-dessus, sinon vers le bas. Déplié vers le haut, le groupe a sa barre de titre en haut ; elle reprend sa place quand il se replie. Pratique au-dessus de la barre des tâches",
   "只给标题栏上色": "Teinter seulement la barre de titre",
   "关闭后，整个栅栏都会染上色调": "Désactivé, la teinte couvre tout le groupe",
   "标签页颜色": "Couleur de l’onglet",

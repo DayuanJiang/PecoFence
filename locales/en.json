@@ -644,7 +644,7 @@
   "里面没有图标时就不显示；桌面上一出现新图标，它会自己回来": "Stays out of sight while it has no icons and comes back as soon as a new icon appears on the desktop",
   "里面没有图标时就不显示；有图标归到这里时，它会自己回来": "Stays out of sight while it has no icons and comes back as soon as an icon is filed here",
   "向上展开": "Expand upward",
-  "上方放得下时向上展开，放不下就向下展开；标题栏留在原处。适合放在任务栏上方的栅栏": "Opens upward when there is room above it, otherwise downward; the title bar stays where it is. Handy for fences above the taskbar",
+  "上方放得下时向上展开，放不下就向下展开。向上展开时标题栏移到栅栏顶部，收起后回到原来的位置。适合放在任务栏上方的栅栏": "Opens upward when there is room above it, otherwise downward. Opened upward, the title bar moves to the top of the fence and returns to its place when the fence rolls up. Handy for fences above the taskbar",
   "只给标题栏上色": "Tint the title bar only",
   "关闭后，整个栅栏都会染上色调": "When off, the tint covers the whole fence",
   "标签页颜色": "Tab color",

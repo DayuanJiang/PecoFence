@@ -644,7 +644,7 @@
   "里面没有图标时就不显示；桌面上一出现新图标，它会自己回来": "Bleibt ausgeblendet, solange er keine Symbole enthält, und erscheint wieder, sobald ein neues Symbol auf dem Desktop landet",
   "里面没有图标时就不显示；有图标归到这里时，它会自己回来": "Bleibt ausgeblendet, solange er keine Symbole enthält, und erscheint wieder, sobald ein Symbol hier einsortiert wird",
   "向上展开": "Nach oben ausklappen",
-  "上方放得下时向上展开，放不下就向下展开；标题栏留在原处。适合放在任务栏上方的栅栏": "Klappt nach oben aus, wenn darüber Platz ist, sonst nach unten; die Titelleiste bleibt, wo sie ist. Praktisch für Bereiche über der Taskleiste",
+  "上方放得下时向上展开，放不下就向下展开。向上展开时标题栏移到栅栏顶部，收起后回到原来的位置。适合放在任务栏上方的栅栏": "Klappt nach oben aus, wenn darüber Platz ist, sonst nach unten. Nach oben ausgeklappt, steht die Titelleiste oben; nach dem Einklappen ist sie wieder an ihrem Platz. Praktisch für Bereiche über der Taskleiste",
   "只给标题栏上色": "Nur die Titelleiste einfärben",
   "关闭后，整个栅栏都会染上色调": "Ausgeschaltet färbt der Farbton den ganzen Bereich",
   "标签页颜色": "Tab-Farbe",

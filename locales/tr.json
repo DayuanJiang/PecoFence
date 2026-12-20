@@ -644,7 +644,7 @@
   "里面没有图标时就不显示；桌面上一出现新图标，它会自己回来": "Hiç simgesi yokken görünmez ve masaüstünde yeni bir simge belirir belirmez geri gelir",
   "里面没有图标时就不显示；有图标归到这里时，它会自己回来": "Hiç simgesi yokken görünmez ve buraya bir simge konur konmaz geri gelir",
   "向上展开": "Yukarı doğru aç",
-  "上方放得下时向上展开，放不下就向下展开；标题栏留在原处。适合放在任务栏上方的栅栏": "Üstünde yer varsa yukarı, yoksa aşağı açılır; başlık çubuğu yerinde kalır. Görev çubuğunun üstündeki kutular için kullanışlı",
+  "上方放得下时向上展开，放不下就向下展开。向上展开时标题栏移到栅栏顶部，收起后回到原来的位置。适合放在任务栏上方的栅栏": "Üstünde yer varsa yukarı, yoksa aşağı açılır. Yukarı açıldığında başlık çubuğu kutunun üstüne geçer, kutu toplanınca eski yerine döner. Görev çubuğunun üstündeki kutular için kullanışlı",
   "只给标题栏上色": "Yalnızca başlık çubuğunu renklendir",
   "关闭后，整个栅栏都会染上色调": "Kapalıyken renk tonu tüm kutuyu kaplar",
   "标签页颜色": "Sekme rengi",
