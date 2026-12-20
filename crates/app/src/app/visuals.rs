@@ -376,6 +376,15 @@ impl MonitorRecipe {
                     bgra: d.bgra,
                 };
                 if self.position == WallpaperPosition::Span {
+                    // Where 跨区 was measured to cut a taller picture as 填充 does: one monitor
+                    // on build 26100 (see `FILL_TOP_SHARE` for what was not measured).
+                    let top_share = if (span_w, span_h) == (w, h)
+                        && pecofence_platform::desktop::os_build() >= 26100
+                    {
+                        pecofence_render::backdrop::FILL_TOP_SHARE
+                    } else {
+                        0.5
+                    };
                     // This monitor's part, already at the backdrop's size.
                     decoded = pecofence_render::backdrop::map_span(
                         &picture,
@@ -387,6 +396,7 @@ impl MonitorRecipe {
                         h,
                         self.downscale,
                         self.background,
+                        top_share,
                     );
                     (&decoded, WallpaperPosition::Stretch)
                 } else {
