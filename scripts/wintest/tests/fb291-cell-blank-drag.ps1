@@ -1,23 +1,22 @@
 # The icons view: a drag that begins on the empty part of an icon's cell draws a selection
 # rectangle (feedback #279 point 1, #291). The whole cell dragged its icon, so a fence full of
-# icons had no place to begin a rectangle. What counts as the icon is what File Explorer's own
-# desktop takes a press on (measured on Server 2025 at 100 % and 150 %, medium icons): a band as
-# wide as the cell from 2 DIPs above the icon to the name, and the name's own text. The press
-# itself still selects the icon wherever in the cell it lands, as in 列表 and 详细信息 (#218).
+# icons had no place to begin a rectangle. What counts as the icon is the icon with 4 DIPs around
+# it (as 「桌面」 arranged like the desktop takes a press on the icon) and the name's own text: a
+# rectangle also begins beside the icon, between two icons of a row, and 图标间距 widens that room.
+# The press itself still selects the icon wherever in the cell it lands, as in 列表 and 详细信息 (#218).
 # A folder fence with eight files in two rows of four; on the second cell:
 #   a click selects the icon at every place (both builds);
-#   a drag to the fence's bottom right corner drags the file from the icon, from beside the icon
-#   and from the name, and draws a rectangle that selects six icons from beside the name, from
+#   a drag to the fence's bottom right corner drags the file from the icon and from the name, and
+#   draws a rectangle that selects six icons from beside the icon, from beside the name, from
 #   under the name and from above the icon (on a build without the change: the file, each time).
 # Works at 100 % and 150 %.
 #   run.sh tests/fb291-cell-blank-drag.ps1                 the checks, about 2 minutes
 #   run.sh --var Spacing=32 ...                            the same with the fence's 图标间距 at its
 #                                                          largest (a cell of 112 x 120 DIPs)
-#   run.sh --var Form=desk ...                             for a build of the other form (branch
-#                                                          ux-choices-4b: the icon with 4 DIPs around it
-#                                                          and the name's own text count as the icon),
-#                                                          where a drag from beside the icon draws a
-#                                                          rectangle too
+#   run.sh --var Form=explorer ...                         for a build of the first form (commit
+#                                                          b24b375cb alone: File Explorer's band as wide
+#                                                          as the cell counts as the icon), where a drag
+#                                                          from beside the icon drags the file
 #   run.sh --var Part=R [--var Look=dark] ...              the recording for a before / after clip:
 #                                                          a drag from beside the name, then one from
 #                                                          between two icons
@@ -51,7 +50,7 @@ $K = [UxScr]::K()
 function D($v) { return [int][math]::Round($v * $K) }
 # The look for pictures: --var Look=dark gives PecoFence's dark theme over Windows' dark wallpaper.
 if (-not (Get-Variable Look -ErrorAction SilentlyContinue)) { $Look = '' }
-if (-not (Get-Variable Form -ErrorAction SilentlyContinue)) { $Form = 'explorer' }
+if (-not (Get-Variable Form -ErrorAction SilentlyContinue)) { $Form = 'desk' }
 if (-not (Get-Variable Spacing -ErrorAction SilentlyContinue)) { $Spacing = 0 }
 $Spacing = [int]$Spacing
 # A cell's width in DIPs: 80 at the default 图标间距, which adds its number.
@@ -107,7 +106,7 @@ $blankX = $wr.x + (D 40); $blankY = $wr.y + $wr.h - (D 20)
 # place, x, y, what a drag from there does on a build with the change
 $pts = @(
   @('the icon', $mid, ($cy + (D 32)), 'file'),
-  @('beside the icon', ($left + (D 5)), ($cy + (D 32)), $(if ($Form -eq 'desk') { 'rectangle' } else { 'file' })),
+  @('beside the icon', ($left + (D 5)), ($cy + (D 32)), $(if ($Form -eq 'explorer') { 'file' } else { 'rectangle' })),
   @('the name', $mid, ($cy + (D 68)), 'file'),
   @('beside the name', ($left + (D 5)), ($cy + (D 68)), 'rectangle'),
   @('under the name', $mid, ($cy + (D 84)), 'rectangle'),
