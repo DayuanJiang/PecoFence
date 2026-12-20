@@ -154,12 +154,12 @@ impl Sessions {
             .and_then(|op| wait(op, "TryGetMediaPropertiesAsync"));
         match &props {
             Err(e) if self.unreadable.as_deref() != Some(app.as_str()) => {
-                tracing::info!(app, error = %e, "media session: the current player's media properties cannot be read, it shows without texts");
+                tracing::info!(media_app = %app, error = %e, "media session: the current player's media properties cannot be read, it shows without texts");
                 self.unreadable = Some(app.clone());
             }
             Ok(_) if self.unreadable.take().is_some() => {
                 tracing::info!(
-                    app,
+                    media_app = %app,
                     "media session: the current player's media properties can be read again"
                 );
             }
@@ -217,9 +217,11 @@ impl Sessions {
         if !same {
             let (app, cover) = (&now.app, now.cover.as_ref().map(|c| c.1.len()));
             // How long each text is, never the text: a player that hands Windows no title
-            // shows as an empty title in a plugin (feedback #292).
+            // shows as an empty title in a plugin (feedback #292). Which player it is stays in
+            // the shareable log (`media_app`): two reports named none (#292, #333), and whether a
+            // player tells Windows anything differs from player to player.
             tracing::info!(
-                app,
+                media_app = %app,
                 title_chars = now.title.chars().count(),
                 artist_chars = now.artist.chars().count(),
                 album_chars = now.album.chars().count(),

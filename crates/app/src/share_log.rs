@@ -75,6 +75,7 @@ const CODE_TEXT_FIELDS: &[&str] = &[
     "key_kind",
     "language",
     "layers",
+    "media_app",
     "memory",
     "method",
     "mode",
@@ -765,6 +766,9 @@ mod tests {
             "command",
             "running_command().as_deref().unwrap_or(\"none\")",
         ),
+        // media session: the AppUserModelID of the program that plays (`QQMusic.exe`, `MSEdge`,
+        // a package's id); one with a path or other text in it is refused by `code_text`.
+        ("media_app", "%app"),
         ("effect", "?effect"),         // DropEffect enum
         ("effect", "?outcome.effect"), // DropEffect enum (a drag out of a plugin row)
         ("family", "%f.family"),       // installed font family
