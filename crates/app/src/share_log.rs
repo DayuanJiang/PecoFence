@@ -750,6 +750,8 @@ mod tests {
         // A plugin's command id: from its reviewed plugin.json (letters, digits, -).
         ("command", "command"),
         ("command", "k.1"),
+        // shell::OpenFacts::command, a bool: the kind's verb has a command line.
+        ("command", "f.command"),
         // shell::path_place: fixed words for the kind of place a path is on.
         ("place", "shell::path_place(&primary)"),
         ("place", "shell::path_place(path)"),
