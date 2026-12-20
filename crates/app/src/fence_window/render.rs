@@ -1219,8 +1219,36 @@ impl FenceViewState {
             .snap(ChromeKey::Count, self.roll_target() as u8 as f32, now);
     }
 
+    /// A draw's outcome, passed on; a failure that is no device loss is written to the log,
+    /// once per fence, part and error code (`RedrawFailures`). Nearly every caller of a
+    /// redraw drops its result (a new look, a new opacity, a frame of an animation), so a
+    /// fence whose draws fail kept the picture it had and the log said nothing: "theme
+    /// refreshed" is written whether or not a fence drew (feedback #313: white fences that
+    /// no look and no opacity changed, on a graphics card no test PC has). A device loss
+    /// has its own line and its recovery (`note_draw_result`).
+    fn note_redraw(&mut self, content: bool, drawn: Result<()>) -> Result<()> {
+        if let Err(error) = &drawn
+            && !pecofence_render::is_device_lost(error.code())
+            && let Some(failed) = self.redraw_failures.note(content, error.code().0)
+        {
+            tracing::warn!(
+                fence = %self.fence_id,
+                content,
+                %error,
+                failed,
+                "a fence's redraw failed"
+            );
+        }
+        drawn
+    }
+
     /// Draws the chrome (backdrop, tabs or title, rim, chevron).
     pub(super) fn draw_chrome_panel(&mut self) -> Result<()> {
+        let drawn = self.draw_chrome();
+        self.note_redraw(false, drawn)
+    }
+
+    fn draw_chrome(&mut self) -> Result<()> {
         self.live_drawn = self.live_frame().map(|f| f.serial);
         self.sync_idle_fade(Instant::now());
         let now = Instant::now();
@@ -3029,6 +3057,11 @@ impl FenceViewState {
     }
 
     pub(super) fn redraw_content(&mut self) -> Result<()> {
+        let drawn = self.draw_content();
+        self.note_redraw(true, drawn)
+    }
+
+    fn draw_content(&mut self) -> Result<()> {
         // What the surface holds of the icons view, and whether this draw is a frame of a
         // scroll glide (`tick`): any other draw below starts from nothing.
         let shown = self.content_shown.take();

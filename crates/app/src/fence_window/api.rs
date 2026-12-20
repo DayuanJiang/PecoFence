@@ -397,6 +397,7 @@ impl FenceWindow {
             anchor_index: None,
             range_anchor: None,
             device_lost: false,
+            redraw_failures: RedrawFailures::default(),
             drop_hover: false,
             roll_anim: None,
             roll_t: Tween::at(rolled_up as u8 as f32, Instant::now()),
@@ -3618,6 +3619,11 @@ impl FenceWindow {
 
     pub fn device_lost(&self) -> bool {
         self.view.borrow().as_ref().is_some_and(|v| v.device_lost)
+    }
+
+    /// How many redraws of this fence failed with an error that is no device loss.
+    pub fn redraws_failed(&self) -> u32 {
+        (self.view.borrow().as_ref()).map_or(0, |v| v.redraw_failures.failed)
     }
 
     /// After the render stack rebuilt its device: new surfaces on the same visuals + redraw.

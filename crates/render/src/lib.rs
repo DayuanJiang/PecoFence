@@ -58,7 +58,7 @@ pub use stack::RenderStack;
 pub use theme::{Theme, ThemeMode};
 pub use windows_canvas::{
     Bitmap, ColorF, DrawingSession, FontWeight, Matrix3x2, ParagraphAlignment, Rect, RenderTarget,
-    RoundedRect, TextAlignment, TextFormat, TextLayout, Vector2, WordWrapping,
+    RoundedRect, TextAlignment, TextFormat, TextLayout, Vector2, WordWrapping, is_device_lost,
 };
 pub use windows_composition::{ContainerVisual, DesktopWindowTarget, SpriteVisual, Visual};
 pub use windows_core::Result;

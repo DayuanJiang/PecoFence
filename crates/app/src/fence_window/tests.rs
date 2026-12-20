@@ -2729,3 +2729,19 @@ fn a_view_holds_a_control_with_a_box_a_button_a_slider_an_input_or_a_cards_plate
     assert!(!plain.controls_after(true));
     assert!(view(vec![input("line")]).controls_after(false));
 }
+
+/// A fence whose draw fails, fails at every frame: the log gets each part and error code
+/// once per fence, and the count goes on.
+#[test]
+fn a_failed_redraw_is_said_once_per_part_and_error_code() {
+    let mut failures = RedrawFailures::default();
+    assert_eq!(failures.note(false, -2003238911), Some(1));
+    for _ in 0..500 {
+        assert_eq!(failures.note(false, -2003238911), None);
+    }
+    // The same error in the content, then another error in the chrome: one line each.
+    assert_eq!(failures.note(true, -2003238911), Some(502));
+    assert_eq!(failures.note(false, -2147467259), Some(503));
+    assert_eq!(failures.note(true, -2003238911), None);
+    assert_eq!(failures.failed, 504);
+}
