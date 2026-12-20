@@ -18,7 +18,9 @@
 //! The wait is a message loop on the thread that asked: the fences work meanwhile, as they
 //! did inside Windows' own loop. It ends when the dialog's process has not started
 //! [`START_LIMIT`] after the ask, or when no dialog is on screen [`SHOWN_LIMIT`] after that
-//! start; a dialog that stands waits for the person.
+//! start; a dialog that stands waits for the person, and so does one that another program
+//! shows in place of Windows' (the helper says `foreign`: feedback #379 and #343, where the
+//! picker of the file manager rustyfiles was ended after five seconds with the person in it).
 
 use crate::shell_host::Event;
 use crate::shell_shot::{self, Came, SHOWN_LIMIT, START_LIMIT, Shot, Shots};
@@ -148,6 +150,17 @@ fn wait(shots: &Shots, shot: &Shot, behind: Option<&Behind>) -> End {
             Came::Line(Line::Stage { what, ms }) => match what.as_str() {
                 "made" => made_ms = Some(ms),
                 "prepared" => prepared_ms = Some(ms),
+                // Another program shows the dialog in place of Windows' (the helper's line
+                // `file dialog: made by` names its module): it is a window of that program,
+                // which this wait cannot see, so from here the wait is the person's.
+                "foreign" => {
+                    shown = true;
+                    OPENING.store(false, Ordering::SeqCst);
+                    tracing::info!(
+                        pid = shot.pid(),
+                        "file dialog: another program's dialog stands in for Windows'; it is not looked for on screen"
+                    );
+                }
                 _ => {}
             },
             Came::Line(Line::Picked { path, in_front }) => {
