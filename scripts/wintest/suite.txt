@@ -131,6 +131,10 @@ free-placement     2   ec2    release free-placement.ps1             --var Part=
 free-place-size    3   resize release free-placement.ps1             --part B
 free-place-scale   3   resize release free-placement.ps1             --part C
 first-run-layout   1   ec2    release first-run-layout.ps1
+# Feedback #368, #325: a first start takes the icon size the Windows desktop had. Windows' desktop is set to 大图标 and Explorer ended and started again (it saves the size when it ends): the first start has 默认图标大小 96 and its fences and 「桌面」 show 96; the next start of that configuration keeps 96 with the desktop back at 48; 57 in the saved value becomes 56; no saved value gives 48. Four checks fail on a build without the change (48 each time). The steps put 中等图标 back.
+first-run-icon-size 3  ec2    release fb368-first-run-icon-size.ps1
+# The same at 150 % (a session of 2400x1350): the saved value is the same number at every scale.
+first-run-icon-size-150 4 resize release free-placement.ps1          --part C --steps fb368-first-run-icon-size.ps1 --var Scale=150
 fence-menus        2   ec2    release fence-menu-and-tips.ps1        --var Part=M
 tips               2   ec2    release fence-menu-and-tips.ps1        --var Part=T
 tips-chinese       2   ec2    release fence-menu-and-tips.ps1        --var Part=TZ
