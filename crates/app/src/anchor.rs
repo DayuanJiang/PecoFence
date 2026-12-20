@@ -76,7 +76,7 @@ const QUICKHIDE_DELAY_MS: u32 = 300;
 const TIMER_MARQUEE_WATCH: usize = 20;
 /// While a window that asked for the foreground and did not get it has not shown yet
 /// (`refused_front`): it is looked for this often, for `REFUSED_FRONT_WATCH` at most.
-const TIMER_REFUSED_FRONT: usize = 21;
+const TIMER_REFUSED_FRONT: usize = 22;
 const REFUSED_FRONT_LOOK_MS: u32 = 30;
 const REFUSED_FRONT_WATCH: Duration = Duration::from_secs(10);
 const MARQUEE_WATCH_MS: u32 = 16;
