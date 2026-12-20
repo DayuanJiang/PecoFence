@@ -16,6 +16,17 @@
 #      could be brought into that state: PECOFENCE_TEST_NO_MONITOR_RECT makes the read go that way.
 #      The fences stood in the theme's solid colour (white in light mode); the monitors Windows
 #      lists are used now, with the picture of the setting.
+#   R  another picture was saved over the file the wallpaper was set from, and Windows was not
+#      told (a program that writes the picture anew, a synchronised folder, an edit). Windows
+#      keeps showing the copy it made when the picture was set, also after Explorer started
+#      again, and reads the file when the wallpaper is set again. PecoFence read the file: the
+#      fences got the new picture over a desktop that showed the old one (found 2026-12-20 on
+#      builds 17763 and 26100 while looking for #313's white fences, whose log fits). It takes
+#      Windows' copy now while Windows' record of that copy (Control Panel\Desktop\
+#      TranscodedImageCache: the file's size and time) is not the file's, and does not ask
+#      Explorer meanwhile: a new wallpaper object makes build 26100 read the file, and the
+#      desktop then changes whenever Explorer draws it next. R2, R3 and R4 fail on the code
+#      before on both builds.
 # The checks marked (new) fail on 0.5.5 on a box of Windows build 26100 (on one monitor, 17763, 19045 and
 # 20348 answer the same for a file that is gone, whatever is asked: G5 and P have nothing to show there;
 # Windows 10 with two monitors does it too, tests/wallpaper-two-monitors.ps1); the others hold what
@@ -23,7 +34,7 @@
 # by how many reads a box's timing puts before Windows' icons are hidden (G1 starts with
 # Explorer's record on, G5 with the record off, as an earlier read may have left it).
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'GPM' }
+if (-not $Part) { $Part = 'GPMR' }
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -200,6 +211,57 @@ function WrNoMonitor() {
   Check 'M3 no read is given up for want of a monitor' ($bad.Count -eq 0) "lines about a wallpaper that is not ready: $($bad.Count)"
 }
 if ($Part -match 'M') { WrNoMonitor }
+
+function WrReplaced() {
+  trap { PfTrap $_; continue }
+  Case 'R another picture saved over the file'
+  $file = "$PfRun\wr-mine.png"
+  [IO.File]::WriteAllBytes($file, [IO.File]::ReadAllBytes("$PfRun\wr-green.png"))
+  WrSet $file
+  Start-Sleep -Seconds 12
+  WrStart
+  Start-Sleep -Seconds 7
+  $refFence = WrFence; $refDesk = WrDesk
+  Check 'R0 the picture as set: the desktop shows it and the fence its blurred copy' ((WrNear $refDesk @(22, 134, 53)) -and -not (WrNear $refFence @(244, 244, 244) 20)) "desktop $($refDesk -join ' '), fence $($refFence -join ' ')"
+  # While PecoFence runs (its check every 5 s): the blue picture written into the file.
+  [IO.File]::WriteAllBytes($file, [IO.File]::ReadAllBytes("$PfRun\wr-blue.png"))
+  Start-Sleep -Seconds 14
+  $d = WrDesk; $f = WrFence
+  Crop 'R-replaced-while-running' 100 90 700 290 | Out-Null
+  $said = @(WrLog 'wallpaper read: what it was built from.*asked_explorer=false.*windows_copies=1 replaced=1').Count
+  PfQuit
+  Check 'R1 the desktop keeps the picture Windows copied' (WrNear $d $refDesk) "desktop $($d -join ' '), with the picture as set $($refDesk -join ' ')"
+  Check 'R2 (new) the fence keeps it too: the check does not take the file''s new picture' (WrNear $f $refFence) "fence $($f -join ' '), with the picture as set $($refFence -join ' ')"
+  Check 'R3 (new) the log says that the picture is Windows'' copy of a file that was replaced' ($said -ge 1) "lines: $said"
+  # A start in that state. A new wallpaper object makes build 26100 read the file again, and
+  # the desktop then changes to the new picture the next time Explorer draws it, at once or
+  # much later (0.5.6: the fence had the new picture and the desktop the old one for the 20 s
+  # looked at, or both the new one). No object is made in this state now: the desktop and
+  # the fence keep the picture Windows copied.
+  Start-Sleep -Seconds 2
+  WrStart
+  $seen = @(); $agree = 0
+  foreach ($k in 1..10) {
+    Start-Sleep -Seconds 2
+    $d = WrDesk; $f = WrFence
+    $old = WrNear $d $refDesk
+    $seen += "$(if ($old) { 'old' } else { 'new' }) desktop $($d -join ' '), fence $($f -join ' ')"
+    if ((WrNear $f $refFence) -eq $old) { $agree++ } else { $agree = 0 }
+    if ($k -ge 4 -and $agree -ge 2) { break }
+  }
+  Crop 'R-start-with-the-file-replaced' 100 90 700 290 | Out-Null
+  PfQuit
+  Check 'R4 (new) after a start the desktop keeps the picture Windows copied, and the fence shows it' ($agree -ge 2 -and (WrNear $d $refDesk)) "every 2 s: $($seen -join ' | ') (Windows build $($build))"
+  # The wallpaper set again from the same file: Windows reads it, and so do the fences.
+  WrStart
+  Start-Sleep -Seconds 7
+  WrSet $file
+  Start-Sleep -Seconds 13
+  $d = WrDesk; $f = WrFence
+  PfQuit
+  Check 'R5 the same file set again: the desktop shows its new picture and the fence follows' ((WrNear $d @(30, 70, 170)) -and -not (WrNear $f $refFence)) "desktop $($d -join ' '), fence $($f -join ' '), with the first picture $($refFence -join ' ')"
+}
+if ($Part -match 'R') { WrReplaced }
 
 Case 'end'
 if ($WrWas) { WrSet $WrWas }

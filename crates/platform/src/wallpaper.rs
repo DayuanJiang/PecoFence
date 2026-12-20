@@ -22,7 +22,8 @@ pub struct MonitorWallpaper {
     /// Monitor rectangle in virtual-screen coordinates.
     pub rect: RECT,
     /// Image path, if a picture wallpaper is set for this monitor: Windows' own copy of the
-    /// picture when the file it was set from is gone.
+    /// picture when the file it was set from is gone, or when another picture was saved over
+    /// that file and Windows was not told.
     pub path: Option<PathBuf>,
 }
 
@@ -347,8 +348,11 @@ fn utf16_path(data: &[u8]) -> Option<PathBuf> {
 /// desktop keeps showing that copy. `Themes\TranscodedWallpaper` is the picture of all
 /// monitors, `Themes\Transcoded_000`, `_001` … one per monitor when they show different
 /// pictures; `Control Panel\Desktop\TranscodedImageCache` (`_000` …) records each copy's
-/// source path, in UTF-16 from byte 24.
-fn windows_copy(path: &Path) -> Option<PathBuf> {
+/// source: the file's size from byte 4, the time it was last written from byte 16, its path
+/// in UTF-16 from byte 24 (`CTranscodedImage::Init` in shell32.dll writes them). With the
+/// copy: whether `path` is still the file Windows copied, by that size and time.
+fn windows_copy(path: &Path) -> Option<(PathBuf, bool)> {
+    use std::os::windows::fs::MetadataExt;
     const RRF_RT_REG_BINARY: u32 = 0x08;
     let themes = PathBuf::from(std::env::var_os("APPDATA")?).join(r"Microsoft\Windows\Themes");
     let wanted = path.to_string_lossy();
@@ -361,11 +365,46 @@ fn windows_copy(path: &Path) -> Option<PathBuf> {
         };
         let data = registry_value(r"Control Panel\Desktop", &value, RRF_RT_REG_BINARY)?;
         let source = utf16_path(data.get(24..)?)?;
-        source
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&wanted)
-            .then(|| entry.path())
+        if !source.to_string_lossy().eq_ignore_ascii_case(&wanted) {
+            return None;
+        }
+        let copied = (
+            u32::from_le_bytes(data[4..8].try_into().ok()?),
+            u64::from_le_bytes(data[16..24].try_into().ok()?),
+        );
+        let same = std::fs::metadata(path)
+            .is_ok_and(|meta| (meta.file_size() as u32, meta.last_write_time()) == copied);
+        Some((entry.path(), same))
     })
+}
+
+/// The file the desktop shows for the picture `path`, and whether that is Windows' copy
+/// because another picture was saved over `path` since. Windows shows the copy it made when
+/// the picture was set and reads the file again only when a program sets the wallpaper again
+/// (`CTranscodedImage::Init` compares the file's size and time with its record then; at
+/// Explorer's start the same path is enough for it to keep the copy). So a file that is
+/// gone, or that was replaced in place without Windows being told (saved over, written anew
+/// by a program that makes the picture, synchronised from another PC), leaves the desktop on
+/// the copy: the fences got the new file's picture over a desktop that showed the old one
+/// (feedback #313's log fits: white fences, `backdrops ready` and no warning; measured on
+/// builds 17763 at a start and 26100 at the 5 s check).
+///
+/// Windows' own pictures under `%SystemRoot%\Web` are left as they are: for its default
+/// picture Windows copies the file made for the screen's size (`img0_1920x1200.jpg`), so the
+/// record has that file's size and time, and nobody saves over those.
+fn shown_file(path: PathBuf) -> (PathBuf, bool) {
+    let windows_own = std::env::var_os("SystemRoot").is_some_and(|root| {
+        let web = PathBuf::from(root)
+            .join("Web")
+            .to_string_lossy()
+            .to_lowercase();
+        path.to_string_lossy().to_lowercase().starts_with(&web)
+    });
+    match windows_copy(&path) {
+        Some((copy, _)) if !path.is_file() => (copy, false),
+        Some((copy, false)) if !windows_own && is_picture(&copy) => (copy, true),
+        _ => (path, false),
+    }
 }
 
 /// The virtual desktop `hwnd` is on, `None` when Explorer does not say (the desktop itself,
@@ -643,19 +682,22 @@ fn background_setting() -> [u8; 3] {
 
 /// The picture Windows shows for `set_from`: the file itself, or Windows' own copy of it once
 /// the file is gone or is no picture any more (the copy whose record names the file, else the
-/// copy of the one picture all monitors share; a copy that is itself no picture is left out).
-fn shown_picture(set_from: &Path) -> PathBuf {
+/// copy of the one picture all monitors share; a copy that is itself no picture is left out),
+/// or once another picture was saved over the file ([`shown_file`], which the flag says).
+fn shown_picture(set_from: &Path) -> (PathBuf, bool) {
     if is_picture(set_from) {
-        return set_from.to_path_buf();
+        return shown_file(set_from.to_path_buf());
     }
-    windows_copy(set_from)
+    let copy = windows_copy(set_from)
+        .map(|(copy, _)| copy)
         .filter(|copy| is_picture(copy))
         .or_else(|| {
             let shared = PathBuf::from(std::env::var_os("APPDATA")?)
                 .join(r"Microsoft\Windows\Themes\TranscodedWallpaper");
             is_picture(&shared).then_some(shared)
         })
-        .unwrap_or_else(|| set_from.to_path_buf())
+        .unwrap_or_else(|| set_from.to_path_buf());
+    (copy, false)
 }
 
 /// Explorer's record of the picture, put back on once in a run while the picture's file is gone
@@ -706,17 +748,24 @@ pub fn picture_back_in() -> Option<std::time::Duration> {
 }
 
 /// One entry per monitor Windows shows a desktop on, each with the one picture of the setting:
-/// the wallpaper without Explorer's word on the monitors.
-fn monitors_of_windows(set_from: Option<&Path>) -> Vec<MonitorWallpaper> {
-    let picture = set_from.map(shown_picture);
-    crate::monitors::enumerate()
+/// the wallpaper without Explorer's word on the monitors. With them: how many show Windows'
+/// copy because another picture was saved over the setting's file ([`shown_file`]).
+fn monitors_of_windows(set_from: Option<&Path>) -> (Vec<MonitorWallpaper>, u32) {
+    let (picture, replaced) = set_from.map(shown_picture).unzip();
+    let monitors: Vec<MonitorWallpaper> = crate::monitors::enumerate()
         .into_iter()
         .map(|monitor| MonitorWallpaper {
             monitor_id: monitor.device_name,
             rect: monitor.bounds,
             path: picture.clone(),
         })
-        .collect()
+        .collect();
+    let replaced = if replaced == Some(true) {
+        monitors.len() as u32
+    } else {
+        0
+    };
+    (monitors, replaced)
 }
 
 /// What a read was built from: one log line whenever it is not what the read before was built
@@ -731,11 +780,13 @@ struct ReadFacts {
     with_rectangle: u32,
     /// The first error of a rectangle, 0 for none.
     rect_error: i32,
-    /// The monitors of the snapshot, those with a picture, and the pictures that are Windows'
-    /// copies of a file that is gone.
+    /// The monitors of the snapshot, those with a picture, the pictures that are Windows'
+    /// copies (of a file that is gone, or that another picture was saved over), and of those
+    /// the second kind ([`shown_file`]).
     monitors: u32,
     pictures: u32,
     windows_copies: u32,
+    replaced: u32,
 }
 
 fn note_read(snapshot: &WallpaperSnapshot, facts: ReadFacts) {
@@ -755,6 +806,7 @@ fn note_read(snapshot: &WallpaperSnapshot, facts: ReadFacts) {
         monitors = facts.monitors,
         pictures = facts.pictures,
         windows_copies = facts.windows_copies,
+        replaced = facts.replaced,
         background = ?snapshot.background,
         position = ?snapshot.position,
         "wallpaper read: what it was built from (logged when it changes)"
@@ -802,6 +854,9 @@ fn count_pictures(monitors: &[MonitorWallpaper]) -> (u32, u32) {
 /// - Explorer lists no monitor with a rectangle (feedback #317: every read for 21 hours, on a
 ///   PC with one monitor). There was nothing to build a backdrop from, and the fences stood in
 ///   the theme's solid colour.
+///
+/// And whoever names the picture, the file the fences get is the one the desktop shows:
+/// Windows' copy when the file was replaced in place since Windows copied it ([`shown_file`]).
 pub fn query() -> Result<WallpaperSnapshot> {
     ExplorerObject::default().query()
 }
@@ -829,9 +884,15 @@ impl ExplorerObject {
         let set_from = picture_setting();
         // A file that is gone, or that is there and is no picture any more (overwritten in
         // place): Explorer cannot load either, and that is when a new object turns its record
-        // over.
-        if let Some(gone) = set_from.as_deref().filter(|picture| !is_picture(picture)) {
-            if gone.is_file() {
+        // over. A file that is another picture than the one Windows copied ([`shown_file`])
+        // is not asked about either: for a new object build 26100 reads the file, and the
+        // desktop then changes its picture the next time Explorer draws it, at some later
+        // moment, because PecoFence started.
+        let as_set = |picture: &Path| is_picture(picture) && !shown_file(picture.into()).1;
+        if let Some(gone) = set_from.as_deref().filter(|picture| !as_set(picture)) {
+            if is_picture(gone) {
+                // Replaced: the read's log line says so.
+            } else if gone.is_file() {
                 // No object at all here, not even to put the record back: for a new object
                 // Explorer reads the file again, finds no picture in it and gives up its own
                 // copy too (build 26100: two objects at a start, and the desktop was plain
@@ -858,10 +919,11 @@ impl ExplorerObject {
                     );
                 });
             }
+            let (monitors, replaced) = monitors_of_windows(Some(gone));
             let snapshot = WallpaperSnapshot {
                 position: position_setting(),
                 background: background_setting(),
-                monitors: monitors_of_windows(Some(gone)),
+                monitors,
             };
             let (pictures, windows_copies) = count_pictures(&snapshot.monitors);
             note_read(
@@ -874,6 +936,7 @@ impl ExplorerObject {
                     monitors: snapshot.monitors.len() as u32,
                     pictures,
                     windows_copies,
+                    replaced,
                 },
             );
             return Ok(snapshot);
@@ -933,7 +996,7 @@ fn read_explorer(dw: &IDesktopWallpaper, set_from: Option<&Path>) -> Result<Wall
 
         let count = dw.GetMonitorDevicePathCount()?;
         let mut monitors = Vec::with_capacity(count as usize);
-        let (mut with_rectangle, mut rect_error) = (0u32, 0i32);
+        let (mut with_rectangle, mut rect_error, mut replaced) = (0u32, 0i32, 0u32);
         // For the desktop tests: the read goes as if Explorer gave no monitor a rectangle,
         // the state of feedback #317, which no test box could be brought into.
         let no_rectangle = std::env::var_os("PECOFENCE_TEST_NO_MONITOR_RECT").is_some();
@@ -960,12 +1023,9 @@ fn read_explorer(dw: &IDesktopWallpaper, set_from: Option<&Path>) -> Result<Wall
                 with_rectangle += 1;
                 let path = take_string(dw.GetWallpaper(PCWSTR(id_w.as_ptr()))?);
                 (!path.is_empty()).then(|| {
-                    let path = PathBuf::from(path);
-                    if path.is_file() {
-                        path
-                    } else {
-                        windows_copy(&path).unwrap_or(path)
-                    }
+                    let (shown, other) = shown_file(PathBuf::from(path));
+                    replaced += other as u32;
+                    shown
                 })
             } else {
                 None
@@ -979,7 +1039,7 @@ fn read_explorer(dw: &IDesktopWallpaper, set_from: Option<&Path>) -> Result<Wall
         if with_rectangle == 0 {
             // The monitors Windows lists, with the picture of the setting (the same on every
             // monitor: which picture goes where is Explorer's word too).
-            monitors = monitors_of_windows(set_from);
+            (monitors, replaced) = monitors_of_windows(set_from);
         }
         let snapshot = WallpaperSnapshot {
             position,
@@ -997,6 +1057,7 @@ fn read_explorer(dw: &IDesktopWallpaper, set_from: Option<&Path>) -> Result<Wall
                 monitors: snapshot.monitors.len() as u32,
                 pictures,
                 windows_copies,
+                replaced,
             },
         );
         Ok(snapshot)
