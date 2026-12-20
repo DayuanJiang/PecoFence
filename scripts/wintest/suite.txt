@@ -371,6 +371,10 @@ polish-push-room   2   ec2    release polish-fence-motion.ps1        --var Part=
 polish-drop-glide  1   ec2    release polish-fence-motion.ps1        --var Part=C
 stack-expand-207   2   ec2    release 207-stack-expand.ps1
 tab-fit-208        1   ec2    release 208-tab-fit.ps1
+# Feedback #286 point 7: six tabs in a fence 280 DIPs wide. The title row keeps 24 DIPs before the chevron that move the fence (a real drag from there moves it and tears no tab off), a click on a tab still shows it, the tab shown is whole before the handle, and two tabs that fit in a wide fence stand where they stood. Three checks fail on a build without the change (no caption before the chevron; the drag tears a tab off).
+tab-row-handle     2   ec2    release fb286-tab-row-handle.ps1
+# The same at 150 % (a session of 2400x1350).
+tab-row-handle-150 3   resize release free-placement.ps1             --part C --steps fb286-tab-row-handle.ps1 --var Scale=150
 # Feedback #385: 标签页颜色 on 「跟随色调」 is the window's 色调 for every tab, also when it is chosen on another tab's page; a tab's own colour and the tint a fence brings into the window stay. Tabs along the top, and in a left column.
 tab-colour         1   ec2    release fb385-tab-colour.ps1
 tab-colour-left    1   ec2    release fb385-tab-colour.ps1           --var Bar=left
