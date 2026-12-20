@@ -499,7 +499,9 @@ impl App {
                 self.settle_held(serial, |p| p.parent() == Some(dest.as_path()), &written);
                 match &result {
                     Ok(true) => {
-                        tracing::info!(count = sources.len(), copy, dest = %dest.display(), "placed into folder")
+                        // `written`: the files the shell reported as made in the folder; fewer
+                        // than `count` when the user skipped some in Windows' question.
+                        tracing::info!(count = sources.len(), written = written.len(), copy, place = shell::path_place(&dest), dest = %dest.display(), "placed into folder")
                     }
                     Ok(false) => tracing::info!("move into folder cancelled by user"),
                     Err(e) => {
