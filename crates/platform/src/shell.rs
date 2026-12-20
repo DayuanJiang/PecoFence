@@ -1457,9 +1457,76 @@ pub fn icon_source(path: &Path) -> Option<IconSource> {
 /// the window is answered (feedback #296; File Explorer gets the same window).
 pub fn kind_has_user_choice(path: &Path) -> Option<bool> {
     let ext = path.extension()?.to_string_lossy().to_string();
-    let key =
-        format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}\UserChoice");
-    Some(reg_string(HKEY_CURRENT_USER, &key, "ProgId").is_some())
+    let kind = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}");
+    // Newer builds of Windows 11 keep the pick in a second key as well, `UserChoiceLatest`, with
+    // its ProgId one key further down (feedback #338, build 26300: Word opened a kind whose
+    // `UserChoice` was empty).
+    let picked = |key: &str| reg_string(HKEY_CURRENT_USER, &format!(r"{kind}\{key}"), "ProgId");
+    Some(picked("UserChoice").is_some() || picked(r"UserChoiceLatest\ProgId").is_some())
+}
+
+/// The program Windows starts for files of `path`'s kind, for the log of an open: the file name
+/// of its executable in lower case (`winword.exe`) when that is 1 to 40 ASCII letters, digits,
+/// `.`, `_`, `-` and `+`; `other` for any other name, `itself` for a program or a batch file,
+/// `none` when Windows has no program for the kind, when several can open it and the user
+/// picked none (Windows then asks in its "Open with" window) or when `path` has no extension.
+/// Windows picks it, by the user's pick first and the kind's class next; a kind that goes to a
+/// program that cannot read it (feedback #338: Google Docs pointer files, `.gdoc`, went to
+/// Word) shows here. Read from the registry: no shell extension is loaded for it.
+pub fn log_program(path: &Path) -> String {
+    // Not in the generated bindings.
+    const ASSOCSTR_EXECUTABLE: ASSOCSTR = 2;
+    const ASSOCF_INIT_IGNOREUNKNOWN: ASSOCF = ASSOCF(0x400);
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return "none".to_string();
+    };
+    let assoc = to_wide(&format!(".{ext}"));
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: COM calls on a live object; the string and the buffer outlive the calls, and
+    // `len` is the buffer's length.
+    let found = unsafe {
+        AssocCreate::<IQueryAssociations>(CLSID_QueryAssociations).is_ok_and(|qa| {
+            qa.Init(
+                ASSOCF_INIT_IGNOREUNKNOWN,
+                PCWSTR(assoc.as_ptr()),
+                None,
+                None,
+            )
+            .is_ok()
+                && qa
+                    .GetString(
+                        ASSOCF::default(),
+                        ASSOCSTR_EXECUTABLE,
+                        PCWSTR::null(),
+                        Some(PWSTR(buf.as_mut_ptr())),
+                        &mut len,
+                    )
+                    .is_ok()
+        })
+    };
+    if !found {
+        return "none".to_string();
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    program_for_log(&String::from_utf16_lossy(&buf[..end]))
+}
+
+/// [`log_program`]'s word for the executable at `exe`; `itself` for a kind that is its own
+/// program (Windows answers `%1` for a program and a batch file).
+fn program_for_log(exe: &str) -> String {
+    if exe == "%1" {
+        return "itself".to_string();
+    }
+    let name = exe.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+    let plain = (1..=40).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b));
+    match plain {
+        true => name,
+        false => "other".to_string(),
+    }
 }
 
 /// Icon `index` of `file` at `size_px`, extracted the way Explorer does (`SHDefExtractIcon`
@@ -4359,6 +4426,30 @@ mod move_tests {
             std::fs::canonicalize(&folder).unwrap()
         );
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The log names a program by its executable's file name, never by a path or by a name
+    /// that could say anything.
+    #[test]
+    fn program_for_log_keeps_plain_file_names_only() {
+        for (exe, word) in [
+            (
+                r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE",
+                "winword.exe",
+            ),
+            (
+                r"C:\Program Files\Google\Drive File Stream\135.0.1.0\GoogleDriveFS.exe",
+                "googledrivefs.exe",
+            ),
+            (r"C:\Users\jane.doe\Tools\my own tool.exe", "other"),
+            (r"C:\Users\jane.doe\Tools\报告.exe", "other"),
+            ("notepad++.exe", "notepad++.exe"),
+            ("%1", "itself"),
+            ("a name of more than forty letters and digits.exe", "other"),
+            ("", "other"),
+        ] {
+            assert_eq!(program_for_log(exe), word, "{exe}");
+        }
     }
 
     /// The log keeps a file's type, never a word a user put after the last dot.

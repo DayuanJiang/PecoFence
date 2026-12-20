@@ -83,6 +83,7 @@ const CODE_TEXT_FIELDS: &[&str] = &[
     "module_owner",
     "new",
     "old",
+    "opens_with",
     "outcome",
     "owned_by",
     "payload",
@@ -777,6 +778,10 @@ mod tests {
         // shell::log_ext: an extension of up to 10 ASCII letters and digits, `other`, `none`.
         ("file_ext", "ext.as_str()"),
         ("target_ext", "target_ext.as_deref()"),
+        // shell::log_program: `folder`, `none`, `other`, `itself`, or the file name of the
+        // program Windows has for a kind of file, in lower case, when it is up to 40 ASCII
+        // letters, digits and `._-+` (`winword.exe`): a program's name, as `module` is a DLL's.
+        ("opens_with", "opens_with.as_str()"),
         // shell::path_place of a shortcut's target.
         ("target_place", "target_place.as_deref()"),
         ("generation", "?generation"), // DesktopGeneration enum

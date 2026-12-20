@@ -2621,15 +2621,23 @@ impl App {
                     // Windows' "Open with" window, where another program is picked. So does a
                     // fence. A shortcut is Windows' to resolve ("Problem with Shortcut").
                     let program_gone = !is_folder && ext != "lnk" && shell::kind_program_gone(&path);
+                    // The program Windows has for the kind: a document that "does not open"
+                    // went to a program that cannot read its kind (feedback #338: Word got
+                    // Google Docs pointer files), which the kind alone does not show.
+                    let opens_with = match is_folder {
+                        true => "folder".to_string(),
+                        false => shell::log_program(target.as_deref().unwrap_or(&path)),
+                    };
                     tracing::info!(
                         file_ext = ext.as_str(),
                         target_ext = target_ext.as_deref(),
+                        opens_with = opens_with.as_str(),
                         place = shell::path_place(&path),
                         folder = is_folder,
                         fence_icon = item.is_some(),
                         users_choice,
                         program_gone,
-                        "open: the item goes to Windows with its default verb; Windows shows its own Open with window when no program or several can open the kind and the user picked none (users_choice), and once after a new program announced itself for the kind; a kind whose registered program file is gone (program_gone) is handed to that window, as File Explorer's double-click does"
+                        "open: the item goes to Windows with its default verb; Windows picks the program (opens_with: the file name of the program it has for the kind, none where it has none or asks) and shows its own Open with window when no program or several can open the kind and the user picked none (users_choice), and once after a new program announced itself for the kind; a kind whose registered program file is gone (program_gone) is handed to that window, as File Explorer's double-click does"
                     );
                     let verb = program_gone.then_some("openas");
                     let error = shell::shell_execute(&path, verb, Some(owner.hwnd()))
