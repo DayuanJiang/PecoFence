@@ -310,10 +310,22 @@ function WrChecked() {
   $line = @(WrLog '^\S+\s+INFO pecofence::app::visuals: backdrop check: ') | Select-Object -Last 1
   $b = if ("$line" -match 'backdrop=(-?\d+)') { [int]$Matches[1] } else { -2 }
   $d = if ("$line" -match 'desktop=(-?\d+)') { [int]$Matches[1] } else { -2 }
-  $told = "$line" -replace '^.*no pixels of it. ', ''
+  $told = "$line" -replace '^\S+\s+INFO \S+ backdrop check: [^)]*\) ', ''
+  # A black picture while PecoFence runs: the next line must read it as black (PrintWindow writes
+  # the alpha of a picture it drew; a picture it did not draw stays all zero and is "unread").
+  WrPicture "$PfRun\wr-black.png" 0 0 0
+  $n0 = @(WrLog '^\S+\s+INFO pecofence::app::visuals: backdrop check: ').Count
+  WrSet "$PfRun\wr-black.png"
+  for ($i = 0; $i -lt 50 -and @(WrLog '^\S+\s+INFO pecofence::app::visuals: backdrop check: ').Count -le $n0; $i++) { Start-Sleep -Milliseconds 500 }
+  Start-Sleep -Seconds 1
+  $blackLines = @(WrLog '^\S+\s+INFO pecofence::app::visuals: backdrop check: ')
+  $black = "$($blackLines | Select-Object -Last 1)"
+  $bd = if ($black -match 'desktop=(-?\d+)') { [int]$Matches[1] } else { -2 }
+  $blackTold = $black -replace '^\S+\s+INFO \S+ backdrop check: [^)]*\) ', ''
   PfQuit
-  Check 'C1 (new) the log has the backdrop''s brightness beside the desktop''s own, and in the dark look they are close' ("$line" -match 'readable=true' -and $b -ge 0 -and $d -ge 0 -and [Math]::Abs($b - $d) -le 20) "$told (Windows build $build)"
+  Check 'C1 (new) the log has the backdrop''s brightness beside the desktop''s own with the window that was read, and in the dark look they are close' ("$line" -match 'readable=true' -and "$line" -match 'what="?(Progman|WorkerW in Progman|wallpaper layer)' -and $b -ge 0 -and $d -ge 0 -and [Math]::Abs($b - $d) -le 20) "$told (Windows build $build)"
   Check 'C2 (new) the feedback form''s theme line ends with the two numbers' ("$($fi.system.theme)" -match "backdrop $b, desktop $d`$") "theme: $($fi.system.theme)"
+  Check 'C3 (new) a black desktop is read as black, not as a picture that was not drawn' ($blackLines.Count -gt $n0 -and $black -match 'readable=true' -and $bd -ge 0 -and $bd -le 10) "lines $n0 to $($blackLines.Count); $blackTold"
 }
 if ($Part -match 'C') { WrChecked }
 

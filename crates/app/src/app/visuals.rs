@@ -607,6 +607,8 @@ fn backdrop_brightness(images: &[Image]) -> u32 {
 /// The last [`check_backdrop`]: the backdrop's brightness and Explorer's own (-1: not read).
 static BACKDROP_CHECK: [std::sync::atomic::AtomicI32; 2] =
     [const { std::sync::atomic::AtomicI32::new(-1) }; 2];
+/// Why the last [`check_backdrop`] could not read Explorer's window (empty: it could).
+static BACKDROP_UNREAD: std::sync::Mutex<&'static str> = std::sync::Mutex::new("");
 
 /// What [`check_backdrop`] is given for the backdrop just built (`images`, of `recipes`): its
 /// brightness and how many monitors got a picture. None with a live wallpaper's capture:
@@ -629,25 +631,46 @@ fn backdrop_to_check(recipes: &[MonitorRecipe], images: &[Image]) -> Option<(u32
 /// it handed the backdrop over: reading the window waits for Windows' compositor.
 fn check_backdrop((backdrop, pictures): (u32, usize)) {
     use std::sync::atomic::Ordering::Relaxed;
-    let desktop = pecofence_platform::live_wallpaper::explorer_wallpaper_brightness();
+    let read = pecofence_platform::live_wallpaper::explorer_wallpaper_brightness();
+    let desktop = read.map_or(-1, |(brightness, _)| brightness as i32);
+    // Which of Explorer's windows was read, or why none gave pixels.
+    let (what, reason) = match read {
+        Ok((_, window)) => (window, ""),
+        Err(why) => ("", why),
+    };
     BACKDROP_CHECK[0].store(backdrop as i32, Relaxed);
-    BACKDROP_CHECK[1].store(desktop.map_or(-1, |d| d as i32), Relaxed);
+    BACKDROP_CHECK[1].store(desktop, Relaxed);
+    if let Ok(mut unread) = BACKDROP_UNREAD.lock() {
+        *unread = reason;
+    }
     tracing::info!(
         backdrop,
-        desktop = desktop.map_or(-1, |d| d as i32),
-        readable = desktop.is_ok(),
+        desktop,
+        readable = read.is_ok(),
+        what,
+        reason,
         pictures,
-        "backdrop check: the backdrop's brightness beside that of Explorer's own wallpaper window (desktop; -1: no pixels of it)"
+        "backdrop check: the backdrop's brightness beside that of Explorer's own desktop window (desktop; -1: no pixels of it, and reason says why; what: the window that was read)"
     );
 }
 
 /// The last [`check_backdrop`] for a report: `backdrop 233, desktop 58`.
 pub(super) fn backdrop_check_words() -> String {
     use std::sync::atomic::Ordering::Relaxed;
-    match BACKDROP_CHECK.each_ref().map(|v| v.load(Relaxed)) {
-        [-1, _] => "backdrop not checked".to_string(),
-        [backdrop, -1] => format!("backdrop {backdrop}, desktop unread"),
-        [backdrop, desktop] => format!("backdrop {backdrop}, desktop {desktop}"),
+    let [backdrop, desktop] = BACKDROP_CHECK.each_ref().map(|v| v.load(Relaxed));
+    check_words(
+        backdrop,
+        desktop,
+        BACKDROP_UNREAD.lock().map_or("", |why| *why),
+    )
+}
+
+/// [`backdrop_check_words`] of the two numbers (-1: none) and of why the desktop gave none.
+fn check_words(backdrop: i32, desktop: i32, unread: &str) -> String {
+    match (backdrop, desktop) {
+        (-1, _) => "backdrop not checked".to_string(),
+        (backdrop, -1) => format!("backdrop {backdrop}, desktop unread ({unread})"),
+        (backdrop, desktop) => format!("backdrop {backdrop}, desktop {desktop}"),
     }
 }
 
@@ -2218,6 +2241,23 @@ mod prewarm_tests {
                 vec![p("C:/c.jpg"), None],
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod backdrop_check_tests {
+    use super::check_words;
+
+    #[test]
+    fn a_report_says_why_the_desktop_was_not_read() {
+        assert_eq!(check_words(55, 58, ""), "backdrop 55, desktop 58");
+        assert_eq!(
+            check_words(55, -1, "PrintWindow drew nothing"),
+            "backdrop 55, desktop unread (PrintWindow drew nothing)"
+        );
+        assert_eq!(check_words(-1, -1, ""), "backdrop not checked");
+        // A black desktop is a number, not "unread".
+        assert_eq!(check_words(7, 0, ""), "backdrop 7, desktop 0");
     }
 }
 
