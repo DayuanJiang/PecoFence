@@ -1,6 +1,7 @@
 # Small wishes built for 0.5.7 that show in Settings (a debug build: the page is read over CDP).
 #   feedback #376: the fence picker at the top of 设置 › 栅栏 writes 「（空，已隐藏）」 behind a fence
-#     that 为空时自动隐藏 keeps hidden now, and no longer once the fence holds an icon;
+#     that 为空时自动隐藏 keeps hidden now, and no longer once the fence holds an icon; of a group
+#     of tabs hidden that way (feedback #377) every tab is marked;
 #   feedback #281: 设置 › 关于 has the link 「更新内容」 beside the version; a click opens the
 #     GitHub page of this version's release (the log's "open" line names it "release notes").
 #   feedback #262: the tip of an icon writes the file's size by its magnitude, as File Explorer's
@@ -57,6 +58,17 @@ Pf item move "$PfDesk\wish 报告.txt" --to '临时文件' | Out-Null
 Start-Sleep -Seconds 2
 $o = Options
 Check 'with an icon in it the fence shows again and its mark is gone' (@($o | Where-Object { $_ -eq '临时文件' }).Count -eq 1) "options: $($o -join ' | ')"
+# With feedback #377 a group of tabs hides while every tab is empty and has the option: each
+# of its tabs is marked, the host's and the others'.
+Pf fence create --title '组甲' --rect '1180,520,340,160' | Out-Null
+Pf fence create --title '组乙' --rect '820,520,340,160' | Out-Null
+Pf fence merge '组乙' --into '组甲' | Out-Null
+Pf fence set '组甲' hideWhenEmpty true | Out-Null
+Pf fence set '组乙' hideWhenEmpty true | Out-Null
+Start-Sleep -Seconds 2
+$o = Options
+$group = @($o | Where-Object { $_ -like '组*' })
+Check 'every tab of a group of tabs hidden while empty is marked' ($group.Count -eq 2 -and @($group | Where-Object { $_ -like '*（空，已隐藏）' }).Count -eq 2) "options: $($o -join ' | ')"
 
 Case 'feedback #281: 更新内容 on 关于'
 PageClick 'nav a[data-page=about]'; Start-Sleep -Milliseconds 700
