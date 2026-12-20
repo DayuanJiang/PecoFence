@@ -826,7 +826,7 @@ impl App {
             .iter()
             .map(|f| {
                 let mut options = self.fence_options_json(f);
-                options["hiddenNow"] = (f.hide_when_empty && hidden.contains(&f.id)).into();
+                options["hiddenNow"] = self.state.hidden_while_empty(f, &hidden).into();
                 options
             })
             .collect();

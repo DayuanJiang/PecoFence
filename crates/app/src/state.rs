@@ -1576,6 +1576,13 @@ impl AppState {
             .collect()
     }
 
+    /// Whether the fence picker of 设置 › 栅栏 marks `f` as hidden while empty: 为空时自动隐藏
+    /// keeps its window away now. `hidden` is `hidden_fences()`, which names a group of tabs
+    /// by its host alone: every tab of a hidden group is marked.
+    pub fn hidden_while_empty(&self, f: &Fence, hidden: &[FenceId]) -> bool {
+        f.hide_when_empty && hidden.contains(&f.tab_host.unwrap_or(f.id))
+    }
+
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
     }
@@ -7178,6 +7185,42 @@ mod tests {
         assert_eq!(state.hidden_fences(), vec![other]);
         state.move_items(&[item], other);
         assert!(state.hidden_fences().is_empty());
+    }
+
+    /// Feedback #376 with #377: the picker's mark goes to every tab of a group hidden while
+    /// empty, and to no fence that is hidden for another reason.
+    #[test]
+    fn every_tab_of_a_group_hidden_while_empty_is_marked() {
+        let mut state = test_state();
+        let inbox = state.inbox_id().unwrap();
+        let other = state.fences().iter().find(|f| f.id != inbox).unwrap().id;
+        let marked = |state: &AppState| -> Vec<FenceId> {
+            let hidden = state.hidden_fences();
+            (state.fences().iter())
+                .filter(|f| state.hidden_while_empty(f, &hidden))
+                .map(|f| f.id)
+                .collect()
+        };
+        let item = add_item(&mut state, other, "file");
+        state.attach_tab(other, inbox);
+        state.set_hide_when_empty(inbox, true);
+        state.set_hide_when_empty(other, true);
+        assert!(marked(&state).is_empty(), "a tab holds an icon");
+        state.config.items.get_mut(&item).unwrap().orphaned_since = Some(1);
+        assert_eq!(state.hidden_fences(), vec![inbox], "the host alone");
+        let mut both = marked(&state);
+        both.sort();
+        let mut want = vec![inbox, other];
+        want.sort();
+        assert_eq!(both, want, "the host and its tab");
+        // Hidden beside the Windows icons, without the option: no mark.
+        state.detach_tab(other);
+        state.set_hide_when_empty(inbox, false);
+        state.set_hide_when_empty(other, false);
+        state.config.settings.hide_inbox_when_icons_shown = true;
+        state.config.settings.hide_real_icons = false;
+        assert!(state.hidden_fences().contains(&inbox));
+        assert!(marked(&state).is_empty());
     }
 
     /// Feedback #4 and #21: with the Windows icons shown, the inbox can stay out of sight even
