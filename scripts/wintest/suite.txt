@@ -92,6 +92,9 @@ strips-over-programs 5 ec2    release fb318-strips-over-programs.ps1
 # GitHub #329: a fence that stands above the window in front outside a Peek, show desktop or a
 # docked fence's hover is named in the log by the second check that finds it, and when it is over.
 fence-over-front   2   ec2    release gh329-fence-over-front.ps1
+# GitHub #273: a folder window (of a process of its own) that comes late after one more press on a
+# fence is refused the foreground and shown under the fences: they go under it at once.
+folder-behind      2   ec2    release gh273-folder-behind.ps1
 # Feedback #356: Windows 10 puts the icons' window above every window for a few ms when the desktop
 # is activated; a check of the anchor that falls into it begins no show desktop (0.5.6: the fences
 # were always on top until another window came to the front). 100 clicks on the desktop with the

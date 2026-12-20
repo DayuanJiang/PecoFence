@@ -74,6 +74,11 @@ const QUICKHIDE_DELAY_MS: u32 = 300;
 /// While a rectangle is drawn on the desktop: Esc is looked for this often (the desktop has
 /// the keyboard, not PecoFence).
 const TIMER_MARQUEE_WATCH: usize = 20;
+/// While a window that asked for the foreground and did not get it has not shown yet
+/// (`refused_front`): it is looked for this often, for `REFUSED_FRONT_WATCH` at most.
+const TIMER_REFUSED_FRONT: usize = 21;
+const REFUSED_FRONT_LOOK_MS: u32 = 30;
+const REFUSED_FRONT_WATCH: Duration = Duration::from_secs(10);
 const MARQUEE_WATCH_MS: u32 = 16;
 /// The rectangle is reported at most this often while it is drawn: once per frame of a 144 Hz
 /// screen. Every report redraws it and looks for the fences and icons under it.
@@ -618,6 +623,16 @@ pub struct DesktopAnchor {
     /// A window of another program that asked for the foreground under show desktop while a
     /// fence had it (`hand_front_over`).
     asked_front: Option<isize>,
+    /// A window of another program that asked for the foreground while a window of ours kept
+    /// it, and when: Windows refused it. Someone started a program or opened a folder from a
+    /// fence and pressed on a fence once more before its window came (a second click because
+    /// nothing seemed to happen). Windows reports the request as a foreground event, and
+    /// shows the window later at the bottom of the windows: under every fence, with no event,
+    /// until the next anchor check found it there, 0.4 to 1.2 s later in the trials and 2 s
+    /// at most (GitHub #273: "a folder opens a window that may appear behind the fences";
+    /// measured on build 26100 with folder windows in a process of their own, 0.5.6). Looked
+    /// for every `REFUSED_FRONT_LOOK_MS` until it shows; the fences then go under it at once.
+    refused_front: Option<(isize, Instant)>,
     /// Looks at the foreground left after a virtual-desktop switch (`TIMER_FOREGROUND_AFTER_SWITCH`).
     switch_looks: u8,
     /// Windows 10 (the legacy desktop): the virtual desktop the foreground poll saw last (see
@@ -954,6 +969,7 @@ impl DesktopAnchor {
             dialog_from: None,
             started_at: None,
             asked_front: None,
+            refused_front: None,
             last_foreground_at: Instant::now(),
             reorder_hook: None,
             selection_hook: None,
@@ -2228,6 +2244,25 @@ impl DesktopAnchor {
             // Another program's window: Explorer lowers the desktop within the second after
             // this event, which is watched anyway.
             self.parked_over_raised = false;
+        }
+        // Windows reports a window's request for the foreground when it refuses it, too: a
+        // window of ours is still in front. That window shows later, under the fences.
+        let own = std::process::id();
+        let front = desktop::root_ancestor(desktop::foreground_window());
+        if desktop::window_pid(root) != own
+            && desktop::window_pid(front) == own
+            && !self.is_desktop_window(hwnd)
+        {
+            self.refused_front = Some((root.0 as isize, Instant::now()));
+            self.sentinel
+                .set_timer(TIMER_REFUSED_FRONT, REFUSED_FRONT_LOOK_MS);
+            tracing::info!(
+                class = %cls,
+                shows = desktop::has_visible_surface(root),
+                peeking = self.peeking,
+                show_desktop = self.show_desktop_active,
+                "a window of another program asked for the foreground while a window of ours has it (Windows refuses a request that comes after a press on a fence, and shows such a window under the fences): it is looked for until it shows, and the fences are placed then"
+            );
         }
         if self.peeking {
             // Peek is a glance: the first foreign window that comes to the front ends it. Our
@@ -4093,6 +4128,30 @@ impl DesktopAnchor {
                 if self.retry_step < RETRY_DELAYS_MS.len() {
                     self.sentinel
                         .set_timer(TIMER_RETRY, RETRY_DELAYS_MS[self.retry_step]);
+                }
+            }
+            TIMER_REFUSED_FRONT => {
+                let Some((asked, since)) = self.refused_front else {
+                    self.sentinel.kill_timer(TIMER_REFUSED_FRONT);
+                    return;
+                };
+                let window = HWND(asked as *mut core::ffi::c_void);
+                let shows = desktop::has_visible_surface(window);
+                let waited = since.elapsed();
+                if !shows && desktop::is_window(window) && waited < REFUSED_FRONT_WATCH {
+                    return;
+                }
+                self.sentinel.kill_timer(TIMER_REFUSED_FRONT);
+                self.refused_front = None;
+                tracing::info!(
+                    shows,
+                    waited_ms = waited.as_millis() as u64,
+                    in_front = desktop::root_ancestor(desktop::foreground_window()) == window,
+                    peeking = self.peeking,
+                    "the window that asked for the foreground while a window of ours had it shows, and the fences are placed now (shows: false, it is gone or did not show in 10 s)"
+                );
+                if shows {
+                    self.ensure_anchored("a window that asked for the foreground shows");
                 }
             }
             TIMER_MARQUEE_WATCH => self.watch_marquee(),
