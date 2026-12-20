@@ -109,7 +109,7 @@ rdp_loop() {
     disp=$(head -1 "$STATE/rdp-$name.display")
     if [ -n "$disp" ]; then
       DISPLAY=":$disp" xfreerdp3 "/v:$ip" /u:pf "/p:$WINTEST_PF_PASSWORD" \
-        "/size:${WINTEST_SIZE:-1600x900}" ${WINTEST_SCALE:+/scale-desktop:$WINTEST_SCALE} /cert:ignore /log-level:WARN +auto-reconnect >> "$STATE/rdp-$name.log" 2>&1 &
+        "/size:${WINTEST_SIZE:-1600x900}" ${WINTEST_SCALE:+/scale-desktop:$WINTEST_SCALE} ${WINTEST_RDP_ARGS:-} /cert:ignore /log-level:WARN +auto-reconnect >> "$STATE/rdp-$name.log" 2>&1 &
       fr=$!
       wait "$fr"
     fi
