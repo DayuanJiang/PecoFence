@@ -1124,7 +1124,13 @@
     IShellWindows
     ShellWindows
     IShellFolderViewDual
+    IShellDispatch
     IShellDispatch2
+    Folder
+    FolderItem
+    FolderItems
+    FolderItems2
+    FolderItems3
     SWC_DESKTOP
     SWFO_NEEDDISPATCH
     SVGIO_BACKGROUND

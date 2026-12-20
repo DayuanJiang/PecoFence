@@ -805,6 +805,7 @@ mod tests {
         ("outcome", "outcome"),        // fixed words: log_route outcomes, search menu choice
         // shell::owned_by: fixed words for who owns a file (user, administrators, system, ...).
         ("owned_by", "owned_by(path)"),
+        ("owned_by", "owned_by"),
         ("place", "path_place(path)"), // shell::path_place of a refused operation's item
         ("payload", "payload"),        // panic payload when `&'static str`
         ("position", "?snapshot.position"), // WallpaperPosition enum

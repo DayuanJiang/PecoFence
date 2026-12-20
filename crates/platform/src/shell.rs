@@ -2401,9 +2401,31 @@ pub fn delete_items(
         return done.result;
     }
     let started = std::time::Instant::now();
+    // The Store edition: an item this process may not delete is deleted by File Explorer,
+    // which asks for the administrator's permission as it does on its own desktop.
+    let refused = match crate::process::is_packaged() {
+        true => paths
+            .iter()
+            .find(|path| delete_refusal(path) == Some(ERROR_ACCESS_DENIED)),
+        false => None,
+    };
+    if let Some(path) = refused {
+        return in_explorer("delete", path, "this process may not", started, || {
+            delete_in_explorer(paths)
+        });
+    }
     let done = delete_here(paths, owner, permanent, recycled);
     if let (Err(error), Some(path)) = (&done, paths.first()) {
         log_refused("delete", path, error, started);
+        if admin_step_failed(error) {
+            return in_explorer(
+                "delete",
+                path,
+                "the administrator step failed",
+                started,
+                || delete_in_explorer(paths),
+            );
+        }
     }
     done
 }
@@ -2460,6 +2482,16 @@ fn delete_here(
         performed.ok()?;
         Ok(true)
     }
+}
+
+const ERROR_ACCESS_DENIED: u32 = 5;
+
+/// Windows' step for an administrator's permission could not be made in this process: after
+/// its question and the UAC prompt the operation ends with "Class not registered". Seen in a
+/// process with a Store package's identity, never in the portable edition (feedback #380).
+fn admin_step_failed(error: &windows_core::Error) -> bool {
+    const REGDB_E_CLASSNOTREG: HRESULT = HRESULT(0x8004_0154_u32 as i32);
+    error.code() == REGDB_E_CLASSNOTREG
 }
 
 /// The error of this process's own open of `path` for deleting it; `None` when it opens.
@@ -2554,6 +2586,33 @@ fn log_refused(
     );
 }
 
+/// `run` has File Explorer make the operation `verb` ([`delete_in_explorer`],
+/// [`rename_in_explorer`]), with one log line of why and how it went.
+fn in_explorer(
+    verb: &'static str,
+    path: &Path,
+    reason: &'static str,
+    started: std::time::Instant,
+    run: impl FnOnce() -> Result<bool>,
+) -> Result<bool> {
+    let (direct, owned_by, place) = (delete_refusal(path), owned_by(path), path_place(path));
+    let asked = std::time::Instant::now();
+    let done = run();
+    tracing::info!(
+        verb,
+        reason,
+        direct = direct.unwrap_or(0),
+        owned_by,
+        place,
+        changed = done.as_ref().is_ok_and(|changed| *changed),
+        error = ?done.as_ref().err().map(|e| e.to_string()),
+        before_ms = asked.duration_since(started).as_millis() as u64,
+        ms = asked.elapsed().as_millis() as u64,
+        "file operation handed to File Explorer, which is outside the package (reason: why; changed: the files went or have the new name; ms: until Explorer came back)"
+    );
+    done
+}
+
 /// The name `path` gets in the folder [`transfer_to_folder`] moves or copies it to.
 pub fn transferred_name(path: &Path) -> Option<std::ffi::OsString> {
     recycled_original_name(path)
@@ -2622,9 +2681,32 @@ pub fn rename_with_prompt(path: &Path, new_name: &str, owner: Option<HWND>) -> R
         return done.result;
     }
     let started = std::time::Instant::now();
+    // The Store edition: a rename this process is refused is made by File Explorer, which
+    // asks for the administrator's permission as it does on its own desktop. The rename is
+    // tried once more here, since the caller's try: what refuses it may have let go.
+    if crate::process::is_packaged() {
+        match rename_no_replace(path, &path.with_file_name(new_name)) {
+            Ok(()) => return Ok(true),
+            Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+                return in_explorer("rename", path, "this process may not", started, || {
+                    rename_in_explorer(path, new_name)
+                });
+            }
+            Err(_) => {}
+        }
+    }
     let done = rename_here(path, new_name, owner);
     if let Err(error) = &done {
         log_refused("rename", path, error, started);
+        if admin_step_failed(error) {
+            return in_explorer(
+                "rename",
+                path,
+                "the administrator step failed",
+                started,
+                || rename_in_explorer(path, new_name),
+            );
+        }
     }
     done
 }
@@ -3038,8 +3120,27 @@ pub fn shell_execute_outside(path: &Path) -> std::io::Result<()> {
 /// what it shows is its own window. COM must be initialized on the calling thread; the calls
 /// wait for Explorer, so not on the UI thread.
 pub fn run_verb_in_explorer(path: &Path, verb: &str) -> Result<()> {
-    // SAFETY: COM calls on interfaces this function owns; every result is checked, and the one
-    // string the VARIANT owns is freed by VariantClear.
+    // SAFETY: COM calls on interfaces this function owns; every result is checked.
+    unsafe {
+        let explorer = explorer_application()?;
+        with_text(verb, |operation| {
+            explorer.ShellExecute(
+                &windows_core::BSTR::from(path.to_string_lossy().as_ref()),
+                &VARIANT::default(),
+                &VARIANT::default(),
+                operation,
+                &VARIANT::default(),
+            )
+        })
+        .ok()
+    }
+}
+
+/// File Explorer's own `Shell.Application`: the desktop's shell view hands it out, and what
+/// is asked of it runs in Explorer's process, outside the Store edition's package. COM must be
+/// initialized on the calling thread; the calls wait for Explorer, so not on the UI thread.
+unsafe fn explorer_application() -> Result<IShellDispatch2> {
+    // SAFETY: COM calls on interfaces this function owns; every result is checked.
     unsafe {
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL as u32)?;
         // CSIDL_DESKTOP is 0: an integer VARIANT of 0, and an empty one for the root.
@@ -3057,25 +3158,113 @@ pub fn run_verb_in_explorer(path: &Path, verb: &str) -> Result<()> {
             .cast::<IServiceProvider>()?
             .QueryService::<IShellBrowser>(&SID_STopLevelBrowser)?
             .QueryActiveShellView()?;
-        let explorer: IShellDispatch2 = view
-            .GetItemObject::<IDispatch>(SVGIO_BACKGROUND)?
+        view.GetItemObject::<IDispatch>(SVGIO_BACKGROUND)?
             .cast::<IShellFolderViewDual>()?
             .Application()?
-            .cast()?;
-        let mut operation = VARIANT::default();
-        (*operation.Anonymous.Anonymous).vt = VARTYPE(VT_BSTR as u16);
-        (*operation.Anonymous.Anonymous).Anonymous.bstrVal =
-            std::mem::ManuallyDrop::new(windows_core::BSTR::from(verb));
-        let done = explorer.ShellExecute(
-            &windows_core::BSTR::from(path.to_string_lossy().as_ref()),
-            &VARIANT::default(),
-            &VARIANT::default(),
-            &operation,
-            &VARIANT::default(),
-        );
-        let _ = VariantClear(&mut operation);
-        done.ok()
+            .cast()
     }
+}
+
+/// `call` with `text` as a string VARIANT, which is freed afterwards.
+unsafe fn with_text<R>(text: &str, call: impl FnOnce(&VARIANT) -> R) -> R {
+    let mut variant = VARIANT::default();
+    // SAFETY: the VARIANT owns the one string it is given, and VariantClear frees it.
+    unsafe {
+        (*variant.Anonymous.Anonymous).vt = VARTYPE(VT_BSTR as u16);
+        (*variant.Anonymous.Anonymous).Anonymous.bstrVal =
+            std::mem::ManuallyDrop::new(windows_core::BSTR::from(text));
+        let result = call(&variant);
+        let _ = VariantClear(&mut variant);
+        result
+    }
+}
+
+/// Has File Explorer delete `paths` as its own Delete key does (to the Recycle Bin, with its
+/// questions), one operation per folder, and returns when Explorer is done. For the Store
+/// edition: Windows' step for an administrator's permission ends with "Class not registered"
+/// in a process with a package's identity (feedback #380, #345), and Explorer has none.
+fn delete_in_explorer(paths: &[PathBuf]) -> Result<bool> {
+    // SHCONTF_FOLDERS, SHCONTF_NONFOLDERS, SHCONTF_INCLUDEHIDDEN.
+    const EVERY_ITEM: i32 = 0x20 | 0x40 | 0x80;
+    let mut folders: Vec<(&Path, Vec<String>)> = Vec::new();
+    for path in paths {
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            continue;
+        };
+        let name = name.to_string_lossy().into_owned();
+        match folders.iter_mut().find(|(d, _)| *d == dir) {
+            Some((_, names)) => names.push(name),
+            None => folders.push((dir, vec![name])),
+        }
+    }
+    // SAFETY: COM calls on interfaces this function owns; every result is checked.
+    unsafe {
+        let explorer = explorer_application()?;
+        // Explorer's question comes to the front when this process had it.
+        crate::process::allow_foreground_handoff();
+        for (dir, names) in folders {
+            let folder = with_text(&dir.to_string_lossy(), |dir| explorer.NameSpace(dir))?;
+            // One operation for the folder's items, so that Windows asks once for all of
+            // them: the folder's list narrowed to their names. A name with `;` would split
+            // the filter, and a list that came out shorter would leave an item behind: those
+            // go item by item.
+            let list: FolderItems3 = folder.Items()?.cast()?;
+            let one_list = names.len() > 1
+                && !names.iter().any(|name| name.contains(';'))
+                && list
+                    .Filter(EVERY_ITEM, &windows_core::BSTR::from(names.join(";")))
+                    .is_ok()
+                && list.Count().is_ok_and(|n| n as usize == names.len());
+            if one_list {
+                with_text("delete", |verb| {
+                    list.InvokeVerbEx(verb, &VARIANT::default())
+                })
+                .ok()?;
+                continue;
+            }
+            for name in &names {
+                let item = folder.ParseName(&windows_core::BSTR::from(name.as_str()))?;
+                with_text("delete", |verb| item.InvokeVerb(verb)).ok()?;
+            }
+        }
+    }
+    Ok(paths.iter().any(|path| !path.exists()))
+}
+
+/// Has File Explorer rename `path` to `new_name` (the complete file name), with its
+/// questions, and returns when Explorer is done: see [`delete_in_explorer`]. False when the
+/// file still has its name (the person said no).
+fn rename_in_explorer(path: &Path, new_name: &str) -> Result<bool> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(E_INVALIDARG.into());
+    };
+    let name = name.to_string_lossy();
+    // Explorer takes a name as its own name box does: without the extension it hides for
+    // this item, which it then keeps. A new name that changes a hidden extension cannot be
+    // said that way.
+    let hidden = display_name(path)
+        .and_then(|shown| name.strip_prefix(shown.as_str()).map(str::to_string))
+        .unwrap_or_default();
+    let cut = new_name.len().saturating_sub(hidden.len());
+    let keeps_hidden = new_name
+        .get(cut..)
+        .is_some_and(|end| end.eq_ignore_ascii_case(&hidden));
+    if !keeps_hidden {
+        return Err(E_INVALIDARG.into());
+    }
+    // SAFETY: COM calls on interfaces this function owns; every result is checked.
+    unsafe {
+        let explorer = explorer_application()?;
+        crate::process::allow_foreground_handoff();
+        let folder = with_text(&dir.to_string_lossy(), |dir| explorer.NameSpace(dir))?;
+        folder
+            .ParseName(&windows_core::BSTR::from(&*name))?
+            .SetName(&windows_core::BSTR::from(&new_name[..cut]))
+            .ok()?;
+    }
+    // The same name in another case: the old path still answers.
+    let renamed = path.with_file_name(new_name).exists();
+    Ok(renamed && (!path.exists() || name.eq_ignore_ascii_case(new_name)))
 }
 
 #[link(name = "shlwapi")]
