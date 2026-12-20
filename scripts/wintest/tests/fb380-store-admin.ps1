@@ -16,10 +16,11 @@
 # (box.sh ssh <box>) the files pf380-del.txt and pf380-ren.txt in C:\Users\Public\Desktop with rights for
 # administrators only: icacls <file> /inheritance:r /grant:r Administrators:F SYSTEM:F Users:RX
 # Beside the job: uac.sh answer <box> alt+y (a UAC prompt gets Yes). Afterwards: uac.sh admin-off <box>.
-# As a package (13 checks) 0.5.6 fails 6: the file stays, no notice, the old name stays, PecoFence's own question, and
-# the two checks of the log. The portable edition (10 checks) passes on 0.5.6 too.
-# Before a comparison end, as Administrator, the elevated host that Windows keeps from an earlier administrator step
-# (DllHost.exe /Processid:{3AD05575-8857-4850-9277-11B85BDB8E09}): while it lives the package's own step works, 0.5.6's too.
+# As a package (15 checks) 0.5.6 fails 6: the file stays, no notice, the old name stays, PecoFence's own question, and
+# the two checks of the log. The portable edition (12 checks) passes on 0.5.6 too.
+# Windows makes the administrator step in an elevated host (DllHost.exe /Processid:{3AD05575-8857-4850-9277-11B85BDB8E09})
+# that stays alive afterwards, and while it lives the package's own step works, 0.5.6's too. So the steps have it ended
+# before D and before R: they write uac-host-*.txt, and uac.sh answer ends the host as Administrator.
 trap { PfTrap $_; continue }
 $PfAllowLogErrors = $true
 Add-Type -AssemblyName System.Drawing
@@ -101,6 +102,12 @@ function AfterContinue($tag) {
   Start-Sleep -Seconds 4
   return $uac
 }
+# The elevated host of an earlier administrator step is ended from the dev box; false when nobody took the file away.
+function EndHost($tag) {
+  Set-Content "$PfRun\uac-host-$tag.txt" 'x'
+  for ($i = 0; $i -lt 40 -and (Test-Path "$PfRun\uac-host-$tag.txt"); $i++) { Start-Sleep -Milliseconds 500 }
+  return -not (Test-Path "$PfRun\uac-host-$tag.txt")
+}
 function Press($name) { $p = ItemAt 'Box' ([IO.Path]::GetFileNameWithoutExtension($name)); if ($p) { [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400 }; return [bool]$p }
 function PubNames() { return ((Get-ChildItem $Pub -Force | ForEach-Object { $_.Name }) -join ', ') }
 
@@ -122,6 +129,7 @@ $ready = Since 0 'shell helper ready' | Select-Object -Last 1
 Log "packaged: $($script:Packed); $(Short $ready); in the fence: $((@(@(PfJson item list --fence Box) | ForEach-Object { $_.name })) -join ', ')"
 
 Case 'D delete of an administrators-only file'
+Check 'D an elevated host of an earlier administrator step was ended from the dev box' (EndHost 'del') 'uac.sh answer runs beside the job'
 $n0 = (Lines).Count
 $ok = Press 'pf380-del.txt'; [G]::Press(0x2E)
 $asked = Question 'del'
@@ -138,6 +146,7 @@ if ($script:Packed) { Check 'D the question is File Explorer''s' ($script:Asker 
 foreach ($w in @(Denied)) { [L]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
 
 Case 'R rename of an administrators-only file'
+Check 'R an elevated host of an earlier administrator step was ended from the dev box' (EndHost 'ren') 'uac.sh answer runs beside the job'
 $n1 = (Lines).Count
 $script:Asker = ''
 $ok = Press 'pf380-ren.txt'; [G]::Press(0x71); Start-Sleep -Milliseconds 800
