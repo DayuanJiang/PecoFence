@@ -4871,7 +4871,14 @@ async function runTests() {
     assert(!rowShown('openFoldersInside') && !rowShown('autoHeight') && !rowShown('raiseOnHover'), 'A row of one fence shows for several');
     // 锁定: Photos is locked, the two others get it.
     doc.querySelector('[data-fence=locked]').click(); await settle();
-    assert(lastBatch().what === 'batch' && JSON.stringify(lastBatch().changes) === JSON.stringify(['c', 'd', 'n'].map(id => ({ id, prop: 'locked', value: true }))), '锁定: ' + JSON.stringify(lastBatch().changes));
+    assert(lastBatch().what === 'batch' && JSON.stringify(lastBatch().changes) === JSON.stringify(['c', 'n'].map(id => ({ id, prop: 'locked', value: true }))), '锁定: ' + JSON.stringify(lastBatch().changes));
+    // A switch goes to the fences that differ: 向上展开 set again on a fence that has it would
+    // move that fence's title bar, and 撤销 could not take that back.
+    fenceOf('d').expandUpward = true; win().testRefresh(); await settle();
+    doc.querySelector('[data-fence=expandUpward]').click(); await settle();
+    assert(lastBatch().changes.map(c => c.id + '=' + c.value).join() === 'c=true,n=true' && doc.getElementById('toastText').textContent === '已应用到 2 个栅栏', '向上展开 with one fence that has it: ' + JSON.stringify(lastBatch().changes) + ' ' + doc.getElementById('toastText').textContent);
+    doc.getElementById('toastUndo').click(); await settle();
+    assert(lastBatch().what === 'batch_undo' && lastBatch().changes.map(c => c.id + '=' + c.value).join() === 'c=false,n=false' && fenceOf('d').expandUpward === true, 'Undo of 向上展开 touched the fence that had it: ' + JSON.stringify(lastBatch().changes));
     // 为空时自动隐藏 is not for a tool fence, and says so by its count.
     assert(rowNote('hideWhenEmpty') === '只用于其中 2 个', '为空时自动隐藏 does not say that it leaves the note out: ' + rowNote('hideWhenEmpty'));
     doc.querySelector('[data-fence=hideWhenEmpty]').click(); await settle();

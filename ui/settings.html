@@ -3342,11 +3342,13 @@
   const batchAlsoChanges = (f, prop, next) => prop === 'tint' ? (!next && f.titleColor === 'tint' ? ['titleColor'] : [])
     : prop === 'foldersFirst' ? (next && f.sort === 'manual' ? ['sort'] : [])
     : prop === 'sort' ? (next === 'manual' && f.foldersFirst ? ['foldersFirst'] : []) : [];
-  // Every one of the fences gets the value, also one that has it already: the page's state can
-  // be a change behind the program's (a key held down in a list). A fence that is gone since the
-  // row was drawn is left out.
+  // A choice of a list or a slider goes to every one of the fences, also to one that has the
+  // value already: the page's state can be a change behind the program's (a key held down in a
+  // list). A switch goes to the fences that differ: 向上展开 set again on a fence that has it
+  // moves that fence's title bar, which 撤销 could not take back. A fence that is gone since
+  // the row was drawn is left out.
   function sendFenceBatch(prop, targets, next) {
-    targets = targets.map(f => fenceById(f.id)).filter(Boolean);
+    targets = targets.map(f => fenceById(f.id)).filter(f => f && (typeof next !== 'boolean' || !!f[prop] !== next));
     if (!targets.length) return;
     const windows = new Set(targets.map(windowOfFence));
     // The fences 撤销 sets back: these, and for a window's property every tab of it.
