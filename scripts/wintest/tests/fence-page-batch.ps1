@@ -10,11 +10,14 @@
 #   D  向上展开 for a rolled fence and another one, and its 撤销: the strip is back where it stood
 #   E  a tab's check box takes its whole window; 锁定位置和大小 is set once, for the window
 #   F  所有栅栏: every fence, a fence made meanwhile joins, 标题字号 reaches every fence and
-#      tab, 撤销, and a second click is back at the one fence
+#      tab, 撤销; 图标大小 and 排序方式 reach 「桌面」 arranged like the desktop too; a second
+#      click is back at the one fence
 #   G  fences deleted while they are edited together leave; with one left the page is back at
 #      that fence
 #   H  the keyboard in the list (real keys): arrows pick, Ctrl+arrows only move, Space checks,
 #      Ctrl+A is every fence, Enter is the row alone
+#   K  a note merged into a fence of icons (a tool as a tab): its check box takes the window,
+#      the window's switch reaches it, 文字大小 is its alone, 图标大小 is not sent for it
 #   I  a window too narrow for the list: the drop-down with 所有栅栏 beside it; wide again, the list
 #   J  30 fences: the box above the list filters them, the pick outlasts the filter, and a
 #      change of all of them is one message
@@ -87,6 +90,8 @@ function ArrowIn([string]$id, $vk = 0x28, $wait = 1200) {
   Js "(() => { const s = document.getElementById('$id'); s.scrollIntoView({ block: 'center' }); s.focus(); return true; })()" | Out-Null
   [G]::Press($vk); Start-Sleep -Milliseconds $wait
 }
+# What stands under a row's name while several fences are edited (不同设置, 只用于其中 N 个).
+function RowNote([string]$prop) { return "$(Js "(() => { const e = document.querySelector('[data-fence=$prop]'); return ((e && e.closest('.card').querySelector('.fence-mixed-indicator')) || {}).textContent || ''; })()")" }
 function FocusRow() { return "$(Js "document.activeElement.classList.contains('fence-row') ? document.activeElement.dataset.id : ''")" }
 
 Case 'setup'
@@ -204,8 +209,23 @@ $sizes = Values $all 'titleSize'
 Check 'F3 标题字号 one step down: every fence and the tab' ($sizes -eq (@($all | ForEach-Object { 'large' }) -join ',') -and (Toast) -match '^已应用到 [67] 个栅栏$') "$sizes; notice '$(Toast)'"
 Undo
 Check 'F4 撤销: every fence has its own again' ((Values $all 'titleSize') -eq (@($all | ForEach-Object { 'normal' }) -join ',')) (Values $all 'titleSize')
+# 「桌面」 arranged like the desktop has no look and no view of its own; the size, the spacing, the
+# names and the order of its icons go with the other fences. The note holds no icons.
+$icons = @('工作', '资料', '游戏', '照片', '新来的', $inbox)
+Js "(() => { const s = document.getElementById('fenceIconSize'); s.scrollIntoView({ block: 'center' }); s.focus(); return true; })()" | Out-Null
+[G]::Press(0x27); Start-Sleep -Milliseconds 2500
+$sizes = Values $icons 'iconSize'; $note = "$((FenceGet '便签').iconSize)"
+Check 'F5 图标大小 for all fences: every fence of icons and 「桌面」' ($sizes -match '^(\d+)(,\1){5}$' -and $sizes -notmatch '^48,' -and (Toast) -eq '已应用到 6 个栅栏') "工作,资料,游戏,照片,新来的,$($inbox): $sizes; 便签 $note; notice '$(Toast)'"
+Undo; Start-Sleep -Milliseconds 800
+Check 'F6 撤销: 48 again, 「桌面」 too' ((Values $icons 'iconSize') -eq '48,48,48,48,48,48') (Values $icons 'iconSize')
+$sorts = Values $icons 'sort'
+ArrowIn 'fenceSort'
+$chosen = "$(Js "document.getElementById('fenceSort').value")"
+$sorted = Values $icons 'sort'
+Undo
+Check 'F7 排序方式 for all fences reaches 「桌面」, and 撤销 gives each its order back' ($chosen -ne '__mixed' -and $sorted -eq (@($icons | ForEach-Object { $chosen }) -join ',') -and $sorted -ne $sorts -and (Values $icons 'sort') -eq $sorts) "before $sorts; chosen '$chosen': $sorted; after 撤销 $(Values $icons 'sort')"
 PageClick '#fenceList .fence-row.all .name'; Start-Sleep -Milliseconds 800
-Check 'F5 a second click is back at the one fence' ((Bar) -eq '' -and (Edited) -eq '游戏' -and (RingIs @('游戏'))) "bar '$(Bar)'; rows $(Edited); ringed: $($script:Ring -join ',')"
+Check 'F8 a second click is back at the one fence' ((Bar) -eq '' -and (Edited) -eq '游戏' -and (RingIs @('游戏'))) "bar '$(Bar)'; rows $(Edited); ringed: $($script:Ring -join ',')"
 
 Case 'G fences deleted while they are edited together'
 PageClick (Row '照片' '.box'); PageClick (Row '新来的' '.box'); Start-Sleep -Milliseconds 600
@@ -241,6 +261,31 @@ Check 'H5 Ctrl+A is every fence' ((Bar) -eq '同时修改全部 6 个栅栏') "b
 $at = FocusRow
 [G]::Press(0x0D); Start-Sleep -Milliseconds 600
 Check 'H6 Enter edits the row alone' ((Bar) -eq '' -and (PickedFence) -eq $at) "bar '$(Bar)'; picked $($script:IdTitle[(PickedFence)]); focus was on $($script:IdTitle[$at])"
+
+Case 'K a tool that is a tab comes with its fence'
+Pf fence merge '便签' --into '游戏' | Out-Null; Start-Sleep -Milliseconds 1800
+FenceIds
+$row = Js "(() => { const r = [...document.querySelectorAll('#fenceList .fence-row')].find(r => r.dataset.id === '$($script:Id['便签'])'); return r ? { tab: r.classList.contains('tab'), label: r.getAttribute('aria-label'), under: r.previousElementSibling.dataset.id } : null; })()"
+Check 'K1 the note is a row under the fence it is a tab of' ($row -and $row.tab -and $row.under -eq $script:Id['游戏'] -and $row.label -eq '便签（游戏 的标签页）') ($row | ConvertTo-Json -Compress)
+PageClick (Row '照片'); PageClick (Row '便签' '.box'); Start-Sleep -Milliseconds 800
+Check 'K2 the note''s check box takes its window' ((Edited) -eq '游戏,便签,照片' -and (Bar) -eq '同时修改 3 个栅栏：游戏、便签、照片' -and (RingIs @('游戏', '照片'))) "rows $(Edited); bar '$(Bar)'; ringed: $($script:Ring -join ',')"
+Check 'K3 文字大小 is the note''s alone and 为空时自动隐藏 the two fences'' of icons, and the rows say so' ((RowNote 'textSize') -eq '只用于其中 1 个' -and (RowNote 'hideWhenEmpty') -eq '只用于其中 2 个' -and (RowNote 'iconSize') -eq '只用于其中 2 个' -and (RowNote 'locked') -eq '') "文字大小 '$(RowNote 'textSize')', 为空时自动隐藏 '$(RowNote 'hideWhenEmpty')', 图标大小 '$(RowNote 'iconSize')', 锁定 '$(RowNote 'locked')'"
+PageClick '[data-fence=locked]'; Start-Sleep -Milliseconds 1200
+$locked = Values @('游戏', '便签', '照片', '工作') 'locked'
+Check 'K4 锁定位置和大小: the window with the note and the other one' ($locked -eq 'True,True,True,False' -and (Toast) -eq '已应用到 3 个栅栏' -and (LastLine 'settings: options set on several fences' @('prop="?locked', 'fences=2', 'changed=2'))) "游戏,便签,照片,工作: $locked; notice '$(Toast)'; $script:Line"
+Undo
+ArrowIn 'fenceTextSizeSel'
+$text = Values @('便签') 'textSize'
+Check 'K5 文字大小 one step down: the note' ($text -eq 'large' -and (Toast) -eq '已应用到 1 个栅栏' -and (Values @('游戏', '便签', '照片') 'locked') -eq 'False,False,False') "便签 $text; notice '$(Toast)'; locked $(Values @('游戏', '便签', '照片') 'locked')"
+Undo
+Js "(() => { const s = document.getElementById('fenceIconSize'); s.scrollIntoView({ block: 'center' }); s.focus(); return true; })()" | Out-Null
+[G]::Press(0x27); Start-Sleep -Milliseconds 2500
+$sizes = Values @('游戏', '照片') 'iconSize'
+Check 'K6 图标大小: the two fences of icons, nothing sent for the note' ($sizes -match '^(\d+),\1$' -and $sizes -ne '48,48' -and (Toast) -eq '已应用到 2 个栅栏' -and (LastLine 'settings: options set on several fences' @('prop="?iconSize', 'fences=2', 'skipped=0')) -and (Values @('便签') 'textSize') -eq 'normal') "游戏,照片: $sizes; notice '$(Toast)'; 便签 文字大小 $(Values @('便签') 'textSize'); $script:Line"
+Undo
+Pf fence detach '便签' | Out-Null; Start-Sleep -Milliseconds 1500
+FenceIds
+Check 'K7 the note taken out again leaves the edited fences whole' ((Edited) -ne '' -and (Values @('游戏', '照片') 'iconSize') -eq '48,48') "rows $(Edited); bar '$(Bar)'; sizes $(Values @('游戏', '照片') 'iconSize')"
 
 Case 'I a window too narrow for the list'
 PageClick (Row '游戏'); PageClick (Row '照片' '.box'); Start-Sleep -Milliseconds 500
