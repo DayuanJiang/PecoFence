@@ -441,7 +441,7 @@
   "其他栅栏隐藏时，这个栅栏仍留在桌面上": "Ce groupe reste sur le Bureau quand les autres sont masqués",
   "贴到屏幕顶边并收起，鼠标悬停时展开，像一个下拉抽屉": "Fixé en haut de l’écran et replié, il se développe au survol, comme un tiroir",
   "悬停展开时显示在窗口前面": "Afficher au premier plan au survol",
-  "停靠在屏幕顶部时，悬停展开的栅栏会临时显示在普通窗口前面，键盘焦点留在原窗口": "Lorsqu’un groupe ancré en haut se déploie au survol, il passe temporairement devant les fenêtres normales. Le focus clavier reste dans la fenêtre active.",
+  "收起的栅栏被鼠标悬停展开时，临时显示在普通窗口前面，鼠标移开后回到窗口下面；键盘焦点留在原窗口": "Lorsqu’un groupe replié se déploie au survol, il passe temporairement devant les fenêtres normales, puis revient derrière elles quand le pointeur le quitte. Le focus clavier reste dans la fenêtre active.",
   "关闭后双击子文件夹改为在资源管理器中打开": "Désactivé, le double-clic ouvre les sous-dossiers dans l’Explorateur",
   "在栅栏里显示文件夹的内容，点向上箭头或按 Backspace 回到原来的图标": "Affiche le contenu du dossier dans le groupe ; la flèche vers le haut ou Retour arrière ramène ses icônes",
   "在标题前显示一个小文件夹图标": "Afficher une petite icône de dossier avant le titre",

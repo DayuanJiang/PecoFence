@@ -441,7 +441,7 @@
   "其他栅栏隐藏时，这个栅栏仍留在桌面上": "Kutuları gizlemek için masaüstüne çift tıkladığınızda bu kutu kalır",
   "贴到屏幕顶边并收起，鼠标悬停时展开，像一个下拉抽屉": "Üste yerleştir ve topla; üzerine gelince çekmece gibi açılsın",
   "悬停展开时显示在窗口前面": "Üzerine gelince öne getir",
-  "停靠在屏幕顶部时，悬停展开的栅栏会临时显示在普通窗口前面，键盘焦点留在原窗口": "Ekranın üstünde, üzerine gelince açılan kutu geçici olarak normal pencerelerin üstünde görünür. Klavye odağı mevcut pencerede kalır.",
+  "收起的栅栏被鼠标悬停展开时，临时显示在普通窗口前面，鼠标移开后回到窗口下面；键盘焦点留在原窗口": "Toplanmış bir kutu, üzerine gelince açıldığında geçici olarak normal pencerelerin üstünde görünür; işaretçi ayrılınca yeniden arkalarına geçer. Klavye odağı mevcut pencerede kalır.",
   "关闭后双击子文件夹改为在资源管理器中打开": "Kapalıyken alt klasöre çift tıklamak onu Dosya Gezgini'nde açar",
   "在栅栏里显示文件夹的内容，点向上箭头或按 Backspace 回到原来的图标": "Klasörün içeriğini kutuda gösterir; yukarı ok veya Backspace simgelerine geri döndürür",
   "在标题前显示一个小文件夹图标": "Başlıktan önce küçük bir klasör simgesi göster",

@@ -33,7 +33,7 @@ const fixture = {
     ],
   },
   fences: [
-    { id: 'fence-a', title: 'Documents', kind: 'virtual', host: null, dockedTop: true, virtualDesktops: ['{B}'], iconSize: 48, spacing: 'normal', spacingPx: 0, labelLines: 2, layout: 'icons', iconAlign: 'left', autoHeight: false, locked: false, excludeFromQuickHide: false, opacity: 'default', tint: null, titleColor: 'theme', titleSize: 'normal', titleOnHover: 'default', openFoldersInside: false, portal: null },
+    { id: 'fence-a', title: 'Documents', kind: 'virtual', host: null, virtualDesktops: ['{B}'], iconSize: 48, spacing: 'normal', spacingPx: 0, labelLines: 2, layout: 'icons', iconAlign: 'left', autoHeight: false, locked: false, excludeFromQuickHide: false, opacity: 'default', tint: null, titleColor: 'theme', titleSize: 'normal', titleOnHover: 'default', openFoldersInside: false, portal: null },
     { id: 'fence-b', title: 'Images', kind: 'virtual', host: 'Documents', iconSize: 96, spacing: 'loose', spacingPx: 16, labelLines: 1, layout: 'list', autoHeight: true, locked: false, excludeFromQuickHide: false, opacity: 'transparent', tint: null, tabColor: 'E74856', titleColor: 'theme', titleSize: 'normal', titleOnHover: 'default', portal: null },
     { id: 'inbox', title: 'Desktop', kind: 'inbox', host: null, iconSize: 48, spacing: 'normal', spacingPx: 0, labelLines: 3, layout: 'icons', autoHeight: false, locked: true, excludeFromQuickHide: true, opacity: 'solid', tint: '0078D4', tintTitleOnly: true, titleColor: 'tint', titleSize: 'large', titleOnHover: 'hover', hideWhenEmpty: true, desktopLayout: true, openFoldersInside: true, expandUpward: true, portal: null },
     { id: 'portal', title: 'Portal', kind: 'portal', host: null, iconSize: 32, spacing: 'compact', spacingPx: -12, labelLines: 0, layout: 'icons', iconAlign: 'center', autoHeight: false, locked: false, excludeFromQuickHide: false, opacity: 'clear', tint: '123456', titleColor: 'ABCDEF', titleSize: 'small', titleOnHover: 'always', portal: { navigate: true, titleIcon: false } },
@@ -1217,16 +1217,16 @@ async function runTests() {
     assert(!doc.getElementById('fenceNameLines').classList.contains('disabled') && doc.querySelector('[data-fence=labelLines]').value === '0', 'No-labels choice not shown');
     assert([...doc.querySelectorAll('#fenceLabelLines option')].map(o => o.value + o.textContent).join() === '0不显示,1一行,2两行,3三行', 'Icon label choices wrong');
   });
-  await test('Docked fence hover raise is an opt-in switch below docking and posts to the selected fence', async () => {
+  await test('Hover raise is an opt-in switch of every fence, below docking, and posts to the selected fence', async () => {
     doc.querySelector('[data-page=fences]').click();
     change(doc, 'fenceSel', 'fence-a');
     const toggle = doc.querySelector('[data-fence=raiseOnHover]');
-    // The row is there only for a fence docked at the top of the screen (the host's dockedTop).
-    assert(!doc.getElementById('fenceRaiseOnHover').hidden, 'Hover raise not offered for a docked fence');
+    // The row is there for every fence: any rolled-up fence that a hover opens can use it.
+    const offered = () => { const c = doc.getElementById('fenceRaiseOnHover'); return !c.hidden && c.style.display !== 'none'; };
+    assert(offered(), 'Hover raise not offered for a fence');
     change(doc, 'fenceSel', 'portal');
-    assert(doc.getElementById('fenceRaiseOnHover').hidden, 'Hover raise offered for a fence that is not docked');
+    assert(offered(), 'Hover raise not offered for a folder fence');
     change(doc, 'fenceSel', 'fence-a');
-    assert(!doc.getElementById('fenceRaiseOnHover').hidden, 'Hover raise not offered again for the docked fence');
     assert(toggle.getAttribute('aria-checked') === 'false', 'An older fence starts with hover raise enabled');
     assert(toggle.closest('.card').previousElementSibling.querySelector('#fenceDock'), 'The switch is separated from docking');
     toggle.click();

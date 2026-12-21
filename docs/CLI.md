@@ -179,10 +179,9 @@ above it, else downward, for fences resting on the taskbar; opened upward, the r
 the top of the fence, and it is back at its place when the fence rolls up;
 `bottomAnchored` in `fence get` says whether the bottom edge is the one that stays put, which
 `fence resize --h` and `fence fit` keep), `raiseOnHover` (off by default, temporarily raises a
-top-docked fence above normal windows when the pointer expands it, without taking keyboard focus;
-a tab uses its host window's setting; the key can be set for every fence and does nothing for
-one that is not docked at the top: rolled up with its title row on the top edge of its screen,
-as `fence dock-top` leaves it; Settings shows the switch only for such a fence), `excludeFromQuickHide`, `opacity`
+rolled-up fence above normal windows while the pointer's hover holds it open, without taking
+keyboard focus, and puts it back under them when it rolls up; a tab uses its host window's
+setting; until 0.5.6 it worked only for a fence docked at the top of its screen), `excludeFromQuickHide`, `opacity`
 default/clear/solid/transparent (transparent: no glass, rim or shadow until the pointer is over the
 fence), `tint` `"#RRGGBB"` or `null`, `tintTitleOnly` (the tint washes only the title row),
 `tabColor` `"#RRGGBB"` or `null` (the bar under the fence's tab in a tab strip; `null` follows its

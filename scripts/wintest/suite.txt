@@ -521,8 +521,12 @@ o3-chrome          4   ec2    release owner3-ux3-chrome.ps1
 o3-chrome-scale    3   resize release free-placement.ps1             --steps owner3-ux3-chrome-scale.ps1
 # PR #295, 「悬停展开时显示在窗口前面」: the drawer in front of an ordinary window, below a pinned one (also when that one is the lowest of the topmost band), the keyboard stays, the icon menu above it.
 hover-front        1   ec2    release hover-front.ps1
-# The option's row in 栅栏选项: only for a fence docked at the top; it comes with 停靠 and with the mouse, goes when the fence is dragged away or opened for good, the value stays.
+# The option's row in 栅栏选项: there for every fence (0.5.6: only for one docked at the top); its switch sets the chosen fence, and the row stays when the fence is rolled up or docked.
 hover-front-row    1   ec2    debug   hover-front-row.ps1
+# GitHub #342, feedback #143: the switch works for every rolled-up fence that a hover opens, wherever it stands (0.5.6: only docked at the top). A rolled fence in the middle of the screen under another program's window: off, it opens behind the window; on, in front of it with the keyboard left where it was, and back under the window when the pointer leaves; with 点击展开 the pointer alone raises nothing; a window that fills the screen keeps the pointer from the fence (3 of 14 checks fail on 0.5.6). The manual line: the window over the fence runs as administrator (pf must be an administrator whom UAC does not ask: uac.sh admin-on).
+hover-front-any    2   ec2    release hover-front-any.ps1
+hover-front-any-150 3  resize release free-placement.ps1             --part ABCF --steps hover-front-any.ps1 --var Scale=150
+hover-front-any-admin 1 manual release hover-front-any.ps1           --var Part=E
 o3-icons-A         2   ec2    release owner3-ux3-icons.ps1           --var Part=A
 o3-icons-B         2   ec2    release owner3-ux3-icons.ps1           --var Part=B
 o3-icons-C         1   ec2    release owner3-ux3-icons.ps1           --var Part=C

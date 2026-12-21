@@ -2658,11 +2658,12 @@ impl FenceWindow {
         self.view.borrow().as_ref().is_some_and(|v| v.peeking)
     }
 
-    pub fn hover_expanded_at_top(&self) -> bool {
+    /// Open by the pointer's hover over its rolled title row (not by a file dragged onto it).
+    pub fn hover_expanded_by_pointer(&self) -> bool {
         self.view
             .borrow()
             .as_ref()
-            .is_some_and(|v| v.peeking && v.pointer_peek && v.at_edge_top())
+            .is_some_and(|v| v.peeking && v.pointer_peek)
     }
 
     /// Ends a peek without rolling back (the fence stays expanded).

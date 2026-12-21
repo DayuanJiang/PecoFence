@@ -1648,9 +1648,6 @@ impl FenceViewState {
             return false;
         }
         self.edge_top = at_edge;
-        if !at_edge && self.peeking {
-            self.queue.push(Command::EndHoverFront(self.hwnd));
-        }
         true
     }
 

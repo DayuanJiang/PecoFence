@@ -544,7 +544,8 @@ pub struct DesktopAnchor {
     /// Fences a hover peek brought to the top (`raise_for_hover`), with the place in `fences` they
     /// go back to when the peek ends.
     hover_raised: Vec<(HWND, usize)>,
-    /// A docked fence and its shadow temporarily at the bottom of the topmost band.
+    /// A fence that a hover opened, and its shadow, temporarily at the bottom of the topmost
+    /// band (「悬停展开时显示在窗口前面」).
     hover_front: Option<(HWND, Option<HWND>)>,
     show_desktop_active: bool,
     /// When show desktop began (how long it lasted goes into the log when it ends).
@@ -1295,7 +1296,7 @@ impl DesktopAnchor {
             None
         };
         if let Some(why) = why_not {
-            tracing::info!(why, "docked fence not raised above the windows for a hover");
+            tracing::info!(why, "fence not raised above the windows for a hover");
             return;
         }
         if let Some((previous, _)) = self.hover_front {
@@ -1315,14 +1316,14 @@ impl DesktopAnchor {
         });
         self.hover_front = Some((hwnd, shadow));
         if let Err(error) = raised {
-            tracing::warn!(%error, "docked fence not raised above the windows for a hover: Windows refused");
+            tracing::warn!(%error, "fence not raised above the windows for a hover: Windows refused");
             self.clear_hover_front();
             self.reanchor("hover raise failed");
         } else if !desktop::is_topmost(hwnd) || shadow.is_some_and(|sh| !desktop::is_topmost(sh)) {
             tracing::warn!(
                 fence_topmost = desktop::is_topmost(hwnd),
                 shadow_topmost = shadow.map(desktop::is_topmost),
-                "docked fence not raised above the windows for a hover: it did not enter the topmost band"
+                "fence not raised above the windows for a hover: it did not enter the topmost band"
             );
             self.clear_hover_front();
             self.reanchor("hover raise not applied");
@@ -1330,7 +1331,7 @@ impl DesktopAnchor {
             tracing::info!(
                 shadow = shadow.is_some(),
                 ms = started.elapsed().as_secs_f32() * 1000.0,
-                "docked fence raised above the windows for a hover"
+                "fence raised above the windows for a hover"
             );
         }
     }
@@ -1342,11 +1343,11 @@ impl DesktopAnchor {
                     if desktop::is_topmost(hwnd)
                         && let Err(error) = desktop::set_topmost(hwnd, false)
                     {
-                        tracing::warn!(%error, "docked fence still above the windows after a hover: Windows refused");
+                        tracing::warn!(%error, "fence still above the windows after a hover: Windows refused");
                     }
                 }
             });
-            tracing::info!("docked fence back among the fences after a hover");
+            tracing::info!("fence back among the fences after a hover");
         }
     }
 

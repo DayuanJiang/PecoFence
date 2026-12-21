@@ -441,7 +441,7 @@
   "其他栅栏隐藏时，这个栅栏仍留在桌面上": "When you double-click the desktop to hide fences, this one stays",
   "贴到屏幕顶边并收起，鼠标悬停时展开，像一个下拉抽屉": "Dock and roll up at the top; hover to expand like a drawer",
   "悬停展开时显示在窗口前面": "Bring to front on hover",
-  "停靠在屏幕顶部时，悬停展开的栅栏会临时显示在普通窗口前面，键盘焦点留在原窗口": "At the top of the screen, a fence that expands on hover temporarily appears above normal windows. Keyboard focus stays in the current window.",
+  "收起的栅栏被鼠标悬停展开时，临时显示在普通窗口前面，鼠标移开后回到窗口下面；键盘焦点留在原窗口": "A rolled-up fence that expands on hover temporarily appears above normal windows and goes back under them when the pointer leaves. Keyboard focus stays in the current window.",
   "关闭后双击子文件夹改为在资源管理器中打开": "When off, double-clicking a subfolder opens it in File Explorer",
   "在栅栏里显示文件夹的内容，点向上箭头或按 Backspace 回到原来的图标": "Shows the folder's contents in the fence; the up arrow or Backspace brings back its icons",
   "在标题前显示一个小文件夹图标": "Show a small folder icon before the title",
