@@ -3243,9 +3243,11 @@
   const desktopIconsFence = f => !!f.desktopLayout && !f.tabbed;
   const iconsShown = f => !(f.layout === 'list' || f.layout === 'details') || (!!f.desktopLayout && !f.tabbed);
   // Whether a fence of this kind has the property at all: 「桌面」 arranged like the desktop has
-  // no plate, title or view; a tool fence holds no icons.
+  // no plate, title or view, but its icons have a size, a spacing, names and an order; a tool
+  // fence holds no icons.
+  const DESKTOP_ICONS_PROPS = ['iconSize', 'spacingPx', 'labelLines', 'sort'];
   const batchKindHas = (f, prop) => BATCH_BEHAVIOUR.includes(prop) ? prop !== 'hideWhenEmpty' || !f.tool
-    : !desktopIconsFence(f) && (!LAYOUT_PROPS.includes(prop) || !f.tool);
+    : (!desktopIconsFence(f) || DESKTOP_ICONS_PROPS.includes(prop)) && (!LAYOUT_PROPS.includes(prop) || !f.tool);
   // Whether the property does anything on this fence as it is now, as for a single fence:
   // 文字大小 on notes and script fences, 只给标题栏上色 with a tint, 鼠标移入时保持透明 with 全透明,
   // 图标名称 where icons show.
@@ -3313,8 +3315,8 @@
       }
       // Under the row's name: 不同设置 where the control cannot say it itself, and how many of
       // the edited fences the row is about when it is not all of them (「桌面」 arranged like the
-      // desktop, which has no look and no view of its own, is not counted for those rows).
-      const could = oncePerWindow(scope.filter(f => BATCH_BEHAVIOUR.includes(prop) || !desktopIconsFence(f)), prop).length;
+      // desktop is not counted for the rows of a look or a view, which it does not have).
+      const could = oncePerWindow(scope.filter(f => BATCH_BEHAVIOUR.includes(prop) || !desktopIconsFence(f) || DESKTOP_ICONS_PROPS.includes(prop)), prop).length;
       const notes = [mixed && (el.tagName !== 'SELECT' || el === tint) ? t("不同设置") : '', targets.length < could ? tf("只用于其中 {0} 个", targets.length) : ''].filter(Boolean);
       if (notes.length) {
         const label = document.createElement('div');

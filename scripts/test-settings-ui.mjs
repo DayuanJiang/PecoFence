@@ -5093,6 +5093,40 @@ async function runTests() {
     release('fenceIconSize');
   });
 
+  await test('栅栏: 「桌面」 arranged like the desktop takes 图标大小, 图标间距, 图标名称 and 排序方式 with the other fences; its look and its view stay out', async () => {
+    await openList();
+    fenceRow(doc, 'c').click(); fenceRow(doc, 'all').click(); await settle();
+    // 排序方式: every fence that holds icons, 「桌面」 among them; the note is left out and the row says so.
+    assert(rowNote('sort') === '只用于其中 5 个' && rowNote('opacity') === '', 'The counts with 「桌面」 and a note among all: ' + rowNote('sort') + ' | ' + rowNote('opacity'));
+    change(doc, 'fenceSort', 'name'); await settle();
+    assert(lastBatch().changes.map(c => c.id).join() === 'a,c,b,d,inbox' && fenceOf('inbox').sort === 'name' && doc.getElementById('toastText').textContent === '已应用到 5 个栅栏', '排序方式 for all fences: ' + JSON.stringify(lastBatch().changes));
+    doc.getElementById('toastUndo').click(); await settle();
+    assert(lastBatch().what === 'batch_undo' && fenceOf('inbox').sort === 'manual' && fenceOf('c').sort === 'manual', 'Undo of 排序方式 did not reach 「桌面」: ' + JSON.stringify(lastBatch().changes));
+    // 图标名称 (Plans is a list and shows no icons), 图标大小 and 图标间距.
+    change(doc, 'fenceLabelLines', '1'); await settle();
+    assert(lastBatch().changes.map(c => c.id).join() === 'a,c,d,inbox' && fenceOf('inbox').labelLines === 1, '图标名称 for all fences: ' + JSON.stringify(lastBatch().changes));
+    slide('fenceIconSize', '96'); release('fenceIconSize'); await settle();
+    assert(lastBatch().changes.map(c => c.id + '=' + c.value).join() === 'a=96,c=96,b=96,d=96,inbox=96' && fenceOf('inbox').iconSize === 96, '图标大小 for all fences: ' + JSON.stringify(lastBatch().changes));
+    slide('fenceSpacing', '16'); release('fenceSpacing'); await settle();
+    assert(lastBatch().changes.some(c => c.id === 'inbox' && c.prop === 'spacingPx' && c.value === 16), '图标间距 for all fences: ' + JSON.stringify(lastBatch().changes));
+    // Its look and its view: not sent, and not counted.
+    change(doc, 'fenceOpacity', 'solid'); await settle();
+    assert(!lastBatch().changes.some(c => c.id === 'inbox') && lastBatch().changes.length === 4, '不透明度 reached 「桌面」: ' + JSON.stringify(lastBatch().changes));
+    change(doc, 'fenceLayout', 'list'); await settle();
+    assert(!lastBatch().changes.some(c => c.id === 'inbox') && fenceOf('inbox').layout === 'icons', '视图 reached 「桌面」: ' + JSON.stringify(lastBatch().changes));
+    doc.querySelector('[data-fence=reverse]').click(); await settle();
+    assert(!lastBatch().changes.some(c => c.id === 'inbox'), '倒序 reached 「桌面」: ' + JSON.stringify(lastBatch().changes));
+    // 「桌面」 and one fence by the check boxes: the same.
+    fenceRow(doc, 'inbox').click(); boxOf('d').click(); await settle();
+    assert(rowShown('iconSize') && rowShown('sort') && rowNote('iconSize') === '' && rowShown('opacity'), 'Rows for 「桌面」 and one fence: ' + rowNote('iconSize'));
+    slide('fenceIconSize', '32'); release('fenceIconSize'); await settle();
+    assert(lastBatch().changes.map(c => c.id + '=' + c.value).sort().join() === 'd=32,inbox=32', '图标大小 for 「桌面」 and one fence: ' + JSON.stringify(lastBatch().changes));
+    // 「桌面」 shown as an ordinary fence (像桌面一样排列 off) takes everything.
+    fenceOf('inbox').desktopLayout = false; win().testRefresh(); await settle();
+    change(doc, 'fenceOpacity', 'clear'); await settle();
+    assert(lastBatch().changes.map(c => c.id).sort().join() === 'd,inbox', '不透明度 for 「桌面」 shown as an ordinary fence: ' + JSON.stringify(lastBatch().changes));
+  });
+
   document.getElementById('summary').textContent = `${passed} passed; ${failed} failed`;
   document.title = failed ? 'FAIL — settings UI regressions' : 'PASS — settings UI regressions';
   window.testResults = { passed, failed };
