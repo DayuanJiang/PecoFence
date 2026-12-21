@@ -492,7 +492,8 @@ Check 'settings open over CDP' $ok
 function PageFence($id) {
   Pf fence open-options $id | Out-Null
   Start-Sleep -Milliseconds 800
-  return (JsWait "document.getElementById('fenceSel').value === '$id'" 10)
+  for ($i = 0; $i -lt 50 -and (PickedFence) -ne "$id"; $i++) { Start-Sleep -Milliseconds 200 }
+  return ((PickedFence) -eq "$id")
 }
 # Focuses the select and moves to `$value` with the arrow keys (real keyboard input).
 function PageArrowPick($sel, $value) {

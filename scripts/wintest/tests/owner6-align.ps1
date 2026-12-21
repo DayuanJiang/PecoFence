@@ -601,7 +601,7 @@ if ($Part -match 'P') {
   Start-Sleep -Milliseconds 800
   $id = (FenceGet 'OaP').id | ConvertTo-Json
   $set = "(id, v) => { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event('change', { bubbles: true })); return e.value; }"
-  Js "($set)('fenceSel', $id)" | Out-Null
+  PickFence ($id | ConvertFrom-Json) | Out-Null
   Start-Sleep -Milliseconds 800
   $row = "document.getElementById('fenceTransparentOnHover')"
   $h0 = Js "$row.hidden"

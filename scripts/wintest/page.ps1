@@ -140,6 +140,32 @@ function PagePick([string]$sel, [string]$value, [int]$i = 0) {
   $now = Js "document.querySelectorAll($q)[$i].value"
   if ($now -ne $value) { throw "picked '$now' instead of '$value' in $sel [$i]" }
 }
+# ---- Settings › 栅栏: which fence the page edits. The fences are a list beside the settings
+# (#fenceList, a row per fence) and, in a window too narrow for the list, a drop-down
+# (#fenceSel); a build before the list has the drop-down alone. The steps go through these
+# helpers, which hold for all three.
+# Whether the list of fences shows.
+function FenceListShown() { return [bool](Js "(() => { const l = document.getElementById('fenceList'); return !!l && l.getClientRects().length > 0; })()") }
+# The fences the page offers, in its order, each with id and label. The label is the fence's
+# name and, in brackets, what the page says about it (a tab's group, a folder fence, 空，已隐藏,
+# its virtual desktops): the name a screen reader hears for the row, or the drop-down's entry.
+function PageFences() { return @(Js "(() => { const l = document.getElementById('fenceList'); const rows = l && l.getClientRects().length ? [...l.querySelectorAll('.fence-row:not(.all)')] : []; return rows.length ? rows.map(r => ({ id: r.dataset.id, label: r.getAttribute('aria-label') })) : [...document.querySelectorAll('#fenceSel option')].filter(o => !o.disabled).map(o => ({ id: o.value, label: o.textContent })); })()") }
+# The id of the one fence the page edits ('' while several are edited together).
+function PickedFence() { return "$(Js "document.getElementById('fenceSel').value")" }
+# Edits one fence alone, the way the page does it: the page's click on the fence's row, or the
+# drop-down's change where the list does not show. $id: the fence's id, or with -Label a text
+# its label contains. -Page shows the page 栅栏 first. Returns the id the page then edits
+# ($null with -Label when no fence has that text).
+function PickFence([string]$id, [switch]$Label, [switch]$Page) {
+  if ($Page) { Js "(() => { document.querySelector('nav a[data-page=fences]').click(); return true; })()" | Out-Null }
+  if ($Label) {
+    $id = "$((PageFences | Where-Object { "$($_.label)".Contains($id) } | Select-Object -First 1).id)"
+    if (-not $id) { return $null }
+  }
+  $q = $id | ConvertTo-Json
+  Js "(() => { const l = document.getElementById('fenceList'), row = l && l.getClientRects().length ? [...l.querySelectorAll('.fence-row')].find(r => r.dataset.id === $q) : null; if (row) row.click(); else { const s = document.getElementById('fenceSel'); s.value = $q; s.dispatchEvent(new Event('change', { bubbles: true })); } return true; })()" | Out-Null
+  return (PickedFence)
+}
 # The settings page's message bar: { on, error, text }.
 function PageToast() { return Js "(() => { const e = document.getElementById('toast'); return { on: e.classList.contains('on'), error: e.classList.contains('error'), text: document.getElementById('toastText').textContent }; })()" }
 

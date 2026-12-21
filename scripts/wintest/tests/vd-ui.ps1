@@ -197,7 +197,8 @@ $h = SettingsScrolled 4
 $r = Rect $h; $dx = $r.L - $Centered.L; $dy = $r.T - $Centered.T
 Log "settings window at $($r.L),$($r.T): $dx,$dy from where open-ui puts it"
 Shot 'ui-page-select-before'
-$row = SettingsRow '^Show on virtual desktop' $r
+# Beside the list of fences the label takes two lines: its first one.
+$row = SettingsRow '^Show on virtual' $r
 Check 'the 栅栏 page shows 在哪个虚拟桌面显示' ($null -ne $row) "row=$row"
 $sy = if ($row) { $row[1] + 8 } else { 458 + $dy }
 [G]::Click(1120 + $dx, $sy); Start-Sleep -Milliseconds 900

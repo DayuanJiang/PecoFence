@@ -14,7 +14,7 @@ function SettingsShot([string]$name) {
   $r = Rect ([G]::FindWindowW('PecoFence.Settings', [NullString]::Value)); Start-Sleep -Milliseconds 500
   (Crop $name $r.L $r.T ($r.R - $r.L) ([math]::Min(420, $r.B - $r.T))).Dispose()
 }
-function Options() { return @(Js "[...document.querySelectorAll('#fenceSel option')].map(o => o.textContent)") }
+function Options() { return @(PageFences | ForEach-Object { $_.label }) }
 
 Case 'setup'
 CloseWindows
@@ -51,7 +51,7 @@ PageClick 'nav a[data-page=fences]'; Start-Sleep -Milliseconds 700
 $o = Options
 $hidden = @($o | Where-Object { $_ -like '临时文件*' })[0]; $shown = @($o | Where-Object { $_ -like '工作文档*' })[0]
 Check 'the empty fence that hides is marked, the other is not' ($hidden -eq '临时文件（空，已隐藏）' -and $shown -eq '工作文档') "options: $($o -join ' | ')"
-Js "(() => { const e = document.querySelector('#fenceSel'); e.value = '$((FenceGet '临时文件').id)'; e.dispatchEvent(new Event('change', { bubbles: true })); return true; })()" | Out-Null
+PickFence (FenceGet '临时文件').id | Out-Null
 Start-Sleep -Milliseconds 600
 SettingsShot 'wish-376-picker'
 Pf item move "$PfDesk\wish 报告.txt" --to '临时文件' | Out-Null

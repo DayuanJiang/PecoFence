@@ -273,7 +273,7 @@ if ($Part -match 'P') {
     FenceIds; $id = $script:Id['Under']
     Js "(() => { document.querySelector('[data-page=fences]').click(); return true; })()" | Out-Null
     Start-Sleep -Milliseconds 800
-    Js "(() => { const s = document.getElementById('fenceSel'); s.value = '$id'; s.dispatchEvent(new Event('change', { bubbles: true })); return s.value; })()" | Out-Null
+    PickFence $id | Out-Null
     Start-Sleep -Milliseconds 1200
     Check 'P the fence picked in Settings › 栅栏 comes in front' (Above Under Cover) "front to back: $(Front)"
   }

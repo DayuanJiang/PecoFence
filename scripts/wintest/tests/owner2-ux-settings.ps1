@@ -272,8 +272,8 @@ if ($Rec) {
   PageClick 'nav a[data-page=fences]'
   Start-Sleep -Milliseconds 700
   ParkMouse
-  $ids = Js "[...document.getElementById('fenceSel').options].map(o => o.value)"
-  PageSet '#fenceSel' $ids[-1]
+  $ids = @(PageFences | ForEach-Object { $_.id })
+  PickFence $ids[-1] | Out-Null
   [Px]::Burst($r.L, $r.T, $r.R - $r.L, $r.B - $r.T, 600, 0); SaveBurst 'fence'
 }
 Shot 'end'

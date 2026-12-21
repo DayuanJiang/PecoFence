@@ -324,11 +324,13 @@ function PartG {
   PfSettings | Out-Null
   Js "(() => { document.querySelector('[data-page=fences]')?.click(); return true; })()" | Out-Null
   Start-Sleep -Milliseconds 800
-  $opts = Js "[...document.getElementById('fenceSel').options].map(o => o.textContent).join(' | ')"
-  # The open list, for the picture.
-  PageClick '#fenceSel' | Out-Null; Start-Sleep -Milliseconds 900
+  $opts = @(PageFences | ForEach-Object { $_.label }) -join ' | '
+  # For the picture: the list of fences beside the settings, or the open drop-down of a window
+  # too narrow for the list.
+  $list = FenceListShown
+  if (-not $list) { PageClick '#fenceSel' | Out-Null; Start-Sleep -Milliseconds 900 }
   Shot 'g-picker'
-  [G]::Press(0x1B); Start-Sleep -Milliseconds 400
+  if (-not $list) { [G]::Press(0x1B); Start-Sleep -Milliseconds 400 }
   Check 'G the picker says which fence shows on one desktop only' ($opts -match '游戏存档（只在“游戏”上显示）') "$opts"
   Check 'G and which one is a smart fence' ($opts -match '最近文件（智能栅栏）') "$opts"
   Check 'G a plain fence has its name only' ($opts -match '(^| \| )普通栅栏( \| |$)') "$opts"

@@ -995,3 +995,7 @@ tool-tabs-web-150  11  resize debug   free-placement.ps1             --part A --
 tool-tabs-056      3   manual release tool-tabs.ps1                  --var Run=D
 # Manual: every plugin of the store as a tab (--extra <the folder plugins of PecoFence-plugins>; some of them use the network): each is merged into a fence of icons, five to a window, and each tab shows its plugin by a click and by Ctrl+Tab.
 tool-tabs-store    6   manual release tool-tabs.ps1                  --var Run=S
+# Settings › 栅栏: the fences as a list beside the settings, and several fences edited together (built on the batch editing of pull request #334): a click edits one fence, a check box adds a fence (a tab with its window), the bar, 不同设置, one change for every edited fence and its 撤销 (sizes and places too, a rolled fence with 向上展开), 所有栅栏, fences deleted meanwhile, the keyboard, the drop-down of a narrow window, 30 fences with the filter. On a build before the list the checks from A3 on fail.
+fence-page-batch   6   ec2    debug   fence-page-batch.ps1
+# The same at 150 %.
+fence-page-batch-150 7 resize debug   free-placement.ps1             --part C --steps fence-page-batch.ps1 --var Scale=150

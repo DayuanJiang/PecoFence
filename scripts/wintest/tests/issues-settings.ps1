@@ -145,7 +145,7 @@ if (-not $Part -or $Part -match 'B') {
   Shot 'desktop-before'
   $ok = PfSettings
   Check 'settings page open' $ok ''
-  Js "(() => { document.querySelector('[data-page=fences]').click(); const s = document.getElementById('fenceSel'); s.value = '$($src.id)'; s.dispatchEvent(new Event('change')); return true; })()" | Out-Null
+  PickFence $($src.id) -Page | Out-Null
   Start-Sleep -Milliseconds 900
   $card = PageRect '#fenceLayoutAll'
   Check 'the 布局 group ends with 应用到所有栅栏' ([bool]$card -and (Js "!document.getElementById('fenceLayoutAll').hidden")) ''
@@ -241,7 +241,7 @@ if (-not $Part -or $Part -match 'C') {
   Log "before: B $($before["$($b.id)"]) C $($before["$($c.id)"])"
   $ok = PfSettings
   Check 'settings page open' $ok ''
-  Js "(() => { document.querySelector('[data-page=fences]').click(); const s = document.getElementById('fenceSel'); s.value = '$($a.id)'; s.dispatchEvent(new Event('change')); return true; })()" | Out-Null
+  PickFence $($a.id) -Page | Out-Null
   Start-Sleep -Milliseconds 900
   PageClick '#fenceLayoutAllBtn'
   Start-Sleep -Milliseconds 1500
@@ -256,7 +256,7 @@ if (-not $Part -or $Part -match 'C') {
   Check '撤销 puts every fence back at its place and height (B sized by hand too)' ($bad.Count -eq 0) ($bad -join '; ')
 
   Case 'with 「桌面」 arranged like the desktop picked, 应用到所有栅栏 is not offered'
-  Js "(() => { const s = document.getElementById('fenceSel'); s.value = '$($inbox.id)'; s.dispatchEvent(new Event('change')); return true; })()" | Out-Null
+  PickFence $($inbox.id) | Out-Null
   Start-Sleep -Milliseconds 900
   $hidden = Js "document.getElementById('fenceLooksAll').hidden && document.getElementById('fenceLayoutAll').hidden"
   Check 'both rows hidden for 「桌面」 arranged like the desktop' ([bool]$hidden) ''
@@ -274,7 +274,7 @@ if (-not $Part -or $Part -match 'C') {
   Start-Sleep -Milliseconds 600
   Check 'the tab follows the tint before' ((FenceGet "$($c.id)").titleColor -eq 'tint') "$((FenceGet "$($c.id)").titleColor)"
   $ok = PfSettings
-  Js "(() => { document.querySelector('[data-page=fences]').click(); const s = document.getElementById('fenceSel'); s.value = '$($a.id)'; s.dispatchEvent(new Event('change')); return true; })()" | Out-Null
+  PickFence $($a.id) -Page | Out-Null
   Start-Sleep -Milliseconds 900
   PageClick '#fenceLooksAllBtn'
   Start-Sleep -Milliseconds 1500
