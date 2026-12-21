@@ -125,6 +125,13 @@ if ($Part -match 'B') {
   Check 'B and one more click is back at icons' ((Layout '工作') -eq 'icons') "layout=$(Layout '工作')"
   Away
   Log "view button lines in the log: $(LogCount 'view button clicked')"
+  if ($Style -eq 'liquidGlass') {
+    # Liquid Glass: the button's lens goes once drawing has rested. A fence at rest kept it until its next frames
+    # (about 90 KB a fence in software drawing).
+    Start-Sleep -Seconds 3
+    $gone = LogCount 'glass lenses of controls no longer drawn dropped'
+    Check 'B Liquid Glass: the lens of the button goes once drawing rests' ($gone -ge 1) "lines=$gone"
+  }
 }
 
 if ($Part -match 'C') {

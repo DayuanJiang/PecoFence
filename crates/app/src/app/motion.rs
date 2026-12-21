@@ -236,6 +236,12 @@ impl App {
             arm_gpu_trim(self.control.hwnd(), GPU_TRIM_IDLE_MS);
             return;
         }
+        // The lens of a button the pointer has left (Liquid Glass), which a fence at rest kept
+        // until its next frames.
+        let lenses: usize = self.fences.values().map(|w| w.drop_idle_glass()).sum();
+        if lenses > 0 {
+            tracing::debug!(lenses, "glass lenses of controls no longer drawn dropped");
+        }
         // Before the trim, which then frees the GPU memory of the bitmaps dropped here.
         self.prune_icons();
         self.ctx.bitmaps.borrow_mut().prune_wallpapers();

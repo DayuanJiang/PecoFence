@@ -3771,6 +3771,15 @@ impl FenceWindow {
         (self.view.borrow().as_ref()).map_or(0, |v| v.redraw_failures.failed)
     }
 
+    /// Drawing has gone quiet: the Liquid Glass lenses of controls the last frame did not draw
+    /// go (`GpuGlass::drop_idle_controls`). How many went.
+    pub fn drop_idle_glass(&self) -> usize {
+        let guard = self.view.try_borrow().ok();
+        (guard.as_ref().and_then(|g| g.as_ref()))
+            .and_then(|v| v.gpu_glass.try_borrow_mut().ok())
+            .map_or(0, |mut glass| glass.drop_idle_controls())
+    }
+
     /// After the render stack rebuilt its device: new surfaces on the same visuals + redraw.
     pub fn recreate_surfaces(&self, stack: &RenderStack) {
         self.with_view(|v| {
