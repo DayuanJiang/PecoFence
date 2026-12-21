@@ -143,6 +143,7 @@ pub use api::FenceWindow;
 pub use box_edit::BoxDo;
 pub use dnd::{filter_folder_paths, shell_drop_landed};
 pub use frame::FrameHandle;
+pub use hit::view_after_click;
 pub use state::{DesktopArea, PluginDrops, WindowsIconPlaces};
 
 use self::consts::*;

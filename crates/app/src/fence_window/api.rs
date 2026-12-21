@@ -162,6 +162,8 @@ impl FenceWindow {
             deco: TitleDeco::default(),
             up_hovered: false,
             chevron_hovered: false,
+            view_hovered: false,
+            view_click: None,
             pressed: None,
             pressed_script_id: None,
             press_inside: false,

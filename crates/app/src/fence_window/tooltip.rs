@@ -40,6 +40,8 @@ pub(super) enum TipTarget {
     Title,
     /// The arrow at the right of the title: what a click on it does (收起 / 展开).
     Chevron,
+    /// The view button beside the arrow: the view a click on it switches to.
+    ViewButton,
     /// A smart fence's count capsule with a "+": of how many files it shows the newest.
     Count,
 }
@@ -221,6 +223,14 @@ impl FenceViewState {
                     "展开"
                 } else {
                     "收起"
+                })
+                .to_string(),
+            ),
+            TipTarget::ViewButton => Some(
+                pecofence_core::i18n::text(if self.layout == ViewLayout::Icons {
+                    "切换到列表"
+                } else {
+                    "切换到图标"
                 })
                 .to_string(),
             ),

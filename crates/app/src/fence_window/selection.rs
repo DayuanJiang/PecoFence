@@ -120,6 +120,8 @@ pub(super) enum PressTarget {
     Header(DetailColumn),
     Up,
     Chevron,
+    /// The view button of the title row (icons or a list).
+    View,
     NoteBox(usize),
     NoteLink(usize, usize),
     /// A script fence's row or cell: the press follows it when the view changes under it.
@@ -568,7 +570,7 @@ impl FenceViewState {
                     let _ = self.redraw_content();
                 }
             }
-            PressTarget::Tab(_) | PressTarget::Up | PressTarget::Chevron => {
+            PressTarget::Tab(_) | PressTarget::Up | PressTarget::Chevron | PressTarget::View => {
                 let _ = self.redraw_chrome_only();
             }
         }
@@ -582,6 +584,8 @@ impl FenceViewState {
             PressTarget::Up
         } else if self.chevron_at(x_px, y_px) {
             PressTarget::Chevron
+        } else if self.view_button_at(x_px, y_px) {
+            PressTarget::View
         } else if self.divider_hit(x_px, y_px).is_none()
             && let Some(col) = self.header_hit(x_px, y_px)
         {
@@ -764,8 +768,13 @@ impl FenceViewState {
             }
         }
         self.sync_idle_fade(Instant::now());
-        // A locked fence shows its lock glyph while the pointer is over it.
-        if self.title_on_hover() || self.is_clear() || self.locked {
+        // A locked fence shows its lock glyph while the pointer is over it, an icon fence its
+        // view button.
+        if self.title_on_hover()
+            || self.is_clear()
+            || self.locked
+            || self.view_button_box().is_some()
+        {
             let _ = self.redraw_chrome_only();
         }
         // 图标融入背景: the icons of the fence the pointer is in show as they are.

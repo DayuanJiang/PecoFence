@@ -972,6 +972,9 @@ allow-overlap-150  4   resize release free-placement.ps1             --part A --
 allow-overlap-merge 1  ec2    release gh310-allow-overlap.ps1        --var Part=M
 # The fence picked in Settings › 栅栏 comes in front: the way to reach a fence that lies wholly under another.
 allow-overlap-page 1   ec2    debug   gh310-allow-overlap.ps1        --var Part=P
+# GitHub #310 item 5: the view button of a fence's title row (a small button beside the roll arrow, shown while the pointer is over the fence, that switches the fence between icons and a list; it takes only room that is free in the row). The pointer brings it, a click makes the list and the next one icons, a double-click counts once, 详细信息 goes to icons, two tabs have it and it changes the tab that shows; none in a narrow fence with a long name, with tabs that fill the row, in a rolled-up fence, in a note, with 隐藏数量和箭头; a locked fence has it before its lock and a press that becomes a drag moves the fence a name aligned at the right has none, a centred one has (8 of 19 checks fail on 0.5.6).
+view-button        2   ec2    release view-button.ps1
+view-button-150    3   resize release free-placement.ps1             --part ABCDEFG --steps view-button.ps1 --var Scale=150
 # Feedback #378: three rolled fences with 向上展开 in a column on the taskbar. Each opens upward in full (the command line, the pointer resting on its row, a click on its arrow) and the fences above it go up out of its way, none past the work area; the middle one opens where the open lowest one holds it; a fence without the option opens downward over a rolled one with it; all are back at the roll-up and the saved places are the same. 10 of the 25 checks fail on 0.5.6 (the lowest opened 2 px).
 upward-column      2   ec2    release fb378-upward-column.ps1
 # The same at 125 % (a session of 2000x1125): every place and length of the steps times 1.25.

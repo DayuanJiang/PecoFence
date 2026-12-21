@@ -708,15 +708,16 @@ pub(super) fn on_mousemove(
             p,
             PressTarget::Up
                 | PressTarget::Chevron
+                | PressTarget::View
                 | PressTarget::Header(_)
                 | PressTarget::NoteBox(_)
                 | PressTarget::NoteLink(..)
                 | PressTarget::ScriptRow(..)
         )
     {
-        if p == PressTarget::Chevron {
-            // The chevron box sits where the title row used to be grabbed:
-            // a press that turns into a drag still moves the fence (the
+        if p == PressTarget::Chevron || p == PressTarget::View {
+            // The chevron box (and the view button beside it) sits where the title row used
+            // to be grabbed: a press that turns into a drag still moves the fence (the
             // click-to-expand press does the same in WM_NCMOUSEMOVE).
             let (tx, ty) = window::drag_threshold();
             let (sx, sy) = v.press_origin;
@@ -724,6 +725,7 @@ pub(super) fn on_mousemove(
                 v.pressed = None;
                 v.press_inside = false;
                 v.chevron_hovered = false;
+                v.view_hovered = false;
                 let _ = v.redraw_chrome_only();
                 drop(guard);
                 // ReleaseCapture sends WM_CAPTURECHANGED synchronously.
@@ -744,6 +746,7 @@ pub(super) fn on_mousemove(
             match p {
                 PressTarget::Up => v.up_hovered = inside,
                 PressTarget::Chevron => v.chevron_hovered = inside,
+                PressTarget::View => v.view_hovered = inside,
                 PressTarget::Header(c) => v.header_hover = inside.then_some(c),
                 PressTarget::NoteBox(l) => v.note_box_hover = inside.then_some(l),
                 PressTarget::NoteLink(l, s) => v.note_link_hover = inside.then_some((l, s)),
@@ -763,11 +766,13 @@ pub(super) fn on_mousemove(
     // once, and only when its own state changed.
     let up = v.up_button_at(x, y);
     let chev = v.chevron_at(x, y);
+    let view_button = v.view_button_at(x, y);
     let tab = v.tab_at(x, y);
     let chrome_changed = (std::mem::replace(&mut v.up_hovered, up) != up)
         | (std::mem::replace(&mut v.chevron_hovered, chev) != chev)
+        | (std::mem::replace(&mut v.view_hovered, view_button) != view_button)
         | (std::mem::replace(&mut v.tab_hover, tab) != tab);
-    let on_control = up || chev || tab.is_some();
+    let on_control = up || chev || view_button || tab.is_some();
     // With 「鼠标悬停时切换标签页」 on, resting on another tab switches to it after the hover
     // delay of 「展开快慢」 (the one a rolled fence waits); moving onto a different tab restarts
     // the wait. Once a hover has switched a tab, the next ones follow the pointer after
@@ -840,6 +845,8 @@ pub(super) fn on_mousemove(
     // The arrow says what a click on it does, as the buttons of a window's title bar do.
     let tip = if chev {
         Some(TipTarget::Chevron)
+    } else if view_button {
+        Some(TipTarget::ViewButton)
     } else if v.spill_hover {
         Some(TipTarget::Spill)
     } else {

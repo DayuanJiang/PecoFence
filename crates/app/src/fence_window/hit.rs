@@ -17,6 +17,16 @@ pub(super) fn bounded_auto_height(desired: i32, title_height: i32, top: i32, bot
     desired.min(bottom.saturating_sub(top).max(title_height + 1))
 }
 
+/// The view a click on the view button switches to (GitHub #310): icons become a list, a list
+/// becomes icons, and so does 详细信息, which the button never selects (the fence menu's 视图,
+/// the settings page and the command line do).
+pub fn view_after_click(now: ViewLayout) -> ViewLayout {
+    match now {
+        ViewLayout::Icons => ViewLayout::List,
+        ViewLayout::List | ViewLayout::Details => ViewLayout::Icons,
+    }
+}
+
 /// The resize hit code of a point `inside` (px from the window's left, top, right and bottom
 /// edges) of a window `size` px large, or None off the resize edges. An edge is `border` px
 /// deep (`right_border` on the right, thinner beside a scrollbar). A corner is the part of an
@@ -567,6 +577,95 @@ impl FenceViewState {
         x >= r.left && x < r.right && y >= r.top && y < r.bottom
     }
 
+    /// Can the title row have a view button now (GitHub #310: a button beside the roll arrow
+    /// that switches the fence between icons and a list)? The tab that shows holds icons, the
+    /// fence is open for good and at rest, the row is on screen as a row, and nothing else
+    /// is being done with it: no rename, no fence dragged over it to merge, no files dragged
+    /// over the fence. A fence open only by a hover still draws its rolled count where the
+    /// button would stand.
+    pub(super) fn view_button_possible(&self) -> bool {
+        !self.shows_tool()
+            && !self.bare()
+            && !self.tabs_on_rail()
+            && !self.column_collapsed
+            && !self.behavior.hide_count_and_chevron.get()
+            && !self.title_hidden
+            && !self.title_row_unseen()
+            && !self.row_gone()
+            && !self.roll_target()
+            && self.roll_anim.is_none()
+            && !self.peeking
+            && !self.title_renaming
+            && !self.merge_hint
+            && !self.drop_hover
+            && self.drop_tab.is_none()
+    }
+
+    /// The view button's box (DIPs), None when the row has none now. It takes only room that
+    /// is free: left of what stands before the chevron (the lock glyph's slot, a smart fence's
+    /// count capsule, a filter tag), and only where the name as drawn ends before it. In a
+    /// row of tabs: a strip that starts at the left, shows whole and leaves the box's width
+    /// free. Nothing in the row is laid out for the button, so a long name, a name at the
+    /// right and a full strip keep every DIP they have and the row has no button.
+    pub(super) fn view_button_box(&self) -> Option<Rect> {
+        if !self.view_button_possible() {
+            return None;
+        }
+        let width = self.chrome_panel.size_px().0 as f32 / self.scale();
+        let title_h = self.theme.title_height;
+        let lock_w = self.laid_deco().lock_w();
+        let mut right = TitleDeco::chevron_box(width, title_h).left - lock_w;
+        if self.title_row_strip() {
+            // By the pills' natural widths, not where a drag or a slide has them now.
+            let span = super::tabs::tab_strip_span(&self.tab_natural_widths(), None);
+            let free = self.behavior.title_align.get() == pecofence_core::TitleAlign::Left
+                && self.tab_drag.is_none()
+                && self.merge_gap.is_none()
+                && self.tab_strip_clip().is_none()
+                && super::tabs::strip_leaves_count_room(span, width, lock_w, TitleDeco::VIEW_W);
+            return free.then(|| TitleDeco::view_box(right, title_h));
+        }
+        for before in [self.filter_tag_box(), self.count_capsule_box()]
+            .into_iter()
+            .flatten()
+        {
+            right = right.min(before.left - 4.0);
+        }
+        let r = TitleDeco::view_box(right, title_h);
+        let (_, name_end, _) = self.lone_title_text_span();
+        (name_end + 8.0 <= r.left).then_some(r)
+    }
+
+    /// Is the client-pixel point on the view button? Whether the pointer has been seen in
+    /// the fence yet is not asked: the first hit test of a pointer that comes straight onto
+    /// the button is before that. A fence that keeps clear under the pointer draws no row.
+    pub(super) fn view_button_at(&self, x_px: i32, y_px: i32) -> bool {
+        if self.stays_clear() && !self.behavior.floating.get() {
+            return false;
+        }
+        let scale = self.scale();
+        let (x, y) = (x_px as f32 / scale, self.row_y(y_px) as f32 / scale);
+        self.view_button_box()
+            .is_some_and(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+    }
+
+    /// The press at client px (`x`, `y`) is the second of a double-click whose first click
+    /// was on the view button: it does nothing, as the roll arrow's does. Asked by time and
+    /// place, because the first click's view change can have moved the button (a fence that
+    /// sizes to whole cells) and the press would roll the fence up as a double-click on the
+    /// title.
+    pub(super) fn view_click_again(&self, x: i32, y: i32) -> bool {
+        let Some(((cx, cy), at)) = self.view_click else {
+            return false;
+        };
+        let pt = window::client_to_screen(self.hwnd, pecofence_platform::POINT { x, y });
+        let (dx, dy) = window::drag_threshold();
+        let within = Duration::from_millis(u64::from(
+            pecofence_platform::sysparams::double_click_time_ms(),
+        ));
+        at.elapsed() <= within && (pt.x - cx).abs() <= dx && (pt.y - cy).abs() <= dy
+    }
+
     /// The title-row decorations as they are laid out and drawn now: the stored ones, except
     /// that the lock glyph of a single title gives way when the row has no room for it beside
     /// the start of the name (`FenceChrome::lone_deco_in`: a fence sized to its narrowest and
@@ -618,24 +717,28 @@ impl FenceViewState {
     /// Is the client-pixel point on the count capsule of a smart fence's single title, as drawn
     /// (its infotip says of how many files the fence shows the newest)?
     pub(super) fn count_capsule_at(&self, x_px: i32, y_px: i32) -> bool {
-        let Some(count) = self.title_count.as_deref() else {
-            return false;
-        };
+        let scale = self.scale();
+        let (x, y) = (x_px as f32 / scale, self.row_y(y_px) as f32 / scale);
+        self.count_capsule_box()
+            .is_some_and(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+    }
+
+    /// The count capsule of a smart fence's single title, as drawn (DIPs).
+    fn count_capsule_box(&self) -> Option<Rect> {
+        let count = self.title_count.as_deref()?;
         if self.title_row_strip()
             || self.tabs_on_rail()
             || self.bare()
             || self.column_collapsed
             || self.row_gone()
         {
-            return false;
+            return None;
         }
-        let scale = self.scale();
-        let width = self.chrome_panel.size_px().0 as f32 / scale - self.laid_deco().lock_w();
-        let r = self
-            .chrome
-            .count_capsule_box(count, width, self.theme.title_height);
-        let (x, y) = (x_px as f32 / scale, self.row_y(y_px) as f32 / scale);
-        x >= r.left && x < r.right && y >= r.top && y < r.bottom
+        let width = self.chrome_panel.size_px().0 as f32 / self.scale() - self.laid_deco().lock_w();
+        Some(
+            self.chrome
+                .count_capsule_box(count, width, self.theme.title_height),
+        )
     }
 
     /// Is the pointer (client px) over the pressed control?
@@ -643,6 +746,7 @@ impl FenceViewState {
         match p {
             PressTarget::Up => self.up_button_at(x_px, y_px),
             PressTarget::Chevron => self.chevron_at(x_px, y_px),
+            PressTarget::View => self.view_button_at(x_px, y_px),
             PressTarget::Header(c) => self.header_hit(x_px, y_px) == Some(c),
             PressTarget::Item(i) => self.hit_item(x_px, y_px) == Some(i),
             PressTarget::Tab(t) => self.tab_at(x_px, y_px) == Some(t),

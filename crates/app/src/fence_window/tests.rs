@@ -14,6 +14,20 @@ fn a_scrolling_fence_keeps_the_scrollbar_strip_clear() {
     assert_eq!(render::label_inset(true), 3.0);
 }
 
+/// The view button shows and makes the other view: icons and a list take turns, and 详细信息
+/// goes to icons (the button never selects it).
+#[test]
+fn the_view_button_goes_between_icons_and_a_list() {
+    use pecofence_core::ViewLayout::{Details, Icons, List};
+    assert_eq!(view_after_click(Icons), List);
+    assert_eq!(view_after_click(List), Icons);
+    assert_eq!(view_after_click(Details), Icons);
+    // Two clicks from icons or a list are back where they began.
+    for start in [Icons, List] {
+        assert_eq!(view_after_click(view_after_click(start)), start);
+    }
+}
+
 /// The details header's chevron points where File Explorer's does: up for the order that has
 /// the smallest value on top. 修改日期 and 大小 start with the newest and the largest, so their
 /// first order shows it pointing down and 倒序 pointing up (feedback #217).

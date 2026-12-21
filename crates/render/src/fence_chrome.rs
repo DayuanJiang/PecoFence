@@ -544,6 +544,29 @@ pub struct TitleDeco {
 /// before the chevron while the pointer is over the fence.
 pub const LOCK_GLYPH: &str = "\u{E72E}";
 
+/// The view button of an icon fence's title row (GitHub #310): a 28 DIP button before the lock
+/// glyph's slot and the chevron that switches the fence between icons and a list. The app
+/// says where it is (only where the row has free room) and how it looks now; nothing in the
+/// row is laid out for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewButton {
+    /// Its box (DIPs), as the app hit-tests it.
+    pub rect: Rect,
+    /// The view a click switches to: [`VIEW_LIST_GLYPH`] or [`VIEW_ICONS_GLYPH`].
+    pub glyph: &'static str,
+    /// Shown while the pointer is over the fence (83 ms).
+    pub alpha: f32,
+    /// Hover fill / pressed.
+    pub hover: f32,
+    pub pressed: bool,
+}
+
+/// BulletedList (Segoe Fluent E8FD): the view button of a fence that shows icons.
+pub const VIEW_LIST_GLYPH: &str = "\u{E8FD}";
+/// ViewAll (Segoe Fluent E8A9, the glyph of the fence menu's 视图 row): the view button of a
+/// fence that shows a list or details.
+pub const VIEW_ICONS_GLYPH: &str = "\u{E8A9}";
+
 /// Interaction state of the title row, sampled per draw: fade alphas (0..=1) from the app's
 /// client tweens plus the instant pressed flags (WinUI swaps pressed brushes at KeyTime 0).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -588,6 +611,8 @@ pub struct TitleState {
     /// keeps it open, so the chevron stays the one of a rolled fence and turns when the click
     /// comes (1 → 0, 167 ms).
     pub peek: f32,
+    /// The view button, where the row has one now.
+    pub view: Option<ViewButton>,
 }
 
 /// The visible span of a scrolled tab strip (DIPs). An end with more pills behind it fades out
@@ -841,6 +866,21 @@ impl TitleDeco {
             top,
             Self::CHEVRON_W,
             Self::CHEVRON_W,
+        )
+    }
+
+    /// The view button: a 28 × 28 box, as the up button's.
+    pub const VIEW_W: f32 = 28.0;
+
+    /// The view button's box (DIPs) in a title row `title_h` tall, ending at `right`: the left
+    /// edge of what stands before the chevron (the lock glyph's slot, a count capsule, a
+    /// filter tag), else of the chevron's box. The app hit-tests the same box.
+    pub fn view_box(right: f32, title_h: f32) -> Rect {
+        Rect::from_xywh(
+            right - Self::VIEW_W,
+            (title_h - Self::VIEW_W) / 2.0,
+            Self::VIEW_W,
+            Self::VIEW_W,
         )
     }
 
@@ -1105,28 +1145,42 @@ fn draw_up_box_fill(
     state: TitleState,
     alpha: f32,
 ) -> Result<()> {
-    if theme.liquid_glass && (state.up_pressed || state.up_hover > 0.0) {
+    let (hover, pressed) = (state.up_hover, state.up_pressed);
+    draw_button_fill(
+        session, backdrop, theme, scale, 3, box_r, hover, pressed, alpha,
+    )
+}
+
+/// The hover / pressed fill of a small title-row button (the up button, the view button);
+/// `key` names its glass lens among the row's.
+#[allow(clippy::too_many_arguments)]
+fn draw_button_fill(
+    session: &DrawingSession<'_>,
+    backdrop: &Backdrop<'_>,
+    theme: &Theme,
+    scale: f32,
+    key: u128,
+    box_r: Rect,
+    hover: f32,
+    pressed: bool,
+    alpha: f32,
+) -> Result<()> {
+    if theme.liquid_glass && (pressed || hover > 0.0) {
         draw_header_glass(
             session,
             backdrop,
             theme,
             scale,
-            3,
+            key,
             box_r,
-            if state.up_pressed { 0.85 } else { 0.45 },
-            alpha
-                * if state.up_pressed {
-                    1.0
-                } else {
-                    state.up_hover
-                },
+            if pressed { 0.85 } else { 0.45 },
+            alpha * if pressed { 1.0 } else { hover },
         )?;
-    } else if state.up_pressed {
+    } else if pressed {
         let pill = session.create_solid_brush(with_alpha(theme.subtle_pressed, alpha))?;
         session.fill_rounded_rect(&RoundedRect::uniform(box_r, 4.0), &pill);
-    } else if state.up_hover > 0.0 {
-        let pill =
-            session.create_solid_brush(with_alpha(theme.subtle_hover, state.up_hover * alpha))?;
+    } else if hover > 0.0 {
+        let pill = session.create_solid_brush(with_alpha(theme.subtle_hover, hover * alpha))?;
         session.fill_rounded_rect(&RoundedRect::uniform(box_r, 4.0), &pill);
     }
     Ok(())
@@ -4281,6 +4335,12 @@ impl FenceChrome {
         // the chevron stays fully shown until the height has settled, so an expand started
         // with the pointer off the title row (context menu, keyboard) does not pop it to the
         // hover alpha on its first frame.
+        // The view button, where the app found free room for it before the lock and chevron.
+        if let Some(view) = state.view {
+            self.draw_view_button(
+                session, &backdrop, theme, scale, opacity, style.tint, view, title_a,
+            )?;
+        }
         if style.hide_count_and_chevron {
             return Ok(());
         }
@@ -4320,6 +4380,47 @@ impl FenceChrome {
         let ink =
             session.create_solid_brush(with_alpha(foreground.text_secondary, alpha.min(1.0)))?;
         session.draw_text(LOCK_GLYPH, &self.glyph_format, &box_r, &ink);
+        Ok(())
+    }
+
+    /// The view button in its box: the up button's hover and pressed fills, its glyph in the
+    /// secondary text colour of what lies behind it (tertiary while pressed).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_view_button(
+        &self,
+        session: &DrawingSession<'_>,
+        backdrop: &Backdrop<'_>,
+        theme: &Theme,
+        scale: f32,
+        opacity: f32,
+        tint: Option<ColorF>,
+        view: ViewButton,
+        title_a: f32,
+    ) -> Result<()> {
+        let alpha = (view.alpha * title_a).min(1.0);
+        if alpha <= 0.0 {
+            return Ok(());
+        }
+        let r = view.rect;
+        draw_button_fill(
+            session,
+            backdrop,
+            theme,
+            scale,
+            9,
+            r,
+            view.hover,
+            view.pressed,
+            alpha,
+        )?;
+        let foreground = header_foreground(backdrop, theme, 10, r, scale, opacity, tint);
+        let color = if view.pressed {
+            foreground.text_tertiary
+        } else {
+            foreground.text_secondary
+        };
+        let ink = session.create_solid_brush(with_alpha(color, alpha))?;
+        session.draw_text(view.glyph, &self.glyph_format, &r, &ink);
         Ok(())
     }
 
@@ -10050,6 +10151,22 @@ mod tests {
     /// A locked fence keeps the lock glyph's 16 DIP slot before the chevron's box free: the
     /// title, a smart fence's capsule and a filter tag end that much earlier; an unlocked fence
     /// gives its title the room.
+    /// The view button's box ends where it is told (the lock glyph's slot, a capsule, a tag,
+    /// else the chevron's box) and is a 28 DIP square centred in the row, as the up button's.
+    #[test]
+    fn the_view_button_box_stands_before_what_it_is_given() {
+        let chevron = TitleDeco::chevron_box(300.0, 36.0);
+        let lock = TitleDeco::lock_box(300.0, 36.0);
+        for right in [chevron.left, lock.left, 180.0] {
+            let r = TitleDeco::view_box(right, 36.0);
+            assert_eq!((r.right, r.width(), r.height()), (right, 28.0, 28.0));
+            assert_eq!(r.top, TitleDeco::up_box(36.0).top);
+        }
+        // Before the lock's slot it does not reach into the slot or the chevron.
+        let r = TitleDeco::view_box(lock.left, 36.0);
+        assert!(r.right <= lock.left && lock.right <= chevron.left);
+    }
+
     #[test]
     fn a_locked_fence_keeps_the_lock_glyphs_slot_before_the_chevron() {
         use pecofence_core::TitleAlign::Left;

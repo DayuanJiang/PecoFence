@@ -279,6 +279,11 @@ pub struct FenceViewState {
     pub(super) desktop_tip: Option<String>,
     pub(super) up_hovered: bool,
     pub(super) chevron_hovered: bool,
+    /// The pointer is on the view button (`view_button_box`).
+    pub(super) view_hovered: bool,
+    /// Where (screen px) and when the last click on the view button changed the view: the
+    /// second press of a double-click there does nothing (`view_click_again`).
+    pub(super) view_click: Option<((i32, i32), Instant)>,
     /// Control the mouse button is held on, and whether the pointer is still over it (Win32
     /// button semantics: the pressed fill hides when you drag off and returns when you come
     /// back; release outside cancels).
