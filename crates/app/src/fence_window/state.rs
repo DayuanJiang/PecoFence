@@ -284,6 +284,12 @@ pub struct FenceViewState {
     /// Where (screen px) and when the last click on the view button changed the view: the
     /// second press of a double-click there does nothing (`view_click_again`).
     pub(super) view_click: Option<((i32, i32), Instant)>,
+    /// The fence opened, or a hover expansion was kept open, with the pointer over it: where
+    /// the pointer was (screen px). The view button keeps away until the pointer has moved
+    /// from there (`hold_view_button`): the click or double-click on the title that opened
+    /// the fence is often followed by one more at the same place, and that one is the
+    /// title's, as it was before the button came up under it.
+    pub(super) view_rest_at: Option<(i32, i32)>,
     /// Control the mouse button is held on, and whether the pointer is still over it (Win32
     /// button semantics: the pressed fill hides when you drag off and returns when you come
     /// back; release outside cancels).

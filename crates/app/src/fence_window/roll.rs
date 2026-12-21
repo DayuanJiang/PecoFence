@@ -1250,6 +1250,39 @@ impl FenceViewState {
         }
     }
 
+    /// The fence opens, or a hover expansion is kept open: with the pointer over the fence,
+    /// the view button keeps away until the pointer has moved (`forget_view_rest`). A button
+    /// that came up under a resting pointer took the next click on the title (the second
+    /// double-click that rolls the fence up again) and changed the view instead.
+    pub(super) fn hold_view_button(&mut self, reason: &'static str) {
+        self.view_rest_at = self.pointer_in_rect().then(|| {
+            let p = window::cursor_pos();
+            (p.x, p.y)
+        });
+        tracing::debug!(
+            fence = %self.fence_id,
+            reason,
+            held = self.view_rest_at.is_some(),
+            "view button after an open (held: the pointer is over the fence, the button waits for it to move)"
+        );
+    }
+
+    /// The pointer is at the screen point `pt`: once it has moved from where it was when the
+    /// fence opened, the view button may come.
+    pub(super) fn forget_view_rest(&mut self, pt: (i32, i32)) {
+        if let Some((ax, ay)) = self.view_rest_at {
+            let (dx, dy) = window::drag_threshold();
+            if (pt.0 - ax).abs() > dx || (pt.1 - ay).abs() > dy {
+                self.view_rest_at = None;
+                tracing::debug!(
+                    fence = %self.fence_id,
+                    "pointer moved since the fence opened: the view button may show"
+                );
+                let _ = self.redraw_chrome_only();
+            }
+        }
+    }
+
     /// The pointer has left the fence (or the fence opens): a hover peek may start again.
     pub(super) fn lift_peek_block(&mut self, reason: &'static str) {
         if std::mem::take(&mut self.peek_blocked) {
@@ -1300,9 +1333,11 @@ impl FenceViewState {
         self.hide_tip();
         if rolled {
             self.arrow_click_at = None;
+            self.view_rest_at = None;
         }
         if !rolled {
             self.lift_peek_block("the fence opens");
+            self.hold_view_button("the fence opens");
         }
         let now = Instant::now();
         // Painted x per tab before the target state changes: the pills slide the 64 DIP the

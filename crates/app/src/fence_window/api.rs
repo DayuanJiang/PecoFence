@@ -164,6 +164,7 @@ impl FenceWindow {
             chevron_hovered: false,
             view_hovered: false,
             view_click: None,
+            view_rest_at: None,
             pressed: None,
             pressed_script_id: None,
             press_inside: false,
@@ -2767,6 +2768,7 @@ impl FenceWindow {
             }
             v.queue.push(Command::EndHoverFront(v.hwnd));
             tracing::info!(fence = %v.fence_id, "hover expansion kept open: the chevron turns");
+            v.hold_view_button("a hover expansion is kept open");
             // The chevron turns from the rolled glyph to the open one: the click's answer.
             let _ = v.redraw_chrome_only();
         });

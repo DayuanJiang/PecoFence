@@ -582,9 +582,11 @@ impl FenceViewState {
     /// fence is open for good and at rest, the row is on screen as a row, and nothing else
     /// is being done with it: no rename, no fence dragged over it to merge, no files dragged
     /// over the fence. A fence open only by a hover still draws its rolled count where the
-    /// button would stand.
+    /// button would stand. And the pointer has moved since the fence opened under it
+    /// (`hold_view_button`).
     pub(super) fn view_button_possible(&self) -> bool {
-        !self.shows_tool()
+        self.view_rest_at.is_none()
+            && !self.shows_tool()
             && !self.bare()
             && !self.tabs_on_rail()
             && !self.column_collapsed

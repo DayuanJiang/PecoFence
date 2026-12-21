@@ -9,12 +9,14 @@
 #   E  none in a rolled-up fence (also while a hover holds it open), in a note, with 隐藏数量和箭头
 #   F  a locked fence has it before its lock; a press on it that becomes a drag moves the fence, as a press on the arrow
 #   G  a name aligned at the right stands where the button would (none); a centred name leaves room
+#   H  a fence opened by a click or double-click on its title, the pointer at rest where the button stands: the
+#      button waits until the pointer has moved, so the next click there is the title's (the fence rolls up)
 # Pictures of every state are kept as crops (shots\vb-*.png) and one clip (rec-vb-click).
-# --var Scale=150 (free-placement.sh --part ABCDEFG --steps view-button.ps1 --var Scale=150), --var Dark=1,
+# --var Scale=150 (free-placement.sh --part ABCDEFGH --steps view-button.ps1 --var Scale=150), --var Dark=1,
 # --var Style=liquidGlass, --var Wall=dark (Windows' dark wallpaper under the fences). Release build.
 # The released 0.5.6 has no such button: the checks that click it fail there.
 if (-not $Scale) { $Scale = 100 }
-if (-not $Part) { $Part = 'ABCDEFG' }
+if (-not $Part) { $Part = 'ABCDEFGH' }
 if (-not $Style) { $Style = 'fluent' }
 $Q = [int]$Scale / 100
 function S($v) { return [int]($v * $Q) }
@@ -246,6 +248,46 @@ if ($Part -match 'G') {
   [G]::MoveTo($b[0] + 1, $b[1]); Start-Sleep -Milliseconds 700
   [G]::Click($b[0], $b[1]); Start-Sleep -Milliseconds 1000
   Pf settings set titleAlign left | Out-Null; Start-Sleep -Milliseconds 600
+  Away
+}
+
+if ($Part -match 'H') {
+  Case 'H the fence opens under a resting pointer: the button waits for a move'
+  # 收起的 rests rolled up. The point is where its view button stands once it is open: on the rolled row the
+  # count stands there, and a click or double-click that opens the fence is often followed by one more.
+  Away; Start-Sleep -Milliseconds 600
+  $was = Layout '收起的'
+  $b = ButtonPt '收起的'
+  # A hover opens it and a double-click on the title keeps it open. The pointer has not moved: no button under it,
+  # and the next double-click at that place is the title's (the fence rolls up).
+  Over $b[0] $b[1]; Start-Sleep -Milliseconds 1500
+  DblClick $b[0] $b[1]; Start-Sleep -Milliseconds 1300
+  $h = Rect (FWin '收起的'); $open = ($h.B - $h.T) -ge (S 80)
+  FenceCrop 'h1-kept-open-pointer-rests' '收起的'
+  DblClick $b[0] $b[1]; Start-Sleep -Milliseconds 1300
+  $h = Rect (FWin '收起的'); $rolled = ($h.B - $h.T) -lt (S 80)
+  Check 'H kept open by a double-click on its title: the next double-click at that place rolls it up and changes no view' ($open -and $rolled -and (Layout '收起的') -eq $was) "open=$open rolled=$rolled layout=$(Layout '收起的')"
+  # 单击标题时 (rollUp.clickToExpand): a click opens it, the next click at that place rolls it up.
+  Away; Start-Sleep -Milliseconds 600
+  Pf settings set rollUp.clickToExpand true | Out-Null; Start-Sleep -Milliseconds 600
+  Over $b[0] $b[1]
+  [G]::Click($b[0], $b[1]); Start-Sleep -Milliseconds 1300
+  $h = Rect (FWin '收起的'); $open = ($h.B - $h.T) -ge (S 80)
+  [G]::Click($b[0], $b[1]); Start-Sleep -Milliseconds 1300
+  $h = Rect (FWin '收起的'); $rolled = ($h.B - $h.T) -lt (S 80)
+  Check 'H opened by a click on its title (单击标题时): the next click at that place rolls it up and changes no view' ($open -and $rolled -and (Layout '收起的') -eq $was) "open=$open rolled=$rolled layout=$(Layout '收起的')"
+  # Opened once more by a click: once the pointer has moved, the button is there and a click is the button's.
+  [G]::Click($b[0], $b[1]); Start-Sleep -Milliseconds 1300
+  FenceCrop 'h2-opened-by-a-click-pointer-rests' '收起的'
+  [G]::MoveTo($b[0] - (S 24), $b[1]); Start-Sleep -Milliseconds 300
+  Over $b[0] $b[1]
+  FenceCrop 'h3-after-a-move' '收起的'
+  [G]::Click($b[0], $b[1]); Start-Sleep -Milliseconds 1300
+  $h = Rect (FWin '收起的'); $open = ($h.B - $h.T) -ge (S 80)
+  Check 'H once the pointer has moved the button is there: a click changes the view and the fence stays open' ($open -and (Layout '收起的') -ne $was) "open=$open layout before=$was after=$(Layout '收起的')"
+  Log "view button held after an open, lines in the log: $(LogCount 'view button after an open')"
+  Pf settings set rollUp.clickToExpand false | Out-Null
+  Pf fence set 收起的 layout $was | Out-Null; Start-Sleep -Milliseconds 600
   Away
 }
 
