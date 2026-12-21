@@ -137,8 +137,10 @@ from a few central places of the program:
   `hide_when_empty`, `desktop_layout`, `free_placement`, `note_text`, `script_path`,
   `script_interval`, `smart_folder`, `smart_match`, `smart_subfolders`, `smart_within_days`,
   `smart_conditions`, `smart_name`, `smart_everything`, `smart_limit`, `virtual_desktops`,
-  `dock_top`, and `apply_to_all` or `apply_to_all_undo` when 「应用到所有栅栏」 or its 撤销 set
-  options of several fences.
+  `dock_top`, `apply_to_all` or `apply_to_all_undo` when 「应用到所有栅栏」 or its 撤销 set
+  options of several fences, and `batch` or `batch_undo` when one option was changed for
+  several fences that are edited together, or that change was undone (a `batch` also counts
+  the option's name, as a change of one fence does).
 - **`plugin_install`**, for an install or an update of a plugin that was asked for on
   Settings › 小工具, with the plugin and how far it got: `<plugin>.started` (安装 or 更新插件
   was clicked and the warning opened), then `<plugin>.done`, or `<plugin>.failed.` and why:

@@ -1221,16 +1221,47 @@ impl App {
                 }
             }
             Some("ringFence") => {
-                let host = v
-                    .get("id")
-                    .and_then(|i| i.as_str())
-                    .and_then(|i| uuid::Uuid::parse_str(i).ok())
-                    .map(|id| self.state.host_of(id));
-                self.set_settings_ring(host);
-                // 允许栅栏重叠: the fence the page edits comes to the top, the way to reach
-                // one that lies wholly under another.
-                if self.state.overlap_allowed()
-                    && let Some(w) = host.and_then(|h| self.fences.get(&h))
+                // `ids`: the fences the page edits (several while fences are edited
+                // together); `id`: the one fence, as the page sent it before there was a list.
+                let ids = v.get("ids").and_then(|i| i.as_array());
+                let named = ids
+                    .into_iter()
+                    .flatten()
+                    .chain(v.get("id"))
+                    .filter_map(|i| i.as_str())
+                    .filter_map(|i| uuid::Uuid::parse_str(i).ok());
+                let mut hosts: Vec<FenceId> = Vec::new();
+                for id in named {
+                    let host = self.state.host_of(id);
+                    if self.state.fence(host).is_some() && !hosts.contains(&host) {
+                        hosts.push(host);
+                    }
+                }
+                // How many fences the page edits: `one`, `several`, `all`, or `none` off the page.
+                let scope = v.get("scope").and_then(|s| s.as_str());
+                let what = match (scope, hosts.len()) {
+                    (Some("several"), _) => "several",
+                    (Some("all"), _) => "all",
+                    (_, 0) => "none",
+                    _ => "one",
+                };
+                // The page says it with every state it draws: one line when the windows change.
+                let before = self.settings_ring.clone();
+                self.set_settings_ring(hosts.clone());
+                if before != self.settings_ring {
+                    tracing::info!(
+                        what,
+                        windows = hosts.len(),
+                        ringed = self.settings_ring.len(),
+                        before = before.len(),
+                        "settings: the page says which fences it edits"
+                    );
+                }
+                // 允许栅栏重叠: the one fence the page edits comes to the top, the way to reach
+                // one that lies wholly under another. Several fences stay where they are.
+                if what == "one"
+                    && self.state.overlap_allowed()
+                    && let Some(w) = hosts.first().and_then(|h| self.fences.get(h))
                 {
                     self.queue.push(Command::RaiseFence(w.hwnd()));
                 }

@@ -742,7 +742,7 @@ pub struct App {
     /// (fence, extension), for the rule tip (`welcome.rs`).
     tip_drags: HashMap<(FenceId, String), u32>,
     /// The fence Settings › 「栅栏」 is editing, which wears the selection ring (`group.rs`).
-    settings_ring: Option<FenceId>,
+    settings_ring: Vec<FenceId>,
     web_env: Option<WebEnvironment>,
     /// WebView2's library, which a worker thread loads before the first environment is asked
     /// for (`web_library_loaded`): None not asked yet, false being loaded, true done.
@@ -3017,7 +3017,7 @@ impl App {
             folder_picker_open: Default::default(),
             notices: args.exit_after_ms.is_none() && args.test_script.is_none(),
             tip_drags: HashMap::new(),
-            settings_ring: None,
+            settings_ring: Vec::new(),
             web_env: None,
             web_library: None,
             web_env_made: None,
@@ -5282,7 +5282,7 @@ impl App {
                     self.settings_kept.restore_undo = None;
                     self.clear_local_preview();
                     self.settings = None;
-                    self.set_settings_ring(None);
+                    self.set_settings_ring(Vec::new());
                     self.resume_hotkeys();
                 }
                 self.smart_editor_gone(hwnd);

@@ -39,6 +39,26 @@ pub(super) fn hex(rgb: [u8; 3]) -> String {
     format!("{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
 }
 
+/// The `what` of a `setFences` message from the settings page: its name for the log and the
+/// usage count, and whether it is a 撤销 (which also gives the windows their places back).
+/// A name the program does not know counts as 「应用到所有栅栏」.
+pub(super) fn set_fences_verb(what: Option<&str>) -> (&'static str, bool) {
+    match what {
+        Some("apply_to_all_undo") => ("apply_to_all_undo", true),
+        Some("batch") => ("batch", false),
+        Some("batch_undo") => ("batch_undo", true),
+        _ => ("apply_to_all", false),
+    }
+}
+
+/// The settings page's rings: the windows that lose the ring and the ones that get it when
+/// the ringed windows change from `old` to `new`.
+pub(super) fn ring_changes(old: &[FenceId], new: &[FenceId]) -> (Vec<FenceId>, Vec<FenceId>) {
+    let off = old.iter().filter(|id| !new.contains(id)).copied().collect();
+    let on = new.iter().filter(|id| !old.contains(id)).copied().collect();
+    (off, on)
+}
+
 pub(super) fn parse_hex(s: &str) -> Option<[u8; 3]> {
     let s = s.trim_start_matches('#');
     if s.len() != 6 {
@@ -1014,6 +1034,8 @@ impl App {
                 FenceKind::FolderPortal => "portal",
             },
             "host": (host_id != f.id).then(|| self.state.fence(host_id).map(|h| h.title.clone())),
+            // The fence whose window shows this one: its own id, or its tab host's.
+            "hostId": host_id,
             // 小工具: `{"kind": "note"}` for a note fence, null for one that shows items.
             "tool": f.tool,
             "tabbed": self.state.tabs_of(host_id).len() > 1,
@@ -1104,11 +1126,17 @@ impl App {
     }
 
     /// `{"type":"setFences","what":…,"changes":[{"id":…,"prop":…,"value":…}, …]}` from the
-    /// page: 「应用到所有栅栏」 (`what` = `apply_to_all`) and its 撤销 (`apply_to_all_undo`) set
-    /// options on many fences and send one new state. Only the options of the 外观 and 布局
-    /// groups are taken, and none about icons on a tool fence.
+    /// page: options set on many fences, answered with one new state. `what` says who asks:
+    /// 「应用到所有栅栏」 (`apply_to_all`) and its 撤销 (`apply_to_all_undo`), or one option
+    /// changed while several fences are edited together (`batch`) and its 撤销 (`batch_undo`).
+    /// Only the options of the 外观 and 布局 groups and four switches of 行为 are taken, and
+    /// none about icons on a tool fence.
     pub(super) fn on_set_fences(&mut self, v: &serde_json::Value) {
         const PROPS: &[&str] = &[
+            "locked",
+            "hideWhenEmpty",
+            "excludeFromQuickHide",
+            "expandUpward",
             "opacity",
             "transparentOnHover",
             "tint",
@@ -1126,10 +1154,7 @@ impl App {
             "labelLines",
             "iconAlign",
         ];
-        let what = match v.get("what").and_then(|w| w.as_str()) {
-            Some("apply_to_all_undo") => "apply_to_all_undo",
-            _ => "apply_to_all",
-        };
+        let (what, undo) = set_fences_verb(v.get("what").and_then(|w| w.as_str()));
         let changes = v.get("changes").and_then(|c| c.as_array());
         // 撤销 gives each window back its place and height too: spacing, name lines and icon
         // size fit a fence's height to its icons, the cell snap can move it left. A window moved
@@ -1141,7 +1166,7 @@ impl App {
             .filter(|f| f.tab_host.is_none())
             .map(|f| f.id)
             .collect();
-        let put_back: Vec<(FenceId, RECT)> = if what == "apply_to_all_undo" {
+        let put_back: Vec<(FenceId, RECT)> = if undo {
             std::mem::take(&mut self.apply_to_all_rects)
                 .into_iter()
                 .filter(|(id, before, after)| {
@@ -1158,6 +1183,7 @@ impl App {
             .collect();
         let (mut changed, mut skipped) = (0, 0);
         let mut fences = std::collections::HashSet::new();
+        let mut option = None;
         self.fits_at_once = true;
         for c in changes.into_iter().flatten() {
             let fence = c
@@ -1180,6 +1206,7 @@ impl App {
                         changed += 1;
                     }
                     fences.insert(fence);
+                    option.get_or_insert(prop);
                     // As after one change of the CLI: the fences below make room for this one
                     // (its final height, see `fits_at_once`) before the next grows, so the last
                     // one in a column is the one kept short.
@@ -1200,14 +1227,17 @@ impl App {
         if placed > 0 {
             self.reflow_pushed();
         }
-        if what == "apply_to_all" {
+        if !undo {
             self.apply_to_all_rects = rects_before
                 .into_iter()
                 .filter_map(|(id, before)| Some((id, before?, self.saved_rect(id)?)))
                 .collect();
         }
+        // The first option of the message: a change of fences edited together has one.
+        let prop = option.unwrap_or("-");
         tracing::info!(
             what,
+            prop,
             fences = fences.len(),
             changed,
             skipped,
@@ -1215,6 +1245,13 @@ impl App {
             "settings: options set on several fences"
         );
         pecofence_core::usage::event_named("settings.fence", what);
+        // One option set on fences that are edited together also counts by its name, as the
+        // same option set on one fence does.
+        if what == "batch"
+            && let Some(option) = option
+        {
+            pecofence_core::usage::event_named("settings.fence", option);
+        }
         self.push_settings_state();
     }
 
@@ -1362,5 +1399,41 @@ impl App {
             self.state.fence(host).cloned(),
         );
         before != after
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ring_changes, set_fences_verb};
+
+    /// The settings page's `setFences`: 应用到所有栅栏 and a change of several fences edited
+    /// together are applies, their 撤销 are undos; an unknown name is 应用到所有栅栏.
+    #[test]
+    fn set_fences_knows_its_four_verbs() {
+        assert_eq!(
+            set_fences_verb(Some("apply_to_all")),
+            ("apply_to_all", false)
+        );
+        assert_eq!(
+            set_fences_verb(Some("apply_to_all_undo")),
+            ("apply_to_all_undo", true)
+        );
+        assert_eq!(set_fences_verb(Some("batch")), ("batch", false));
+        assert_eq!(set_fences_verb(Some("batch_undo")), ("batch_undo", true));
+        assert_eq!(set_fences_verb(Some("other")), ("apply_to_all", false));
+        assert_eq!(set_fences_verb(None), ("apply_to_all", false));
+    }
+
+    /// The rings of the settings page: a window that is no longer edited loses the ring, a
+    /// new one gets it, one that stays is in neither list.
+    #[test]
+    fn rings_change_only_where_the_edited_windows_change() {
+        let id = |n: u128| uuid::Uuid::from_u128(n);
+        let (off, on) = ring_changes(&[id(1), id(2)], &[id(2), id(3)]);
+        assert_eq!((off, on), (vec![id(1)], vec![id(3)]));
+        let (off, on) = ring_changes(&[], &[id(1), id(2)]);
+        assert_eq!((off, on), (vec![], vec![id(1), id(2)]));
+        let (off, on) = ring_changes(&[id(1), id(2)], &[]);
+        assert_eq!((off, on), (vec![id(1), id(2)], vec![]));
     }
 }

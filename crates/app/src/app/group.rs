@@ -607,7 +607,7 @@ impl App {
             {
                 // The fence Settings edits keeps its ring and is drawn again: only the
                 // selection holds the plate of a fully transparent fence.
-                w.set_group_selected(self.settings_ring == Some(*id));
+                w.set_group_selected(self.settings_ring.contains(id));
             }
         }
         for (hwnd, id) in &selection {
@@ -620,20 +620,29 @@ impl App {
         }
     }
 
-    /// Settings › 「栅栏」 rings the fence it edits (`host`, None off the page or when Settings
-    /// closes) without joining the desktop selection that group drags move.
-    pub(super) fn set_settings_ring(&mut self, host: Option<FenceId>) {
+    /// Settings › 「栅栏」 rings the windows of the fences it edits (`hosts`: one, or several
+    /// while fences are edited together; empty off the page or when Settings closes) without
+    /// joining the desktop selection that group drags move. A window that leaves the ring keeps
+    /// it while the desktop selection holds it.
+    pub(super) fn set_settings_ring(&mut self, hosts: Vec<FenceId>) {
         let selected = self.ctx.behavior.selection.borrow().clone();
-        if let Some(old) = self.settings_ring.take()
-            && host != Some(old)
-            && !selected.iter().any(|(_, id)| *id == old)
-            && let Some(w) = self.fences.get(&old)
-        {
-            w.set_group_selected(false);
+        let (off, _) = super::fence_options::ring_changes(&self.settings_ring, &hosts);
+        for old in off {
+            if !selected.iter().any(|(_, id)| *id == old)
+                && let Some(w) = self.fences.get(&old)
+            {
+                w.set_group_selected(false);
+            }
         }
-        if let Some(w) = host.and_then(|h| self.fences.get(&h)) {
-            w.set_group_selected(true);
-            self.settings_ring = host;
+        // Every ringed window again, also one that was made anew since (a merge, a split).
+        self.settings_ring = hosts
+            .into_iter()
+            .filter(|h| self.fences.contains_key(h))
+            .collect();
+        for h in &self.settings_ring {
+            if let Some(w) = self.fences.get(h) {
+                w.set_group_selected(true);
+            }
         }
     }
 
