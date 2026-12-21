@@ -122,7 +122,7 @@ GreyWallpaper
 PfStart -Script (DumpScript) -Lang 'zh-CN'
 Start-Sleep -Seconds 3
 Pf settings set theme $(if ($Dark -eq '1') { 'dark' } else { 'light' }) | Out-Null
-if ($Style) { Pf settings set style $Style | Out-Null }
+if ($Style) { Pf settings set themeStyle $Style | Out-Null }
 ClearFences | Out-Null
 Pf fence set inbox desktopLayout false | Out-Null
 Pf fence move inbox --x (S 1300) --y (S 520) | Out-Null
