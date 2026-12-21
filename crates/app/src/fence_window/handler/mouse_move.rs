@@ -778,7 +778,8 @@ pub(super) fn on_mousemove(
         v.active_index(),
         v.tabs.len(),
         behavior.switch_tab_on_hover.get(),
-        v.title_renaming,
+        // Nor while a note's editor or a plugin's text box is open (the tab is typed in).
+        v.title_renaming || v.note_edit.is_some() || v.box_edit.is_some(),
     );
     if switch_to != v.tab_hover_switch {
         v.tab_hover_switch = switch_to;

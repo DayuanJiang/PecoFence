@@ -1,0 +1,16 @@
+{
+ "id": "tab-probe",
+ "version": "1.0.0",
+ "api": 1,
+ "layer": "light",
+ "name": {
+  "en": "Tab probe",
+  "zh-CN": "标签页探针"
+ },
+ "description": {
+  "en": "Shows what a plugin is told while its fence is a tab."
+ },
+ "author": "DayuanJiang",
+ "minPecoFence": "0.5.0",
+ "permissions": {}
+}

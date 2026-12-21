@@ -18,7 +18,8 @@
 #   S  a script that keeps printing, twelve screens 120 ms apart, each a line and a photo of 20 MB from a file of
 #      its own (200 ms to decode): screens come on screen while it prints, each with its line and its photo in
 #      one frame, the last one printed is the one shown at the end, and none is decoded in a draw
-# (A script fence as a tab of another fence does not exist: a tool fence takes no part in tabs.)
+# (A script fence that is a tab of another fence, 0.5.7 on: its rows wait for their pictures only while its
+# tab is the one shown, tool-tabs.ps1.)
 # Every part says the longest message of the UI thread. On a build before the change the checks marked
 # (new) fail. The text is red and the pictures blue, on a grey wallpaper: the frames are read by colour.
 trap { PfTrap $_; continue }

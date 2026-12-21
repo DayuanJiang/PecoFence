@@ -38,7 +38,11 @@ use windows_webview::{
 /// The custom scheme of the plugins' pages (registered with the environment,
 /// `WebEnvironment::create_async`).
 pub const SCHEME: &str = "pecofence-plugin";
-/// `WM_TIMER` id on the fence window: its hidden page is suspended.
+/// `WM_TIMER` ids on the fence window. A window with tabs has a page for each web tab that was
+/// shown in it, and the ids are the window's: the window serves each timer for all its pages
+/// (`fence_window::web::on_timer`), and no page ends a timer another page may wait for.
+///
+/// This one: a hidden page is suspended (`suspend_if_due`).
 pub const TIMER_WEB_SUSPEND: usize = 0x5E0;
 /// `WM_TIMER` id on the fence window: the browser is made, the page is set up (`setup`). Not in
 /// WebView2's own completion handler: WebView2 delivers no other callback while one runs, and
@@ -237,6 +241,8 @@ pub struct WebFence {
     /// The page's place in the window's client area (px) and the fence's scale.
     bounds: Cell<(i32, i32, i32, i32, f64)>,
     shown: Cell<bool>,
+    /// When the page was hidden, until it shows again or is suspended (`suspend_if_due`).
+    hidden_at: Cell<Option<Instant>>,
     /// Whether the fence is covered by another program's maximised/full-screen window. Only
     /// the transition is sent to the page, which keeps its clock ticking but stops its visual
     /// effects while covered (no catch-up jump when it is uncovered).
@@ -379,6 +385,7 @@ impl WebFence {
             started: std::time::Instant::now(),
             bounds: Cell::new((0, 0, 1, 1, 1.0)),
             shown: Cell::new(true),
+            hidden_at: Cell::new(None),
             occluded: Cell::new(false),
             input_tries: Cell::new(0),
             inside: Cell::new(false),
@@ -427,8 +434,9 @@ impl WebFence {
     }
 
     /// `TIMER_WEB_READY`: hangs the browser WebView2 made into the fence and loads the page.
+    /// Nothing for a page whose browser is not made yet, or is set up already: the window
+    /// calls every page it has (and ends the timer itself).
     pub fn setup(&self) {
-        window::kill_timer(self.hwnd, TIMER_WEB_READY);
         let Some(comp) = self.made.borrow_mut().take() else {
             return;
         };
@@ -873,7 +881,21 @@ impl WebFence {
         laps.lap("bounds");
         controller.set_visible(true)?;
         laps.lap("visible");
-        self.look_for_browser_window();
+        if self.shown.get() {
+            self.look_for_browser_window();
+        } else {
+            // The browser got ready while its page is hidden (its tab is not the one shown, or
+            // the fence rolled up meanwhile). It draws, as a page hidden later does, so that
+            // it is there in the frame its fence shows it; it goes to low memory now and is
+            // suspended when its 30 s are over (the timer comes at once and goes on for the
+            // time that is left). `set_shown` looks for the browser's window when it shows.
+            let background = self.plugin.background;
+            if !background {
+                let _ = webview.set_memory_usage_target_level(MemoryUsageTargetLevel::Low);
+                window::set_timer(self.hwnd, TIMER_WEB_SUSPEND, 0);
+            }
+            tracing::info!(plugin = %self.plugin.id, fence = %self.fence, background, "web plugin: the browser got ready while its page is hidden (background: it runs on as it is; else low memory now, suspended when it has been hidden 30 s)");
+        }
         laps.lap("browser window");
         *self.live.borrow_mut() = Some(Live {
             comp,
@@ -1202,6 +1224,7 @@ impl WebFence {
         if self.shown.replace(shown) == shown {
             return;
         }
+        self.hidden_at.set((!shown).then(Instant::now));
         self.event(
             if shown { "show" } else { "hide" },
             &serde_json::Value::Null,
@@ -1223,9 +1246,12 @@ impl WebFence {
             let _ = live.webview.set_memory_usage_target_level(level);
         }
         if shown {
-            window::kill_timer(self.hwnd, TIMER_WEB_SUSPEND);
+            // The suspend timer is left as it is: another page of the window may wait for it,
+            // and one that finds no page due ends by itself.
             self.look_for_browser_window();
         } else {
+            // The window's one timer: where another hidden page waited for it, that page is
+            // suspended this much later, and the timer then goes on for the time each has left.
             window::set_timer(self.hwnd, TIMER_WEB_SUSPEND, SUSPEND_AFTER_MS);
         }
         tracing::info!(plugin = %self.plugin.id, fence = %self.fence, shown, "web plugin: page shown or hidden");
@@ -1244,23 +1270,34 @@ impl WebFence {
         tracing::info!(plugin = %self.plugin.id, fence = %self.fence, occluded, "web plugin: page occlusion changed");
     }
 
-    /// `TIMER_WEB_SUSPEND`: the page has been hidden for 30 s.
-    pub fn suspend(&self) {
-        window::kill_timer(self.hwnd, TIMER_WEB_SUSPEND);
-        if self.shown.get() {
-            return;
+    /// `TIMER_WEB_SUSPEND`, asked of every page of the window: a page that has been hidden for
+    /// 30 s stops drawing and is suspended, once. Returns how long a hidden page still has
+    /// until then, for the timer's next round; None for a page that shows, runs on in the
+    /// background, is suspended already, or has no browser yet (`ready` starts the timer for
+    /// that one).
+    pub fn suspend_if_due(&self) -> Option<Duration> {
+        let hidden_at = self.hidden_at.get()?;
+        if self.shown.get() || self.plugin.background {
+            return None;
         }
-        if let Some(live) = self.live.borrow().as_ref() {
-            // WebView2 suspends only an invisible browser.
-            let _ = live.controller.set_visible(false);
-            let id = self.plugin.id.clone();
-            let asked = live.webview.try_suspend(move |r| {
-                tracing::info!(plugin = %id, suspended = ?r, "web plugin: hidden page suspended");
-            });
-            if let Err(e) = asked {
-                tracing::warn!(plugin = %self.plugin.id, error = %e, "web plugin: suspend refused");
-            }
+        let after = Duration::from_millis(SUSPEND_AFTER_MS.into());
+        let hidden = hidden_at.elapsed();
+        if hidden < after {
+            return Some(after - hidden);
         }
+        let live = self.live.borrow();
+        let live = live.as_ref()?;
+        self.hidden_at.set(None);
+        // WebView2 suspends only an invisible browser.
+        let _ = live.controller.set_visible(false);
+        let id = self.plugin.id.clone();
+        let asked = live.webview.try_suspend(move |r| {
+            tracing::info!(plugin = %id, suspended = ?r, "web plugin: hidden page suspended");
+        });
+        if let Err(e) = asked {
+            tracing::warn!(plugin = %self.plugin.id, error = %e, "web plugin: suspend refused");
+        }
+        None
     }
 }
 

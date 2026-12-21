@@ -1067,7 +1067,11 @@ impl App {
         else {
             return;
         };
-        let Some(w) = self.window_for(fence) else {
+        // Only over the fence's own rows: while the fence is a hidden tab, row `index` on
+        // screen is a row of the tab shown (an `autofocus` box of a view that came after the
+        // tab was switched away).
+        let Some(w) = self.window_for(fence).filter(|w| w.active_fence() == fence) else {
+            tracing::debug!(%fence, row = index, "plugin fence: its text box is not opened, the fence has no window or is a hidden tab");
             return;
         };
         if line.kind == "select" {
@@ -1411,12 +1415,13 @@ impl App {
     }
 
     /// Whether plugin fence `fence` has an input open: its note in the editor, or its one-line
-    /// box.
+    /// box. The box the window is typed in counts only when it is this fence's: the box of
+    /// another plugin tab of the same window held this one's update for good.
     fn plugin_input_open(&self, fence: FenceId) -> bool {
         self.held.popup_open.as_ref().is_some_and(|p| p.0 == fence)
             || self
                 .window_for(fence)
-                .is_some_and(|w| w.box_target().is_some())
+                .is_some_and(|w| w.box_fence() == Some(fence))
             || crate::note_edit::open_for() == Some(fence)
             || matches!(crate::rename::active_target(), Some(crate::rename::RenameTarget::PluginLine(f, _)) if f == fence)
     }
@@ -1447,7 +1452,8 @@ impl App {
             pecofence_platform::flyout::close_active();
         } else if line {
             crate::rename::end_active(true);
-            if let Some(w) = self.window_for(fence) {
+            let boxed = self.window_for(fence);
+            if let Some(w) = boxed.filter(|w| w.box_fence() == Some(fence)) {
                 w.box_close("the plugin stops");
             }
         }

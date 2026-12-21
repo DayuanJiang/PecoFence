@@ -851,6 +851,9 @@ pub struct App {
     peek_passed_over: Option<Instant>,
     /// The Peek shows this fence window alone (a plugin command's shortcut, `launch.rs`).
     peek_only: Option<HWND>,
+    /// The plugin fence whose shortcut opened that Peek, or took it over last: the same
+    /// shortcut again ends the Peek, the shortcut of another plugin tab of the window does not.
+    peek_plugin: Option<FenceId>,
     /// The search list (rows, Everything's answer, a dialog waiting behind the Peek).
     search: search::SearchState,
     /// 「安装 Everything」 is running winget.
@@ -3072,6 +3075,7 @@ impl App {
             peek_left_held: None,
             peek_passed_over: None,
             peek_only: None,
+            peek_plugin: None,
             search: Default::default(),
             everything_installing: false,
             snap_held: false,
@@ -4898,7 +4902,10 @@ impl App {
                 active,
             } => self.note_edit_state(fence, text, anchor, active),
             Command::NoteCaretBlink { fence, on } => {
-                if let Some(w) = self.window_for(fence) {
+                // Only in the window that shows the note: a blink queued before a switch
+                // to another tab would set the caret of the fence shown now.
+                let shows = self.window_for(fence).filter(|w| w.active_fence() == fence);
+                if let Some(w) = shows {
                     w.set_note_caret_on(on);
                     // The note was scrolled by the wheel, or its fence was pushed aside,
                     // since the caret was placed: the editor's control (and with it the
@@ -4918,6 +4925,7 @@ impl App {
             Command::NoteCaretLine { fence, dir, extend } => {
                 let to = self
                     .window_for(fence)
+                    .filter(|w| w.active_fence() == fence)
                     .and_then(|w| w.note_offset_vertical(dir));
                 if let Some(offset) = to {
                     crate::note_edit::set_caret(fence, offset, extend, false);
@@ -5452,7 +5460,8 @@ impl App {
         // closing its page does the same: a quit stood as long as a browser gave no answer
         // (42 s in a test). The browser's processes end by themselves once this one is gone.
         for (id, w) in self.fences.drain() {
-            if w.web().is_some() {
+            // A page shown or one kept for a hidden tab.
+            if !w.webs().is_empty() {
                 w.cloak();
                 tracing::info!(fence = %id, "web plugin: quitting, the fence's window and its page are left to end with the process");
                 std::mem::forget(w);

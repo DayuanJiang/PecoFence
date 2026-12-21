@@ -1317,7 +1317,7 @@ impl FenceViewState {
         // on either side of its title row, which stays where it is. A roll that takes over a
         // running height animation keeps moving the same edge.
         let side = (!rolled && self.expand_upward && !self.height_animating()).then(|| {
-            let want = if self.auto_height {
+            let want = if self.follows_grid() {
                 self.wanted_height_px()
             } else {
                 self.expanded_h_px.max(self.title_h_px() + 40)
@@ -1354,11 +1354,11 @@ impl FenceViewState {
             self.rolled_h_px()
         } else if let Some((_, h)) = side {
             let h = h.max(self.title_h_px() + 1);
-            if self.auto_height {
+            if self.follows_grid() {
                 self.expanded_h_px = h;
             }
             h
-        } else if self.auto_height {
+        } else if self.follows_grid() {
             // Items may have changed while rolled (the remembered height is stale then): expand
             // straight to the fitting height so the settle does not add a second glide.
             let h = self.fitting_height_px();
@@ -1488,16 +1488,17 @@ impl FenceViewState {
         if self.tabs.len() > 1 && self.tab_drag.is_none() && !self.tabs_on_rail() {
             self.sync_tab_slides(&prev, now);
         }
-        // 时钟与日期 or a plugin with a caption (feedback #175): the title row swaps the name for
-        // the time (the caption), or back; the new text fades in as a folder's name does, and
-        // the clock ticks at what it now shows.
+        // 时钟与日期 or a plugin with a caption (feedback #175), alone in its window: the title
+        // row swaps the name for the time (the caption), or back; the new text fades in as a
+        // folder's name does. With more than one tab there is no caption and nothing to fade.
+        // A clock ticks at what it now shows, in a strip too (its seconds only while open).
+        if self.clock.is_some() {
+            self.arm_clock();
+        }
         if self.caption_when_rolled().is_some() {
             if self.motion.enabled() {
                 self.chrome_fades.snap(ChromeKey::TitleSwap, 1.0, now);
                 self.chrome_fades.set(true, ChromeKey::TitleSwap, 0.0, now);
-            }
-            if self.clock.is_some() {
-                self.arm_clock();
             }
             tracing::debug!(fence = %self.fence_id, rolled, "rolled caption: the title row shows the {}", if rolled { "caption" } else { "name" });
         }

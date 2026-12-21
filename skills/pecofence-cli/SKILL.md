@@ -124,7 +124,7 @@ pecofence-cli config export "C:\Users\me\Desktop\pecofence-backup.json"   # sett
   deleting those moves or deletes real files. `smartConditions` takes rule conditions as JSON (not
   `origin`). `smart.match` is `all` or `any` (one condition is enough; the folders always apply),
   `smart.folders` the folders searched together (none: every drive).
-- Tool fences (`fence list` shows `tool`: note, clock, script) hold no items and join no tabs. One
+- Tool fences (`fence list` shows `tool`: note, clock, script) hold no items; since 0.5.7 they merge into tabs like any fence (`fence merge`, `fence detach`). One
   switch, `tools.enabled` (on by default), covers them all; `fence create --tool` turns it on. The
   desktop has one clock at most (a second one fails with `limitReached`). A script fence runs the user's script every `scriptInterval` minutes, at most 10 s, and shows
   what it prints; write such scripts for the user on request (see Script fences below).

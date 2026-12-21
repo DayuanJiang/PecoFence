@@ -1600,8 +1600,10 @@ pub(super) fn on_mousewheel(
             v.title_row_at(pt.x, pt.y)
         };
         let lbutton = wparam & msg::MK_LBUTTON as usize != 0;
-        if v.tabs.len() > 1 && over_title && !lbutton && !v.title_renaming && v.roll_anim.is_none()
-        {
+        // The wheel switches no tab away under typing (the name box, a note's editor, a
+        // plugin's text box).
+        let typing = v.title_renaming || v.note_edit.is_some() || v.box_edit.is_some();
+        if v.tabs.len() > 1 && over_title && !lbutton && !typing && v.roll_anim.is_none() {
             v.wheel_tab_accum += delta;
             let notches = v.wheel_tab_accum / msg::WHEEL_DELTA;
             v.wheel_tab_accum -= notches * msg::WHEEL_DELTA;

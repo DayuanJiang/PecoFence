@@ -435,9 +435,11 @@ also built in. One switch in `settings`, `tools.enabled` (Settings › 小工具
 covers plugin, note, clock and script fences: while it is off nothing
 runs and tool fences have no window until it is switched on again. `fence create --tool` (and
 `--script`) switches it on. The desktop has one clock at most: a second `fence create --tool clock`
-fails with `limitReached`. Tool fences hold no items (rules, `item move --to` and drops refuse them) and take no
-part in tabs (`fence merge` refuses them). Properties about icons (`iconSize`, `layout`,
-`autoHeight` and the like) and `fence fit` are refused for them. `--text` alone implies `--tool note`.
+fails with `limitReached`. Tool fences hold no items (rules, `item move --to` and drops refuse them). They take part in
+tabs like any fence since 0.5.7 (`fence merge` and `fence detach`, as host or as tab; up to 0.5.6
+`fence merge` refused them); the window shows the tool of the tab that is shown. Properties about
+icons (`iconSize`, `layout`, `autoHeight` and the like) and `fence fit` are refused for them: the
+`autoHeight` of a group is set on one of its fences of icons. `--text` alone implies `--tool note`.
 An imported configuration (`config import`) with script fences switches `tools.enabled` off until
 the user turns it on again, and the reply says how many scripts wait (`scriptsHeld`): read them
 before switching it on when the file came from someone else. A snapshot that came with the file

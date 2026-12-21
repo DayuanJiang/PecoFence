@@ -722,6 +722,7 @@
   "脚本没有输出文字": "Lo script non ha stampato nessun testo",
   "运行间隔": "Intervallo di esecuzione",
   "还没有选择脚本。右键这个栅栏，选“选择脚本…”。": "Nessuno script scelto. Fai clic destro su questo riquadro e scegli «Scegli script…».",
+  "小工具已关闭。在“设置 › 小工具”里可以重新打开。": "Gli strumenti sono disattivati. Puoi riattivarli in «Impostazioni › Strumenti».",
   "选择脚本": "Scegli script",
   "选择脚本…": "Scegli script…",
   "对话框跳转": "Salto di cartella nelle finestre di dialogo",

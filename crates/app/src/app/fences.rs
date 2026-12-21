@@ -180,6 +180,8 @@ impl App {
             let shown = self.state.fence(active).cloned().unwrap_or(fence.clone());
             let items = self.item_views(&shown);
             let tabs = self.tab_views(fence.id);
+            // A merge, a tear-off or a delete may show another fence in a window that stays.
+            self.end_inputs_before_switch(fence.id, active);
             if let Some(w) = self.fences.get(&fence.id) {
                 w.set_tabs(tabs, active);
                 w.set_group_by_date(shown.view.group_by_date);
@@ -274,6 +276,9 @@ impl App {
         // 「桌面」 fence may use.
         self.arrange_desktop_fence();
         self.push_settings_state();
+        // A merge, a tear-off or a delete changes which plugin shows: each hears `show` or
+        // `hide`, the size of the window it is in now, and its text colour.
+        self.sync_light();
     }
 
     /// Shows a fence the user just made (tray menu, a box drawn on the desktop, the command
@@ -301,6 +306,7 @@ impl App {
         // The fence shows another folder, which has a view or order of its own (feedback
         // #131): its items arrive in that view, as a tab's do.
         let folder_view = self.state.take_folder_view_changed(id);
+        self.end_inputs_before_switch(host, active);
         if let Some(w) = self.fences.get(&host) {
             let switching = w.active_fence() != active || folder_view;
             w.set_tabs(self.tab_views(host), active);
@@ -403,7 +409,9 @@ impl App {
                 .is_some_and(|a| a.transparent_on_hover),
         );
         w.set_style(fence_style_for(&f));
-        w.set_text_size(text_size_index(&f));
+        // 文字大小 belongs to the content: the note or script shown, which may be a tab.
+        let shown = self.state.fence(self.state.active_tab_of(id));
+        w.set_text_size(shown.map_or(1, text_size_index));
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
             a.set_quick_hide_excluded(w.hwnd(), f.exclude_from_quick_hide);
         }
@@ -464,11 +472,20 @@ impl App {
                 // A fence the change did not touch keeps its view: no redraw, and its hover,
                 // press and type-ahead stay (asked before `set_tabs`, which may switch tabs).
                 let items = self.item_views(f);
-                let unchanged = w.active_fence() == active && w.shows_items(&items);
+                let switching = w.active_fence() != active;
+                let unchanged = !switching && w.shows_items(&items);
+                if switching {
+                    self.end_inputs_before_switch(id, active);
+                }
                 w.set_tabs(self.tab_views(id), active);
                 w.set_group_by_date(f.view.group_by_date);
                 if !unchanged {
                     w.set_items(items);
+                }
+                if switching {
+                    // The window shows another fence from here on (a delete of the tab shown,
+                    // an undo): its note, clock, rows or page, or none of them for icons.
+                    self.push_tool_view(id);
                 }
             }
             self.apply_auto_height(id);
@@ -1284,11 +1301,12 @@ impl App {
         {
             self.icon_size_heights.remove(&host);
         }
-        let fits = self
-            .state
-            .fence(host)
-            .is_some_and(|f| !f.view.auto_height && f.tool.is_none())
-            && !scrolled;
+        // (A tool has no rows to come back to: asked of the fence the window shows, as the
+        // host may be a tool whose window shows a tab of icons.)
+        let shows_tool =
+            (self.state.fence(self.state.active_tab_of(host))).is_some_and(|f| f.tool.is_some());
+        let fits =
+            self.state.fence(host).is_some_and(|f| !f.view.auto_height) && !shows_tool && !scrolled;
         if let (true, Some(old_size), Some(h)) = (fits, old_size, rest_h)
             && old_size != size
             && !self.icon_size_heights.contains_key(&host)

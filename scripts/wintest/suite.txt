@@ -985,3 +985,13 @@ empty-tab-group    1   ec2    release fb377-empty-tab-group.ps1
 store-admin-uiaccess 2 manual release fb384-store-admin-uiaccess.ps1
 # The same with UAC asking (uac.sh approval-on, and "uac.sh answer <box> alt+y 900" on the dev box): every prompt comes to the front and gets its Yes (a prompt that waits in the taskbar gets no key, and its program does not start).
 store-admin-uiaccess-ask 3 manual release fb384-store-admin-uiaccess.ps1 --var Ask=1
+# Tool and plugin fences as tabs (0.5.7; feedback #331, #247): a note, a clock, a script fence and a light plugin merged with fences of icons by a drag (a tool onto icons, icons onto a tool, a tool onto a tool) and by the command line; each tab by a click, Ctrl+Tab and the wheel; what a hidden light plugin is told, also the text colour that changed meanwhile; typing in a note that is a tab; a tab torn off and a tool tab deleted, each undone by Ctrl+Z; the tab menu of a tool; 小工具 off and on; drops while a tool is shown; rolled up; 自动高度; a restart; a snapshot; the configuration exported and imported; 向上展开; a folder fence and a smart fence with a note; the tabs in a column on the left. 44 of the 69 checks that run on the build before fail there.
+tool-tabs          8   ec2    release tool-tabs.ps1
+tool-tabs-150      9   resize release free-placement.ps1             --part A --steps tool-tabs.ps1 --var Scale=150
+# Web plugins as tabs: the page of a hidden tab is kept and is the same page when its tab shows again, it is suspended after 30 s, three pages in one window, three tabs clicked quickly, two fences of one plugin, a tab torn off, a tab deleted, 小工具 off and on, a restart, and the memory of two hidden web tabs against the same two fences alone and rolled up.
+tool-tabs-web      10  ec2    debug   tool-tabs.ps1                  --var Run=W
+tool-tabs-web-150  11  resize debug   free-placement.ps1             --part A --steps tool-tabs.ps1 --var Run=W --var Scale=150
+# Manual: the group of tool tabs in the released 0.5.6 and back in this build (--extra <folder with the files of the 0.5.6 portable zip>): 0.5.6 starts with the configuration and logs no error, and the group is whole again afterwards.
+tool-tabs-056      3   manual release tool-tabs.ps1                  --var Run=D
+# Manual: every plugin of the store as a tab (--extra <the folder plugins of PecoFence-plugins>; some of them use the network): each is merged into a fence of icons, five to a window, and each tab shows its plugin by a click and by Ctrl+Tab.
+tool-tabs-store    6   manual release tool-tabs.ps1                  --var Run=S

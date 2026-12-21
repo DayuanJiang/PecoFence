@@ -496,7 +496,7 @@ impl FenceWindow {
                             || wparam == crate::web_plugin::TIMER_WEB_READY
                             || wparam == crate::web_plugin::TIMER_WEB_INPUT =>
                     {
-                        super::web::on_timer(h, wparam)
+                        super::web::on_timer(h, hwnd, wparam)
                     }
                     msg::WM_KEYDOWN => keyboard::on_keydown(h, hwnd, wparam, lparam),
                     msg::WM_CHAR => keyboard::on_char(h, hwnd, wparam, lparam),

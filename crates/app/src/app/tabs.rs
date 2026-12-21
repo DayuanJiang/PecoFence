@@ -247,17 +247,57 @@ impl App {
         true
     }
 
-    /// Shows `tab`'s items in its host window.
+    /// The window of `host` is about to be told that it shows `next`: when that is another
+    /// fence than it shows now, what is typed into the outgoing one ends first, with its text:
+    /// a note's editor (the text is saved by the note's own id), a plugin's text box, a
+    /// plugin's name popup. A press on another tab ends them by itself; a switch without a
+    /// press (the hover switch, a Peek search, the command line, a merge that shows the fence
+    /// that joined, a delete) left them open over the content of the next tab.
+    pub(super) fn end_inputs_before_switch(&self, host: FenceId, next: FenceId) {
+        let Some(w) = self.fences.get(&host) else {
+            return;
+        };
+        let outgoing = w.active_fence();
+        if outgoing == next {
+            return;
+        }
+        let note = crate::note_edit::open_for() == Some(outgoing);
+        if note {
+            crate::note_edit::end_active(true);
+        }
+        let boxed = w.box_fence() == Some(outgoing);
+        if boxed {
+            w.box_close("another tab is shown");
+        }
+        let line = matches!(
+            crate::rename::active_target(),
+            Some(crate::rename::RenameTarget::PluginLine(f, _)) if f == outgoing
+        );
+        if line {
+            crate::rename::end_active(true);
+        }
+        if note || boxed || line {
+            tracing::info!(%host, fence = %outgoing, %next, note, boxed, line, "tab switch: what is typed into the outgoing fence closes first, with its text (note: its note editor; boxed: a plugin's text box; line: a plugin's name popup)");
+        }
+    }
+
+    /// Shows `tab` in its host window: its items, or its tool.
     pub(super) fn switch_tab(&mut self, host: FenceId, tab: FenceId) {
         let host = self.state.host_of(host);
         if !self.state.tabs_of(host).contains(&tab) {
             return;
         }
+        self.end_inputs_before_switch(host, tab);
         self.state.set_active_tab(host, tab);
         self.refresh_fence(tab);
         // The host's frame belongs to all tabs. Snapping it to each tab's different row
         // height made repeated Icons/Details switches grow the window and lose scroll.
         self.apply_fence_view(host);
+        // Rows that waited for their pictures in the tab that went are shown (the window has
+        // one wait, for the fence it shows), and the plugins of both tabs hear `hide` and
+        // `show`.
+        self.show_rows_without_window();
+        self.sync_light();
         if let Some(w) = self.fences.get(&host) {
             w.focus_after_tab_keys();
         }

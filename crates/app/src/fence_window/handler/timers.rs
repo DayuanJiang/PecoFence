@@ -476,7 +476,9 @@ pub(super) fn on_timer_tab_hover(
             v.active_index(),
             v.tabs.len(),
             behavior.switch_tab_on_hover.get(),
-            v.title_renaming,
+            // No tab is switched away under typing: a note's editor or a plugin's text box
+            // that is open counts as the name box does.
+            v.title_renaming || v.note_edit.is_some() || v.box_edit.is_some(),
         );
         if !v.retired
             && target == Some(i)

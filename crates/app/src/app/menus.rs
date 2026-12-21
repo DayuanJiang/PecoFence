@@ -1624,7 +1624,8 @@ impl App {
         menu.separator();
         let tabs = self.state.tabs_of(host);
         let tab_idx = tabs.iter().position(|t| *t == fence).unwrap_or(0);
-        // A tool fence (小工具) has no items to view, sort, create, paste or merge into tabs.
+        // A tool fence (小工具) has no items to view, sort, create or paste: its own rows
+        // stand in their place.
         if f.tool == Some(pecofence_core::FenceTool::Note) {
             menu.item(
                 CMD_FENCE_EDIT_NOTE,
@@ -1858,84 +1859,87 @@ impl App {
                     .icon(glyph::PASTE)
                     .key('P');
             }
-            // What Ctrl+Z would undo now (a delete, a move, a rename, …): Explorer has the
-            // entry in this place, for whoever looks for it with the mouse.
-            if !self.undo.is_empty() {
-                menu.item(
-                    CMD_FENCE_UNDO,
-                    &format!("{}\tCtrl+Z", pecofence_core::i18n::text("撤销")),
-                    false,
-                    false,
-                )
-                .icon(glyph::UNDO)
-                .key('U');
+        }
+        // What Ctrl+Z would undo now (a delete, a move, a rename, a merge, …): Explorer has
+        // the entry in this place, for whoever looks for it with the mouse. Every kind of
+        // fence has it, and the 标签页 submenu below.
+        if !self.undo.is_empty() {
+            menu.item(
+                CMD_FENCE_UNDO,
+                &format!("{}\tCtrl+Z", pecofence_core::i18n::text("撤销")),
+                false,
+                false,
+            )
+            .icon(glyph::UNDO)
+            .key('U');
+        }
+        // Tabbed fences (Fences 6): split a tab out, move it along the strip, or merge this
+        // fence into another window. Hidden when none of that applies. A tool (小工具) that is
+        // switched off has no window to merge into.
+        let other_hosts: Vec<(u32, String)> = self
+            .state
+            .host_fences()
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.id != host)
+            .filter(|(_, o)| o.tool.is_none() || self.fences.contains_key(&o.id))
+            // A window of another virtual desktop is not on screen to merge into.
+            .filter(|(_, o)| self.on_current_desktop(o.id))
+            .filter(|(_, o)| {
+                !self
+                    .fences
+                    .get(&o.id)
+                    .is_some_and(|w| w.is_desktop_arranged())
+            })
+            .map(|(i, o)| (CMD_TAB_ATTACH_BASE + i as u32, o.title.clone()))
+            .collect();
+        let other_hosts = if self
+            .fences
+            .get(&host)
+            .is_some_and(|w| w.is_desktop_arranged())
+        {
+            Vec::new()
+        } else {
+            other_hosts
+        };
+        if tabs.len() >= 2 || !other_hosts.is_empty() {
+            let tab_menu = PopupMenu::new();
+            if tabs.len() >= 2 {
+                // A left tab column moves its tabs up and down.
+                let (earlier, later) =
+                    if self.ctx.behavior.tab_bar.get() == pecofence_core::TabBar::Left {
+                        (
+                            pecofence_core::i18n::text("上移"),
+                            pecofence_core::i18n::text("下移"),
+                        )
+                    } else {
+                        (
+                            pecofence_core::i18n::text("左移"),
+                            pecofence_core::i18n::text("右移"),
+                        )
+                    };
+                tab_menu
+                    .item(CMD_TAB_MOVE_LEFT, earlier, false, tab_idx == 0)
+                    .item(CMD_TAB_MOVE_RIGHT, later, false, tab_idx + 1 >= tabs.len())
+                    .item(
+                        CMD_TAB_DETACH,
+                        pecofence_core::i18n::text("拆出为独立栅栏"),
+                        false,
+                        false,
+                    );
             }
-            // Tabbed fences (Fences 6): split a tab out, move it along the strip, or merge this
-            // fence into another window. Hidden when none of that applies.
-            let other_hosts: Vec<(u32, String)> = self
-                .state
-                .host_fences()
-                .iter()
-                .enumerate()
-                .filter(|(_, o)| o.id != host && o.tool.is_none())
-                // A window of another virtual desktop is not on screen to merge into.
-                .filter(|(_, o)| self.on_current_desktop(o.id))
-                .filter(|(_, o)| {
-                    !self
-                        .fences
-                        .get(&o.id)
-                        .is_some_and(|w| w.is_desktop_arranged())
-                })
-                .map(|(i, o)| (CMD_TAB_ATTACH_BASE + i as u32, o.title.clone()))
-                .collect();
-            let other_hosts = if self
-                .fences
-                .get(&host)
-                .is_some_and(|w| w.is_desktop_arranged())
-            {
-                Vec::new()
-            } else {
-                other_hosts
-            };
-            if tabs.len() >= 2 || !other_hosts.is_empty() {
-                let tab_menu = PopupMenu::new();
+            if !other_hosts.is_empty() {
                 if tabs.len() >= 2 {
-                    // A left tab column moves its tabs up and down.
-                    let (earlier, later) =
-                        if self.ctx.behavior.tab_bar.get() == pecofence_core::TabBar::Left {
-                            (
-                                pecofence_core::i18n::text("上移"),
-                                pecofence_core::i18n::text("下移"),
-                            )
-                        } else {
-                            (
-                                pecofence_core::i18n::text("左移"),
-                                pecofence_core::i18n::text("右移"),
-                            )
-                        };
-                    tab_menu
-                        .item(CMD_TAB_MOVE_LEFT, earlier, false, tab_idx == 0)
-                        .item(CMD_TAB_MOVE_RIGHT, later, false, tab_idx + 1 >= tabs.len())
-                        .item(
-                            CMD_TAB_DETACH,
-                            pecofence_core::i18n::text("拆出为独立栅栏"),
-                            false,
-                            false,
-                        );
+                    tab_menu.separator();
                 }
-                if !other_hosts.is_empty() {
-                    if tabs.len() >= 2 {
-                        tab_menu.separator();
-                    }
-                    let attach_menu = PopupMenu::new();
-                    for (id, title) in &other_hosts {
-                        attach_menu.item(*id, &menu_label(title), false, false);
-                    }
-                    tab_menu.submenu(pecofence_core::i18n::text("合并到…"), attach_menu);
+                let attach_menu = PopupMenu::new();
+                for (id, title) in &other_hosts {
+                    attach_menu.item(*id, &menu_label(title), false, false);
                 }
-                menu.submenu(pecofence_core::i18n::text("标签页"), tab_menu)
-                    .icon(glyph::TAB);
+                tab_menu.submenu(pecofence_core::i18n::text("合并到…"), attach_menu);
             }
+            menu.submenu(pecofence_core::i18n::text("标签页"), tab_menu)
+                .icon(glyph::TAB);
         }
         // This fence's own settings, then (last) 添加到桌面 with what makes something new on
         // the desktop, as Explorer keeps 新建 in a submenu below the object's own commands.

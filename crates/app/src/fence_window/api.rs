@@ -214,6 +214,7 @@ impl FenceWindow {
             is_portal: false,
             note: None,
             web: None,
+            web_parked: Vec::new(),
             note_edit: None,
             box_edit: None,
             box_swallow: false,
@@ -784,8 +785,34 @@ impl FenceWindow {
             v.title_below(),
             v.row_top_px(),
         );
+        // What the window shows in place of icons, the web pages it keeps (the shown one and
+        // those of hidden tabs), and the start of the first row of a script or plugin.
+        let shows = if v.web.is_some() {
+            "web"
+        } else if v.note.is_some() {
+            "note"
+        } else if v.clock.is_some() {
+            "clock"
+        } else if v.script.is_some() {
+            "rows"
+        } else {
+            "icons"
+        };
+        let pages = usize::from(v.web.is_some()) + v.web_parked.len();
+        // The row's spaces are written as underscores: a row that says "box=3" must not read
+        // as a field of this line to the steps that look for " box=".
+        let row0: String = v
+            .script
+            .as_ref()
+            .and_then(|s| s.rows.first())
+            .map(|r| r.text.chars().take(60).collect::<String>())
+            .unwrap_or_default()
+            .replace(char::is_whitespace, "_");
         // A box that is typed in on the fence: its row, text, selection, composition, caret.
-        state + &v.box_dump(self.hwnd())
+        format!(
+            "{state}{} shows={shows} web_pages={pages} row0={row0:?}",
+            v.box_dump(self.hwnd())
+        )
     }
 
     /// Debug-only: this window's next draw found its GPU device gone (what a failed surface
@@ -1604,9 +1631,22 @@ impl FenceWindow {
         self.arrange_desktop(false);
     }
 
-    /// Replaces the tab strip. `active` is the fence whose items the window shows.
+    /// Replaces the tab strip. `active` is the fence whose items the window shows. When that
+    /// fence changes, what the pointer held on the outgoing fence's tool ends here, and a web
+    /// page it showed is kept aside for its tab (`web_parked`); the app then sets the note,
+    /// clock, rows or page of the new one. The pages of fences that are no longer tabs of
+    /// this window are closed.
     pub fn set_tabs(&self, mut tabs: Vec<TabView>, active: FenceId) {
+        // The pages that close, and whether a page left the content: both are acted on when
+        // the view is no longer borrowed (closing a browser may let messages in, and the
+        // keyboard's way back sends this window messages).
+        let mut closed = Vec::new();
+        let mut page_left = false;
         self.with_view(|v| {
+            if v.active != active {
+                v.end_tool_inputs();
+            }
+            (closed, page_left) = v.park_web(&tabs, active);
             // A tab drag in progress shows its own provisional order: a refresh with the same set
             // of tabs (the SwitchTab pushed on button-down) keeps that order, updating titles only.
             if v.tab_drag.is_some()
@@ -1797,6 +1837,10 @@ impl FenceWindow {
                 v.sync_head();
             }
         });
+        if page_left {
+            self.keyboard_back_from_page();
+        }
+        drop(closed);
     }
 
     /// 标签栏位置 changed: the tabs move between the title row and the left column.
@@ -2059,6 +2103,12 @@ impl FenceWindow {
     /// items; None = it shows items.
     pub fn set_note(&self, text: Option<String>) {
         self.with_view(|v| {
+            if text.is_some() {
+                // The offset a tab switch keeps for the items that follow it (`set_items`): a
+                // tool's tab gets no grid that takes it, and a later, empty item list put a
+                // note the user had scrolled back to where it stood at the switch.
+                v.scroll_restore = None;
+            }
             if v.note != text {
                 // Another text than the one shown: a to-do dragged in the old one, and its
                 // lines' glides, end. The text of an editor that closes is the one shown: a
@@ -2374,6 +2424,10 @@ impl FenceWindow {
     /// items and redrawn each minute or second; None = it shows items.
     pub fn set_clock(&self, clock: Option<bool>) {
         self.with_view(|v| {
+            if clock.is_some() {
+                // As `set_note`: no offset of a tab switch waits behind a tool.
+                v.scroll_restore = None;
+            }
             if v.clock != clock {
                 v.clock = clock;
                 v.arm_clock();
@@ -2411,12 +2465,23 @@ impl FenceWindow {
         // method may run the program's own messages inside the call).
         let mut ime_to = None;
         self.with_view(|v| {
+            if script.is_some() {
+                // As `set_note`: no offset of a tab switch waits behind a tool.
+                v.scroll_restore = None;
+            }
             if v.script != script {
                 if script.is_none() {
                     v.script_painted = pecofence_render::Records::default();
                     (v.script_hover, v.script_node) = (None, None);
                     v.slider_drag = None;
                     v.script_scroll = ScriptScrollState::default();
+                    // The rows that follow may be another fence's (the next tab's plugin): a
+                    // region of theirs with the same id or place starts at its top, no row of
+                    // theirs is taken for the one that was dragged, and no press lands in a
+                    // region drawn for the rows that went.
+                    v.region_scroll.clear();
+                    v.script_regions.clear();
+                    v.reorder = None;
                 }
                 // The first result takes the place of 「正在运行…」 with the content's
                 // cross-fade (83 ms, as a change of view), not in one frame.
@@ -2624,11 +2689,13 @@ impl FenceWindow {
     }
 
     /// Rolled up, the title row shows the plugin's `view.caption` (feedback #175): the plugin
-    /// still counts as shown, so a clock's caption keeps the time.
+    /// still counts as shown, so a clock's caption keeps the time. Only in a window with one
+    /// tab: a strip shows the fences' names, and no plugin is kept running for a caption.
     pub fn shows_rolled_caption(&self) -> bool {
         self.view.borrow().as_ref().is_some_and(|v| {
             v.rolled_up
                 && !v.retired
+                && v.tabs.len() <= 1
                 && v.script.as_ref().is_some_and(|s| s.caption.is_some())
                 && pecofence_platform::desktop::is_visible(v.hwnd)
         })
@@ -3504,7 +3571,8 @@ impl FenceWindow {
     /// that gets shorter (never under its title row plus 40 px; the content scrolls), and one
     /// held short this way gets taller again as the room grows, up to its full height. The
     /// height it is saved with stays. Rolled, animating and auto-height fences are left alone
-    /// (auto height fits the room by itself), and so is a hover peek, which opens in full
+    /// (auto height fits the room by itself; while a tool shows it fits nothing and the window
+    /// counts as one of a set height), and so is a hover peek, which opens in full
     /// above the fences it cannot push. True when the window was resized without an
     /// animation. The borrow is released before SetWindowPos because WM_SIZE re-enters the
     /// handler.
@@ -3518,7 +3586,7 @@ impl FenceWindow {
                 return false;
             };
             if v.retired
-                || v.auto_height
+                || v.follows_grid()
                 || v.rolled_up
                 || v.peeking
                 || v.row_bottom

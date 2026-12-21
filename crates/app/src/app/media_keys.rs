@@ -49,12 +49,13 @@ impl App {
     }
 
     /// Takes the keys while a page that asked for them is there, gives them back when none is.
-    /// Called when a page asks or goes, and with the housekeeping.
+    /// Called when a page asks or goes, and with the housekeeping. The page of a hidden tab
+    /// keeps them while it runs (`background`: its music plays on).
     pub(super) fn sync_media_keys(&mut self) {
         let here = |app: &Self, fence: FenceId| {
             app.window_for(fence)
-                .and_then(|w| w.web())
-                .is_some_and(|web| web.fence == fence && web.plugin.mediakeys && web.runs())
+                .and_then(|w| w.web_of(fence))
+                .is_some_and(|web| web.plugin.mediakeys && web.runs())
         };
         let owner = self.web_pages.media_keys.owner;
         let owner = owner.filter(|f| here(self, *f));

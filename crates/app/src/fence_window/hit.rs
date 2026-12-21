@@ -857,9 +857,9 @@ impl FenceViewState {
     }
 
     /// Window height (device px) that fits every row of the grid at the current width, when
-    /// auto-height applies (off while rolled or rolling).
+    /// auto-height applies (off while rolled or rolling, and while the fence shown is a tool).
     pub(super) fn auto_height_px(&self) -> Option<i32> {
-        if !self.auto_height || self.rolled_up || self.roll_anim.is_some() {
+        if !self.follows_grid() || self.rolled_up || self.roll_anim.is_some() {
             return None;
         }
         Some(self.fitting_height_px())
@@ -922,8 +922,8 @@ impl FenceViewState {
         if self.rolled_up || self.roll_anim.is_some() || !std::mem::take(&mut self.rail_grow) {
             return None;
         }
-        if self.auto_height || !self.tabs_on_rail() {
-            // Auto height fits the column by itself.
+        if self.follows_grid() || !self.tabs_on_rail() {
+            // Auto height fits the column by itself (while a tool shows it fits nothing).
             return None;
         }
         let want = self.bounded_height_px(self.rail_fit_height_px());

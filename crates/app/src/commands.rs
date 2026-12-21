@@ -829,7 +829,8 @@ pub enum Command {
     /// (`App::follow_drop_room`; the layout keeps the fence's own height).
     DropRoomResized(FenceId),
     /// A plugin fence made from the plugin list or a menu drew its first rows: its height
-    /// becomes theirs and 16 DIPs more (the height in px).
+    /// becomes theirs and 16 DIPs more (the height in px). The fence is the one its window
+    /// shows; a window with several tabs sends none.
     FirstRowsDrawn(FenceId, i32),
     /// Details-view header click: sort by that column (again = reverse).
     SortColumn {

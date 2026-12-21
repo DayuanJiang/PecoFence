@@ -184,10 +184,11 @@ pub(super) fn on_app_tab_rail(
     let rail = view
         .try_borrow()
         .ok()
-        // -1: a fence arranged like the desktop (像桌面一样排列) or a note takes no merge.
+        // -1: a fence arranged like the desktop (像桌面一样排列) takes no merge. One that shows a
+        // tool does: the fence dropped on its title row becomes a tab beside the tool.
         .and_then(|g| {
             g.as_ref().map(|v| {
-                if v.bare() || v.shows_tool() {
+                if v.bare() {
                     -1
                 } else if v.title_below() {
                     TAB_RAIL_ROW_BELOW

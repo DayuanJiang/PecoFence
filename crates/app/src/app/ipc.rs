@@ -975,14 +975,6 @@ impl App {
             {
                 Err(desktop_arranged_error())
             }
-            Method::FencesMerge { fence, into }
-                if self.is_tool_fence(fence) || self.is_tool_fence(into) =>
-            {
-                Err(
-                    unsupported("a tool fence (note, clock, script) takes no part in tabs")
-                        .hint("Merge two fences that show items"),
-                )
-            }
             Method::FencesSetBounds { fence, rect } => self.ipc_set_bounds(fence, *rect),
             Method::FencesMoveToMonitor { fence, monitor } => {
                 self.ipc_move_to_monitor(fence, monitor)
@@ -2460,12 +2452,6 @@ impl App {
     }
 
     /// `sel` names the fence 像桌面一样排列 arranges (unknown selectors are not).
-    /// `sel` is a tool fence (小工具: note, clock, script).
-    fn is_tool_fence(&self, sel: &str) -> bool {
-        self.resolve_fence(sel)
-            .is_ok_and(|id| self.state.fence(id).is_some_and(|f| f.tool.is_some()))
-    }
-
     fn is_desktop_arranged(&self, sel: &str) -> bool {
         self.resolve_fence(sel).is_ok_and(|id| {
             self.fences
@@ -2815,7 +2801,7 @@ impl App {
         let f = self.fence_or_err(id)?.clone();
         if f.tool.is_some() {
             return Err(unsupported(
-                "a tool fence (note, clock, script) has no icons to fit; resize it with fence resize",
+                "a tool fence (note, clock, script) has no icons to fit; resize its window with fence resize",
             ));
         }
         let host = self.state.host_of(id);

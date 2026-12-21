@@ -697,11 +697,11 @@ impl App {
     /// under a fence pressed later its new rows would not be seen.
     pub(super) fn fit_height_to_content(&mut self, id: FenceId, by_user: bool) -> Option<i32> {
         let id = self.state.host_of(id);
-        // A tool fence keeps the height the user gave it (it has no rows of icons).
-        if self
-            .state
-            .fence(id)
-            .is_none_or(|f| f.view.auto_height || f.tool.is_some())
+        // A tool keeps the height the user gave it (it has no rows of icons): asked of the
+        // fence the window shows, which may be a tab. 自动高度 is the window's, the host's.
+        let shown = self.state.fence(self.state.active_tab_of(id));
+        if shown.is_some_and(|f| f.tool.is_some())
+            || self.state.fence(id).is_none_or(|f| f.view.auto_height)
         {
             return None;
         }
@@ -748,7 +748,9 @@ impl App {
 
     /// 适应内容大小 (fence menu) and a double-click on the bottom edge: the height that shows
     /// every icon (`fit_height_to_content`). Nothing for a fence placed like the desktop, a
-    /// locked, rolled or auto-height one (it fits already), or a tool fence.
+    /// locked, rolled or auto-height one (it fits already), or while its window shows a tool
+    /// (asked of the fence shown: the bottom edge sends the host, which may be a tool whose
+    /// window shows a tab of icons).
     pub(super) fn fit_to_content_by_user(&mut self, fence: FenceId, by: &'static str) {
         let host = self.state.host_of(fence);
         let Some(w) = self.fences.get(&host) else {
@@ -764,7 +766,9 @@ impl App {
             Some("rolled")
         } else if f.is_some_and(|f| f.view.auto_height) {
             Some("auto height")
-        } else if self.state.fence(fence).is_some_and(|f| f.tool.is_some()) {
+        } else if (self.state.fence(self.state.active_tab_of(host)))
+            .is_some_and(|f| f.tool.is_some())
+        {
             Some("tool fence")
         } else {
             None

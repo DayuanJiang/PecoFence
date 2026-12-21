@@ -1416,9 +1416,9 @@ impl AppState {
     /// when the two are the same window already.
     pub fn attach_tab(&mut self, fence: FenceId, host: FenceId) -> bool {
         let host = self.host_of(host);
-        // A tool fence (小工具) stays a fence of its own: it neither joins nor hosts tabs.
-        let no_tabs = |id| self.fence(id).is_none_or(|f: &Fence| f.tool.is_some());
-        if fence == host || no_tabs(fence) || no_tabs(host) {
+        // Every kind of fence joins and hosts tabs, a tool fence (小工具) like the others
+        // (feedback #331, #247): only a fence that is not in the layout is refused.
+        if fence == host || self.fence(fence).is_none() || self.fence(host).is_none() {
             return false;
         }
         let layout = self.layout;
@@ -1545,7 +1545,10 @@ impl AppState {
     /// “桌面”栅栏 is on and the Windows icons show. A group of tabs goes while every tab of it
     /// is empty and has the option, and is back with the first icon of any of them (feedback
     /// #377); a tab never leaves the strip. Beside the Windows icons only a window of its own
-    /// hides.
+    /// hides. A tool fence (小工具) that is switched off has no window either; as a tab it
+    /// counts like an empty tab with the option: the window stays while another tab of it has
+    /// something to show (the icons of its neighbours stay reachable), and the tool's tab says
+    /// that 小工具 is off (`App::push_tool_view`).
     pub fn hidden_fences(&self) -> Vec<FenceId> {
         let settings = &self.config.settings;
         // 像桌面一样排列 draws the loose icons where Windows shows its own: with the Windows
@@ -1558,19 +1561,19 @@ impl AppState {
                 && !self.can_go_up(f.id)
                 && self.unsorted_held_items_of(f).next().is_none()
         };
+        // A tool that is switched off shows nothing.
+        let tool_off = |f: &Fence| f.tool.is_some_and(|t| !t.enabled(&settings.tools));
         self.fences()
             .iter()
             .filter(|f| {
                 let tabs = self.tabs_of(f.id);
-                let all_empty = tabs.iter().all(|t| self.fence(*t).is_some_and(empty));
+                let nothing_to_show =
+                    (tabs.iter()).all(|t| self.fence(*t).is_some_and(|t| empty(t) || tool_off(t)));
                 let beside_windows_icons = for_windows_icons
                     && (areas.contains(&f.id)
                         || (f.kind == FenceKind::Inbox && settings.hide_inbox_when_icons_shown));
-                // A tool that is switched off shows nothing (tool fences never join tabs).
-                let tool_off = f.tool.is_some_and(|t| !t.enabled(&settings.tools));
-                tool_off
-                    || (f.tab_host.is_none()
-                        && (all_empty || (beside_windows_icons && tabs.len() <= 1)))
+                f.tab_host.is_none()
+                    && (nothing_to_show || (beside_windows_icons && tabs.len() <= 1))
             })
             .map(|f| f.id)
             .collect()
@@ -7229,6 +7232,129 @@ mod tests {
         state.config.settings.hide_real_icons = false;
         assert!(state.hidden_fences().contains(&inbox));
         assert!(marked(&state).is_empty());
+    }
+
+    /// Feedback #331, #247: a tool fence (小工具) joins and hosts tabs like every other fence.
+    #[test]
+    fn a_tool_fence_joins_and_hosts_tabs() {
+        let mut state = test_state();
+        let tool = |state: &mut AppState, title: &str, kind: FenceTool| {
+            state.new_tool_fence(title, RECT::default(), kind).unwrap()
+        };
+        let plain = state.new_fence("Plain", RECT::default()).unwrap();
+        let other = state.new_fence("Other", RECT::default()).unwrap();
+        let note = tool(&mut state, "Note", FenceTool::Note);
+        let clock = tool(&mut state, "Clock", FenceTool::Clock);
+        let script = tool(&mut state, "Script", FenceTool::Script);
+        // A tool onto an ordinary fence: it is a tab there, and the one shown.
+        assert!(state.attach_tab(note, plain));
+        assert_eq!(state.host_of(note), plain);
+        assert_eq!(state.active_tab_of(plain), note);
+        // An ordinary fence onto a tool: the tool is the host.
+        assert!(state.attach_tab(other, clock));
+        assert_eq!(state.host_of(other), clock);
+        assert_eq!(state.host_of(clock), clock);
+        // A tool onto a tool.
+        assert!(state.attach_tab(script, clock));
+        assert_eq!(state.host_of(script), clock);
+        assert_eq!(state.tabs_of(clock).len(), 3);
+        // A group onto a tool: its tabs come along, the fence that was dragged is shown.
+        assert!(state.attach_tab(plain, clock));
+        assert!([plain, note].iter().all(|t| state.host_of(*t) == clock));
+        assert_eq!(state.tabs_of(clock).len(), 5);
+        assert_eq!(state.active_tab_of(clock), plain);
+        assert_eq!(state.fence(note).unwrap().tool, Some(FenceTool::Note));
+        // A fence that is not in the layout is still refused.
+        assert!(!state.attach_tab(uuid::Uuid::new_v4(), clock));
+        assert!(!state.attach_tab(clock, uuid::Uuid::new_v4()));
+    }
+
+    /// A tool always shows something: a group with a tool tab stays while its other tabs are
+    /// empty and have 为空时自动隐藏, whichever of them is the host.
+    #[test]
+    fn a_group_with_a_tool_tab_never_hides_while_empty() {
+        let mut state = test_state();
+        let plain = state.new_fence("Plain", RECT::default()).unwrap();
+        let note = (state.new_tool_fence("Note", RECT::default(), FenceTool::Note)).unwrap();
+        state.set_hide_when_empty(plain, true);
+        state.set_hide_when_empty(note, true);
+        assert_eq!(state.hidden_fences(), vec![plain], "alone and empty");
+        state.attach_tab(note, plain);
+        assert!(state.hidden_fences().is_empty(), "the note is a tab of it");
+        state.detach_tab(note);
+        state.attach_tab(plain, note);
+        assert!(state.hidden_fences().is_empty(), "the note is its host");
+    }
+
+    /// 小工具 switched off: a tool fence alone has no window. In a group the window stays while a
+    /// tab has something to show, and goes when every tab is a switched-off tool or an empty
+    /// fence with 为空时自动隐藏; the group is named by its host.
+    #[test]
+    fn with_tools_off_a_window_stays_while_a_tab_has_something_to_show() {
+        let mut state = test_state();
+        let inbox = state.inbox_id().unwrap();
+        let plain = state.new_fence("Plain", RECT::default()).unwrap();
+        let item = add_item(&mut state, plain, "file");
+        let note = (state.new_tool_fence("Note", RECT::default(), FenceTool::Note)).unwrap();
+        let clock = (state.new_tool_fence("Clock", RECT::default(), FenceTool::Clock)).unwrap();
+        let hidden = |state: &AppState| {
+            let mut hidden = state.hidden_fences();
+            hidden.sort();
+            hidden
+        };
+        let sorted = |mut ids: Vec<FenceId>| {
+            ids.sort();
+            ids
+        };
+        assert!(state.hidden_fences().is_empty(), "小工具 is on");
+        state.config.settings.tools.enabled = false;
+        assert_eq!(hidden(&state), sorted(vec![note, clock]), "each tool alone");
+        // A tool host and an ordinary tab with an icon: the icons stay reachable.
+        state.attach_tab(plain, note);
+        assert_eq!(state.hidden_fences(), vec![clock]);
+        // An empty tab without the option is shown like any empty fence.
+        state.move_items(&[item], inbox);
+        assert_eq!(state.hidden_fences(), vec![clock]);
+        // Empty and with the option beside a switched-off tool: nothing is left to show.
+        state.set_hide_when_empty(plain, true);
+        let gone = state.hidden_fences();
+        assert_eq!(sorted(gone.clone()), sorted(vec![note, clock]));
+        assert!(state.hidden_while_empty(state.fence(plain).unwrap(), &gone));
+        state.move_items(&[item], plain);
+        assert_eq!(state.hidden_fences(), vec![clock], "back with its icon");
+        // The same with the ordinary fence as the host.
+        state.detach_tab(plain);
+        state.attach_tab(note, plain);
+        assert_eq!(state.hidden_fences(), vec![clock]);
+        // Only tools in a window: it goes, named by its host.
+        state.detach_tab(note);
+        state.attach_tab(clock, note);
+        assert_eq!(state.hidden_fences(), vec![note]);
+        state.config.settings.tools.enabled = true;
+        assert!(state.hidden_fences().is_empty());
+    }
+
+    /// The host leaves a group whose next tab is a tool: the tool becomes the host of the
+    /// window (the 自动高度 it takes over does nothing while it is the fence shown).
+    #[test]
+    fn a_tool_becomes_the_host_when_the_host_leaves() {
+        let mut state = test_state();
+        // Made in the order of the strip: a strip nobody reordered follows the layout.
+        let plain = state.new_fence("Plain", RECT::default()).unwrap();
+        let note = (state.new_tool_fence("Note", RECT::default(), FenceTool::Note)).unwrap();
+        let other = state.new_fence("Other", RECT::default()).unwrap();
+        state.set_auto_height(plain, true);
+        state.attach_tab(note, plain);
+        state.attach_tab(other, plain);
+        assert_eq!(state.tabs_of(plain), vec![plain, note, other]);
+        assert!(state.detach_tab(plain).is_some());
+        assert_eq!(state.host_of(plain), plain);
+        assert_eq!(state.tabs_of(plain), vec![plain]);
+        assert_eq!(state.host_of(other), note);
+        assert_eq!(state.tabs_of(note), vec![note, other]);
+        let host = state.fence(note).unwrap();
+        assert_eq!((host.tab_host, host.tool), (None, Some(FenceTool::Note)));
+        assert!(state.hidden_fences().is_empty());
     }
 
     /// Feedback #4 and #21: with the Windows icons shown, the inbox can stay out of sight even

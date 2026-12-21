@@ -811,13 +811,9 @@ impl App {
         for id in local {
             for fence in self.plugin_fences(&id) {
                 self.stop_script(fence);
-                let host = self.state.host_of(fence);
-                if let Some(w) = self
-                    .fences
-                    .get(&host)
-                    .filter(|w| w.web().is_some_and(|p| p.fence == fence))
-                {
-                    w.set_web(None);
+                // Its page, shown or kept for its hidden tab.
+                if let Some(w) = self.window_for(fence) {
+                    w.drop_web(fence);
                 }
             }
             self.plugins.reload(&id);
@@ -1589,8 +1585,15 @@ impl App {
 
     /// A new plugin fence drew its first rows (`FirstRowsDrawn`): it takes the height they
     /// need, `height` px, at most down to its work area's bottom. Not when it was rolled up
-    /// meanwhile. (Also a fence that is too short for a message of PecoFence's own.)
+    /// meanwhile. (Also a fence that is too short for a message of PecoFence's own.) `fence`
+    /// is the fence its window shows. A window with several tabs has one size for all of
+    /// them and keeps it: a plugin's wish for a height counts only in a window of its own.
     pub(super) fn fit_first_rows(&mut self, fence: FenceId, height: i32) {
+        let tabs = self.state.tabs_of(self.state.host_of(fence)).len();
+        if tabs > 1 {
+            tracing::info!(%fence, tabs, height, "plugins: a fence's first rows ask for a height, its window has other tabs and keeps its height");
+            return;
+        }
         let Some(w) = self.fences.get(&fence) else {
             return;
         };

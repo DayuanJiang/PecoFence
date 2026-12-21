@@ -215,7 +215,10 @@ impl App {
 
     /// `WM_HOTKEY` of a plugin command: its fence shows like a Peek of it alone and its plugin
     /// wakes, then gets `command`; pressed again while that Peek is open, the Peek ends. While
-    /// another fence is up alone, this one takes its place in the same Peek.
+    /// another fence is up alone, this one takes its place in the same Peek. The Peek is
+    /// remembered by the plugin's fence, as two plugins can be tabs of one window: the
+    /// shortcut of the other one shows its tab in the same Peek and gives it its command (it
+    /// ended the Peek and gave no command while only the window was remembered).
     pub(super) fn plugin_key_pressed(&mut self, id: i32) {
         let Some((fence, command, h)) = self.light.keys.get(&id).cloned() else {
             return;
@@ -230,12 +233,16 @@ impl App {
         let Some(hwnd) = self.window_for(fence).map(|w| w.hwnd()) else {
             return;
         };
-        let ours = self.peek.is_some() && self.peek_only == Some(hwnd);
-        tracing::info!(%fence, command, hotkey = %h, peek = self.peek.is_some(), ours, "plugin shortcut pressed");
+        let same_window = self.peek.is_some() && self.peek_only == Some(hwnd);
+        let ours = same_window && self.peek_plugin == Some(fence);
+        tracing::info!(%fence, command, hotkey = %h, peek = self.peek.is_some(), same_window, ours, "plugin shortcut pressed (same_window: a Peek of this fence's window alone is up; ours: this fence's shortcut opened it, so it ends)");
         if ours {
             return self.end_peek("hotkey or tray menu");
         }
-        if self.peek.is_some() && self.peek_only.is_some() {
+        if same_window {
+            // Another plugin tab of the window that is up alone: its tab was shown above.
+            self.peek_plugin = Some(fence);
+        } else if self.peek.is_some() && self.peek_only.is_some() {
             // In the same Peek: one that ends and opens again loses the keyboard to the window
             // under it and ends at once.
             tracing::info!(%fence, "plugin shortcut: the fence up alone gives its place to this one");
@@ -246,12 +253,15 @@ impl App {
                 a.set_peek(true, &over);
             }
             self.peek_only = Some(hwnd);
+            self.peek_plugin = Some(fence);
         } else if self.peek.is_none() {
             self.peek_only = Some(hwnd);
+            self.peek_plugin = Some(fence);
             self.toggle_peek_by_key();
             if self.peek.is_none() {
                 tracing::info!(%fence, "plugin shortcut: no Peek opened, the fence shows as it is");
                 self.peek_only = None;
+                self.peek_plugin = None;
             }
         }
         self.sync_light();
@@ -294,8 +304,8 @@ impl App {
         let (text, url) = (text.filter(|_| takes.text), url.filter(|_| takes.links));
         let paths = if takes.files { paths } else { Vec::new() };
         let nothing = paths.is_empty() && text.is_none() && url.is_none();
-        let page = self.window_for(fence).and_then(|w| w.web());
-        let page = page.is_some_and(|w| w.fence == fence);
+        let page = self.window_for(fence).and_then(|w| w.web_of(fence));
+        let page = page.is_some();
         if nothing || !(self.light.running.contains_key(&fence) || page) {
             return tracing::info!(%fence, files = paths.len(), "drop on a plugin fence refused: its plugin takes none of it or does not run");
         }

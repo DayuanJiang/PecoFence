@@ -1183,6 +1183,7 @@ impl App {
         self.peek = None;
         self.peek_from = None;
         self.peek_only = None;
+        self.peek_plugin = None;
         // A Peek opened from the desktop (or a fence) and closed by the user: the keyboard
         // goes back there. With the dimmer gone Windows gave it to the next window in line,
         // the taskbar, and the arrow keys moved through the taskbar's buttons.

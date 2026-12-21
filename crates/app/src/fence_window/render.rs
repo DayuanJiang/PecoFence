@@ -1289,8 +1289,8 @@ impl FenceViewState {
             _ => Backdrop::Solid,
         };
         let bitmaps = self.bitmaps.clone();
-        // A clock or a plugin fence is never a tab (tool fences take no part in tabs): its one
-        // title is enough.
+        // Rolled up, a clock or a plugin fence alone shows its time or caption for its name.
+        // With more than one tab there is no caption: the strip shows each fence's name.
         let title = self.rolled_caption().unwrap_or_else(|| self.title.clone());
         let rolled = self.roll_target();
         // A roll set / cancelled without the animation (reduced motion, retire, external
@@ -2874,12 +2874,17 @@ impl FenceViewState {
         self.script_scroll.row_step = drawn.row_step;
         self.script_scroll.rows_end = drawn.rows_end;
         // A new plugin fence's first rows: the fence asks for the height that shows them all
-        // and 16 DIPs under the last of them.
+        // and 16 DIPs under the last of them. Only in a window of its own: a window with
+        // other tabs has one size for all of them, and a plugin's wish does not change it.
+        let alone = self.tabs.len() <= 1;
         if self.fit_first_rows && drawn.rows_end > 0.0 {
             self.fit_first_rows = false;
             let height = self.content_y + ((drawn.rows_end + 16.0) * self.scale()).ceil() as i32;
-            self.queue
-                .push(Command::FirstRowsDrawn(self.fence_id, height));
+            tracing::info!(fence = %self.active, height, alone, "plugin fence: its first rows are drawn (alone: it asks for the height that shows them; else the window has other tabs and keeps its size)");
+            if alone {
+                self.queue
+                    .push(Command::FirstRowsDrawn(self.active, height));
+            }
         }
         // A message of PecoFence's own in a fence that is too short for it (the fence took
         // the height of its plugin's one row, and the plugin was taken down since): the
@@ -2890,10 +2895,10 @@ impl FenceViewState {
             let short = need - (drawn.band.top + drawn.band.height);
             let now = pecofence_platform::window::window_rect(self.hwnd);
             let height = now.bottom - now.top + (short * self.scale()).ceil() as i32;
-            if drawn.rows_end > 0.0 && short > 0.5 && height != asked {
+            if alone && drawn.rows_end > 0.0 && short > 0.5 && height != asked {
                 self.grow_to_rows = Some(height);
                 self.queue
-                    .push(Command::FirstRowsDrawn(self.fence_id, height));
+                    .push(Command::FirstRowsDrawn(self.active, height));
             }
         }
         // The wheel and a thumb let go rest on a line's top, as in a note.

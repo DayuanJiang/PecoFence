@@ -446,6 +446,11 @@ pub struct FenceViewState {
     pub(super) script: Option<ScriptView>,
     /// 网页层: the web plugin's page shown in place of the content.
     pub(super) web: Option<Rc<crate::web_plugin::WebFence>>,
+    /// The pages of this window's other web tabs that were shown here before: each stays
+    /// alive, hidden and out of the content panel, until its tab is shown again or its fence
+    /// is no longer a tab of this window (`set_tabs`). Music of a tab in the background plays
+    /// on, and a tab comes back as the page it was.
+    pub(super) web_parked: Vec<Rc<crate::web_plugin::WebFence>>,
     /// Its clickable rows as last drawn: row index and (left, top, right, bottom) in content
     /// DIPs.
     pub(super) script_painted: pecofence_render::Records,
@@ -1630,6 +1635,67 @@ impl FenceViewState {
         })
     }
 
+    /// The window is about to show another fence (`set_tabs`): what the pointer and the keys
+    /// hold on the tool of the fence shown ends, while `active` still names that fence. Its
+    /// plugin hears that the pointer left its row and that a press on a row of its is
+    /// cancelled. A held slider, region thumb, dragged row or to-do is let go where it stood,
+    /// and the picture of an open note editor goes with its tab (the app saves the text by the
+    /// note's own id). The heights a plugin asked for its own window (`fit_first_rows`,
+    /// `grow_to_rows`) are not carried to another tab. Nothing is drawn here: the content of
+    /// the new tab follows.
+    pub(super) fn end_tool_inputs(&mut self) {
+        let node = self.script_node.take();
+        let hover_end = self.plugin_hover_moved(node, None);
+        let press = matches!(self.pressed, Some(PressTarget::ScriptRow(_)));
+        let held = self.slider_drag.is_some()
+            || self.region_drag.is_some()
+            || self.reorder.is_some()
+            || self.todo_drag.is_some()
+            || self.note_drag;
+        let editor = self.note_edit.is_some();
+        if hover_end.is_some() || press || held || editor {
+            tracing::info!(
+                fence = %self.active,
+                hover = hover_end.is_some(),
+                press,
+                held,
+                editor,
+                "the window shows another fence: what was held on this fence's tool ends (hover: its plugin is told that the pointer left the row; press: that the press on its row is cancelled; held: a slider, a region's thumb, a dragged row or to-do, a selection in the note; editor: the note's editor was still drawn)"
+            );
+        }
+        if let Some(cmd) = hover_end {
+            self.queue.push(cmd);
+        }
+        if press {
+            self.queue
+                .push(Command::ScriptPressCancelled { fence: self.active });
+        }
+        if matches!(
+            self.pressed,
+            Some(PressTarget::ScriptRow(_) | PressTarget::NoteBox(_) | PressTarget::NoteLink(..))
+        ) {
+            self.pressed = None;
+            self.press_inside = false;
+        }
+        self.script_hover = None;
+        self.slider_drag = None;
+        self.region_drag = None;
+        self.region_scroll.clear();
+        self.reorder = None;
+        self.line_opened = None;
+        self.wheel_plugin_accum = (None, 0);
+        self.todo_drag = None;
+        self.note_slide.clear();
+        self.note_lift = None;
+        self.note_drag = false;
+        if self.note_edit.take().is_some() {
+            // A hover expansion that the editor held open counts down again.
+            self.resume_peek_close();
+        }
+        self.fit_first_rows = false;
+        self.grow_to_rows = None;
+    }
+
     /// The plugin row or cell at client (x, y) whose wheel is the plugin's (`wheel: true`).
     pub(super) fn plugin_wheel_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
         let (row, cell) = self.script_node_at(x, y)?;
@@ -1876,18 +1942,28 @@ impl FenceViewState {
         std::mem::replace(&mut self.empty_action_hover, over) != over
     }
 
-    /// The fence shown is a tool (小工具) in place of items: it takes no drops, merges or
-    /// marquee, and counts no items.
+    /// The fence shown is a tool (小工具) in place of items: it takes no drops and no marquee,
+    /// and counts no items. Its window can be merged with others like any fence's.
     pub(super) fn shows_tool(&self) -> bool {
         self.note.is_some() || self.clock.is_some() || self.script.is_some() || self.web.is_some()
+    }
+
+    /// 自动高度 acts now: the window follows the height of its icons. While the fence shown is
+    /// a tool it keeps the height it has (a tool has no rows of icons to fit).
+    pub(super) fn follows_grid(&self) -> bool {
+        self.auto_height && !self.shows_tool()
     }
 
     /// What the title row shows in place of the fence's name once the fence is rolled up
     /// (feedback #175): 时钟与日期's time, hours and minutes in Windows' region format (12 or 24
     /// hours), or a light plugin's `view.caption` (the 时钟 plugin's time). None for any other
-    /// fence, or when Windows gives no time. Asked rolled or not: the compact rolled width
-    /// measures it before a roll-up starts.
+    /// fence, or when Windows gives no time. None too in a window with more than one tab: its
+    /// title row is the strip, and each pill keeps its fence's name. Asked rolled or not: the
+    /// compact rolled width measures it before a roll-up starts.
     pub(super) fn caption_when_rolled(&self) -> Option<String> {
+        if self.tabs.len() > 1 {
+            return None;
+        }
         let time = (self.clock)
             .is_some()
             .then(|| pecofence_platform::fileinfo::clock_texts(false).0);

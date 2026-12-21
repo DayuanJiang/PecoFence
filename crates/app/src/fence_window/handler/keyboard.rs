@@ -166,6 +166,18 @@ pub(super) fn on_keydown(
         queue.push(cmd);
         return Some(0);
     }
+    // A tool shows (a note, a clock, rows, a page): no icon is on screen, and no key acts on
+    // one. The app empties the items of a window that shows a tool; where the icons of the tab
+    // shown before are still in the view, Ctrl+A and Delete would delete files nobody sees.
+    if v.shows_tool() && !v.items.is_empty() && acts_on_items(vk, ctrl) {
+        tracing::debug!(
+            vk,
+            ctrl,
+            items = v.items.len(),
+            "key ignored: the fence shows a tool, the icons still in the view are another tab's"
+        );
+        return Some(0);
+    }
     let mode = cursor_mode(shift, ctrl);
     // Navigation keys are swallowed while the scrollbar thumb / track /
     // arrow is held: the direct manipulation owns the offset (Esc below

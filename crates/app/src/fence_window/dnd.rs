@@ -766,14 +766,19 @@ impl FenceDropHandler {
             };
         }
         // A tool fence (便签, 时钟) holds no items and a smart fence shows a search: nothing
-        // drops on them.
-        if v.takes_no_drops() {
+        // drops on them. Beside a tool, the pill of another tab still takes the drag for its
+        // own fence (`drop_for_other_tab`): the drop need not wait for the tab to switch.
+        let internal = Self::internal();
+        if v.takes_no_drops() && !v.drop_for_other_tab(pt.x, pt.y, internal.as_ref()) {
+            // The drag came off such a pill: its highlight goes.
+            if v.drop_tab.is_some() {
+                v.apply_drop_feedback(None);
+            }
             return Feedback {
                 hwnd: v.hwnd,
                 ..none
             };
         }
-        let internal = Self::internal();
         let mut spot = v.drop_spot_at(pt.x, pt.y, internal.as_ref());
         if internal.is_none() && self.kind != DropKind::None {
             // What another program brings (files, a link, a picture of a web page) lands
@@ -1191,7 +1196,15 @@ impl DropHandler for FenceDropHandler {
         }
         // Resolve the target and clear the highlights under one borrow.
         let resolved = self.view.try_borrow_mut().ok().and_then(|mut g| {
-            g.as_mut().filter(|v| !v.takes_no_drops()).map(|v| {
+            // Beside a tool, a drop on the pill of another tab lands in that tab.
+            let takes = |v: &&mut FenceViewState| {
+                let on_tab = v.drop_for_other_tab(pt.x, pt.y, internal.as_ref());
+                if on_tab {
+                    tracing::info!(fence = %v.active, ?kind, internal = internal.is_some(), "drop on the pill of another tab while the fence shows a tool: it goes to that tab");
+                }
+                !v.takes_no_drops() || on_tab
+            };
+            g.as_mut().filter(takes).map(|v| {
                 let mut spot = v.drop_spot_at(pt.x, pt.y, internal.as_ref());
                 if internal.is_none() && kind != DropKind::None {
                     spot.insert = v.external_insertion(&spot, pt.x, pt.y);
@@ -1904,6 +1917,23 @@ impl FenceViewState {
             }
         }
         spot
+    }
+
+    /// The fence shown is a tool, which takes no drop, and the drag at screen point (sx, sy)
+    /// is on the pill of another tab that takes drops: the drop is for that tab's fence
+    /// (`drop_spot_at` gives the tab alone there: no folder, no place among icons). Not while
+    /// a plugin that takes drops is shown: that drag was read for the plugin when it came in.
+    pub(super) fn drop_for_other_tab(
+        &self,
+        sx: i32,
+        sy: i32,
+        internal: Option<&InternalDrag>,
+    ) -> bool {
+        self.shows_tool()
+            && self.plugin_drop.is_none()
+            && (self.drop_spot_at(sx, sy, internal).tab)
+                .and_then(|i| self.tabs.get(i))
+                .is_some_and(|t| t.id != self.active)
     }
 
     /// Shows the highlights for a drag target (`None` = drag left / dropped).

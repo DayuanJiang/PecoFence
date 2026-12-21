@@ -34,6 +34,9 @@ pub(super) struct ScriptRuns {
     /// New rows of script and plugin fences kept aside while their pictures are decoded
     /// (`App::hold_rows`).
     pub(super) rows_waiting: HashMap<FenceId, RowsWaiting>,
+    /// Per fence window (its host): the fence whose tool view it was last told
+    /// (`App::push_tool_view`). Another fence's rows are no new rows of the same view.
+    tool_shown: std::cell::RefCell<HashMap<FenceId, FenceId>>,
     tx: std::sync::mpsc::Sender<ScriptMsg>,
     rx: std::sync::mpsc::Receiver<ScriptMsg>,
 }
@@ -100,6 +103,7 @@ impl Default for ScriptRuns {
             next_stream: 0,
             quiet: HashMap::new(),
             rows_waiting: HashMap::new(),
+            tool_shown: Default::default(),
             tx,
             rx,
         }
@@ -377,16 +381,48 @@ impl App {
         }
     }
 
-    /// Note text / clock for the fence `host`'s window shows.
+    /// After an event of fence `fence`'s tool (a run began or ended, new rows, another script):
+    /// its window takes the tool view again when it shows that fence. The tool of a hidden tab
+    /// pushes nothing: a hidden script that prints every second made the window build and
+    /// compare the view of the tab shown each time. Its rows are shown when its tab is.
+    pub(super) fn push_tool_view_of(&self, fence: FenceId) {
+        let host = self.state.host_of(fence);
+        if (self.fences.get(&host)).is_some_and(|w| w.active_fence() == fence) {
+            self.push_tool_view(host);
+        }
+    }
+
+    /// What the fence `host`'s window shows has of a tool: a note's text, a clock, a script's
+    /// or plugin's rows, a web plugin's page; none of them for a fence of icons. Called after
+    /// `set_tabs` whenever the window may show another fence.
     pub(super) fn push_tool_view(&self, host: FenceId) {
         let Some(w) = self.fences.get(&host) else {
             return;
         };
         let shown = w.active_fence();
         let tool = self.state.fence(shown).and_then(|f| f.tool);
-        w.set_note(self.state.note_text(shown).map(str::to_string));
+        // 小工具 switched off: the tool keeps its tab and says so in one line. Nothing of it
+        // runs (`run_due_scripts`, `sync_streams`, `web_plugin_of`) and nothing of it shows.
+        let off = tool.is_some_and(|t| !t.enabled(&self.state.config.settings.tools));
+        // A tool is drawn in place of the icons: those of the tab shown before leave the
+        // view (after `set_tabs`, whose content swap draws them once more on their way out).
+        if tool.is_some() && w.item_count() > 0 {
+            w.set_items(Vec::new());
+        }
+        // The window shows another fence than at the last push: the rows of the one before
+        // go first, and their scroll offset, hover and held slider with them (new rows of
+        // the same fence keep those).
+        let was = (self.script_runs.tool_shown.borrow_mut()).insert(host, shown);
+        if was != Some(shown) {
+            tracing::debug!(%host, fence = %shown, ?tool, off, "tool view: the window shows another fence than at the last push, rows of the one before are cleared first (tool: None for a fence of icons; off: 小工具 is switched off)");
+            w.set_script(None);
+        }
+        // The pages the window keeps for its web tabs: those that may no longer run go.
+        self.drop_ended_web_pages(w);
+        let note = self.state.note_text(shown).filter(|_| !off);
+        w.set_note(note.map(str::to_string));
         let seconds = self.state.config.settings.tools.clock_seconds;
-        w.set_clock((tool == Some(FenceTool::Clock)).then_some(seconds));
+        w.set_clock((tool == Some(FenceTool::Clock) && !off).then_some(seconds));
         let web = (tool == Some(FenceTool::Script))
             .then(|| self.web_plugin_of(shown))
             .flatten();
@@ -396,16 +432,28 @@ impl App {
                 self.push_web_view(w, host, shown, &plugin.id)
             }
             None => {
-                w.set_web(None);
-                w.set_plugin_drop(self.plugin_takes_drops(shown));
+                // No page to close here: the window parked the page of the tab shown before
+                // (`set_tabs`), and the page of a fence that is no web plugin any more went
+                // above.
+                w.set_plugin_drop(self.plugin_takes_drops(shown).filter(|_| !off));
                 // A plugin that cannot run says so in its fence: a fence that took the
                 // height of the plugin's one row grows to show the message (said before the
                 // view is set, which draws it).
                 let blocked = (self.state.config.scripts.get(&shown))
                     .and_then(|spec| super::plugins::plugin_id(&spec.path))
                     .is_some_and(|id| self.plugin_blocked_text(id).is_some());
-                w.grow_to_rows(blocked);
-                w.set_script((tool == Some(FenceTool::Script)).then(|| self.script_view(shown)));
+                w.grow_to_rows(blocked && !off);
+                let rows = match tool {
+                    Some(_) if off => Some(ScriptView {
+                        rows: ScriptRowView::plain(pecofence_core::i18n::text(
+                            "小工具已关闭。在“设置 › 小工具”里可以重新打开。",
+                        )),
+                        ..ScriptView::default()
+                    }),
+                    Some(FenceTool::Script) => Some(self.script_view(shown)),
+                    _ => None,
+                };
+                w.set_script(rows);
             }
         }
     }
@@ -588,7 +636,7 @@ impl App {
             self.script_runs.quiet.remove(id);
             if self.script_runs.running.contains_key(id) {
                 tracing::debug!(%id, "script fence: the run takes long, the footer says it is running");
-                self.push_tool_view(self.state.host_of(*id));
+                self.push_tool_view_of(*id);
             }
         }
         if !self.script_runs.quiet.is_empty() {
@@ -626,7 +674,7 @@ impl App {
             } else {
                 tracing::debug!(%id, "script fence not started: its plugin is not installed or was taken down");
             }
-            return self.push_tool_view(self.state.host_of(id));
+            return self.push_tool_view_of(id);
         }
         if crate::scripts::is_streamable(&path) {
             self.start_stream(id, &spec, action);
@@ -684,7 +732,7 @@ impl App {
             tracing::warn!(%id, error = %e, "script thread failed");
             self.script_runs.running.remove(&id);
         }
-        self.push_tool_view(self.state.host_of(id));
+        self.push_tool_view_of(id);
     }
 
     /// A streaming script for fence `id`: started when it is not running; a running one gets
@@ -737,7 +785,7 @@ impl App {
                     );
                 }
             }
-            self.push_tool_view(self.state.host_of(id));
+            self.push_tool_view_of(id);
         }
         if let Some(action) = action
             && let Some((_, _, stream)) = self.script_runs.streams.get_mut(&id)
@@ -893,8 +941,13 @@ impl App {
     /// shown has its pictures, the last one printed is always shown, and what was overtaken
     /// in between is not. Taking the place of the rows that waited, as it was first built,
     /// showed nothing while such a script printed: of seven screens 120 ms apart, each with a
-    /// photo that takes 200 ms, one came on screen, 1.3 s after the first was printed. (A
-    /// tool fence takes no part in tabs: its window shows it alone.)
+    /// photo that takes 200 ms, one came on screen, 1.3 s after the first was printed.
+    ///
+    /// Rows wait only while the fence is the one its window shows. A window has one wait at a
+    /// time: with two tool tabs in it, the rows of the second took the place of the first's
+    /// wait, whose pictures were never reported, and the first stopped updating. The rows of a
+    /// hidden tab are taken at once; their pictures are decoded in the draw when the tab is
+    /// shown.
     pub(super) fn hold_rows(
         &mut self,
         fence: FenceId,
@@ -915,7 +968,7 @@ impl App {
                 RowsContent::Script(..) => std::borrow::Cow::Owned(Vec::new()),
                 RowsContent::Plugin(_, rows, ..) => std::borrow::Cow::Borrowed(&rows[..]),
             };
-            let window = self.window_for(fence);
+            let window = (self.window_for(fence)).filter(|w| w.active_fence() == fence);
             (
                 window.and_then(|w| w.prepare_script_pictures(fence, &rows)),
                 window.map_or(0, |w| w.hwnd().0 as isize),
@@ -962,7 +1015,7 @@ impl App {
         let next = waiting.next.and_then(|next| self.hold_rows(fence, next));
         let shows_next = next.is_some_and(|next| self.take_rows(fence, next));
         if shows || shows_next {
-            pecofence_render::stack::quiet_draws(|| self.push_tool_view(self.state.host_of(fence)));
+            pecofence_render::stack::quiet_draws(|| self.push_tool_view_of(fence));
         }
     }
 
@@ -983,14 +1036,16 @@ impl App {
         }
     }
 
-    /// After fence windows were made or closed: rows kept aside for a window that is gone
-    /// would wait for good (its worker's word goes with it). They are shown now, in the
-    /// fence's window of today, their pictures decoded in the draw.
+    /// After fence windows were made or closed, or a window shows another tab: rows kept
+    /// aside for a window that is gone, or that shows another fence now, would wait for good
+    /// (its worker's word goes with it, or with the next wait of that window). They are
+    /// shown now, in the fence's window of today, their pictures decoded in the draw.
     pub(super) fn show_rows_without_window(&mut self) {
         let waits = &self.script_runs.rows_waiting;
         let gone: Vec<FenceId> = (waits.iter())
             .filter(|(fence, w)| {
-                self.window_for(**fence).map(|f| f.hwnd().0 as isize) != Some(w.window)
+                let window = (self.window_for(**fence)).filter(|f| f.active_fence() == **fence);
+                window.map(|f| f.hwnd().0 as isize) != Some(w.window)
             })
             .map(|(fence, _)| *fence)
             .collect();
@@ -999,7 +1054,7 @@ impl App {
                 self.show_rows(
                     fence,
                     waiting,
-                    "the window that decoded their pictures is gone",
+                    "the window that decoded their pictures is gone or shows another tab",
                 );
             }
         }
@@ -1103,7 +1158,7 @@ impl App {
         // memory housekeeping that waits for PecoFence to go unused.
         pecofence_render::stack::quiet_draws(|| {
             for id in shown {
-                self.push_tool_view(self.state.host_of(id));
+                self.push_tool_view_of(id);
             }
         });
     }
@@ -1293,7 +1348,7 @@ impl App {
                     self.script_runs
                         .last
                         .insert(fence, (Outcome::Done(flipped), at));
-                    self.push_tool_view(self.state.host_of(fence));
+                    self.push_tool_view_of(fence);
                 }
                 self.start_script_with(fence, Some(action));
                 return;
@@ -1371,8 +1426,13 @@ impl App {
         self.script_runs.last.remove(&id);
         self.script_runs.rows_waiting.remove(&id);
         self.script_runs.due.remove(&id);
+        // The page of a web plugin the fence ran before goes with it, also the one its window
+        // keeps while the fence is a hidden tab.
+        if let Some(w) = self.window_for(id) {
+            w.drop_web(id);
+        }
         self.start_script(id);
-        self.push_tool_view(self.state.host_of(id));
+        self.push_tool_view_of(id);
         true
     }
 
@@ -1479,6 +1539,13 @@ impl App {
             tracing::info!(%fence, "note editor not opened: no such note");
             return;
         };
+        // 「编辑便签」 or 「添加待办」 from the menu of a tab that is not shown: its tab is shown
+        // first, as the editor draws nothing itself (it opened unseen over the other tab).
+        let host = self.state.host_of(fence);
+        if self.state.active_tab_of(host) != fence {
+            tracing::info!(%fence, %host, "note editor: the note is a hidden tab, its tab is shown first");
+            self.switch_tab(host, fence);
+        }
         // A rolled-up note (「编辑便签」 or 「添加待办」 from its title's menu) opens first: the
         // editor draws nothing itself, the fence shows the text, and a rolled one shows none.
         if self.window_for(fence).is_some_and(|w| w.rests_rolled()) {
@@ -1641,8 +1708,10 @@ impl App {
         if self.settings.is_some() {
             self.push_settings_state();
         }
-        // The window draws the stored note again, which has the editor's text by now.
-        if let Some(w) = self.window_for(fence) {
+        // The window draws the stored note again, which has the editor's text by now. Only
+        // while it still shows that note: after a switch to another note of the window, the
+        // editor's picture there is the next note's.
+        if let Some(w) = self.window_for(fence).filter(|w| w.active_fence() == fence) {
             w.set_note_edit(None);
         }
         // 升级为插件 waits while a note is being edited.

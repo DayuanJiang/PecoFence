@@ -1487,14 +1487,11 @@ impl FenceWindow {
             .unwrap_or(false)
     }
 
-    /// The box of this fence that is typed in, if one is.
-    pub fn box_target(&self) -> Option<ScriptTarget> {
-        self.view
-            .try_borrow()
-            .ok()?
-            .as_ref()?
-            .box_edit
-            .as_ref()
-            .map(|b| b.target)
+    /// The fence whose box is typed in on this window, if one is: in a window with tabs it is
+    /// one of the tabs, and a box of plugin Q says nothing about plugin P beside it.
+    pub fn box_fence(&self) -> Option<FenceId> {
+        let guard = self.view.try_borrow().ok()?;
+        let b = guard.as_ref()?.box_edit.as_ref()?;
+        Some(b.fence)
     }
 }

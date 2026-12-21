@@ -329,6 +329,13 @@ its fences stay and say 这个插件还没有安装, and Settings asks for its f
 then refuses. Its registration, its approval, its fences and what it saved stay where they
 are for the later version. (Read from the code of 0.5.6; this trip was not run.)
 
+Tool and plugin fences that are tabs of a group come with 0.5.7 (0.5.6 and earlier merge only
+fences of icons). 0.5.6 opens such a configuration and keeps the groups: a note, a clock and a
+script fence show in their tabs, and back in 0.5.7 the groups are as they were. A light plugin
+whose tab is not the one shown when 0.5.6 starts shows its first view there and stands still
+(0.5.6 does not tell it that its tab shows). (Run on a test PC with the released 0.5.6: the
+steps file tool-tabs.ps1, Run=D. Web plugins as tabs were not tried in 0.5.6.)
+
 ## Going back to an earlier version from a later one
 
 Versions after 0.3.1 record at every save which version made it (`savedBy` in

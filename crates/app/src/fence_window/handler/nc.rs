@@ -986,7 +986,7 @@ pub(super) fn on_exitsizemove(
         "move loop ended"
     );
     let group = std::mem::take(&mut *h.group.borrow_mut());
-    let merge_into = if moved && !cancelled && group.is_empty() && !shows_tool(view) {
+    let merge_into = if moved && !cancelled && group.is_empty() {
         merge_target_under_cursor(hwnd)
     } else {
         None
@@ -1283,7 +1283,7 @@ pub(super) fn on_moving(
             .try_borrow()
             .is_ok_and(|g| g.as_ref().is_some_and(|v| v.anim_upward));
     // Drag-to-merge: light up the title of the fence under the cursor.
-    let merge = if group.is_empty() && !shows_tool(view) {
+    let merge = if group.is_empty() {
         merge_target_under_cursor(hwnd)
     } else {
         None
@@ -1533,11 +1533,4 @@ pub(super) fn on_dpichanged(
         "fence WM_DPICHANGED"
     );
     Some(0)
-}
-
-/// The window shows a tool (小工具): it joins no tab strip.
-fn shows_tool(view: &ViewCell) -> bool {
-    view.try_borrow()
-        .ok()
-        .is_some_and(|g| g.as_ref().is_some_and(|v| v.shows_tool()))
 }

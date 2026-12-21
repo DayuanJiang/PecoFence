@@ -111,6 +111,11 @@ pub(super) struct Light {
     pub(super) captions: HashMap<FenceId, String>,
     /// The events each fence's plugin has a handler for (`pf.on`), as its present start said.
     pub(super) listens: HashMap<FenceId, Vec<String>>,
+    /// The `pf.theme` each fence's plugin was last told (true: light text), at its start or by
+    /// a `theme` event. A window remembers one text colour, of the fence it showed then: the
+    /// plugin of a tab that joined it, or that was hidden while the colour changed, is told
+    /// when it is shown (`sync_light`).
+    theme_told: std::cell::RefCell<HashMap<FenceId, bool>>,
     pub(super) menu_shown: std::cell::RefCell<Vec<String>>,
     /// The id of the row whose own menu is shown (Some(null): a row without an id).
     pub(super) menu_row: std::cell::RefCell<Option<serde_json::Value>>,
@@ -204,17 +209,20 @@ impl App {
     /// Fence `fence` shows its content now (the native clock asks the same before it draws), or
     /// rolled up its title row shows the plugin's caption (a clock's time goes on there); the
     /// content size, and whether the content itself shows (only then a size is news).
+    ///
+    /// The fence of a hidden tab does not show; its size is still the content area of its
+    /// window, which its tabs share: a plugin that starts in a hidden tab was told 0 x 0, and
+    /// one that lays out by the width drew wrong until its first `resize`.
     fn light_shown(&self, fence: FenceId) -> (bool, (f32, f32), bool) {
-        let w = self.fences.get(&self.state.host_of(fence));
-        let w = w.filter(|w| w.active_fence() == fence);
-        w.map_or((false, (0.0, 0.0), false), |w| {
-            let content = w.shows_content();
-            (
-                content || w.shows_rolled_caption(),
-                w.content_dips(),
-                content,
-            )
-        })
+        let Some(w) = self.fences.get(&self.state.host_of(fence)) else {
+            return (false, (0.0, 0.0), false);
+        };
+        let size = w.content_dips();
+        if w.active_fence() != fence {
+            return (false, size, false);
+        }
+        let content = w.shows_content();
+        (content || w.shows_rolled_caption(), size, content)
     }
 
     /// What a plugin is told as it starts, in either layer: `pf.lang`, `pf.theme` (what the fence
@@ -232,6 +240,7 @@ impl App {
             w.draws_light_text(self.theme_mode)
         });
         let (_, size, _) = self.light_shown(fence);
+        self.light.theme_told.borrow_mut().insert(fence, dark);
         json!({
             "lang": pecofence_core::i18n::language().tag(),
             "theme": pecofence_core::plugins::theme(dark),
@@ -428,6 +437,7 @@ impl App {
         if self.light_runs(fence) {
             let theme = pecofence_core::plugins::theme(light_text);
             tracing::debug!(%fence, theme, "plugin told of its fence's text colour");
+            self.light.theme_told.borrow_mut().insert(fence, light_text);
             self.light_send(host::Command::Event(fence, "theme", json!(theme)));
         }
     }
@@ -494,6 +504,7 @@ impl App {
         self.light.menus.remove(&fence);
         self.light.captions.remove(&fence);
         self.light.listens.remove(&fence);
+        self.light.theme_told.borrow_mut().remove(&fence);
         self.light.drops.retain(|d| d.1 != fence);
         self.sync_plugin_keys();
         self.sync_media();
@@ -516,7 +527,8 @@ impl App {
         }
     }
 
-    /// Tells each plugin whether its fence shows and how big it is, where that changed.
+    /// Tells each plugin whether its fence shows and how big it is, where that changed, and a
+    /// plugin that shows the text colour of its window when it was told another.
     pub(super) fn sync_light(&mut self) {
         let fences: Vec<FenceId> = self.light.running.keys().copied().collect();
         for fence in fences {
@@ -537,6 +549,16 @@ impl App {
             if resized {
                 let size = serde_json::json!({ "width": size.0, "height": size.1 });
                 self.light_send(host::Command::Event(fence, "resize", size));
+            }
+            // The window draws another ink than the plugin was told: it became a tab of this
+            // window, or the colour changed while another tab was shown.
+            let ink = (self.window_for(fence).filter(|_| shown))
+                .map(|w| w.draws_light_text(self.theme_mode));
+            let told = self.light.theme_told.borrow().get(&fence).copied();
+            if let (Some(ink), Some(told)) = (ink, told)
+                && ink != told
+            {
+                self.plugin_ink_changed(fence, ink);
             }
         }
         self.sync_media();
@@ -714,7 +736,8 @@ impl App {
             Ok(mut out) if !out.is_empty() => std::mem::take(&mut *out),
             _ => return,
         };
-        let mut hosts = Vec::new();
+        // The fences whose view changed: each is pushed to its window when it is the one shown.
+        let mut changed: Vec<FenceId> = Vec::new();
         // The boxes to open once their views are drawn (`autofocus`).
         let mut opens: Vec<(FenceId, usize)> = Vec::new();
         for output in outputs {
@@ -744,7 +767,7 @@ impl App {
                         self.hold_rows(fence, view)
                     {
                         self.show_plugin_view(fence, number, rows, menu, caption);
-                        hosts.push(self.state.host_of(fence));
+                        changed.push(fence);
                         opens.extend(focus.map(|row| (fence, row)));
                     }
                 }
@@ -765,7 +788,7 @@ impl App {
                         host::Stopped::Error(e) => e,
                     };
                     self.light_stopped(fence, why);
-                    hosts.push(self.state.host_of(fence));
+                    changed.push(fence);
                     // In the first minute after an update, back to the version before.
                     self.plugin_stopped(fence, began, false);
                 }
@@ -779,17 +802,17 @@ impl App {
                     let before = told.map(|n| self.light_listens(fence, n));
                     self.light.listens.insert(fence, names);
                     if told.map(|n| self.light_listens(fence, n)) != before {
-                        hosts.push(self.state.host_of(fence));
+                        changed.push(fence);
                     }
                 }
             }
         }
-        hosts.dedup();
+        changed.dedup();
         // A plugin's new view is content refreshing itself, as a script's new output: it does
         // not hold back the memory housekeeping.
         pecofence_render::stack::quiet_draws(|| {
-            for host in hosts {
-                self.push_tool_view(host);
+            for fence in changed {
+                self.push_tool_view_of(fence);
             }
         });
         for (fence, row) in opens {
@@ -872,7 +895,7 @@ impl App {
         let pages: Vec<_> = self
             .fences
             .values()
-            .filter_map(|w| w.web())
+            .flat_map(|w| w.webs())
             .filter(|w| w.runs())
             .collect();
         let media_page = pages.iter().any(|w| w.plugin.media);
@@ -913,7 +936,7 @@ impl App {
         let pages = self
             .fences
             .values()
-            .filter_map(|w| w.web())
+            .flat_map(|w| w.webs())
             .filter(|w| w.runs());
         fences.extend(pages.filter(|w| w.plugin.apps).map(|w| w.fence));
         fences.sort();
@@ -990,7 +1013,7 @@ impl App {
                 .collect(),
             None => Vec::new(),
         };
-        let pages = self.fences.values().filter_map(|w| w.web());
+        let pages = self.fences.values().flat_map(|w| w.webs());
         fences.extend(
             pages
                 .filter(|w| w.shows() && page(&w.plugin))
@@ -1008,7 +1031,7 @@ impl App {
         let page = self
             .fences
             .values()
-            .filter_map(|w| w.web())
+            .flat_map(|w| w.webs())
             .any(|w| w.fence == fence && w.shows());
         light || page
     }

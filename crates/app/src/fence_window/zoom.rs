@@ -94,10 +94,11 @@ impl FenceViewState {
     /// spot to double-click). The same switch and the same refusals as the double-click, and
     /// three more: a tool has no icons to grow (a web plugin's page gets the button itself,
     /// before this), during a Peek a press belongs to the Peek, and a drag or a rectangle
-    /// under way is not interrupted.
+    /// under way is not interrupted. A zoom that is open still closes while a tool shows: it
+    /// was opened on a tab of icons, and the window then switched to a tool's tab.
     pub(super) fn zoom_by_middle_button(&self) -> bool {
         self.zoom_possible()
-            && !self.shows_tool()
+            && (!self.shows_tool() || self.zoom_busy())
             && !self.behavior.floating.get()
             && self.drag.is_none()
             && self.marquee.is_none()

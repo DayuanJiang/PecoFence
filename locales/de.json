@@ -722,6 +722,7 @@
   "脚本没有输出文字": "Das Skript hat keinen Text ausgegeben",
   "运行间隔": "Ausführungsintervall",
   "还没有选择脚本。右键这个栅栏，选“选择脚本…”。": "Noch kein Skript ausgewählt. Klicke mit der rechten Maustaste auf diesen Bereich und wähle „Skript auswählen…“.",
+  "小工具已关闭。在“设置 › 小工具”里可以重新打开。": "Die Werkzeuge sind ausgeschaltet. Unter „Einstellungen › Werkzeuge“ kannst du sie wieder einschalten.",
   "选择脚本": "Skript auswählen",
   "选择脚本…": "Skript auswählen…",
   "对话框跳转": "Sprung im Dateidialog",
