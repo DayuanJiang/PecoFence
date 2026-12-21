@@ -437,7 +437,7 @@ if ($Part -match 'c16') {
   Check '16 a row at the bottom of the screen: the hover expansion lifted it, and the click where the arrow was keeps the fence open' ((Win 丙).T -lt $row -and -not $f.rolledUp -and (WinH 丙) -ge 76 -and (ColClean) -eq '') "row was at $row, $how; rolledUp=$($f.rolledUp); $(ColState); $(ColClean)"
   foreach ($n in $SfCol) { if (-not (FenceGet $n).rolledUp) { Pf fence roll $n | Out-Null } }
   Start-Sleep -Milliseconds 1200; Park
-  # 向上展开: the row goes to the top of the fence
+  # 向上展开: the row stays where it is, at the bottom of the fence that opens upward (up to 0.5.6 it went to the top of the fence)
   Pf fence create --title 向上 --rect '500,500,300,260' | Out-Null
   Pf item move (Join-Path $PfDesk 'a.txt') --to 向上 | Out-Null
   Pf fence set 向上 expandUpward true | Out-Null; Start-Sleep -Milliseconds 600
@@ -446,15 +446,15 @@ if ($Part -match 'c16') {
   $how = RestThenClick 向上 700
   [G]::MoveTo(1450, 200); Start-Sleep -Milliseconds 1500
   $f = FenceGet 向上
-  Check '16 向上展开: the hover expansion took the row up, and the click where the arrow was keeps the fence open' ((Win 向上).T -lt $row -and -not $f.rolledUp -and (WinH 向上) -eq 260) "row was at $row, $how; rolledUp=$($f.rolledUp), window $(WinS 向上)"
-  # a pointer that rested longer than a second, and one that moved on, click the icons' area
+  Check '16 向上展开: the hover expansion leaves the row where it is, and the click on the arrow keeps the fence open' ((Win 向上).B -eq ($row + 36) -and -not $f.rolledUp -and (WinH 向上) -eq 260) "row was at $row, $how; rolledUp=$($f.rolledUp), window $(WinS 向上)"
+  # the arrow is still under a pointer that rested longer than a second: its click keeps the fence open; a pointer that moved on to the title clicks no arrow
   Pf fence roll 向上 | Out-Null; Start-Sleep -Milliseconds 1200; Park
   $how = RestThenClick 向上 1900
   [G]::MoveTo(1450, 200); Start-Sleep -Milliseconds 1500
-  Check '16 a click two seconds after the row left is a click on the icons area: the fence rolls up again' ((FenceGet 向上).rolledUp -and (WinH 向上) -eq 36) "$how; rolledUp=$((FenceGet 向上).rolledUp), window $(WinS 向上)"
-  $how = RestThenClick 向上 700 (-60)
+  Check '16 向上展开: a click two seconds after the fence opened is still a click on its arrow: the fence stays open' (-not (FenceGet 向上).rolledUp -and (WinH 向上) -eq 260) "$how; rolledUp=$((FenceGet 向上).rolledUp), window $(WinS 向上)"
+  Pf fence roll 向上 | Out-Null; Start-Sleep -Milliseconds 1200; Park; $how = RestThenClick 向上 700 (-60)
   [G]::MoveTo(1450, 200); Start-Sleep -Milliseconds 1500
-  Check '16 a click after the pointer moved 60 px is a click on the icons area: the fence rolls up again' ((FenceGet 向上).rolledUp -and (WinH 向上) -eq 36) "$how; rolledUp=$((FenceGet 向上).rolledUp), window $(WinS 向上)"
+  Check '16 向上展开: a click on the title 60 px beside the arrow is no click on the arrow: the fence rolls up again when the pointer leaves' ((FenceGet 向上).rolledUp -and (WinH 向上) -eq 36) "$how; rolledUp=$((FenceGet 向上).rolledUp), window $(WinS 向上)"
   Pf fence delete 向上 | Out-Null; Start-Sleep -Milliseconds 600
 }
 if ($Part -match 'r16') {
@@ -482,15 +482,15 @@ if ($Part -match 'c03') {
   $c = ChevronPt 向上; [G]::MoveTo($c[0] - 3, $c[1]); [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 120
   $seen = @()
   foreach ($k in 1..3) { SameSpotClick; Start-Sleep -Milliseconds 1100; $seen += "$((FenceGet 向上).rolledUp) $(WinS 向上)" }
-  Check '03 向上展开: three clicks at one place open the fence, roll it up and open it again' ($seen[0] -eq 'False 500,276,300,260' -and $seen[1] -eq 'True 500,500,300,36' -and $seen[2] -eq 'False 500,276,300,260') ($seen -join ' | ')
-  # (review 2, S11) six seconds later the pointer was not left there for a second click
+  Check '03 向上展开: three clicks at one place open the fence, roll it up and open it again' ($seen[0] -eq 'False 500,500,300,260' -and $seen[1] -eq 'True 500,724,300,36' -and $seen[2] -eq 'False 500,500,300,260') ($seen -join ' | ')
+  # six seconds later the arrow is still under the pointer (up to 0.5.6 the row had left, and the click was one on the icons' area)
   Start-Sleep -Seconds 6
   SameSpotClick; Start-Sleep -Milliseconds 1100
-  Check '03 向上展开: a click at the same place six seconds later is a click on the icons area' (-not (FenceGet 向上).rolledUp -and (WinS 向上) -eq '500,276,300,260') "rolledUp=$((FenceGet 向上).rolledUp), window $(WinS 向上)"
-  # the pointer moved away and came back to the same place: a click on the icons area
+  Check '03 向上展开: a click at the same place six seconds later is a click on the arrow still: the fence rolls up' ((FenceGet 向上).rolledUp -and (WinS 向上) -eq '500,724,300,36') "rolledUp=$((FenceGet 向上).rolledUp), window $(WinS 向上)"
+  # the pointer moved away and came back to the same place: the arrow again
   [G]::MoveTo($c[0] - 80, $c[1]); Start-Sleep -Milliseconds 200; [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 200
   SameSpotClick; Start-Sleep -Milliseconds 1100
-  Check '03 向上展开: after the pointer moved away and back, a click there is a click on the icons area' (-not (FenceGet 向上).rolledUp -and (WinS 向上) -eq '500,276,300,260') "rolledUp=$((FenceGet 向上).rolledUp), window $(WinS 向上)"
+  Check '03 向上展开: after the pointer moved away and back, a click there is a click on the arrow: the fence opens' (-not (FenceGet 向上).rolledUp -and (WinS 向上) -eq '500,500,300,260') "rolledUp=$((FenceGet 向上).rolledUp), window $(WinS 向上)"
   Pf fence roll 向上 | Out-Null; Start-Sleep -Milliseconds 1200; Park
   # a row at the bottom of the screen (the two fences above it are open)
   foreach ($n in '甲', '乙') { $c = ChevronPt $n; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1300; [G]::MoveTo(1450, 200); Start-Sleep -Milliseconds 900 }
@@ -498,12 +498,12 @@ if ($Part -match 'c03') {
   $c = ChevronPt 丙; [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 80
   $seen = @()
   foreach ($k in 1..2) { SameSpotClick; Start-Sleep -Milliseconds 1300; $seen += "$((FenceGet 丙).rolledUp) row at $((Win 丙).T)" }
-  # the pointer rested on the arrow until the hover expansion took the row away, then two clicks
+  # the pointer rested on the arrow until the hover expansion had opened the fence (the row stays under it), then two clicks
   Pf fence roll 向上 | Out-Null; Start-Sleep -Milliseconds 1200; Park
   $c = ChevronPt 向上; [G]::MoveTo($c[0] - 3, $c[1]); [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 700
   $rest = @()
   foreach ($k in 1..2) { SameSpotClick; Start-Sleep -Milliseconds 1100; $rest += "$((FenceGet 向上).rolledUp) $(WinS 向上)" }
-  Check '03 向上展开, hover-expanded under the resting pointer: the first click keeps it open, the second rolls it up' ($rest[0] -eq 'False 500,276,300,260' -and $rest[1] -eq 'True 500,500,300,36') ($rest -join ' | ')
+  Check '03 向上展开, hover-expanded under the resting pointer: the first click on the arrow keeps it open, the second rolls it up' ($rest[0] -eq 'False 500,500,300,260' -and $rest[1] -eq 'True 500,724,300,36') ($rest -join ' | ')
   Park
   Check '03 a row at the bottom of the screen: the first click opens it and the row rises, the second at the same place rolls it up' ($seen[0] -match '^False' -and (($seen[0] -split ' ')[-1] -as [int]) -lt $row -and $seen[1] -eq "True row at $row") "row at $row; $($seen -join ' | ')"
   Park

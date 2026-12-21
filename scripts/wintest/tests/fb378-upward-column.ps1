@@ -50,11 +50,13 @@ function RestOn([string]$t) {
   $d = DumpOf $t; $y = [int](($d.t + $d.b) / 2)
   [G]::MoveTo($d.l + (S 60), $y); Start-Sleep -Milliseconds 300; [G]::MoveTo($d.l + (S 62), $y); Start-Sleep -Milliseconds 1900
 }
-# A click on the arrow at the right end of the title row (an open fence has its row at its top, also one
-# that opened upward). An open fence shows its arrow once the pointer is on the row; on a rolled one the
-# click comes before the pointer has rested long enough to open it.
+# A click on the arrow at the right end of the title row (an open fence has its row at its top; one that
+# opened upward has it at its bottom, where the dump says title_below). An open fence shows its arrow once
+# the pointer is on the row; on a rolled one the click comes before the pointer has rested long enough to
+# open it.
 function ClickArrow([string]$t) {
-  $d = DumpOf $t; $y = if ($d.rolled) { [int](($d.t + $d.b) / 2) } else { $d.t + (S 18) }
+  $d = DumpOf $t
+  $y = if ($d.rolled) { [int](($d.t + $d.b) / 2) } elseif ((DumpVal $d 'title_below') -eq 'true') { $d.b - (S 18) } else { $d.t + (S 18) }
   if (-not $d.rolled) { [G]::MoveTo($d.r - (S 16), $y); Start-Sleep -Milliseconds 300; [G]::MoveTo($d.r - (S 14), $y); Start-Sleep -Milliseconds 500 }
   [G]::Click($d.r - (S 14), $y); Start-Sleep -Milliseconds 1600
 }
@@ -137,8 +139,9 @@ $p0 = DumpOf 'Plain'
 # Under it, with room below and none above: it would open downward, its row is its top edge.
 Pf fence create --title Under --rect "$X2,$($p0.b + (S 10)),$W,$H" | Out-Null
 Pf fence set Under autoHeight false | Out-Null
-Pf fence set Under expandUpward true | Out-Null
+# Rolled up first: switched on while open, its row would go to the bottom of the rect at once.
 Pf fence roll Under | Out-Null; Start-Sleep -Milliseconds 1200
+Pf fence set Under expandUpward true | Out-Null; Start-Sleep -Milliseconds 400
 Away
 $p0 = DumpOf 'Plain'; $u0 = DumpOf 'Under'
 Pf fence unroll Plain | Out-Null; Start-Sleep -Milliseconds 1600
