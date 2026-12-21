@@ -2960,10 +2960,11 @@
     body.classList.remove('swap'); void body.offsetWidth; body.classList.add('swap');
     drawnSoon();
   }
-  // The bar's text: all fences, or the names of the edited ones (the first four, then a count).
+  // The bar's text: all fences, or the names of the edited ones in the list's order (the first
+  // four, then a count).
   function fenceScopeText(scope) {
     if (fenceMulti === 'all') return tf("同时修改全部 {0} 个栅栏", scope.length);
-    const names = scope.map(f => f.title);
+    const names = fenceListOrder(state.fences || []).filter(f => scope.includes(f)).map(f => f.title);
     return tf("同时修改 {0} 个栅栏：{1}", scope.length, names.slice(0, 4).join(t("、")) + (names.length > 4 ? tf(" 等 {0} 个", names.length) : ''));
   }
   // The list beside the settings: 所有栅栏, then a row per fence with its check box, a glyph for
@@ -2976,13 +2977,15 @@
   // is hidden while empty, and the virtual desktops a fence is bound to.
   const fenceRowMarks = (f) => [f.hiddenNow ? t("（空，已隐藏）") : '', fenceDesktops(f)].filter(Boolean)
     .map(s => s.replace(/^[\s（(]+|[\s）)]+$/g, '')).join(' · ');
+  function fenceListOrder(fences) {
+    const hosts = fences.filter(f => windowOfFence(f) === f.id);
+    return [...hosts.flatMap(h => [h, ...fences.filter(f => f.id !== h.id && windowOfFence(f) === h.id)]),
+      ...fences.filter(f => windowOfFence(f) !== f.id && !hosts.some(h => h.id === windowOfFence(f)))];
+  }
   function fenceListShown(fences) {
     const filter = document.getElementById('fenceListFilter');
     const q = filter.hidden ? '' : filter.value.trim().toLowerCase();
-    const hosts = fences.filter(f => windowOfFence(f) === f.id);
-    const order = [...hosts.flatMap(h => [h, ...fences.filter(f => f.id !== h.id && windowOfFence(f) === h.id)]),
-      ...fences.filter(f => windowOfFence(f) !== f.id && !hosts.some(h => h.id === windowOfFence(f)))];
-    return order.filter(f => !q || (f.title + ' ' + fenceRowMarks(f)).toLowerCase().includes(q));
+    return fenceListOrder(fences).filter(f => !q || (f.title + ' ' + fenceRowMarks(f)).toLowerCase().includes(q));
   }
   function renderFenceList(fences, scope) {
     const list = document.getElementById('fenceList');

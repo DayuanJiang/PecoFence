@@ -4767,7 +4767,7 @@ async function runTests() {
     assert(lastRing().id === null && lastRing().ids.join() === 'c,d' && lastRing().scope === 'several', 'Ring: ' + JSON.stringify(lastRing()));
     // The tab's box: its window, that is Work and Plans.
     boxOf('b').click(); await settle();
-    assert(pickedFences(doc).join() === 'a,b,c,d' && bar().startsWith('同时修改 4 个栅栏：') && lastRing().ids.join() === 'a,c,d', 'A tab did not bring its window: ' + pickedFences(doc).join() + ' ring ' + lastRing().ids.join());
+    assert(pickedFences(doc).join() === 'a,b,c,d' && bar() === '同时修改 4 个栅栏：Work、Plans、Apps、Photos' && lastRing().ids.join() === 'a,c,d', 'A tab did not bring its window, or the bar is not in the list\'s order: ' + pickedFences(doc).join() + ' | ' + bar() + ' | ring ' + lastRing().ids.join());
     boxOf('a').click(); await settle();
     assert(pickedFences(doc).join() === 'c,d', 'The fence did not leave with its tab: ' + pickedFences(doc).join());
     // Down to one, and the last one stays.
