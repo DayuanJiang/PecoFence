@@ -3,6 +3,10 @@
 use super::*;
 
 pub(super) const RESIZE_BORDER_DIP: f32 = 6.0;
+/// What a fence answers to `WM_APP_TAB_RAIL` when its title row is along its bottom edge
+/// (`title_below`); -1 is a fence that takes no merge, 0 a row at the top, more the width of
+/// a left tab column.
+pub(super) const TAB_RAIL_ROW_BELOW: i32 = -2;
 /// On a PC that draws without a graphics card: the most icons that glide or fade at once in
 /// a fence's view (`prune_content_motion`); more take their places without the motion. A
 /// screen of 1920 x 1080 shows about 250 cells, so this is most of a screenful there.

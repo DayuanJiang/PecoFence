@@ -481,7 +481,7 @@ impl FrameHandle {
             // Rolled up with 向上展开 switched off meanwhile: the row stays, and from now on it
             // is the top of the fence again (the bounds recorded below hang the rect below it).
             if rolled_at_end == Some(true) && !v.expand_upward {
-                v.row_bottom = false;
+                v.set_row_bottom(false, "rolled up with 向上展开 off");
             }
             let r = window::window_rect(hwnd);
             tracing::debug!(
@@ -490,6 +490,7 @@ impl FrameHandle {
                 rect = ?(r.left, r.top, r.right - r.left, r.bottom - r.top),
                 kept_bottom = v.anim_upward,
                 row_bottom = v.row_bottom,
+                title_below = v.title_below(),
                 peeking = v.peeking,
                 "height animation landed"
             );

@@ -1931,7 +1931,7 @@ impl FenceViewState {
         let title_h = self.content_y;
         let (cw, ch) = self.content_size_px();
         let x_px = x_px - self.content_x;
-        x_px >= 0 && x_px < cw && y_px >= title_h && y_px < title_h + ch
+        x_px >= 0 && x_px < cw && y_px >= title_h && y_px < title_h + ch && !self.in_row_below(y_px)
     }
 
     /// The icons of drag `d` that stand in this fence: their indices, ascending. None when

@@ -214,6 +214,7 @@ impl App {
         let current = self.fence_filters.get(&fence).cloned().unwrap_or_default();
         filter_box::open(
             w.hwnd(),
+            w.title_row_top_px(),
             fence,
             &current,
             &cue,

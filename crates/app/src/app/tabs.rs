@@ -138,6 +138,10 @@ impl App {
         self.apply_fence_view(host);
         self.apply_fence_view(tab);
         if let Some(w) = self.fences.get(&tab) {
+            // The torn-off fence starts with its title row at the top, under the pointer
+            // that holds it (the window of a departing host, or a new one made from a state
+            // that kept the group's bottom edge, could have it at the bottom): saved so below.
+            w.set_row_at_bottom(false);
             // A departing host already owns this HWND; it must move too, even when
             // the mouse was released before the queued detach command ran.
             w.restore_geometry(rect, false, h);

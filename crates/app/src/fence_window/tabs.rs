@@ -351,7 +351,9 @@ impl FenceViewState {
         // Not from 0: the first frame after the click or the key shows the new page.
         incoming.visual.set_opacity(motion::FADE_IN_FIRST);
         incoming.visual.set_visible(true);
-        self.idle_layer.children().insert_at_top(&incoming.visual);
+        self.content_layer
+            .children()
+            .insert_at_top(&incoming.visual);
         let outgoing = std::mem::replace(&mut self.content_panel, incoming);
         let (o, n) = (outgoing.visual.clone(), self.content_panel.visual.clone());
         self.outgoing.push(outgoing);
@@ -410,7 +412,7 @@ impl FenceViewState {
     pub(super) fn park_panel(&mut self, mut o: Panel) {
         let _ = self.motion.stop(&o.visual, Prop::Opacity);
         let _ = self.motion.stop(&o.visual, Prop::Offset);
-        self.idle_layer.children().remove(&o.visual);
+        self.content_layer.children().remove(&o.visual);
         o.visual.set_opacity(1.0);
         o.visual.set_visible(false);
         if self.spares.len() < 2 {
@@ -809,7 +811,57 @@ impl FenceViewState {
         }
     }
 
-    /// Height of the title row's place at the top of the window now (hit tests): the row's,
+    /// The title row stands along the window's bottom edge and the content above it: a 向上展开
+    /// fence that keeps its bottom edge (`row_bottom`: it opened upward), so the row stays
+    /// under the pointer while the fence opens and rolls back. A left tab column is the title
+    /// bar of its fence and 像桌面一样排列 has no row: nothing changes for them. The switch is
+    /// asked as well: a fence saved by 0.5.6 can keep its bottom edge with the switch off.
+    pub(super) fn title_below(&self) -> bool {
+        self.row_bottom && self.expand_upward && !self.tabs_on_rail() && !self.bare()
+    }
+
+    /// y of the title row's top edge in the window (device px), as the chrome was last laid
+    /// out: 0, or the row's height above the lower edge (`title_below`). What the painter
+    /// shifts the row by and what the row's hit tests subtract.
+    pub(super) fn row_top_px(&self) -> i32 {
+        row_top_in(
+            self.title_below(),
+            self.chrome_panel.size_px().1,
+            self.title_h_px(),
+        )
+    }
+
+    /// `y_px` of the window as the title row's hit tests take it, which are written for a row
+    /// that starts at y 0.
+    pub(super) fn row_y(&self, y_px: i32) -> i32 {
+        y_px - self.row_top_px()
+    }
+
+    /// `y_px` of the window lies in the title row's lines. Above the window too where the row
+    /// is at the top (a captured pointer), as that test always had it.
+    pub(super) fn row_holds_y(&self, y_px: i32) -> bool {
+        let y = self.row_y(y_px);
+        y < self.row_h_px() && (y >= 0 || !self.title_below())
+    }
+
+    /// y of the content panel in the window: under the title row, or at the window's top edge
+    /// where the row is at the bottom or there is none above the content (`head_px` is the
+    /// height the row takes in both places).
+    pub(super) fn content_top_px(&self) -> i32 {
+        if self.title_below() {
+            0
+        } else {
+            self.head_px()
+        }
+    }
+
+    /// The window point lies in the title row at the bottom (`title_below`), which the content
+    /// panel's frozen surface reaches under while a height animation runs: no content there.
+    pub(super) fn in_row_below(&self, y_px: i32) -> bool {
+        self.title_below() && y_px >= self.chrome_panel.size_px().1 - self.head_px()
+    }
+
+    /// Height of the title row's place in the window now (hit tests): the row's,
     /// or nothing where the window has none (`row_gone`). A left tab column is asked apart.
     pub(super) fn row_h_px(&self) -> i32 {
         if self.row_gone() {
@@ -824,7 +876,12 @@ impl FenceViewState {
     /// fence and one whose height is moving are laid out when they land.
     pub(super) fn sync_head(&mut self) {
         let head = self.head_px();
-        if self.content_y == head || self.rolled_up || self.height_animating() {
+        let (w, h) = self.chrome_panel.size_px();
+        // Where the row is at the bottom the content's place says nothing of the row's height:
+        // its height does.
+        let stands = self.content_y == self.content_top_px()
+            && self.content_panel.size_px().1 == (h - head).max(1);
+        if stands || self.rolled_up || self.height_animating() {
             return;
         }
         tracing::debug!(
@@ -836,7 +893,6 @@ impl FenceViewState {
             merge_hint = self.merge_hint,
             "content moves: the title row above it came or went"
         );
-        let (w, h) = self.chrome_panel.size_px();
         if let Err(e) = self.layout_panels(w, h).and_then(|_| self.redraw()) {
             tracing::error!(error = %e, "layout after the title row changed failed");
         }
@@ -1006,14 +1062,21 @@ impl FenceViewState {
     /// caller redraws.
     pub(super) fn sync_rail(&mut self) -> bool {
         self.rail_dip = self.measure_rail_w();
-        let (left, top) = (self.rail_px(), self.head_px());
+        let (left, top) = (self.rail_px(), self.content_top_px());
         if (left, top) == (self.content_x, self.content_y) {
             return false;
         }
         self.finish_content_swap_now();
-        let (w, _) = self.chrome_panel.size_px();
+        let (w, h) = self.chrome_panel.size_px();
         let (_, ch) = self.content_panel.size_px();
-        let ch = (ch + self.content_y - top).max(1);
+        // At rest the content fills the window beside the column and the row (which can be
+        // at the bottom: `title_below`); the frozen surface of a height animation keeps the
+        // height it has, less what the row above it took or gave.
+        let ch = if self.height_animating() {
+            (ch + self.content_y - top).max(1)
+        } else {
+            (h - self.head_px()).max(1)
+        };
         self.content_x = left;
         self.content_y = top;
         let _ = self.resize_content((w - left).max(1), ch);
@@ -1263,7 +1326,8 @@ impl FenceViewState {
             // The column stays when the fence collapses to it.
             x_px >= 0 && x_px < self.rail_px() && y_px >= 0
         } else {
-            y_px >= 0 && y_px < self.row_h_px()
+            let y = self.row_y(y_px);
+            y >= 0 && y < self.row_h_px()
         };
         if !on_strip {
             return None;

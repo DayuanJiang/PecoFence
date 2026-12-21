@@ -2193,7 +2193,8 @@ fn fence_in_sight(w: &FenceWindow) -> bool {
 fn window_over_title(w: &FenceWindow) -> HWND {
     let r = w.rect();
     let dpi = monitors::dpi_for_window(w.hwnd()).max(96) as i32;
-    let at = desktop::window_from_point((r.left + r.right) / 2, r.top + 12 * dpi / 96);
+    let y = r.top + w.title_row_top_px() + 12 * dpi / 96;
+    let at = desktop::window_from_point((r.left + r.right) / 2, y);
     desktop::root_ancestor(at)
 }
 

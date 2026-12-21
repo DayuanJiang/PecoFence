@@ -622,19 +622,21 @@ impl App {
         self.schedule_save();
     }
 
-    /// 向上展开 (a window-level flag: a tab sets its host's). Nothing moves: a rolled title row
-    /// stays where it is and its expanded rect is recorded again around it (switched on, above
-    /// it where it fits there, see `AppState::set_fence_bounds`; switched off, below it, like
-    /// any fence). An open fence keeps the edge it opened from until it rolls up.
+    /// 向上展开 (a window-level flag: a tab sets its host's). No window moves: a rolled title
+    /// row stays where it is and its expanded rect is recorded again around it (switched on,
+    /// above it where it fits there, see `AppState::set_fence_bounds`; switched off, below it,
+    /// like any fence). An open fence at rest keeps its rect and gets its title row at the
+    /// bottom (on) or back at the top (off) at once; its bounds are recorded with the edge it
+    /// keeps from now on (`FenceWindow::switch_expand_upward`).
     pub(super) fn set_fence_expand_upward(&mut self, fence: FenceId, on: bool) {
         let host = self.state.host_of(fence);
         self.state.set_expand_upward(host, on);
-        let rolled = self.fences.get(&host).and_then(|w| {
-            w.set_expand_upward(on)
-                .then(|| (w.rect(), w.expanded_height_px()))
+        let record = self.fences.get(&host).and_then(|w| {
+            w.switch_expand_upward(on)
+                .map(|rolled| (w.rect(), w.expanded_height_px(), rolled))
         });
-        if let Some((rect, expanded)) = rolled {
-            self.record_bounds(host, rect, true, expanded, "expand upward");
+        if let Some((rect, expanded, rolled)) = record {
+            self.record_bounds(host, rect, rolled, expanded, "expand upward");
         }
         self.schedule_save();
     }

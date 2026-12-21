@@ -1473,14 +1473,14 @@ pub struct Fence {
     pub hide_when_empty: bool,
     /// Expand upward (向上展开): the bottom edge stays put while the fence rolls up, expands or
     /// changes height, so a fence resting on the taskbar grows away from it. `geometry` is still
-    /// the expanded rect; rolled up, the title row sits at its bottom.
+    /// the expanded rect; the title row sits at its bottom, rolled up and open.
     #[serde(default)]
     pub expand_upward: bool,
     /// While docked at the top, raise this window above normal windows on pointer hover.
     #[serde(default)]
     pub raise_on_hover: bool,
     /// With `expand_upward`: the bottom edge is the one that stays put (it last opened upward);
-    /// rolled up, its title row sits at the bottom of `geometry` instead of at the top.
+    /// its title row sits at the bottom of `geometry` instead of at the top, rolled up and open.
     #[serde(default)]
     pub bottom_anchored: bool,
     /// 像桌面一样排列 (the inbox, and the fence made for another monitor's loose icons, which
@@ -2572,13 +2572,23 @@ impl Config {
     /// geometry and roll state `to` saved for it; one `to` has no spot for keeps the one it had
     /// in `from`.
     pub fn carry_fences(&mut self, from: usize, to: usize, now: &[WorkArea]) -> Carried {
-        type Spot = (NormGeometry, bool, f32, BTreeMap<ItemId, [u16; 2]>);
+        type Spot = (NormGeometry, bool, f32, bool, BTreeMap<ItemId, [u16; 2]>);
         let spots: HashMap<FenceId, Spot> = self.layouts[to]
             .fences
             .iter()
             .map(|f| {
                 let cells = f.desktop_cells.clone();
-                (f.id, (f.geometry.clone(), f.rolled_up, f.expanded_h, cells))
+                let anchored = f.bottom_anchored;
+                (
+                    f.id,
+                    (
+                        f.geometry.clone(),
+                        f.rolled_up,
+                        f.expanded_h,
+                        anchored,
+                        cells,
+                    ),
+                )
             })
             .collect();
         let unchanged: Vec<String> = (self.layouts[from].fingerprint.iter())
@@ -2593,17 +2603,20 @@ impl Config {
         for f in &mut fences {
             let stays = unchanged.contains(&f.geometry.monitor);
             match spots.get(&f.id) {
-                Some((geometry, rolled_up, expanded_h, _))
+                Some((geometry, rolled_up, expanded_h, _, _))
                     if stays && geometry.monitor == f.geometry.monitor =>
                 {
                     carried.rearranged |= (geometry, rolled_up, expanded_h)
                         != (&f.geometry, &f.rolled_up, &f.expanded_h);
                     carried.stayed.push(f.id);
                 }
-                Some((geometry, rolled_up, expanded_h, cells)) => {
+                Some((geometry, rolled_up, expanded_h, anchored, cells)) => {
                     f.geometry = geometry.clone();
                     f.rolled_up = *rolled_up;
                     f.expanded_h = *expanded_h;
+                    // The edge the rect hangs from belongs to the rect: a rolled 向上展开
+                    // fence stands at the bottom of the one it saved here, or at its top.
+                    f.bottom_anchored = *anchored;
                     // 自由摆放: the icon cells these monitors saved; a setup that saved none
                     // starts from the other one's (fitted into this work area when shown).
                     if !cells.is_empty() {
@@ -4479,6 +4492,37 @@ mod tests {
         };
         assert!(c.carry_fences(1, 0, &[scaled]).stayed.is_empty());
         assert_eq!(spot(&c, 0, moved.id), ("BOE1#L".into(), 500.0, true));
+    }
+
+    /// The edge a 向上展开 fence keeps belongs to its spot: rolled up at the bottom of the rect
+    /// one set of monitors saved, open and hanging from its top edge in the other's. With the
+    /// edge left behind, the rolled title row came back at the other end of the saved rect.
+    #[test]
+    fn a_carried_fence_takes_the_edge_its_spot_was_saved_with() {
+        let at = |f: &Fence, monitor: &str, rolled: bool, anchored: bool| {
+            let mut f = f.clone();
+            (f.geometry.monitor, f.rolled_up, f.bottom_anchored) =
+                (monitor.into(), rolled, anchored);
+            f.expand_upward = true;
+            f
+        };
+        let shelf = Fence::new("Shelf", FenceKind::Virtual, geo());
+        let (notebook, external) = (monitor("BOE1#L", D1), monitor("GSM7787#A", D2));
+        let mut c = Config::default();
+        c.layouts.push(saved(&[("BOE1#L", D1)]));
+        c.layouts.push(saved(&[("BOE1#L", D1), ("GSM7787#A", D2)]));
+        c.layouts[0].fences = vec![at(&shelf, "BOE1#L", false, false)];
+        c.layouts[1].fences = vec![at(&shelf, "GSM7787#A", true, true)];
+        let spot = |c: &Config, l: usize| {
+            let f = &c.layouts[l].fences[0];
+            (f.geometry.monitor.clone(), f.rolled_up, f.bottom_anchored)
+        };
+        // The monitor comes: the fence goes to its taskbar, rolled up at the rect's bottom.
+        c.carry_fences(0, 1, &[notebook.clone(), external]);
+        assert_eq!(spot(&c, 1), ("GSM7787#A".into(), true, true));
+        // It goes: open on the notebook, hanging from its top edge.
+        c.carry_fences(1, 0, std::slice::from_ref(&notebook));
+        assert_eq!(spot(&c, 0), ("BOE1#L".into(), false, false));
     }
 
     /// Fence review S7: 100 %, then a 150 % sign-in (squeezed spots), then a second monitor at

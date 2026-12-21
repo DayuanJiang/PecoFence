@@ -35,6 +35,27 @@ pub(super) fn sizes_once() -> bool {
     })
 }
 
+/// For the desktop tests (`title-bottom.ps1`): with PECOFENCE_HOLD_STEPS=<n> in the environment
+/// the first n steps of every height animation make no picture (the window takes its size at
+/// each of them; nothing is drawn and the compositor is told nothing), as on a PC where the
+/// pictures of an animation that follows a rest reach the screen later than the window's sizes.
+/// What shows meanwhile is the last picture, where the compositor keeps it for the new size.
+pub(super) fn held_steps() -> u32 {
+    static HOLD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *HOLD.get_or_init(|| {
+        let steps = pecofence_core::brand::var_os("PECOFENCE_HOLD_STEPS")
+            .and_then(|v| v.to_str()?.parse().ok())
+            .unwrap_or(0);
+        if steps > 0 {
+            tracing::info!(
+                steps,
+                "PECOFENCE_HOLD_STEPS: the first steps of every height animation make no picture"
+            );
+        }
+        steps
+    })
+}
+
 pub(super) fn top_for_height(row_bottom: bool, r: &RECT, h: i32) -> i32 {
     if row_bottom { r.bottom - h } else { r.top }
 }
@@ -326,9 +347,23 @@ impl FenceViewState {
         self.once.set(Some(false));
     }
 
+    /// This step of the running height animation makes no picture (`held_steps`).
+    pub(super) fn holds_step(&self) -> bool {
+        let held = self.steps_held.get();
+        if held >= held_steps() {
+            return false;
+        }
+        self.steps_held.set(held + 1);
+        tracing::debug!(fence = %self.fence_id, step = held + 1, "height step held: no picture");
+        true
+    }
+
     /// The animation began or got a new end: how it sizes its window is asked anew. One that
     /// sizes at every step keeps doing so until it has landed.
     fn height_anim_begins(&self, running: bool) {
+        if !running {
+            self.steps_held.set(0);
+        }
         if !(running && self.once.get() == Some(false)) {
             self.once.set(None);
         }
@@ -547,11 +582,60 @@ impl FenceViewState {
     pub(super) fn plate_rect(&self) -> RECT {
         // Inside the app's frame: where the frame's batch is about to put the window.
         let mut r = self.behavior.frame_rect(self.hwnd);
-        r.top = (r.top + self.plate_inset_px).min(r.bottom - 1);
+        if self.title_below() {
+            // The row is folded away at the bottom.
+            r.bottom = (r.bottom - self.plate_inset_px).max(r.top + 1);
+        } else {
+            r.top = (r.top + self.plate_inset_px).min(r.bottom - 1);
+        }
         // Square top corners at the screen edge: the shadow is cast by a shape that starts
         // one radius higher, so it runs straight up to the edge beside the plate.
         r.top -= self.square_top_px();
         r
+    }
+
+    /// The edge the fence keeps as its height changes (`row_bottom`), for every caller that
+    /// changes it. Where that takes the title row to the window's other edge (`title_below`),
+    /// the fence is laid out and drawn for it.
+    pub(super) fn set_row_bottom(&mut self, on: bool, reason: &'static str) {
+        if self.row_bottom == on {
+            return;
+        }
+        let below = self.title_below();
+        self.row_bottom = on;
+        tracing::debug!(
+            fence = %self.fence_id,
+            row_bottom = on,
+            title_below = self.title_below(),
+            rolled = self.rolled_up,
+            animating = self.height_animating(),
+            reason,
+            "the edge the fence keeps changed"
+        );
+        if self.title_below() != below {
+            self.row_place_changed();
+        }
+    }
+
+    /// The title row went to the window's other edge (`title_below` changed): an open fence
+    /// gets its content above or below the row and everything drawn again, a rolled one (its
+    /// row is all of it) its shape and its chevron. One whose height is moving is laid out when
+    /// it lands (`FenceWindow::land`).
+    pub(super) fn row_place_changed(&mut self) {
+        if self.height_animating() {
+            return;
+        }
+        let (w, h) = self.chrome_panel.size_px();
+        let drawn = if self.rolled_up {
+            self.update_shape_clip(w, h)
+                .and_then(|_| self.draw_chrome_panel())
+        } else {
+            self.layout_panels(w, h).and_then(|_| self.redraw())
+        };
+        if let Err(e) = drawn {
+            tracing::error!(error = %e, "layout after the title row changed its edge failed");
+        }
+        self.update_shadow_now();
     }
 
     /// After a chrome draw moved the plate's top edge or changed its alpha: the root clip and
@@ -1242,7 +1326,7 @@ impl FenceViewState {
             crate::layout::clearance::expand_side(want, above, below)
         });
         if let Some((up, _)) = side {
-            self.row_bottom = up;
+            self.set_row_bottom(up, "an expansion picked its side");
         }
         if !self.height_animating() {
             self.anim_upward = self.row_bottom;
@@ -1314,6 +1398,7 @@ impl FenceViewState {
             to_h,
             to_w = ?to_w,
             upward = self.anim_upward,
+            title_below = self.title_below(),
             side = ?side,
             rooms = ?self.expand_rooms_px(),
             expanded_h = self.expanded_h_px,
@@ -1338,10 +1423,13 @@ impl FenceViewState {
             // Rasterise the content once at its final size; the growing HWND reveals it. It
             // starts where it does in the open fence: at the top edge of one without a title
             // row (`rowless`).
+            // Under a row at the bottom (`title_below`) it starts at the window's top edge and
+            // is cut where the row begins at every step (`update_shape_clip`).
             let w = to_w.unwrap_or_else(|| self.chrome_panel.size_px().0);
-            self.content_y = self.head_px();
+            self.content_y = self.content_top_px();
             let top = self.content_y;
-            let _ = self.resize_content((w - self.content_x).max(1), (to_h - top).max(1));
+            let head = self.head_px();
+            let _ = self.resize_content((w - self.content_x).max(1), (to_h - head).max(1));
             self.content_panel
                 .visual
                 .set_offset(self.content_x as f32, top as f32, 0.0);
@@ -1450,7 +1538,7 @@ impl FenceViewState {
             self.update_shadow_now();
         }
         let (w, ch) = self.content_panel.size_px();
-        let target_ch = (to_h - self.content_y).max(1);
+        let target_ch = (to_h - self.head_px()).max(1);
         if target_ch > ch {
             let _ = self.resize_content(w, target_ch);
             let _ = self.redraw_content();

@@ -64,6 +64,34 @@ pub(super) fn resize_edge_at(
 /// The box of a name's text inside its label box `label` (px): `text_w` wide around the
 /// label's centre with `pad` at each side, `text_h` high from the label's top, and never
 /// wider than the label box (an unfolded name may be taller).
+/// y of the title row's top edge in a window `h` px tall whose row is `title_h` px: 0, or the
+/// row's height above the bottom edge where the row stands there (`below`).
+pub(super) fn row_top_in(below: bool, h: i32, title_h: i32) -> i32 {
+    if below { (h - title_h).max(0) } else { 0 }
+}
+
+/// The title row (`title_h` px; 0: the window has none) holds the point `top` px under the
+/// window's top edge and `bottom` px above its bottom edge (1 on the last line): the first
+/// lines of the window, or its last ones where the row stands at the bottom (`below`).
+pub(super) fn row_holds(below: bool, top: i32, bottom: i32, title_h: i32) -> bool {
+    if below {
+        bottom <= title_h
+    } else {
+        top < title_h
+    }
+}
+
+/// How far the content of an open fence keeps from the window's top and bottom edges where the
+/// scroll bar's strip takes the pointer: the title row at its edge, the resize border at the
+/// other one.
+pub(super) fn content_margins(below: bool, title_h: i32, border: i32) -> (i32, i32) {
+    if below {
+        (border, title_h.max(border))
+    } else {
+        (title_h.max(border), border)
+    }
+}
+
 pub(super) fn label_text_box(label: RECT, text_w: i32, text_h: i32, pad: i32) -> RECT {
     let centre2 = label.left + label.right;
     RECT {
@@ -224,7 +252,7 @@ impl FenceViewState {
             return false;
         }
         let scale = self.scale();
-        let (x, y) = (x_px as f32 / scale, y_px as f32 / scale);
+        let (x, y) = (x_px as f32 / scale, self.row_y(y_px) as f32 / scale);
         let r = if self.title_row_strip() {
             // The pill is where it is drawn (sliding, dragged); a scrolled strip's cut-off part
             // takes no click (`tab_at`). A tab without its folder glyph has no button.
@@ -308,7 +336,7 @@ impl FenceViewState {
             return false;
         }
         let scale = self.scale();
-        let (x, y) = (x_px as f32 / scale, y_px as f32 / scale);
+        let (x, y) = (x_px as f32 / scale, self.row_y(y_px) as f32 / scale);
         let width = self.chrome_panel.size_px().0 as f32 / scale;
         if self.on_filter_tag(x, y) {
             return false;
@@ -432,7 +460,9 @@ impl FenceViewState {
         if self.tabs_on_rail() {
             x_px >= 0 && x_px < self.content_x
         } else {
-            y_px >= 0 && y_px < self.row_h_px()
+            // The row's own y: it can stand at the bottom (`title_below`).
+            let y = self.row_y(y_px);
+            y >= 0 && y < self.row_h_px()
         }
     }
 
@@ -478,7 +508,7 @@ impl FenceViewState {
             return false;
         }
         let scale = self.scale();
-        let (x, y) = (x_px as f32 / scale, y_px as f32 / scale);
+        let (x, y) = (x_px as f32 / scale, self.row_y(y_px) as f32 / scale);
         match (self.filter_tag_fit(), self.filter_tag_ref()) {
             (Some(f), Some(tag)) => {
                 !f.whole(tag)
@@ -497,7 +527,7 @@ impl FenceViewState {
             return false;
         }
         let scale = self.scale();
-        let (x, y) = (x_px as f32 / scale, y_px as f32 / scale);
+        let (x, y) = (x_px as f32 / scale, self.row_y(y_px) as f32 / scale);
         self.filter_tag_box().is_some_and(|r| {
             x >= r.right - pecofence_render::fence_chrome::TAG_CLEAR_W
                 && x < r.right
@@ -533,7 +563,7 @@ impl FenceViewState {
         } else {
             TitleDeco::chevron_box(w_px as f32 / scale, self.theme.title_height)
         };
-        let (x, y) = (x_px as f32 / scale, y_px as f32 / scale);
+        let (x, y) = (x_px as f32 / scale, self.row_y(y_px) as f32 / scale);
         x >= r.left && x < r.right && y >= r.top && y < r.bottom
     }
 
@@ -581,7 +611,7 @@ impl FenceViewState {
         } else {
             TitleDeco::lock_box(w_px as f32 / scale, self.theme.title_height)
         };
-        let (x, y) = (x_px as f32 / scale, y_px as f32 / scale);
+        let (x, y) = (x_px as f32 / scale, self.row_y(y_px) as f32 / scale);
         x >= r.left && x < r.right && y >= r.top && y < r.bottom
     }
 
@@ -604,7 +634,7 @@ impl FenceViewState {
         let r = self
             .chrome
             .count_capsule_box(count, width, self.theme.title_height);
-        let (x, y) = (x_px as f32 / scale, y_px as f32 / scale);
+        let (x, y) = (x_px as f32 / scale, self.row_y(y_px) as f32 / scale);
         x >= r.left && x < r.right && y >= r.top && y < r.bottom
     }
 
@@ -992,7 +1022,10 @@ impl FenceViewState {
             return Some(if self.tabs_on_rail() {
                 (r.left + self.content_x / 2, r.top + along)
             } else {
-                (r.left + along, r.top + self.title_h_px() / 2)
+                (
+                    r.left + along,
+                    r.top + self.row_top_px() + self.title_h_px() / 2,
+                )
             });
         }
         let i = self.items.iter().position(|it| it.name.contains(name))?;
@@ -1027,7 +1060,7 @@ impl FenceViewState {
         }
         let scale = self.scale();
         let title_h = self.content_y;
-        if y_px < title_h || x_px < self.content_x {
+        if y_px < title_h || x_px < self.content_x || self.in_row_below(y_px) {
             return None;
         }
         let (cw, _) = self.content_size_px();

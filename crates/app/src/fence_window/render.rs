@@ -1365,6 +1365,7 @@ impl FenceViewState {
             tab_rail: self.rail_w(),
             hide_count_and_chevron: self.behavior.hide_count_and_chevron.get(),
             rail_chevron_first: self.rail_chevron_first(),
+            title_below: self.title_below(),
             title_color: on_band(self.style.title_color),
             ..self.style
         };
@@ -1594,8 +1595,8 @@ impl FenceViewState {
         }
         self.rail_dip = self.measure_rail_w();
         self.content_x = self.rail_px();
-        self.content_y = self.head_px();
-        let content_h = (h - self.content_y).max(1);
+        self.content_y = self.content_top_px();
+        let content_h = (h - self.head_px()).max(1);
         self.resize_content((w - self.content_x).max(1), content_h)?;
         self.content_panel
             .visual
@@ -1613,13 +1614,43 @@ impl FenceViewState {
         let inset = self.plate_inset_px.clamp(0, (h - 1).max(0));
         // Square top corners at the screen edge: the rounded clip starts above the window.
         let up = self.square_top_px();
+        // A row at the bottom is folded away there: the shape ends above it.
+        let below = self.title_below();
+        let top = if below { -up } else { inset - up };
         self.motion.clip_rounded_at(
             &self.root,
-            (inset - up) as f32,
+            top as f32,
             w as f32,
             (h - inset + up) as f32,
             self.theme.corner_radius * self.scale(),
         )?;
+        // The content of such a fence ends where the row begins, also while a height animation
+        // keeps its surface at the open size (under a row at the top that surface runs out of
+        // the window's lower edge).
+        let cut = below.then(|| (w, (h - self.head_px()).max(0)));
+        if self.content_cut.replace(cut) != cut {
+            match cut {
+                Some((wide, tall)) => self.motion.clip_rounded_at(
+                    &self.content_layer,
+                    0.0,
+                    wide as f32,
+                    tall as f32,
+                    0.0,
+                )?,
+                None => self.motion.clear_clip(&self.content_layer)?,
+            }
+        }
+        // A fence that keeps its bottom edge: what is drawn for `h` stands on the window's
+        // lower edge (`Motion::anchor_bottom`). In step with the window that is where it is
+        // anyway; where the window's size of a step reaches the screen before the step's
+        // picture (a PC with a graphics card after a rest: up to 0.14 s), the last picture
+        // stays where it was on the screen, with the title row at the bottom, as it stays at
+        // the top edge of a fence that keeps that one.
+        let anchor = (self.row_bottom || self.anim_upward).then_some(h);
+        if self.root_anchor.replace(anchor) != anchor {
+            self.motion
+                .anchor_bottom(&self.root, anchor.map(|h| h as f32))?;
+        }
         Ok(())
     }
 
@@ -1627,7 +1658,8 @@ impl FenceViewState {
     /// plate's top edge lies on the screen edge (square top corners), else 0. Liquid Glass
     /// keeps its round corners: its lens and bezel are one rounded shape.
     pub(super) fn square_top_px(&self) -> i32 {
-        if self.edge_top && self.plate_inset_px == 0 && !self.theme.liquid_glass {
+        let folded_top = self.plate_inset_px != 0 && !self.title_below();
+        if self.edge_top && !folded_top && !self.theme.liquid_glass {
             (self.theme.corner_radius * self.scale()).ceil() as i32
         } else {
             0

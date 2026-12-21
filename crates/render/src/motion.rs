@@ -254,6 +254,19 @@ impl Motion {
         v.set_scale(Vector3::new(s, s, 1.0));
     }
 
+    /// Glues `v` to the lower edge of its parent: its origin stands `height` px above that edge,
+    /// whatever height the parent has when the compositor draws it (for a window's root visual:
+    /// the window's height of that refresh). A window that grows or shrinks at its top edge
+    /// keeps a picture drawn for another height where it was on the screen, also when the
+    /// window's new size reaches the screen before the next picture does. `None`: back at the
+    /// parent's top edge.
+    pub fn anchor_bottom(&self, v: &Visual, height: Option<f32>) -> Result<()> {
+        let visual = raw_visual(v)?;
+        let (rel, y) = height.map_or((0.0, 0.0), |h| (1.0, -h));
+        visual.SetRelativeOffsetAdjustment(Vector3::new(0.0, rel, 0.0))?;
+        visual.SetOffset(Vector3::new(0.0, y, 0.0))
+    }
+
     pub fn clear_clip(&self, v: &Visual) -> Result<()> {
         raw_visual(v)?.SetClip(None::<&comp::CompositionClip>)
     }

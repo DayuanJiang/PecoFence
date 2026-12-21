@@ -394,7 +394,7 @@ pub(super) fn on_lbuttondown(
             queue.push(Command::RaiseFence(hwnd));
             return Some(0);
         }
-        let in_content = !v.rolled_up && y >= v.content_y && x >= v.content_x;
+        let in_content = !v.rolled_up && y >= v.content_y && x >= v.content_x && !v.in_row_below(y);
         if let Some(col) = v.divider_hit(x, y) {
             let start_w = v.column_width(col);
             let (cw, _) = v.content_size_px();
@@ -1195,6 +1195,7 @@ pub(super) fn on_lbuttondblclk(
             && !v.rolled_up
             && x >= v.content_x
             && y >= v.content_y
+            && !v.in_row_below(y)
             && !v.header_band_hit(x, y)
         {
             // A double-click on empty space in a subfolder goes up one level, as the up button,
@@ -1596,7 +1597,7 @@ pub(super) fn on_mousewheel(
         let over_title = if v.tabs_on_rail() {
             pt.x >= 0 && pt.x < v.content_x && pt.y >= 0 && pt.y < v.chrome_panel.size_px().1
         } else {
-            pt.y >= 0 && pt.y < v.row_h_px()
+            v.title_row_at(pt.x, pt.y)
         };
         let lbutton = wparam & msg::MK_LBUTTON as usize != 0;
         if v.tabs.len() > 1 && over_title && !lbutton && !v.title_renaming && v.roll_anim.is_none()

@@ -102,6 +102,16 @@ pub(super) fn on_mouse(
         return None;
     }
     let web = web_of(h)?;
+    // A title row at the bottom while the fence's height moves: the page's surface, kept at its
+    // open size, reaches under the row. The row takes what happens on it.
+    let on_row = (0x0200..=0x0209).contains(&message)
+        && h.view.try_borrow().is_ok_and(|g| {
+            g.as_ref()
+                .is_some_and(|v| v.height_animating() && v.in_row_below(msg::hi_i16(lparam)))
+        });
+    if on_row {
+        return None;
+    }
     if !web.mouse(message, wparam, lparam) || message == msg::WM_MOUSEMOVE {
         return None;
     }

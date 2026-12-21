@@ -1026,6 +1026,7 @@ pub(super) fn fence_style_for(f: &pecofence_core::Fence) -> FenceStyle {
         tab_rail: 0.0,
         hide_count_and_chevron: false,
         rail_chevron_first: false,
+        title_below: false,
     }
 }
 

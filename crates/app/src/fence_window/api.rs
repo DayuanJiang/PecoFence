@@ -103,8 +103,15 @@ impl FenceWindow {
         root.children().insert_at_top(&idle_layer);
         let chrome_panel = Panel::new(&ctx.stack)?;
         let content_panel = Panel::new(&ctx.stack)?;
+        // The content panels (the one shown, and the ones a tab switch slides out) lie in a
+        // layer of their own over the chrome: where the title row is at the bottom that layer
+        // is cut above the row (`update_shape_clip`).
+        let content_layer = ctx.stack.compositor.create_container_visual();
         idle_layer.children().insert_at_top(&chrome_panel.visual);
-        idle_layer.children().insert_at_top(&content_panel.visual);
+        idle_layer.children().insert_at_top(&content_layer);
+        content_layer
+            .children()
+            .insert_at_top(&content_panel.visual);
 
         let dpi = window.dpi().max(96);
         // Re-derive the rolled height with the window's real DPI.
@@ -310,6 +317,7 @@ impl FenceWindow {
             _target: target,
             root,
             idle_layer,
+            content_layer,
             idle_fade: Tween::at(1.0, Instant::now()),
             idle_opacity_applied: 1.0,
             menu_open: false,
@@ -374,6 +382,9 @@ impl FenceWindow {
             expand_upward,
             row_bottom,
             anim_upward: row_bottom,
+            content_cut: std::cell::Cell::new(None),
+            root_anchor: std::cell::Cell::new(None),
+            steps_held: std::cell::Cell::new(0),
             once: std::cell::Cell::new(None),
             backdrop_override: None,
             opacity: 1.0,
@@ -676,7 +687,7 @@ impl FenceWindow {
             },
         );
         let state = format!(
-            "title={:?} idle_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?} empty_text_visible={} script_rows_end={:.1}",
+            "title={:?} idle_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?} empty_text_visible={} script_rows_end={:.1} title_below={} row_top={}",
             v.title,
             v.idle_layer.opacity(),
             v.title_count,
@@ -768,6 +779,10 @@ impl FenceWindow {
                     .is_some_and(|(text, _)| !text.is_empty()),
             // The lowest edge of the last row of a script or plugin fence (content DIPs).
             v.script_scroll.rows_end,
+            // The title row along the bottom edge (向上展开, opened upward) and its top edge in
+            // the window (px).
+            v.title_below(),
+            v.row_top_px(),
         );
         // A box that is typed in on the fence: its row, text, selection, composition, caret.
         state + &v.box_dump(self.hwnd())
@@ -1518,10 +1533,11 @@ impl FenceWindow {
     /// would get the topmost box on top of itself).
     pub fn title_on_screen(&self) -> bool {
         let hwnd = self.hwnd();
-        let (resting, scale) = match self.view.borrow().as_ref() {
+        let (resting, scale, row_top) = match self.view.borrow().as_ref() {
             Some(v) => (
                 !v.retired && !v.off_desktop && !matches!(v.vis_fade, Some(VisFade::Hiding { .. })),
                 v.scale(),
+                v.row_top_px(),
             ),
             None => return false,
         };
@@ -1532,7 +1548,7 @@ impl FenceWindow {
         // Inside the title row, where the name starts.
         let (x, y) = (
             r.left + (24.0 * scale) as i32,
-            r.top + (16.0 * scale) as i32,
+            r.top + row_top + (16.0 * scale) as i32,
         );
         desktop::window_from_point(x, y) == hwnd
     }
@@ -2500,12 +2516,16 @@ impl FenceWindow {
         });
     }
 
-    /// Screen rect of the content below the title row (the note editor opens over it).
+    /// Screen rect of the content beside the title row: below it, or above a row at the bottom
+    /// (the note editor opens over it).
     pub fn content_screen_rect(&self) -> RECT {
         let mut r = self.rect();
         if let Some(v) = self.view.borrow().as_ref() {
             r.left += v.content_x;
             r.top += v.content_y;
+            if v.title_below() {
+                r.bottom -= v.head_px();
+            }
         }
         r
     }
@@ -3016,10 +3036,11 @@ impl FenceWindow {
         });
     }
 
-    /// 向上展开 on or off. Nothing moves: the next expansion picks its side by the new setting.
+    /// 向上展开 on or off, the flag alone: the next expansion picks its side by the new setting.
     /// Returns true when the fence is rolled up at rest, so the caller records its expanded
     /// rect again around the title row (switched off, below it). An open fence or one in a roll
-    /// keeps the edge it has until it is rolled up.
+    /// keeps the edge it has until it is rolled up (the user's own switch moves the row of an
+    /// open fence at once: `switch_expand_upward`).
     pub fn set_expand_upward(&self, on: bool) -> bool {
         let mut guard = self.view.borrow_mut();
         let Some(v) = guard.as_mut() else {
@@ -3028,15 +3049,64 @@ impl FenceWindow {
         if v.expand_upward == on {
             return false;
         }
+        let below = v.title_below();
         v.expand_upward = on;
         let at_rest = v.rolled_at_rest();
         if at_rest && !on {
-            v.row_bottom = false;
+            v.set_row_bottom(false, "向上展开 off, rolled up at rest");
+        }
+        // The row stands at the bottom only with the switch on (`title_below`).
+        if v.title_below() != below {
+            v.row_place_changed();
         }
         at_rest
     }
 
-    /// The title row is at the bottom: the window keeps its bottom edge as its height changes.
+    /// 向上展开 switched by the user (fence menu, settings page, command line). Beyond the flag
+    /// (`set_expand_upward`): a fence that is open and still takes the edge the setting names
+    /// at once, with its rect unchanged: switched on, its title row goes to the bottom and the
+    /// content above it; switched off, back to the top. Not one in a hover peek or in a height
+    /// animation (it keeps its edge until it is rolled up), not one that is open only as far
+    /// as the fences below leave room (its full height hangs from its top edge), and not one
+    /// with a left tab column (it has no title row; its chevron's place follows the edge at
+    /// the next expansion). Returns how the caller records the bounds again: Some(true) rolled
+    /// up at rest, Some(false) open with a new edge, None not at all.
+    pub fn switch_expand_upward(&self, on: bool) -> Option<bool> {
+        if self.set_expand_upward(on) {
+            return Some(true);
+        }
+        let mut guard = self.view.borrow_mut();
+        let v = guard.as_mut()?;
+        let still = !v.rolled_up && !v.peeking && !v.height_animating() && !v.retired;
+        let takes = still
+            && v.capped_h_px.is_none()
+            && !v.tabs_on_rail()
+            && !v.bare()
+            && v.row_bottom != on;
+        tracing::debug!(
+            fence = %v.fence_id,
+            on,
+            still,
+            capped = v.capped_h_px.is_some(),
+            row_bottom = v.row_bottom,
+            takes,
+            "向上展开 switched: an open fence at rest takes its new edge at once"
+        );
+        if !takes {
+            return None;
+        }
+        v.set_row_bottom(on, "向上展开 switched on an open fence");
+        Some(false)
+    }
+
+    /// From the window's top edge to its title row's (px): 0, or the row at the bottom of a
+    /// 向上展开 fence that opened upward (`FenceViewState::title_below`).
+    pub fn title_row_top_px(&self) -> i32 {
+        (self.view.borrow().as_ref()).map_or(0, |v| v.row_top_px())
+    }
+
+    /// The window keeps its bottom edge as its height changes (a 向上展开 fence that opened
+    /// upward: its title row is at the bottom).
     pub fn row_at_bottom(&self) -> bool {
         self.view.borrow().as_ref().is_some_and(|v| v.row_bottom)
     }
@@ -3044,7 +3114,7 @@ impl FenceWindow {
     /// Which end of the saved rect a rolled title row sits at (`AppState::set_fence_bounds`
     /// chooses it).
     pub fn set_row_at_bottom(&self, on: bool) {
-        self.with_view(|v| v.row_bottom = on);
+        self.with_view(|v| v.set_row_bottom(on, "the app placed the fence"));
     }
 
     /// Rolled up and still: no hover peek, no roll or height animation in flight.
@@ -3552,6 +3622,7 @@ impl FenceWindow {
             let shown = fence == v.active && !v.column_collapsed;
             return Some(crate::rename::TitlePlace {
                 x: px(x),
+                row_top: 0,
                 row_h: px(h),
                 font_dip: SIZES[usize::from(v.tabs[i].title_size.min(3))],
                 face,
@@ -3584,6 +3655,7 @@ impl FenceWindow {
         };
         Some(crate::rename::TitlePlace {
             x: px(x),
+            row_top: v.row_top_px(),
             row_h: v.title_h_px(),
             font_dip: SIZES[usize::from(size)],
             face,

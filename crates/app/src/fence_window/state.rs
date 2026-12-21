@@ -655,6 +655,8 @@ pub struct FenceViewState {
     pub(super) root: ContainerVisual,
     /// Independent of root show/hide fades and content tab/roll transitions.
     pub(super) idle_layer: ContainerVisual,
+    /// Holds the content panels, over the chrome (see where it is made).
+    pub(super) content_layer: ContainerVisual,
     pub(super) idle_fade: Tween,
     pub(super) idle_opacity_applied: f32,
     /// A popup menu of this fence is open (WM_ENTERMENULOOP to WM_EXITMENULOOP): the fence
@@ -779,6 +781,14 @@ pub struct FenceViewState {
     pub(super) row_bottom: bool,
     /// The `row_bottom` the running height animation started with: it keeps moving that edge.
     pub(super) anim_upward: bool,
+    /// What `update_shape_clip` last gave the compositor for a title row at the bottom
+    /// (`title_below`): the size the content layer is cut to (above the row), and the height
+    /// the root visual stands above the window's lower edge. None: no cut, at the top edge.
+    /// Kept so that a step which changes neither makes no call.
+    pub(super) content_cut: Cell<Option<(i32, i32)>>,
+    pub(super) root_anchor: Cell<Option<i32>>,
+    /// How many steps of the running height animation made no picture (`holds_step`, tests).
+    pub(super) steps_held: Cell<u32>,
     /// How the height animation that runs sizes its windows, decided once for the whole
     /// animation (`height_once`): once for the animation, or at every step. None: not asked
     /// yet since the animation began.
@@ -1230,7 +1240,11 @@ impl FenceViewState {
     /// 便签与待办: the line of the to-do whose check box (with a little slack) is at client
     /// point (`x`, `y`).
     pub(super) fn note_box_at(&self, x: i32, y: i32) -> Option<usize> {
-        if self.note.is_none() || self.rolled_up || y < self.content_y || x < self.content_x {
+        if self.note.is_none()
+            || self.rolled_up
+            || (y < self.content_y || self.in_row_below(y))
+            || x < self.content_x
+        {
             return None;
         }
         let scale = self.scale();
@@ -1251,7 +1265,11 @@ impl FenceViewState {
     /// window shows no note, the point is not in its content, or a check box is there
     /// (`press_tool_at` takes that press).
     pub(super) fn note_press(&self, x: i32, y: i32) -> Option<Command> {
-        if self.note.is_none() || self.rolled_up || y < self.content_y || x < self.content_x {
+        if self.note.is_none()
+            || self.rolled_up
+            || (y < self.content_y || self.in_row_below(y))
+            || x < self.content_x
+        {
             return None;
         }
         // A check box ticks, a web address opens (the second click of a double-click on one
@@ -1271,7 +1289,7 @@ impl FenceViewState {
         if self.note.is_none()
             || self.note_edit.is_some()
             || self.rolled_up
-            || y < self.content_y
+            || (y < self.content_y || self.in_row_below(y))
             || x < self.content_x
             || self.scrollbar_hit(x, y).is_some()
         {
@@ -1367,7 +1385,11 @@ impl FenceViewState {
     /// 脚本栅栏: the row and cell whose own area holds client point (`x`, `y`): the one painted
     /// last there.
     pub(super) fn script_node_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
-        if self.script.is_none() || self.rolled_up || y < self.content_y || x < self.content_x {
+        if self.script.is_none()
+            || self.rolled_up
+            || (y < self.content_y || self.in_row_below(y))
+            || x < self.content_x
+        {
             return None;
         }
         let scale = self.scale();
@@ -1751,7 +1773,7 @@ impl FenceViewState {
         let Some(action) = self.empty_action_draw() else {
             return false;
         };
-        if self.rolled_up || x < self.content_x || y < self.content_y {
+        if self.rolled_up || x < self.content_x || (y < self.content_y || self.in_row_below(y)) {
             return false;
         }
         let scale = self.scale();

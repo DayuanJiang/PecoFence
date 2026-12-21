@@ -5374,6 +5374,14 @@ mod tests {
         // Expanded, the window is the rect either way, with the end it opened from.
         assert!(state.set_fence_bounds(id, rect(20, 100, 300, 300), false, 300, true, false));
         assert_eq!(saved(&state), (100, 400, true, 300));
+        // 向上展开 switched off and on for an open fence: the rect stays, the end changes, and
+        // the fence stays open.
+        assert!(!state.set_fence_bounds(id, rect(20, 100, 300, 300), false, 300, false, false));
+        assert_eq!(saved(&state), (100, 400, false, 300));
+        assert!(!state.fence(id).unwrap().rolled_up);
+        assert!(state.set_fence_bounds(id, rect(20, 100, 300, 300), false, 300, true, false));
+        assert_eq!(saved(&state), (100, 400, true, 300));
+        assert!(!state.fence(id).unwrap().rolled_up);
     }
 
     /// The same monitor at 4K / 200 % and at 1080p / 100 %: each keeps its own spots.

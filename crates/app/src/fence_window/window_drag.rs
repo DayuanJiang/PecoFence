@@ -89,6 +89,18 @@ pub(super) fn flush_window_drag(
         let Some(point) = drag.pending_pointer.take() else {
             return false;
         };
+        // A roll that keeps the fence's bottom edge (向上展开, opened upward) changes the height
+        // above the title row the pointer holds: the grab's distance from the top edge grows
+        // with it, so the row stays under the pointer (as in the system's loop, `on_moving`).
+        if drag.hwnd == controller
+            && v.anim_upward
+            && let Some(to) = height
+        {
+            let cur = window::window_rect(drag.hwnd);
+            let dpi = monitors::dpi_for_window(drag.hwnd).max(96) as i32;
+            let grown = to - (cur.bottom - cur.top);
+            drag.offset.1 += grown * drag.offset_dpi.max(96) as i32 / dpi;
+        }
         (
             drag.hwnd,
             point,

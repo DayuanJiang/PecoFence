@@ -1086,6 +1086,63 @@ fn a_wheel_notch_without_speed_to_carry_starts_from_rest() {
 /// at the end).
 /// A height change keeps the top edge, or the bottom edge of a fence that expands upward
 /// (issue #125): a title row resting on the taskbar grows away from it.
+/// A title row at the bottom (a 向上展开 fence that opened upward) is hit where it is drawn:
+/// the painter moves the row down by the whole number of device pixels the hit tests subtract,
+/// at every scale and height, and by nothing for a row at the top.
+#[test]
+fn a_title_row_at_the_bottom_is_hit_where_it_is_drawn() {
+    use pecofence_render::fence_chrome::{FenceStyle, title_row_dy};
+    let theme = Theme::dark();
+    let below = FenceStyle {
+        title_below: true,
+        ..FenceStyle::default()
+    };
+    for dpi in [96, 120, 144, 168, 192, 240] {
+        let scale = dpi as f32 / 96.0;
+        let title_h = (theme.title_height * scale).round() as i32;
+        for h in [title_h, title_h + 1, 173, 301, 640, 1079] {
+            let dy_px = title_row_dy(below, &theme, scale, h as f32 / scale) * scale;
+            assert!((dy_px - dy_px.round()).abs() < 1e-3, "dpi {dpi} h {h}");
+            assert_eq!(
+                dy_px.round() as i32,
+                row_top_in(true, h, title_h),
+                "dpi {dpi} h {h}"
+            );
+        }
+        assert_eq!(
+            title_row_dy(FenceStyle::default(), &theme, scale, 300.0),
+            0.0
+        );
+        // Rolled up the row is the whole window: at its top either way.
+        assert_eq!(row_top_in(true, title_h, title_h), 0);
+        assert_eq!(row_top_in(false, 640, title_h), 0);
+    }
+}
+
+/// What WM_NCHITTEST takes for the title row and for the content beside it: the first lines
+/// of the window, or the last ones of a fence whose row stands at the bottom.
+#[test]
+fn the_title_row_takes_the_last_lines_of_a_fence_that_opened_upward() {
+    // 300 px tall, a row of 36 px. `bottom` is 1 on the window's last line.
+    assert!(row_holds(false, 0, 300, 36));
+    assert!(row_holds(false, 35, 265, 36));
+    assert!(!row_holds(false, 36, 264, 36));
+    assert!(!row_holds(true, 263, 37, 36));
+    assert!(row_holds(true, 264, 36, 36));
+    assert!(row_holds(true, 299, 1, 36));
+    // The content's first line is no title row there, as its last line is none above.
+    assert!(!row_holds(true, 0, 300, 36));
+    assert!(!row_holds(false, 299, 1, 36));
+    // 「不显示」: no row anywhere.
+    assert!(!row_holds(true, 299, 1, 0));
+    assert!(!row_holds(false, 0, 300, 0));
+    // The scroll bar's strip keeps clear of the row at its edge and of the resize border
+    // (6 px) at the other one; without a row, of the border at both.
+    assert_eq!(content_margins(false, 36, 6), (36, 6));
+    assert_eq!(content_margins(true, 36, 6), (6, 36));
+    assert_eq!(content_margins(true, 0, 6), (6, 6));
+}
+
 #[test]
 fn expand_upward_keeps_the_bottom_edge() {
     let r = RECT {

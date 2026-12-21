@@ -707,7 +707,7 @@ impl FenceViewState {
         scroll_y: f32,
     ) -> Option<(ScrollHit, ScrollbarGeom)> {
         let title_h = self.content_y;
-        if y_px < title_h {
+        if y_px < title_h || self.in_row_below(y_px) {
             return None;
         }
         let g = self.scrollbar_geometry_for(scroll_y)?;

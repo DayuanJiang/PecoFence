@@ -488,6 +488,7 @@ impl FenceViewState {
             && !self.rolled_up
             && y >= self.content_y
             && x >= self.content_x
+            && !self.in_row_below(y)
             && self.scrollbar_hit(x, y).is_none()
     }
 

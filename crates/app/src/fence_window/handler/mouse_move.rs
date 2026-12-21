@@ -858,7 +858,7 @@ pub(super) fn on_mousemove(
     let in_title = if v.tabs_on_rail() {
         x < v.content_x
     } else {
-        y < v.row_h_px()
+        v.row_holds_y(y)
     };
     let (item_changed, title_changed) = v.set_hover(hit, in_title);
     // Explorer's single-click open: resting on an item selects it after the hover time;

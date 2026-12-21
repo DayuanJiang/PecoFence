@@ -114,11 +114,13 @@ fn type_change() {
     }
 }
 
-/// Opens (or moves) the filter box over `fence_hwnd`'s title row with `current` in it; `cue`
+/// Opens (or moves) the filter box over `fence_hwnd`'s title row (`row_top` px under the
+/// window's top edge: 0, or a row at the bottom) with `current` in it; `cue`
 /// is the grey hint while it is empty. `ink` is the colour the fence draws its title in: the
 /// box takes it for its text, on the field that colour reads on, as a name box does.
 pub fn open(
     fence_hwnd: HWND,
+    row_top: i32,
     fence: FenceId,
     current: &str,
     cue: &str,
@@ -134,7 +136,7 @@ pub fn open(
     // Over the whole title row, as the rename box: the roll-up chevron stays clear.
     let left = r.left + px(8.0);
     let right = (r.right - px(44.0)).max(left + px(120.0));
-    let top = r.top + px(4.0);
+    let top = r.top + row_top + px(4.0);
     let (w, h) = (right - left, px(BOX_H));
     CLASS.with(|c| {
         if c.borrow().is_none() {

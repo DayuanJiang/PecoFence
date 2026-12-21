@@ -758,7 +758,11 @@ impl GpuGlass {
             self.stats.control_map_builds += 1;
         }
         effects.set_light(RIM_LIGHT * self.lens.rim_light)?;
-        let (x, y) = (rect.left * scale, rect.top * scale);
+        // Drawn below with the session's transform put aside: what that transform moves the
+        // control by (a title row at the bottom is drawn shifted down) is added here.
+        let saved = session.transform();
+        let (dx, dy) = (saved.m31, saved.m32);
+        let (x, y) = (rect.left * scale + dx, rect.top * scale + dy);
         // The parent surface starts at the plate top (`origin_y`), not at the window top.
         matrix(
             &effects.position,
@@ -767,15 +771,14 @@ impl GpuGlass {
         let bounds = b::D2D_RECT_F {
             left: x,
             top: y,
-            right: rect.right * scale,
-            bottom: rect.bottom * scale,
+            right: rect.right * scale + dx,
+            bottom: rect.bottom * scale + dy,
         };
         let round = b::D2D1_ROUNDED_RECT {
             rect: bounds,
             radiusX: radius * scale,
             radiusY: radius * scale,
         };
-        let saved = session.transform();
         session.set_transform(&Matrix3x2::identity());
         unsafe {
             control.brush.SetSourceRectangle(&b::D2D_RECT_F {

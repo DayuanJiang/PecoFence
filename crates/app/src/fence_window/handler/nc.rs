@@ -132,6 +132,9 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
     if left < 0 || top < 0 || left >= w || top >= h {
         return msg::HTNOWHERE;
     }
+    // The title row is the window's first `title_h` px, or its last ones (`title_below`).
+    let below = v.title_below();
+    let in_row = row_holds(below, top, bottom, title_h);
     // 像桌面一样排列: no title row or resize edges; the icons take every click.
     if v.bare() {
         return msg::HTCLIENT;
@@ -149,14 +152,14 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
     let clear_of_edges = if in_rail {
         rolled || (left >= border && bottom > border)
     } else {
-        top < title_h && left >= border && right > border
+        in_row && left >= border && right > border
     };
     if on_control && clear_of_edges {
         return msg::HTCLIENT;
     }
     if locked {
         // Locked: no resize edges; the title still takes clicks/menus.
-        return if top < title_h || in_rail {
+        return if in_row || in_rail {
             msg::HTCAPTION
         } else {
             msg::HTCLIENT
@@ -182,10 +185,12 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
     // content scrolls, the bar takes the pointer in the content area and the border keeps only
     // the outermost few DIPs there. (`scroll_max` lays the content out: asked only near the
     // right edge.)
+    // (The content lies between the row and the opposite edge's border.)
+    let (from_top, from_bottom) = content_margins(below, title_h, border);
     let right_border = if right <= border
-        && top >= title_h.max(border)
+        && top >= from_top
         && !in_rail
-        && bottom > border
+        && bottom > from_bottom
         && v.scroll_max() > 0.0
     {
         (SCROLLBAR_RESIZE_BORDER_DIP * scale).round() as i32
@@ -205,7 +210,7 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
         // corners size it as before.
         Some(msg::HTTOP) if v.row_gone() => msg::HTCAPTION,
         Some(code) => code,
-        None if top < title_h || in_rail => msg::HTCAPTION,
+        None if in_row || in_rail => msg::HTCAPTION,
         None => msg::HTCLIENT,
     }
 }
@@ -250,7 +255,7 @@ pub(super) fn on_ncmousemove(
         // Beside a left tab column the column is the title bar (the only caption area there).
         let top = window::window_rect(hwnd).top;
         let is_title = wparam as isize == msg::HTCAPTION
-            && (v.tabs_on_rail() || msg::hi_i16(lparam) - top < v.row_h_px());
+            && (v.tabs_on_rail() || v.row_holds_y(msg::hi_i16(lparam) - top));
         let (item, title) = v.set_hover(None, is_title);
         if title {
             let _ = v.redraw_chrome_only();
@@ -727,6 +732,10 @@ pub(super) fn on_size(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize) 
         let (mut clip_us, mut surface_us) = (0, 0);
         let drawn = if v.height_animating() && v.behavior.step_height(hwnd).is_some() {
             // The animation's one resize: the frame draws its steps (`height_step_draw`).
+            Ok(())
+        } else if v.height_animating() && v.holds_step() {
+            // A step without a picture (tests, `held_steps`).
+            FenceViewState::trace_height_step(v.fence_id, w, h);
             Ok(())
         } else if v.height_animating() {
             FenceViewState::trace_height_step(v.fence_id, w, h);
@@ -1268,6 +1277,11 @@ pub(super) fn on_moving(
     }
     let group = h.group.borrow().clone();
     let grab_dpi = h.grab_dpi.get();
+    // The roll the drag began in keeps the fence's bottom edge (向上展开, opened upward).
+    let keeps_bottom = h.roll_in_move.get()
+        && view
+            .try_borrow()
+            .is_ok_and(|g| g.as_ref().is_some_and(|v| v.anim_upward));
     // Drag-to-merge: light up the title of the fence under the cursor.
     let merge = if group.is_empty() && !shows_tool(view) {
         merge_target_under_cursor(hwnd)
@@ -1288,6 +1302,15 @@ pub(super) fn on_moving(
     let (gx, gy) = grab_offset_for_dpi(grab_offset.get(), grab_dpi, monitors::dpi_for_window(hwnd));
     rect.left = pt.x - gx;
     rect.top = pt.y - gy;
+    if keeps_bottom {
+        // Such a roll changes the height above the title row the pointer holds: the pointer
+        // keeps its distance to the bottom edge, where the row is. From the top edge the row
+        // went down under the pointer by as much as the fence had opened since the press.
+        let at = rect_at_enter.get();
+        let from_bottom = (0, at.bottom - at.top - grab_offset.get().1);
+        let (_, gb) = grab_offset_for_dpi(from_bottom, grab_dpi, monitors::dpi_for_window(hwnd));
+        rect.top = pt.y + gb - h;
+    }
     rect.right = rect.left + w;
     rect.bottom = rect.top + h;
     if !group.is_empty() {

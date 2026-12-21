@@ -473,6 +473,42 @@ pub struct FenceStyle {
     /// The collapse chevron of the left tab column sits above the rows instead of under them
     /// (see [`TitleDeco::rail_chevron_box`]).
     pub rail_chevron_first: bool,
+    /// The title row stands along the bottom edge and the plate above it (a 向上展开 fence
+    /// that opened upward): the row is drawn as at the top, shifted down ([`title_row_dy`]),
+    /// a folded row is cut off at the bottom, and the chevron points the other way.
+    pub title_below: bool,
+}
+
+/// How far down a title row at the bottom is drawn, in DIPs: a whole number of device pixels,
+/// the one the app's hit tests subtract (the surface's height less the row's, each rounded to
+/// pixels). 0 for a row at the top.
+pub fn title_row_dy(style: FenceStyle, theme: &Theme, scale: f32, height: f32) -> f32 {
+    if !style.title_below {
+        return 0.0;
+    }
+    ((height * scale).round() - (theme.title_height * scale).round()).max(0.0) / scale
+}
+
+/// The session's transform moved down for a title row at the bottom, put back when this goes.
+struct RowShift<'a, 'b> {
+    session: &'a DrawingSession<'b>,
+    saved: Matrix3x2,
+}
+
+impl<'a, 'b> RowShift<'a, 'b> {
+    fn new(session: &'a DrawingSession<'b>, dy: f32) -> Option<Self> {
+        (dy != 0.0).then(|| {
+            let saved = session.transform();
+            session.set_transform(&(Matrix3x2::translation(0.0, dy) * saved));
+            Self { session, saved }
+        })
+    }
+}
+
+impl Drop for RowShift<'_, '_> {
+    fn drop(&mut self) {
+        self.session.set_transform(&self.saved);
+    }
 }
 
 /// Left tab column metrics (DIPs): the free strip above the first tab (a handle to drag the
@@ -1252,10 +1288,12 @@ fn draw_plate(
             scale,
             live,
         } => {
-            // A folded title row moves the lens (and its bezel) down to the plate top. While
-            // the row glides, the lens is built for the height it ends at and stretched.
+            // A folded title row moves the lens (and its bezel) down to the plate top, or ends
+            // it above a row folded away at the bottom. While the row glides, the lens is
+            // built for the height it ends at and stretched.
             let inset = (plate_top * scale).round() as i32;
-            let lens = [rect[0], rect[1] + inset, rect[2], (rect[3] - inset).max(1)];
+            let folded = ((height - outer.height()) * scale).round() as i32;
+            let lens = [rect[0], rect[1] + inset, rect[2], (rect[3] - folded).max(1)];
             let rest_h = (rect[3] - (rest_top * scale).round() as i32).max(1);
             material.borrow_mut().set_lens(theme.lens);
             let result = material.borrow_mut().draw(
@@ -1374,14 +1412,20 @@ fn draw_plate(
             session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &wash);
         } else if style.tint_title_only {
             // Only the title row (what of it the fold leaves): the plate's rounded top
-            // corners, a straight bottom edge where the icons start.
-            let band = theme.title_height.min(height) - plate_top;
+            // corners, a straight bottom edge where the icons start. A row at the bottom: the
+            // wash runs up from the plate's bottom edge.
+            let band = theme.title_height.min(height) - (height - outer.height());
             if band > 0.0 {
                 let edge = band / outer.height().max(1.0);
                 let soft = (px.hair() / outer.height().max(1.0)).min(1.0 - edge.min(1.0));
+                let (from, to) = if style.title_below {
+                    (outer.bottom, outer.top)
+                } else {
+                    (plate_top, outer.bottom)
+                };
                 let wash = session.create_linear_gradient(
-                    Vector2::new(0.0, plate_top),
-                    Vector2::new(0.0, outer.bottom),
+                    Vector2::new(0.0, from),
+                    Vector2::new(0.0, to),
                     &[
                         GradientStop::new(0.0, tint),
                         GradientStop::new(edge.min(1.0), tint),
@@ -3512,6 +3556,7 @@ impl FenceChrome {
         tabs: &[TabDraw<'_>],
         style: FenceStyle,
     ) -> Result<()> {
+        let _shift = RowShift::new(session, title_row_dy(style, theme, scale, height));
         let title_h = theme.title_height.min(height);
         let rail_tab = tabs
             .iter()
@@ -3580,7 +3625,12 @@ impl FenceChrome {
         let plate_top = state.plate_top.clamp(0.0, (height - 1.0).max(0.0));
         let plate_top_rest = state.plate_top_rest.clamp(0.0, (height - 1.0).max(0.0));
         let plate_a = 1.0 - state.plate_clear.clamp(0.0, 1.0);
-        let outer = Rect::from_xywh(0.0, plate_top, width, height - plate_top);
+        // A row at the bottom (`FenceStyle::title_below`) is folded away there.
+        let outer = if style.title_below {
+            Rect::from_xywh(0.0, 0.0, width, height - plate_top)
+        } else {
+            Rect::from_xywh(0.0, plate_top, width, height - plate_top)
+        };
         let radius = theme
             .corner_radius
             .min(width.min(outer.height()) * 0.5)
@@ -3613,8 +3663,18 @@ impl FenceChrome {
                 pill_a,
                 state.hover,
                 style,
-                state.edge_top && plate_top <= 0.0,
+                state.edge_top && outer.top <= 0.0,
             )?;
+        }
+        // From here on the title row is drawn, as it stands at the top. One at the bottom is
+        // moved down as a whole: the session for everything that draws through it, the
+        // rectangle of the fence on the screen for what samples the wallpaper under a control
+        // (`header_foreground`).
+        let row_dy = title_row_dy(style, theme, scale, height);
+        let _shift = RowShift::new(session, row_dy);
+        let mut backdrop = backdrop;
+        if let Backdrop::GpuGlass { rect, .. } = &mut backdrop {
+            rect[1] += (row_dy * scale).round() as i32;
         }
 
         // No header band, no divider: the title sits directly on the glass. Hovering a
@@ -3664,7 +3724,7 @@ impl FenceChrome {
         {
             let marker = session.create_solid_brush(ColorF::new(1.0, 0.0, 1.0, 1.0))?;
             session.fill_rect(
-                &Rect::from_xywh(width * 0.5 - 2.0, height * 0.5 + 6.0, 4.0, 4.0),
+                &Rect::from_xywh(width * 0.5 - 2.0, height * 0.5 + 6.0 - row_dy, 4.0, 4.0),
                 &marker,
             );
         }
@@ -4226,9 +4286,16 @@ impl FenceChrome {
         }
         let chevron_a = chevron_shown * title_a;
         let box_r = TitleDeco::chevron_box(width, title_h);
+        // A row at the bottom opens the fence upward: ChevronDown (E70D) through the same
+        // half turn, so it points up once rolled and down, where it rolls to, while open.
+        let glyph = if style.title_below {
+            "\u{E70D}"
+        } else {
+            "\u{E70E}"
+        };
         self.draw_chevron(
-            session, &backdrop, theme, scale, opacity, style.tint, box_r, "\u{E70E}", chevron_a,
-            state, roll_t,
+            session, &backdrop, theme, scale, opacity, style.tint, box_r, glyph, chevron_a, state,
+            roll_t,
         )
     }
 

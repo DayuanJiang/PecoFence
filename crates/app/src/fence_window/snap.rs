@@ -43,7 +43,10 @@ pub(super) fn merge_target_at(me: HWND, also: HWND, point: (i32, i32)) -> Option
             } else {
                 0
             };
-            if rail < 0 {
+            if rail == TAB_RAIL_ROW_BELOW {
+                // Its title row is along its bottom edge (a 向上展开 fence that opened upward).
+                point.1 >= r.bottom - title_h
+            } else if rail < 0 {
                 false
             } else if rail > 0 {
                 point.0 < r.left + rail

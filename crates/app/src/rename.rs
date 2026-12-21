@@ -182,6 +182,9 @@ impl ItemBox {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TitlePlace {
     pub x: i32,
+    /// From the window's top edge to the row's (px): 0, or the row at the bottom of a fence
+    /// that opened upward.
+    pub row_top: i32,
     pub row_h: i32,
     pub font_dip: f32,
     pub face: Option<String>,
@@ -206,7 +209,7 @@ fn title_box_place(r: RECT, dpi: u32, title: &TitlePlace) -> (RECT, ItemBox) {
     // 1 DIP and the 2 DIP accent line below.
     let (pad_x, pad_top, pad_bottom) = (px(3.0) + 1, px(1.0) + 1, px(3.0));
     let h = (pad_top + px(title.font_dip * 4.0 / 3.0) + pad_bottom).min(title.row_h);
-    let top = r.top + (title.row_h - h) / 2;
+    let top = r.top + title.row_top + (title.row_h - h) / 2;
     let (left, right, align) = match title.aligned {
         Some((TitleAlign::Center, end, (from, to))) => {
             // Twice the text's centre, so a half pixel is not lost.
@@ -1514,6 +1517,7 @@ mod tests {
         };
         let title = |x: i32, row_h: i32, font_dip: f32| TitlePlace {
             x,
+            row_top: 0,
             row_h,
             font_dip,
             face: None,
@@ -1536,6 +1540,14 @@ mod tests {
             right: 462,
             bottom: 372,
         };
+        // A row at the bottom of the fence: the box goes down with it.
+        let below = TitlePlace {
+            row_top: 240 - 36,
+            ..title(16, 36, 14.0)
+        };
+        let (low, _) = title_box_place(fence, 96, &below);
+        assert_eq!((low.top, low.bottom), (r.top + 204, r.bottom + 204));
+        assert_eq!((low.left, low.right), (r.left, r.right));
         let (r, b) = title_box_place(big, 144, &title(24, 54, 18.0));
         assert_eq!(r.left + b.edit_x, 36);
         assert_eq!(

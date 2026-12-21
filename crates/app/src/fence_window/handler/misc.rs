@@ -189,6 +189,8 @@ pub(super) fn on_app_tab_rail(
             g.as_ref().map(|v| {
                 if v.bare() || v.shows_tool() {
                     -1
+                } else if v.title_below() {
+                    TAB_RAIL_ROW_BELOW
                 } else {
                     v.content_x
                 }
