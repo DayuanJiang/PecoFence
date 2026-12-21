@@ -488,9 +488,76 @@
   .redit .newrule-foot { gap: 8px; }
 
   /* Fences page: the fence picker frames the page instead of posing as a setting. */
-  /* Several fences edited at once: rows no picked fence has are hidden, a row whose fences differ says so. */
+  /* The 栅栏 page: the fences as a list (#fenceList) beside the settings of the picked fence
+     (list and details side by side). A row's check box adds its fence to the fences that are
+     edited together; while more than one fence is edited, the bar .scope-bar above the settings
+     names them and stays in view while the settings scroll. A window too narrow for two columns
+     hides the list and shows the drop-down #fenceSel in its place. */
+  .fence-split { display: grid; grid-template-columns: 196px minmax(0, 1fr); gap: 0 16px; align-items: start; }
+  .fence-split:has(> .fence-pick[hidden]) { display: block; }
+  .fence-pick { position: sticky; top: 0; display: flex; flex-direction: column; gap: 6px; max-height: calc(100vh - 136px); }
+  .fence-pick[hidden] { display: none; }
+  .fence-pick > .picker { display: none; }
+  .fence-pick input[type=text] { flex: none; min-width: 0; width: 100%; }
+  .fence-pick input[hidden] { display: none; }
+  .fence-list { overflow-y: auto; min-height: 0; padding: 4px; border: 1px solid var(--card-stroke); border-radius: var(--r-card); background: var(--card); }
+  .fence-list::-webkit-scrollbar { width: 12px; }
+  .fence-list::-webkit-scrollbar-thumb { min-height: 40px; background-color: var(--scroll-thumb); border: 4px solid transparent; background-clip: padding-box; border-radius: 6px; }
+  .fence-row { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 8px 0 6px; border-radius: 4px; font-size: 14px; line-height: 20px; cursor: default; }
+  .fence-row + .fence-row { margin-top: 2px; }
+  .fence-row:hover { background: var(--subtle); }
+  .fence-row:active { background: var(--subtle-pressed); }
+  .fence-row[aria-selected=true] { background: var(--chosen); font-weight: 600; }
+  .fence-row[aria-selected=true]:hover { background: var(--chosen-hover); }
+  .fence-row:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+  .fence-row.tab .ic { margin-left: 14px; }
+  .fence-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fence-row .name small { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--text2); font-size: 12px; line-height: 16px; font-weight: 400; }
+  .fence-row:has(small) { padding-top: 3px; padding-bottom: 3px; }
+  .fence-row .ic { font: 16px/1 "Segoe Fluent Icons", "Segoe MDL2 Assets"; width: 16px; flex: none; color: var(--text2); }
+  .fence-row .dot { width: 8px; height: 8px; flex: none; border-radius: 50%; box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 35%, transparent); }
+  .fence-row .n { color: var(--text2); font-size: 12px; font-weight: 400; }
+  .fence-row .box { width: 16px; height: 16px; flex: none; border: 1px solid var(--control-strong); border-radius: 3px; background: var(--control-alt); display: inline-grid; place-content: center; }
+  .fence-row .box.on { background: var(--accent); border-color: var(--accent); }
+  .fence-row .box.on::after { content: "\E73E"; font: 11px/1 "Segoe Fluent Icons", "Segoe MDL2 Assets"; color: var(--on-accent); }
+  .fence-list hr { margin: 4px; border: 0; border-top: 1px solid var(--line); }
+  .fence-list-foot { margin: 0 4px; color: var(--text2); font-size: 12px; line-height: 16px; }
+  .fence-detail { min-width: 0; }
+  .scope-bar { position: sticky; top: 0; z-index: 4; display: flex; align-items: center; gap: 10px; margin: 0 0 10px; padding: 7px 8px 7px 12px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: var(--r-card); background: color-mix(in srgb, var(--accent) 12%, var(--sheet)); font-size: 13px; line-height: 18px; }
+  .scope-bar[hidden] { display: none; }
+  .scope-bar .ic { font: 16px/1 "Segoe Fluent Icons", "Segoe MDL2 Assets"; flex: none; }
+  .scope-bar .txt { flex: 1; min-width: 0; overflow-wrap: anywhere; text-wrap: balance; }
+  .scope-bar button { min-width: 0; flex: none; }
+  #fenceAllBtn { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+  #fenceAllBtn[hidden] { display: none; }
+  #fenceAllBtn .ic { font: 14px/1 "Segoe Fluent Icons", "Segoe MDL2 Assets"; }
+  #fenceAllBtn[aria-pressed=true] { background: var(--chosen); border-color: var(--accent); color: var(--text); }
+  /* Beside the list a row is narrower: less room for its text, and the eleven swatches of a
+     colour are a line of their own under the text (one line at the default window width). */
+  @media (min-width: 860px) {
+    .fence-detail .card { padding-left: 14px; padding-right: 14px; }
+    .fence-detail .card .l { flex-basis: 150px; gap: 14px; }
+    .fence-detail .card > .swatches { flex-basis: 100%; margin-left: 0; gap: 6px; }
+    .fence-detail .card > input[type=text] { width: 200px; }
+  }
+  @media not all and (min-width: 860px) {
+    .fence-split { display: block; }
+    .fence-pick { position: static; display: block; max-height: none; }
+    .fence-pick > .picker { display: flex; flex-wrap: nowrap; }
+    .fence-pick > .picker select { flex: 0 1 auto; min-width: 96px; }
+    .fence-pick > .picker > :not(select) { flex: none; white-space: nowrap; }
+    .fence-pick > input, .fence-list, .fence-list-foot { display: none; }
+  }
+  @media (forced-colors: active) {
+    .fence-row[aria-selected=true] { outline: 2px solid Highlight; outline-offset: -2px; }
+    .fence-row .box { border-color: CanvasText; }
+    .fence-row .box.on { background: Highlight; border-color: Highlight; }
+    .scope-bar { border-color: CanvasText; }
+  }
+  /* Several fences edited at once: a setting that none of them has is hidden (.scope-hidden); a
+     setting whose value differs between them reads 不同设置 (.fence-mixed-indicator, .toggle.mixed). */
   #fenceBody .scope-hidden { display: none !important; }
-  .fence-mixed-indicator { margin-inline-end: 8px; color: var(--text2); font-size: 12px; line-height: 16px; }
+  .fence-mixed-indicator { color: var(--text2); font-size: 12px; line-height: 16px; }
   .toggle.mixed::after { width: 8px; height: 2px; left: 15px; top: 8px; border-radius: 1px; transform: none; }
   .toggle.mixed ~ .switch-label { visibility: hidden; }
   .picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 2px 6px; }
@@ -927,7 +994,15 @@
 
     <section class="page" id="page-fences">
       <header class="page-header"><h2>栅栏</h2></header>
-      <div class="picker"><span class="fence-dot" id="fenceDot" aria-hidden="true"></span><select id="fenceSel" aria-label="选择栅栏"></select><span class="picker-count" id="fenceBadge"></span></div>
+      <div class="fence-split">
+      <div class="fence-pick">
+        <div class="picker"><span class="fence-dot" id="fenceDot" aria-hidden="true"></span><select id="fenceSel" aria-label="选择栅栏"></select><button type="button" id="fenceAllBtn" aria-pressed="false"><span class="ic" aria-hidden="true">&#xE8A9;</span><span>所有栅栏</span></button><span class="picker-count" id="fenceBadge"></span></div>
+        <input type="text" id="fenceListFilter" placeholder="筛选栅栏" aria-label="筛选栅栏" hidden>
+        <div class="fence-list" id="fenceList" role="listbox" aria-multiselectable="true" aria-label="选择栅栏"></div>
+        <div class="fence-list-foot">点方框可以一起选几个</div>
+      </div>
+      <div class="fence-detail">
+      <div class="scope-bar" id="fenceScopeBar" role="status" hidden><span class="ic" aria-hidden="true">&#xE762;</span><span class="txt" id="fenceScopeText"></span><button type="button" id="fenceScopeOne">只改一个栅栏</button></div>
       <p class="picker-note" id="fenceHostNote">外观、锁定和自动高度对整组标签页生效</p>
       <div class="card" id="fenceEmpty" style="display:none"><div class="s" id="fenceEmptyText">桌面上还没有栅栏。可以从托盘菜单新建，或在桌面空白处拖出一个矩形。</div></div>
       <div id="fenceBody">
@@ -996,6 +1071,8 @@
       <h3 id="fencePortalHeading"></h3>
       <div class="card"><div class="l"><span class="ic">&#xE838;</span><div><div class="t">双击子文件夹时在此栅栏内打开</div><div class="s">关闭后双击子文件夹改为在资源管理器中打开</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="portalNavigate"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE8B7;</span><div><div class="t">标题栏显示文件夹图标</div><div class="s">在标题前显示一个小文件夹图标</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="portalTitleIcon"></div></div>
+      </div>
+      </div>
       </div>
       </div>
     </section>
@@ -1746,7 +1823,7 @@
       for (let el = card.closest('.group') || card; el && !heading; el = el.previousElementSibling) if (el.tagName === 'H3') heading = el.textContent;
       // Weight of the field, the text, whether pinyin and the in-order match apply.
       const fields = [[4, title, true], ...(names.get(card) || []).map(x => [3, x, true]),
-        ...[...card.querySelectorAll('select:not([hidden]) option')].map(o => [2, o.textContent.trim(), true]),
+        ...[...card.querySelectorAll('select:not([hidden]) option:not([data-mixed])')].map(o => [2, o.textContent.trim(), true]),
         ...[...card.querySelectorAll('button:not([hidden])')].map(b => [2, buttonText(b), true]),
         [1, heading, true], ...[...card.querySelectorAll('.s')].map(d => [1, d.textContent.trim(), false])].filter(f => f[1]);
       let score = 0;
@@ -1834,6 +1911,8 @@
     if (!hit) return;
     closeSearch(false);
     showPage(hit.page);
+    // A row that several fences do not share (栅栏名称, 自动高度 …): the one fence is edited again.
+    if (hit.card.classList.contains('scope-hidden') || hit.card.closest('.scope-hidden')) setFenceScope(fenceSel, null);
     // A plugin's card is drawn anew with every state: the one of that plugin now.
     const card = hit.card.isConnected ? hit.card : document.querySelector(`#pluginsPart .pl-row[data-plugin="${CSS.escape(hit.card.dataset.plugin || '')}"]`) || hit.card;
     card.scrollIntoView({ block: 'center' });
@@ -2751,6 +2830,8 @@
       b.setAttribute('aria-checked', String(on));
       b.tabIndex = on ? 0 : -1;
     }
+    // No swatch is the value (several fences with different tints): the first one takes the Tab stop.
+    if (group.firstElementChild && ![...group.children].some(b => b.tabIndex === 0)) group.firstElementChild.tabIndex = 0;
   }
   function bindIconTint() {
     const sel = document.getElementById('iconTint'), str = document.getElementById('iconTintStrength');
@@ -2802,6 +2883,8 @@
   // 「栅栏」 page: one fence at a time; every control posts a single setFence and the host
   // answers with a fresh state, so nothing here mutates `state` itself.
   let fenceSel = null;
+  // The fences edited together: null (the one of fenceSel), 'all', or a list of ids.
+  let fenceMulti = null;
   const fenceById = (id) => (state.fences || []).find(f => f.id === id);
   // The desktops of a fence that shows only on some of them (nothing with a single desktop,
   // where the page hides that choice too).
@@ -2820,34 +2903,219 @@
       option.dataset.custom = 'true'; sel.add(option);
     }
   }
+  // A new state can have deleted, merged or split fences. fenceSel moves to a fence that exists
+  // (one of the edited ones if any is left). A list of edited fences keeps those that exist; it
+  // ends, back to one fence, when fewer than two are left or when it no longer holds every tab
+  // of each of its windows (one of its fences became a tab of a window that was not picked); it
+  // becomes 所有栅栏 when the fences it holds are all that are left.
+  function reconcileFenceScope(fences) {
+    const left = Array.isArray(fenceMulti) ? fences.filter(f => fenceMulti.includes(f.id)).map(f => f.id) : [];
+    if (!fences.some(f => f.id === fenceSel)) fenceSel = left[0] || (fences.length ? fences[0].id : null);
+    if (fenceMulti === 'all') { if (fences.length < 2) fenceMulti = null; return; }
+    if (!Array.isArray(fenceMulti)) return;
+    const whole = new Set(left.flatMap(windowFences));
+    if (left.length < 2 || whole.size !== left.length) {
+      if (!left.includes(fenceSel) && left.length) fenceSel = left[0];
+      fenceMulti = null;
+    } else fenceMulti = left.length === fences.length ? 'all' : left;
+  }
+  // Which fences the page edits now: every fence ('all'), the listed ones that still exist, or,
+  // when fewer than two are left, the single fence fenceSel.
+  function fenceScopeNow() {
+    const fences = state.fences || [];
+    if (fenceMulti === 'all' && fences.length > 1) return fences;
+    if (Array.isArray(fenceMulti)) {
+      const some = fences.filter(f => fenceMulti.includes(f.id));
+      if (some.length > 1) return some;
+    }
+    const f = fenceById(fenceSel);
+    return f ? [f] : [];
+  }
+  // A fence with tabs is one window and its look belongs to the window, so a fence joins or
+  // leaves the edited fences together with every tab of its window.
+  const windowFences = (id) => {
+    const f = fenceById(id);
+    return f ? (state.fences || []).filter(x => windowOfFence(x) === windowOfFence(f)).map(x => x.id) : [id];
+  };
+  // Sets the fences to edit: `one` alone when `several` is empty, else the windows of `several`
+  // ('all' or a list of ids). The settings are drawn again the way a page comes in.
+  function setFenceScope(one, several) {
+    const all = (state.fences || []).map(f => f.id);
+    if (Array.isArray(several)) {
+      const whole = new Set(several.flatMap(windowFences));
+      several = all.filter(id => whole.has(id));
+      if (several.length < 2) { one = several[0] || one; several = null; }
+      else if (several.length === all.length) several = 'all';
+      else if (!several.includes(one)) one = several[0];
+    }
+    if (one) fenceSel = one;
+    fenceMulti = several || null;
+    // One fence alone: a Shift range starts from it, and its row is the list's Tab stop.
+    if (!fenceMulti && one) fenceListAnchor = fenceListFocus = one;
+    // The values are drawn at once (a switch that differs must not slide as if it were being
+    // changed), and the body of the page comes in again like a page does.
+    document.documentElement.classList.remove('ready');
+    renderFences();
+    const body = document.getElementById('fenceBody');
+    body.classList.remove('swap'); void body.offsetWidth; body.classList.add('swap');
+    drawnSoon();
+  }
+  // The bar's text: all fences, or the names of the edited ones (the first four, then a count).
+  function fenceScopeText(scope) {
+    if (fenceMulti === 'all') return tf("同时修改全部 {0} 个栅栏", scope.length);
+    const names = scope.map(f => f.title);
+    return tf("同时修改 {0} 个栅栏：{1}", scope.length, names.slice(0, 4).join(t("、")) + (names.length > 4 ? tf(" 等 {0} 个", names.length) : ''));
+  }
+  // The list beside the settings: 所有栅栏, then a row per fence with its check box, a glyph for
+  // its kind, its name and a dot in its tint; a tab stands indented under its fence. From 13
+  // fences on a box above the list filters the rows by name. The list is one Tab stop.
+  const fenceKindGlyph = (f) => f.host ? '&#xE7C3;' : f.smart ? '&#xE721;' : f.kind === 'portal' ? '&#xE8B7;' : f.kind === 'inbox' ? '&#xE7F4;' : f.tool ? '&#xE70B;' : '&#xE71D;';
+  let fenceListDrawn = '', fenceListAnchor = null, fenceListFocus = null;
+  // The rows in the list's order: each window's own fence, then its tabs; those the filter keeps.
+  // What the drop-down's label says after the name, for a second line of the row: a fence that
+  // is hidden while empty, and the virtual desktops a fence is bound to.
+  const fenceRowMarks = (f) => [f.hiddenNow ? t("（空，已隐藏）") : '', fenceDesktops(f)].filter(Boolean)
+    .map(s => s.replace(/^[\s（(]+|[\s）)]+$/g, '')).join(' · ');
+  function fenceListShown(fences) {
+    const filter = document.getElementById('fenceListFilter');
+    const q = filter.hidden ? '' : filter.value.trim().toLowerCase();
+    const hosts = fences.filter(f => windowOfFence(f) === f.id);
+    const order = [...hosts.flatMap(h => [h, ...fences.filter(f => f.id !== h.id && windowOfFence(f) === h.id)]),
+      ...fences.filter(f => windowOfFence(f) !== f.id && !hosts.some(h => h.id === windowOfFence(f)))];
+    return order.filter(f => !q || (f.title + ' ' + fenceRowMarks(f)).toLowerCase().includes(q));
+  }
+  function renderFenceList(fences, scope) {
+    const list = document.getElementById('fenceList');
+    const picked = new Set(scope.map(f => f.id)), all = fenceMulti === 'all' && scope.length > 1;
+    document.getElementById('fenceListFilter').hidden = fences.length <= 12;
+    const shown = fenceListShown(fences);
+    // The Tab stop: the row the keyboard was last on, else the row of the one fence, else the
+    // first row shown.
+    const on = (id) => id === 'all' ? fences.length > 1 : shown.some(f => f.id === id);
+    const stop = fenceListFocus && on(fenceListFocus) ? fenceListFocus
+      : scope.length === 1 && on(fenceSel) ? fenceSel : all || !shown.length ? 'all' : shown[0].id;
+    const box = (on) => `<span class="box${on ? ' on' : ''}" aria-hidden="true"></span>`;
+    const markup = (fences.length > 1 ? `<div class="fence-row all" role="option" tabindex="-1" data-id="all" aria-selected="${all}">${box(all)}<span class="ic" aria-hidden="true">&#xE8A9;</span><span class="name">${esc(t("所有栅栏"))}</span><span class="n">${fences.length}</span></div><hr role="none">` : '')
+      + shown.map(f => `<div class="fence-row${f.host ? ' tab' : ''}" role="option" tabindex="-1" data-id="${esc(f.id)}" aria-selected="${picked.has(f.id)}" aria-label="${esc(fenceOption(f))}" title="${esc(fenceOption(f))}">${box(picked.has(f.id))}<span class="ic" aria-hidden="true">${fenceKindGlyph(f)}</span><span class="name">${esc(f.title)}${fenceRowMarks(f) ? `<small>${esc(fenceRowMarks(f))}</small>` : ''}</span>${f.tint ? `<span class="dot" style="background:#${esc(f.tint)}"></span>` : ''}</div>`).join('');
+    // Rows are made anew only when something they show changed: the keyboard stays on the row
+    // it was on. The Tab stop is set on the rows as they stand.
+    const at = list.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+    const drawn = markup !== fenceListDrawn;
+    if (drawn) { fenceListDrawn = markup; list.innerHTML = markup; }
+    for (const r of list.querySelectorAll('.fence-row')) r.tabIndex = r.dataset.id === stop ? 0 : -1;
+    if (drawn && at) (fenceListRow(at) || list.querySelector('[tabindex="0"]'))?.focus({ preventScroll: true });
+  }
+  // Where a Shift range starts: the row picked last, else the fence that is edited alone, else
+  // the row the keyboard is on; null when none of them shows.
+  const fenceRangeFrom = (order, at) => [fenceListAnchor, fenceSel, at].find(id => order.includes(id)) || null;
+  const fenceListRow = (id) => document.querySelector('#fenceList .fence-row[data-id="' + CSS.escape(id) + '"]');
+  // A row's check box, Ctrl+click or Space: its window joins the edited fences or leaves them
+  // (the last one stays).
+  function toggleFenceRow(id) {
+    const group = windowFences(id);
+    let ids = fenceScopeNow().map(f => f.id);
+    ids = ids.includes(id) ? ids.filter(x => !group.includes(x)) : [...ids, ...group];
+    // The last one stays as it is (a tab that is edited alone stays alone).
+    if (!ids.length) return;
+    fenceListAnchor = id;
+    setFenceScope(ids.includes(fenceSel) ? fenceSel : ids[0], ids);
+  }
+  // The row that has the keyboard is the list's one Tab stop: Tab from it leaves the list.
+  document.getElementById('fenceList').addEventListener('focusin', (e) => {
+    const row = e.target.closest('.fence-row');
+    if (!row) return;
+    fenceListFocus = row.dataset.id;
+    for (const r of document.querySelectorAll('#fenceList .fence-row')) r.tabIndex = r === row ? 0 : -1;
+  });
+  document.getElementById('fenceListFilter').oninput = () => renderFences();
+  document.getElementById('fenceScopeOne').onclick = () => setFenceScope(fenceSel, null);
+  document.getElementById('fenceList').onclick = (e) => {
+    const row = e.target.closest('.fence-row');
+    if (!row) return;
+    const id = row.dataset.id, order = fenceListShown(state.fences || []).map(f => f.id);
+    if (id === 'all') setFenceScope(fenceSel, fenceMulti === 'all' ? null : (state.fences || []).map(f => f.id));
+    else if (e.target.classList.contains('box') || e.ctrlKey) toggleFenceRow(id);
+    else if (e.shiftKey && fenceRangeFrom(order)) {
+      const from = fenceRangeFrom(order), a = order.indexOf(from), b = order.indexOf(id);
+      fenceListAnchor = from;
+      setFenceScope(from, order.slice(Math.min(a, b), Math.max(a, b) + 1));
+    } else { fenceListAnchor = id; setFenceScope(id, null); }
+    fenceListRow(id)?.focus({ preventScroll: true });
+  };
+  // Up, Down, Home and End move between the rows; while one fence is edited they pick the row's
+  // fence, while several are edited (and with Ctrl) only the focus moves; with Shift they pick
+  // the rows from the one the range began at. Space checks the row, Enter picks its fence alone,
+  // Ctrl+A picks every fence (with a text in the filter box, the fences it shows).
+  document.getElementById('fenceList').onkeydown = (e) => {
+    const rows = [...document.querySelectorAll('#fenceList .fence-row')], i = rows.indexOf(e.target.closest('.fence-row'));
+    const to = { ArrowDown: rows[i + 1], ArrowUp: rows[i - 1], Home: rows[0], End: rows.at(-1) }[e.key];
+    const id = i < 0 ? null : rows[i].dataset.id;
+    if (to) {
+      e.preventDefault();
+      const next = to.dataset.id, order = fenceListShown(state.fences || []).map(f => f.id);
+      if (e.shiftKey && next !== 'all' && fenceRangeFrom(order, id)) {
+        const from = fenceRangeFrom(order, id), a = order.indexOf(from), b = order.indexOf(next);
+        fenceListAnchor = from;
+        setFenceScope(from, order.slice(Math.min(a, b), Math.max(a, b) + 1));
+      } else if (next !== 'all' && !e.ctrlKey && fenceScopeNow().length < 2) { fenceListAnchor = next; setFenceScope(next, null); }
+      fenceListRow(next)?.focus();
+    } else if (e.key === ' ' && id) {
+      e.preventDefault();
+      if (id === 'all') rows[i].click(); else toggleFenceRow(id);
+      fenceListRow(id)?.focus({ preventScroll: true });
+    } else if (e.key === 'Enter' && id) {
+      e.preventDefault();
+      if (id === 'all') rows[i].click(); else { fenceListAnchor = id; setFenceScope(id, null); }
+      fenceListRow(id)?.focus({ preventScroll: true });
+    } else if ((e.key === 'a' || e.key === 'A') && e.ctrlKey) {
+      e.preventDefault();
+      // With a text in the filter box: the fences it shows.
+      const filtered = document.getElementById('fenceListFilter').value.trim() !== '';
+      setFenceScope(fenceSel, (filtered ? fenceListShown(state.fences || []) : state.fences || []).map(f => f.id));
+    }
+  };
   function renderFences() {
     const sel = document.getElementById('fenceSel');
     const fences = state.fences || [];
-    const options = fences.map(f => `<option value="${esc(f.id)}">${esc(fenceOption(f))}</option>`).join('');
+    reconcileFenceScope(fences);
+    const scope = fenceScopeNow(), batch = scope.length > 1;
+    // The drop-down that a narrow window shows in place of the list: one entry per fence, and
+    // while several fences are edited a first entry "N 个栅栏" that cannot be chosen.
+    const several = batch ? `<option value="" disabled data-several="true">${esc(fenceMulti === 'all' ? t("所有栅栏") : tf("{0} 个栅栏", scope.length))}</option>` : '';
+    const options = several + fences.map(f => `<option value="${esc(f.id)}">${esc(fenceOption(f))}</option>`).join('');
     if (sel.innerHTML !== options) sel.innerHTML = options;
-    if (!fences.some(f => f.id === fenceSel)) fenceSel = fences.length ? fences[0].id : null;
-    sel.value = fenceSel || '';
-    sel.onchange = () => {
-      fenceSel = sel.value;
-      // Another fence: its values are drawn at once (a switch that differs must not slide as if
-      // it were being changed), and the body of the page comes in again like a page does.
-      document.documentElement.classList.remove('ready');
-      renderFences();
-      const body = document.getElementById('fenceBody');
-      body.classList.remove('swap'); void body.offsetWidth; body.classList.add('swap');
-      drawnSoon();
-    };
+    sel.value = batch ? '' : fenceSel || '';
+    sel.onchange = () => { if (sel.value) setFenceScope(sel.value, null); };
+    // Beside the drop-down: every fence, and back to the one fence.
+    const allBtn = document.getElementById('fenceAllBtn');
+    allBtn.hidden = fences.length < 2;
+    allBtn.setAttribute('aria-pressed', String(batch && fenceMulti === 'all'));
+    allBtn.onclick = () => setFenceScope(fenceSel, fenceMulti === 'all' ? null : fences.map(f => f.id));
+    renderFenceList(fences, scope);
     const f = fenceById(fenceSel);
     document.getElementById('fenceBadge').textContent = tf("{0} 个栅栏", fences.length);
     // No fence: nothing to pick, the card under the title says how to make one.
-    sel.closest('.picker').hidden = !fences.length;
+    document.querySelector('.fence-pick').hidden = !fences.length;
     document.getElementById('fenceEmpty').style.display = f ? 'none' : '';
     document.getElementById('fenceBody').style.display = f ? '' : 'none';
     document.getElementById('fenceHostNote').style.display = f && (f.host || f.tabbed) ? '' : 'none';
     const dot = document.getElementById('fenceDot');
     dot.hidden = !(f && f.tint);
     if (f && f.tint) dot.style.background = '#' + f.tint;
-    if (!f) return;
+    // What an edit of several fences left on the rows goes before they are drawn again.
+    const body = document.getElementById('fenceBody');
+    for (const c of body.querySelectorAll('.scope-hidden')) c.classList.remove('scope-hidden');
+    for (const m of body.querySelectorAll('.fence-mixed-indicator, option[data-mixed]')) m.remove();
+    // The bar above the settings: shown while several fences are edited, it names them.
+    document.getElementById('fenceScopeBar').hidden = !batch;
+    if (!f) { ringFence(); return; }
+    if (batch) {
+      // Written only when it changed: a screen reader reads a status again whenever it is set.
+      const said = document.getElementById('fenceScopeText'), text = fenceScopeText(scope);
+      if (said.textContent !== text) said.textContent = text;
+      document.getElementById('fenceHostNote').style.display = 'none';
+      dot.hidden = true;
+    }
     document.getElementById('fenceHostNote').textContent = f.host
       ? tf("这是“{0}”中的一个标签页，外观、锁定和自动高度对整组标签页生效", f.host)
       : t("外观、锁定和自动高度对整组标签页生效");
@@ -2892,8 +3160,11 @@
     document.getElementById('fenceTabColor').style.display = f.host || f.tabbed ? '' : 'none';
     document.querySelectorAll('[data-fence]').forEach(el => {
       const prop = el.dataset.fence;
+      // While several fences are edited, a row they share is drawn after this loop.
+      if (batch && batchFenceTargets(scope, prop).length) return;
       const cur = prop === 'portalNavigate' ? !!(f.portal && f.portal.navigate) : prop === 'portalTitleIcon' ? !!((f.portal || f.smart || {}).titleIcon) : f[prop];
       if (el.classList.contains('toggle')) {
+        el.classList.remove('mixed'); el.setAttribute('role', 'switch');
         el.classList.toggle('on', !!cur); el.setAttribute('aria-checked', String(!!cur));
         el.onclick = () => { const on = !el.classList.contains('on'); el.classList.toggle('on', on); el.setAttribute('aria-checked', String(on)); setFence(f.id, prop, on); };
         keyToggle(el);
@@ -2936,6 +3207,7 @@
     const vdOn = desktops.find(d => bound.some(b => b.toUpperCase() === d.id.toUpperCase()));
     vdSel.value = vdOn ? vdOn.id : '';
     vdSel.onchange = () => setFence(f.id, 'virtualDesktops', vdSel.value || 'all');
+    if (batch) renderBatchFenceOptions(scope);
     ringFence();
   }
   // 「应用到所有栅栏」: the options of one group of this fence go to every other fence, as
@@ -2958,44 +3230,51 @@
     toast(tf("已用到其他 {0} 个栅栏", fences), false, () => send({ type: 'setFences', what: 'apply_to_all_undo', changes: changes.map(({ id, prop, old }) => ({ id, prop, value: old })) }));
   }
   // Several fences edited at once (from pull request #334 by Emile Su): one property at a time
-  // goes to every picked fence that has it. A row whose fences differ reads 不同设置, a row none
-  // of them has is hidden, and the notice's 撤销 sets back what each fence had. A window-level
-  // property (the look of a fence with tabs is its window's) goes to the window once.
+  // goes to every edited fence that has it. A row whose fences differ reads 不同设置, a row none
+  // of them has is hidden, and the notice's 撤销 sets back what each fence had.
+  // BATCH_PROPS: the rows that several fences can share. WINDOW_FENCE_PROPS: the ones that
+  // belong to a window (a fence with tabs has them once, for all tabs); a change of one goes to
+  // the window's own id, the others go to each fence.
   const windowOfFence = f => f.hostId || f.id;
   const BATCH_LOOKS = [...LOOKS_PROPS, 'textSize'];
-  const SHARED_FENCE_PROPS = new Set(['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleOnHover']);
-  const desktopIconsFence = f => f.kind === 'inbox' && f.desktopLayout && !f.tabbed;
+  const BATCH_BEHAVIOUR = ['locked', 'hideWhenEmpty', 'excludeFromQuickHide', 'expandUpward'];
+  const BATCH_PROPS = [...BATCH_LOOKS, ...LAYOUT_PROPS, ...BATCH_BEHAVIOUR];
+  const WINDOW_FENCE_PROPS = new Set(['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleOnHover', 'locked', 'excludeFromQuickHide', 'expandUpward']);
+  const desktopIconsFence = f => !!f.desktopLayout && !f.tabbed;
+  const iconsShown = f => !(f.layout === 'list' || f.layout === 'details') || (!!f.desktopLayout && !f.tabbed);
+  // Whether a fence of this kind has the property at all: 「桌面」 arranged like the desktop has
+  // no plate, title or view; a tool fence holds no icons.
+  const batchKindHas = (f, prop) => BATCH_BEHAVIOUR.includes(prop) ? prop !== 'hideWhenEmpty' || !f.tool
+    : !desktopIconsFence(f) && (!LAYOUT_PROPS.includes(prop) || !f.tool);
+  // Whether the property does anything on this fence as it is now, as for a single fence:
+  // 文字大小 on notes and script fences, 只给标题栏上色 with a tint, 鼠标移入时保持透明 with 全透明,
+  // 图标名称 where icons show.
+  const batchNowHas = (f, prop) => (prop !== 'textSize' || ['note', 'script'].includes(f.tool?.kind))
+    && (prop !== 'tintTitleOnly' || !!f.tint) && (prop !== 'transparentOnHover' || f.opacity === 'transparent')
+    && (prop !== 'labelLines' || iconsShown(f));
+  const oncePerWindow = (fences, prop) => WINDOW_FENCE_PROPS.has(prop) ? [...new Map(fences.map(f => [windowOfFence(f), f])).values()] : fences;
+  const fenceChangeId = (f, prop) => WINDOW_FENCE_PROPS.has(prop) ? windowOfFence(f) : f.id;
   function batchFenceTargets(scope, prop) {
-    const layout = LAYOUT_PROPS.includes(prop);
-    if (!layout && !BATCH_LOOKS.includes(prop)) return [];
-    const eligible = scope.filter(f => !desktopIconsFence(f) && (!layout || !f.tool)
-      && (prop !== 'textSize' || ['note', 'script'].includes(f.tool?.kind))
-      && (prop !== 'tintTitleOnly' || f.tint)
-      && (prop !== 'transparentOnHover' || f.opacity === 'transparent'));
-    return SHARED_FENCE_PROPS.has(prop) ? [...new Map(eligible.map(f => [windowOfFence(f), f])).values()] : eligible;
+    if (!BATCH_PROPS.includes(prop)) return [];
+    return oncePerWindow(scope.filter(f => batchKindHas(f, prop) && batchNowHas(f, prop)), prop);
   }
+  // Draws the rows that the edited fences share, over the rows drawn for the one fence fenceSel;
+  // every other row of the page is hidden.
   function renderBatchFenceOptions(scope) {
     const body = document.getElementById('fenceBody');
     const tint = document.getElementById('fenceTint');
-    const nameLines = [t("图标名称\x04不显示"), t("图标名称\x04一行"), t("图标名称\x04两行"), t("图标名称\x04三行")];
-    [...document.getElementById('fenceLabelLines').options].filter(o => !o.dataset.mixed).forEach((o, i) => { if (o.textContent !== nameLines[i]) o.textContent = nameLines[i]; });
-    const palette = `<option value="">${esc(t("无"))}</option>` + (state.tintPalette || []).map(c => `<option value="${esc(c.hex)}">${esc(t(c.name))}</option>`).join('');
-    if (tint.dataset.palette !== palette) { tint.innerHTML = palette; tint.dataset.palette = palette; }
-    for (const id of ['fenceSmartGroup', 'fencePortalGroup', 'fenceVdCard']) document.getElementById(id).classList.add('scope-hidden');
-    document.getElementById('fenceLayoutGroup').style.display = batchFenceTargets(scope, 'layout').length ? '' : 'none';
-    document.getElementById('fenceDock').closest('.card').classList.add('scope-hidden');
+    for (const card of body.querySelectorAll('.card')) card.classList.add('scope-hidden');
+    document.getElementById('fenceLayoutGroup').style.display = '';
+    document.querySelector('#fenceHideEmpty .s').textContent = t("里面没有图标时就不显示；有图标归到这里时，它会自己回来");
     for (const el of body.querySelectorAll('[data-fence]')) {
       const prop = el.dataset.fence, targets = batchFenceTargets(scope, prop), card = el.closest('.card');
-      card.classList.toggle('scope-hidden', !targets.length);
       if (!targets.length) continue;
+      card.classList.remove('scope-hidden', 'disabled');
       card.hidden = false;
       card.style.display = '';
-      card.classList.remove('disabled');
       const value = targets[0][prop] ?? null;
       const mixed = targets.some(f => (f[prop] ?? null) !== value);
-      const apply = next => sendFenceBatch(targets.filter(f => (f[prop] ?? null) !== next).map(f => ({
-        id: SHARED_FENCE_PROPS.has(prop) ? windowOfFence(f) : f.id, prop, value: next, old: f[prop] ?? null
-      })));
+      const apply = next => sendFenceBatch(prop, targets, next);
       if (el.classList.contains('toggle')) {
         el.classList.toggle('on', !mixed && !!value);
         el.classList.toggle('mixed', mixed);
@@ -3005,10 +3284,9 @@
         keyToggle(el);
       } else if (el.tagName === 'SELECT') {
         el.disabled = false;
-        el.querySelector('[data-mixed]')?.remove();
-        if (prop === 'tint') ensureOption(el, value, t("自定义 #") + value);
+        if (prop === 'tint') ensureOption(el, mixed ? '' : value, t("自定义 #") + value);
         if (prop === 'titleColor') {
-          ensureOption(el, /^[0-9A-F]{6}$/i.test(value || '') ? value : '', t("自定义 #") + value);
+          ensureOption(el, !mixed && /^[0-9A-F]{6}$/i.test(value || '') ? value : '', t("自定义 #") + value);
           el.querySelector('[value=tint]').disabled = targets.some(f => !f.tint);
           card.querySelector('.s').hidden = targets.every(f => !!f.tint);
         }
@@ -3023,26 +3301,66 @@
           if (el.value !== '__mixed') apply(prop === 'labelLines' ? Number(el.value) : prop === 'tint' ? el.value || null : el.value);
         };
       } else if (fenceSliders.has(el)) {
-        const slider = fenceSliders.get(el);
-        slider.set(value, true);
-        slider.fence = null;
+        // A new value from the state replaces what the slider holds only when the edited fences
+        // changed: a state that arrives during a drag leaves the drag alone. No live ticks: the
+        // fences get the value once, at the release.
+        const slider = fenceSliders.get(el), key = 'several ' + targets.map(f => f.id).join(' ');
+        slider.set(value, slider.fence !== key);
+        if (mixed) el.setAttribute('aria-valuetext', t("不同设置"));
+        slider.fence = key;
         slider.onInput = null;
         slider.onChange = apply;
       }
-      if (mixed && (el.tagName !== 'SELECT' || el === tint)) {
-        const label = document.createElement('span');
+      // Under the row's name: 不同设置 where the control cannot say it itself, and how many of
+      // the edited fences the row is about when it is not all of them (「桌面」 arranged like the
+      // desktop, which has no look and no view of its own, is not counted for those rows).
+      const could = oncePerWindow(scope.filter(f => BATCH_BEHAVIOUR.includes(prop) || !desktopIconsFence(f)), prop).length;
+      const notes = [mixed && (el.tagName !== 'SELECT' || el === tint) ? t("不同设置") : '', targets.length < could ? tf("只用于其中 {0} 个", targets.length) : ''].filter(Boolean);
+      if (notes.length) {
+        const label = document.createElement('div');
         label.className = 'fence-mixed-indicator';
-        label.textContent = t("不同设置");
-        card.querySelector('.l').after(label);
+        label.textContent = notes.join(' · ');
+        (card.querySelector('.l .t')?.parentElement || card.querySelector('.l')).append(label);
       }
     }
     renderSwatches(fenceTintSwatches, tint, 'fenceTint');
+    // A heading stays while a row under it does.
+    for (const h of body.querySelectorAll('h3')) {
+      let shown = false;
+      for (let e = h.nextElementSibling; e && e.tagName !== 'H3' && !shown; e = e.nextElementSibling) {
+        shown = (e.matches('.card') ? [e] : [...e.querySelectorAll('.card')]).some(c => !c.classList.contains('scope-hidden'));
+      }
+      h.classList.toggle('scope-hidden', !shown);
+    }
+    // No row of 布局 for these fences (tool fences only): the group is hidden as for one of them.
+    const layout = document.getElementById('fenceLayoutGroup');
+    if (![...layout.querySelectorAll('.card')].some(c => !c.classList.contains('scope-hidden'))) layout.style.display = 'none';
   }
-  function sendFenceBatch(changes) {
-    if (!changes.length) return;
-    send({ type: 'setFences', what: 'apply_to_all', changes: changes.map(({ id, prop, value }) => ({ id, prop, value })) });
-    toast(tf("已应用到 {0} 个栅栏", new Set(changes.map(c => c.id)).size), false,
-      () => send({ type: 'setFences', what: 'apply_to_all_undo', changes: changes.map(({ id, prop, old }) => ({ id, prop, value: old })) }));
+  // What else a change of one property changes on a fence in the program, so that 撤销 puts
+  // that back too: a cleared tint clears a title colour that followed it; 文件夹优先 ends the
+  // manual order and the manual order ends 文件夹优先.
+  const batchAlsoChanges = (f, prop, next) => prop === 'tint' ? (!next && f.titleColor === 'tint' ? ['titleColor'] : [])
+    : prop === 'foldersFirst' ? (next && f.sort === 'manual' ? ['sort'] : [])
+    : prop === 'sort' ? (next === 'manual' && f.foldersFirst ? ['foldersFirst'] : []) : [];
+  // Every one of the fences gets the value, also one that has it already: the page's state can
+  // be a change behind the program's (a key held down in a list). A fence that is gone since the
+  // row was drawn is left out.
+  function sendFenceBatch(prop, targets, next) {
+    targets = targets.map(f => fenceById(f.id)).filter(Boolean);
+    if (!targets.length) return;
+    const windows = new Set(targets.map(windowOfFence));
+    // The fences 撤销 sets back: these, and for a window's property every tab of it.
+    const back = WINDOW_FENCE_PROPS.has(prop) ? (state.fences || []).filter(f => windows.has(windowOfFence(f))) : targets;
+    const undo = [...targets.map(f => ({ id: fenceChangeId(f, prop), prop, value: f[prop] ?? null })),
+      ...back.flatMap(f => batchAlsoChanges(f, prop, next).map(p => ({ id: fenceChangeId(f, p), prop: p, value: f[p] ?? null })))];
+    const windowThen = new Map(undo.map(c => [c.id, windowOfFence(fenceById(c.id))]));
+    send({ type: 'setFences', what: 'batch', changes: targets.map(f => ({ id: fenceChangeId(f, prop), prop, value: next })) });
+    toast(tf("已应用到 {0} 个栅栏", back.length), false, () => {
+      // A fence that is gone is left out, and so is a window's property of a fence that changed
+      // its window since; a fence's own property goes back wherever the fence is now.
+      const still = undo.filter(c => fenceById(c.id) && (!WINDOW_FENCE_PROPS.has(c.prop) || windowOfFence(fenceById(c.id)) === windowThen.get(c.id)));
+      if (still.length) send({ type: 'setFences', what: 'batch_undo', changes: still });
+    });
   }
   // 智能栅栏: the 「搜索条件」 group of the selected fence: the search in one line, what the last
   // run found, and 编辑条件… (the smart fence editor's window), 立即刷新 and Everything's button.
@@ -3085,14 +3403,23 @@
     return [where, ...rest];
   }
   // While 「栅栏」 is open, the fence it edits wears the desktop's selection ring.
+  // Every window of the fences edited together wears it (`ids`: their windows); `id` is the one
+  // fence while a single fence is edited.
   function ringFence() {
-    send({ type: 'ringFence', id: document.getElementById('page-fences').classList.contains('on') ? fenceSel : null });
+    const on = document.getElementById('page-fences').classList.contains('on') && !!state;
+    const scope = on ? fenceScopeNow() : [];
+    send({ type: 'ringFence', id: scope.length === 1 ? fenceSel : null, ids: [...new Set(scope.map(windowOfFence))], scope: !scope.length ? 'none' : scope.length === 1 ? 'one' : fenceMulti === 'all' ? 'all' : 'several' });
   }
+  // 栅栏选项… of a fence's menu: that fence alone, its row (the drop-down in a narrow window) focused.
   function showFence(id) {
-    fenceSel = id;
+    fenceSel = fenceListAnchor = fenceListFocus = id;
+    fenceMulti = null;
+    document.getElementById('fenceListFilter').value = '';
     showPage('fences');
     if (state) renderFences();
-    document.getElementById('fenceSel').focus({ preventScroll: true });
+    const row = fenceListRow(id);
+    if (row && row.offsetParent) { row.scrollIntoView({ block: 'nearest' }); row.focus({ preventScroll: true }); }
+    else document.getElementById('fenceSel').focus({ preventScroll: true });
   }
 
   function inboxTitle() { const f = (state.fences || []).find(f => f.kind === 'inbox'); return f ? f.title : t("桌面"); }
