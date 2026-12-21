@@ -1075,6 +1075,8 @@
   "把上面的视图、排序、图标大小、间距、名称和对齐用到其他栅栏": "Da a los demás grupos la vista, el orden, el tamaño de los iconos, el espaciado, las etiquetas y la alineación de arriba",
   "其他栅栏已经和它一样": "Los demás grupos ya están así",
   "已用到其他 {0} 个栅栏": "Aplicado a otros {0} grupos",
+  "已应用到 {0} 个栅栏": "Aplicado a {0} grupos",
+  "不同设置": "Valores mixtos",
   "它会做的事": "Lo que hace",
   "安装后会打开“小工具”开关。": "Al instalar se activa el interruptor «Herramientas».",
   "联网": "Red",

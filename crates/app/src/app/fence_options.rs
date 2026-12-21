@@ -1115,6 +1115,7 @@ impl App {
             "tintTitleOnly",
             "titleColor",
             "titleSize",
+            "textSize",
             "titleOnHover",
             "layout",
             "sort",

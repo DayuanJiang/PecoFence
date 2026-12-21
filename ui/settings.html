@@ -488,6 +488,11 @@
   .redit .newrule-foot { gap: 8px; }
 
   /* Fences page: the fence picker frames the page instead of posing as a setting. */
+  /* Several fences edited at once: rows no picked fence has are hidden, a row whose fences differ says so. */
+  #fenceBody .scope-hidden { display: none !important; }
+  .fence-mixed-indicator { margin-inline-end: 8px; color: var(--text2); font-size: 12px; line-height: 16px; }
+  .toggle.mixed::after { width: 8px; height: 2px; left: 15px; top: 8px; border-radius: 1px; transform: none; }
+  .toggle.mixed ~ .switch-label { visibility: hidden; }
   .picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 2px 6px; }
   .picker[hidden] { display: none; }
   .picker select { min-width: min(260px, 100%); max-width: min(100%, 460px); }
@@ -2665,7 +2670,7 @@
   // dialog and stands for the select's custom option (a colour outside the palette).
   const pickRows = {}, lastCustom = {};
   function renderSwatches(group, select, pick) {
-    const options = [...select.options].filter(o => !(pick && o.dataset.custom));
+    const options = [...select.options].filter(o => !o.dataset.mixed && !(pick && o.dataset.custom));
     const existing = new Map([...group.children].filter(b => !b.classList.contains('custom')).map(b => [b.dataset.value, b]));
     const values = new Set(options.map(o => o.value));
     for (const [value, b] of existing) if (!values.has(value)) b.remove();
@@ -2951,6 +2956,93 @@
     if (!fences) { toast(t("其他栅栏已经和它一样")); return; }
     send({ type: 'setFences', what: 'apply_to_all', changes: changes.map(({ id, prop, value }) => ({ id, prop, value })) });
     toast(tf("已用到其他 {0} 个栅栏", fences), false, () => send({ type: 'setFences', what: 'apply_to_all_undo', changes: changes.map(({ id, prop, old }) => ({ id, prop, value: old })) }));
+  }
+  // Several fences edited at once (from pull request #334 by Emile Su): one property at a time
+  // goes to every picked fence that has it. A row whose fences differ reads 不同设置, a row none
+  // of them has is hidden, and the notice's 撤销 sets back what each fence had. A window-level
+  // property (the look of a fence with tabs is its window's) goes to the window once.
+  const windowOfFence = f => f.hostId || f.id;
+  const BATCH_LOOKS = [...LOOKS_PROPS, 'textSize'];
+  const SHARED_FENCE_PROPS = new Set(['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleOnHover']);
+  const desktopIconsFence = f => f.kind === 'inbox' && f.desktopLayout && !f.tabbed;
+  function batchFenceTargets(scope, prop) {
+    const layout = LAYOUT_PROPS.includes(prop);
+    if (!layout && !BATCH_LOOKS.includes(prop)) return [];
+    const eligible = scope.filter(f => !desktopIconsFence(f) && (!layout || !f.tool)
+      && (prop !== 'textSize' || ['note', 'script'].includes(f.tool?.kind))
+      && (prop !== 'tintTitleOnly' || f.tint)
+      && (prop !== 'transparentOnHover' || f.opacity === 'transparent'));
+    return SHARED_FENCE_PROPS.has(prop) ? [...new Map(eligible.map(f => [windowOfFence(f), f])).values()] : eligible;
+  }
+  function renderBatchFenceOptions(scope) {
+    const body = document.getElementById('fenceBody');
+    const tint = document.getElementById('fenceTint');
+    const nameLines = [t("图标名称\x04不显示"), t("图标名称\x04一行"), t("图标名称\x04两行"), t("图标名称\x04三行")];
+    [...document.getElementById('fenceLabelLines').options].filter(o => !o.dataset.mixed).forEach((o, i) => { if (o.textContent !== nameLines[i]) o.textContent = nameLines[i]; });
+    const palette = `<option value="">${esc(t("无"))}</option>` + (state.tintPalette || []).map(c => `<option value="${esc(c.hex)}">${esc(t(c.name))}</option>`).join('');
+    if (tint.dataset.palette !== palette) { tint.innerHTML = palette; tint.dataset.palette = palette; }
+    for (const id of ['fenceSmartGroup', 'fencePortalGroup', 'fenceVdCard']) document.getElementById(id).classList.add('scope-hidden');
+    document.getElementById('fenceLayoutGroup').style.display = batchFenceTargets(scope, 'layout').length ? '' : 'none';
+    document.getElementById('fenceDock').closest('.card').classList.add('scope-hidden');
+    for (const el of body.querySelectorAll('[data-fence]')) {
+      const prop = el.dataset.fence, targets = batchFenceTargets(scope, prop), card = el.closest('.card');
+      card.classList.toggle('scope-hidden', !targets.length);
+      if (!targets.length) continue;
+      card.hidden = false;
+      card.style.display = '';
+      card.classList.remove('disabled');
+      const value = targets[0][prop] ?? null;
+      const mixed = targets.some(f => (f[prop] ?? null) !== value);
+      const apply = next => sendFenceBatch(targets.filter(f => (f[prop] ?? null) !== next).map(f => ({
+        id: SHARED_FENCE_PROPS.has(prop) ? windowOfFence(f) : f.id, prop, value: next, old: f[prop] ?? null
+      })));
+      if (el.classList.contains('toggle')) {
+        el.classList.toggle('on', !mixed && !!value);
+        el.classList.toggle('mixed', mixed);
+        el.setAttribute('role', mixed ? 'checkbox' : 'switch');
+        el.setAttribute('aria-checked', mixed ? 'mixed' : String(!!value));
+        el.onclick = () => apply(mixed || !value);
+        keyToggle(el);
+      } else if (el.tagName === 'SELECT') {
+        el.disabled = false;
+        el.querySelector('[data-mixed]')?.remove();
+        if (prop === 'tint') ensureOption(el, value, t("自定义 #") + value);
+        if (prop === 'titleColor') {
+          ensureOption(el, /^[0-9A-F]{6}$/i.test(value || '') ? value : '', t("自定义 #") + value);
+          el.querySelector('[value=tint]').disabled = targets.some(f => !f.tint);
+          card.querySelector('.s').hidden = targets.every(f => !!f.tint);
+        }
+        if (mixed) {
+          const option = new Option(t("不同设置"), '__mixed');
+          option.dataset.mixed = 'true';
+          option.disabled = true;
+          el.prepend(option);
+        }
+        el.value = mixed ? '__mixed' : value ?? '';
+        el.onchange = () => {
+          if (el.value !== '__mixed') apply(prop === 'labelLines' ? Number(el.value) : prop === 'tint' ? el.value || null : el.value);
+        };
+      } else if (fenceSliders.has(el)) {
+        const slider = fenceSliders.get(el);
+        slider.set(value, true);
+        slider.fence = null;
+        slider.onInput = null;
+        slider.onChange = apply;
+      }
+      if (mixed && (el.tagName !== 'SELECT' || el === tint)) {
+        const label = document.createElement('span');
+        label.className = 'fence-mixed-indicator';
+        label.textContent = t("不同设置");
+        card.querySelector('.l').after(label);
+      }
+    }
+    renderSwatches(fenceTintSwatches, tint, 'fenceTint');
+  }
+  function sendFenceBatch(changes) {
+    if (!changes.length) return;
+    send({ type: 'setFences', what: 'apply_to_all', changes: changes.map(({ id, prop, value }) => ({ id, prop, value })) });
+    toast(tf("已应用到 {0} 个栅栏", new Set(changes.map(c => c.id)).size), false,
+      () => send({ type: 'setFences', what: 'apply_to_all_undo', changes: changes.map(({ id, prop, old }) => ({ id, prop, value: old })) }));
   }
   // 智能栅栏: the 「搜索条件」 group of the selected fence: the search in one line, what the last
   // run found, and 编辑条件… (the smart fence editor's window), 立即刷新 and Everything's button.
