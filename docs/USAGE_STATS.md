@@ -132,7 +132,7 @@ from a few central places of the program:
   option's name (never its value): `title`, `icon_size`, `spacing`, `spacing_px`, `icon_align`,
   `auto_height`, `locked`, `expand_upward`, `exclude_from_quick_hide`, `opacity`, `tint`,
   `tint_title_only`, `tab_color`, `title_color`, `title_size`, `text_size`, `title_on_hover`,
-  `transparent_on_hover`, `layout`, `sort`, `reverse`, `group_by_date`, `folders_first`,
+  `transparent_on_hover`, `layout`, `sort`, `sort_order` (`reverse` up to 0.5.6), `group_by_date`, `folders_first`,
   `label_lines`, `open_folders_inside`, `portal_navigate`, `portal_title_icon`,
   `hide_when_empty`, `desktop_layout`, `free_placement`, `note_text`, `script_path`,
   `script_interval`, `smart_folder`, `smart_match`, `smart_subfolders`, `smart_within_days`,

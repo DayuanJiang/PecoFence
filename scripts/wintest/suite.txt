@@ -82,6 +82,9 @@ slow-command-stack 1 ec2    release slow-command-stack.ps1         --var GuardMs
 # chosen for a folder (opened in a fence, a folder fence), a drag then puts the files in an order, an
 # outside rename keeps the place and Ctrl+Z puts the order back; a refused drag in another order says why.
 folder-sort-menu   1   ec2    release fb294-folder-sort-menu.ps1
+# Feedback #217, point 2: 升序 and 降序 in 排序方式 in place of 倒序: which one is ticked and how the icons stand,
+# the usual direction of a newly chosen order, the command line's reverse, a restart, a loose icon's menu.
+sort-direction     2   ec2    release sort-direction.ps1
 # GitHub #326: the order by hand inside a folder: 手动 chosen in a folder shown by size keeps the order on
 # screen, a drag, a new file after the others, a restart, a save by rename, a file that goes and comes back,
 # another order and 手动 again.

@@ -62,11 +62,16 @@ const fixture = {
 };
 
 // 排序方式 of each fence, as the host sends it.
-fixture.fences.forEach((f, i) => Object.assign(f, { sort: i === 1 ? 'date' : 'manual', reverse: i === 1, foldersFirst: i === 2 }));
+fixture.fences.forEach((f, i) => Object.assign(f, { sort: i === 1 ? 'date' : 'manual', sortOrder: 'ascending', foldersFirst: i === 2 }));
 
 function bridge() {
   const state = JSON.parse(document.getElementById('fixture').textContent);
   const catalogs = JSON.parse(document.getElementById('fixture-catalogs').textContent);
+  // Mirror the host: a changed 排序方式 resets 排序方向, except for 手动, which keeps it.
+  const setSort = (fence, sort) => {
+    if (sort !== 'manual' && sort !== fence.sort) fence.sortOrder = ['date', 'size', 'openCount'].includes(sort) ? 'descending' : 'ascending';
+    fence.sort = sort;
+  };
   window.testMessages = [];
   let receive;
   window.testSummary = (itemCount) => receive({ data: { type: 'workspaceSummary', fenceCount: state.fences.length, itemCount } });
@@ -174,6 +179,7 @@ function bridge() {
           else if (message.prop === 'portalTitleIcon') (fence.portal || fence.smart).titleIcon = message.value;
           // 在哪个虚拟桌面显示: `all` or one desktop's id, kept as the list of ids.
           else if (message.prop === 'virtualDesktops') fence.virtualDesktops = message.value === 'all' ? [] : [message.value];
+          else if (message.prop === 'sort') setSort(fence, message.value);
           else if (message.prop !== 'dockTop') fence[message.prop] = message.value;
           if (message.prop === 'spacingPx') fence.spacing = message.value <= -8 ? 'compact' : message.value >= 12 ? 'loose' : 'normal';
         }
@@ -187,6 +193,7 @@ function bridge() {
             // cleared tint clears the title colours that followed it.
             const tabs = ofWindow.includes(c.prop) ? state.fences.filter(f => (f.hostId || f.id) === (fence.hostId || fence.id)) : [fence];
             for (const f of tabs) {
+              if (c.prop === 'sort' && !message.what.endsWith('_undo')) setSort(f, c.value);
               f[c.prop] = c.value;
               if (c.prop === 'tint' && c.value === null && f.titleColor === 'tint') f.titleColor = 'theme';
             }
@@ -1308,13 +1315,15 @@ async function runTests() {
     const layout = batches().at(-1);
     assert(layout && layout.what === 'apply_to_all', 'No batch posted: ' + JSON.stringify(layout));
     assert(!layout.changes.some(c => c.id === 'inbox'), 'The desktop-like 「桌面」 took the layout');
-    assert(!layout.changes.some(c => !['layout', 'sort', 'reverse', 'foldersFirst', 'iconSize', 'spacingPx', 'labelLines', 'iconAlign'].includes(c.prop)), 'A prop outside 布局 was sent: ' + layout.changes.map(c => c.prop).join());
+    assert(!layout.changes.some(c => !['layout', 'sort', 'sortOrder', 'foldersFirst', 'iconSize', 'spacingPx', 'labelLines', 'iconAlign'].includes(c.prop)), 'A prop outside 布局 was sent: ' + layout.changes.map(c => c.prop).join());
+    // fence-b was sorted by date. Its new 排序方式 comes with a 排序方向, although both fences have 升序.
+    assert(layout.changes.filter(c => c.id === 'fence-b').map(c => c.prop).join().includes('sort,sortOrder') && fence('fence-b').sort === 'manual' && fence('fence-b').sortOrder === 'ascending', 'The direction was not sent with the order: ' + JSON.stringify(layout.changes));
     for (const id of ['fence-a', 'fence-b']) assert(fence(id).iconAlign === 'center' && fence(id).iconSize === 32 && fence(id).spacingPx === -12 && fence(id).labelLines === 0, id + ' did not take the layout: ' + JSON.stringify(fence(id)));
     assert(fence('fence-a').opacity === 'default' && fence('fence-a').tint === null, 'The layout button changed the looks');
     assert(doc.getElementById('toastText').textContent === '已用到其他 2 个栅栏' && !doc.getElementById('toastUndo').hidden, 'Notice: ' + doc.getElementById('toastText').textContent);
     doc.getElementById('toastUndo').click(); await settle();
     assert(batches().at(-1).what === 'apply_to_all_undo', 'Undo not posted');
-    assert(fence('fence-a').iconAlign === 'left' && fence('fence-a').iconSize === 48 && fence('fence-b').iconSize === 96 && fence('fence-b').layout === 'list', 'Undo did not set each fence back: ' + JSON.stringify([fence('fence-a'), fence('fence-b')]));
+    assert(fence('fence-a').iconAlign === 'left' && fence('fence-a').iconSize === 48 && fence('fence-b').iconSize === 96 && fence('fence-b').layout === 'list' && fence('fence-b').sort === 'date' && fence('fence-b').sortOrder === 'ascending', 'Undo did not set each fence back: ' + JSON.stringify([fence('fence-a'), fence('fence-b')]));
     // 外观: the tint goes before the title colour that follows it.
     doc.getElementById('fenceLooksAllBtn').click(); await settle();
     const looks = batches().at(-1);
@@ -3909,15 +3918,21 @@ async function runTests() {
     doc.querySelector('[data-page=fences]').click();
     const view = doc.getElementById('fenceLayout'), sort = doc.getElementById('fenceSort');
     const toggle = prop => doc.querySelector(`#page-fences .toggle[data-fence=${prop}]`), fence = id => win().testState.fences.find(f => f.id === id);
-    assert(view && sort && toggle('reverse') && toggle('foldersFirst'), 'The cards are missing');
+    const order = doc.getElementById('fenceSortOrder');
+    assert(view && sort && order && toggle('foldersFirst'), 'The cards are missing');
     assert(view.closest('#fenceLayoutGroup') && view.closest('.card').querySelector('.t').textContent === '视图' && sort.closest('.card').querySelector('.t').textContent === '排序方式', 'The cards are not under 布局');
-    assert(view.value === 'icons' && sort.value === 'manual' && !toggle('reverse').classList.contains('on'), 'fence-a: ' + view.value + ' ' + sort.value);
+    assert(view.value === 'icons' && sort.value === 'manual' && order.value === 'ascending', 'fence-a: ' + view.value + ' ' + sort.value);
     pickFence(doc, 'fence-b'); await settle();
-    assert(view.value === 'list' && sort.value === 'date' && toggle('reverse').classList.contains('on') && !toggle('foldersFirst').classList.contains('on'), 'fence-b: ' + view.value + ' ' + sort.value);
+    assert(view.value === 'list' && sort.value === 'date' && order.value === 'ascending' && !toggle('foldersFirst').classList.contains('on'), 'fence-b: ' + view.value + ' ' + sort.value);
     assert([...sort.options].map(o => o.text).join() === '手动,按名称,按类型,按修改日期,按大小,按打开次数' && [...view.options].map(o => o.text).join() === '图标,列表,详细信息', 'Choices differ from the fence menu');
-    change(doc, 'fenceSort', 'name'); change(doc, 'fenceLayout', 'details'); toggle('reverse').click(); toggle('foldersFirst').click(); await settle();
+    assert([...order.options].map(o => o.text).join() === '升序,降序', 'Directions: ' + [...order.options].map(o => o.text).join());
+    change(doc, 'fenceSort', 'size'); await settle();
+    assert(order.value === 'descending', '按大小 does not start with 降序: ' + order.value);
+    change(doc, 'fenceSort', 'name'); await settle();
+    assert(order.value === 'ascending', '按名称 does not start with 升序: ' + order.value);
+    change(doc, 'fenceSort', 'name'); change(doc, 'fenceLayout', 'details'); change(doc, 'fenceSortOrder', 'descending'); toggle('foldersFirst').click(); await settle();
     const sent = win().testMessages.filter(m => m.type === 'setFence' && m.id === 'fence-b').slice(-4).map(m => m.prop + '=' + m.value).join();
-    assert(sent === 'sort=name,layout=details,reverse=false,foldersFirst=true', 'Sent: ' + sent);
+    assert(sent === 'sort=name,layout=details,sortOrder=descending,foldersFirst=true', 'Sent: ' + sent);
     assert(fence('fence-b').sort === 'name' && fence('fence-b').layout === 'details' && fence('fence-a').sort === 'manual', 'Another fence changed');
     // A tool fence holds no icons: no view, no order.
     fence('fence-a').tool = { kind: 'note' }; win().testRefresh(); await settle();
@@ -3928,12 +3943,12 @@ async function runTests() {
     const type = text => { box.focus(); box.value = text; box.dispatchEvent(new (win().Event)('input', { bubbles: true })); };
     type('排序'); assert(found()[0] === '排序方式', '排序 finds: ' + found().join(' | '));
     type('视图'); assert(found()[0] === '视图', '视图 finds: ' + found().join(' | '));
-    type('倒序'); assert(found()[0] === '倒序', '倒序 finds: ' + found().join(' | '));
+    type('排序方向'); assert(found()[0] === '排序方向', '排序方向 finds: ' + found().join(' | '));
     const catalogs = JSON.parse(doc.getElementById('fixture-catalogs').textContent);
     for (const language of Object.keys(catalogs)) {
       change(doc, 'language', language); await settle();
-      const texts = [view.closest('.card').querySelector('.t'), sort.closest('.card').querySelector('.t'), toggle('reverse').closest('.card').querySelector('.t'), toggle('foldersFirst').closest('.card').querySelector('.t'), ...view.options, ...sort.options].map(el => el.textContent);
-      assert(texts.join() === ['视图', '排序方式', '倒序', '文件夹优先', '图标', '列表', '详细信息', '手动', '按名称', '按类型', '按修改日期', '按大小', '按打开次数'].map(k => catalogs[language][k]).join(), language + ': ' + texts.join(' | '));
+      const texts = [view.closest('.card').querySelector('.t'), sort.closest('.card').querySelector('.t'), order.closest('.card').querySelector('.t'), toggle('foldersFirst').closest('.card').querySelector('.t'), ...view.options, ...sort.options, ...order.options].map(el => el.textContent);
+      assert(texts.join() === ['视图', '排序方式', '排序方向', '文件夹优先', '图标', '列表', '详细信息', '手动', '按名称', '按类型', '按修改日期', '按大小', '按打开次数', '升序', '降序'].map(k => catalogs[language][k]).join(), language + ': ' + texts.join(' | '));
     }
     doc = await reset();
   });
@@ -4711,7 +4726,7 @@ async function runTests() {
   // Six fences: Work with its tab Plans (the state lists the tab after another fence), Apps,
   // Photos (tinted, title in the tint, locked), the note Todo and 「桌面」 arranged like the desktop.
   const listFences = (w, more = 0) => {
-    const base = { kind: 'virtual', host: null, iconSize: 48, spacing: 'normal', spacingPx: 0, labelLines: 2, layout: 'icons', iconAlign: 'left', sort: 'manual', reverse: false, foldersFirst: false, autoHeight: false, locked: false, excludeFromQuickHide: false, hideWhenEmpty: false, expandUpward: false, opacity: 'default', tint: null, tintTitleOnly: false, transparentOnHover: false, titleColor: 'theme', titleSize: 'normal', titleOnHover: 'default', textSize: 'normal', openFoldersInside: false, portal: null, virtualDesktops: [] };
+    const base = { kind: 'virtual', host: null, iconSize: 48, spacing: 'normal', spacingPx: 0, labelLines: 2, layout: 'icons', iconAlign: 'left', sort: 'manual', sortOrder: 'ascending', foldersFirst: false, autoHeight: false, locked: false, excludeFromQuickHide: false, hideWhenEmpty: false, expandUpward: false, opacity: 'default', tint: null, tintTitleOnly: false, transparentOnHover: false, titleColor: 'theme', titleSize: 'normal', titleOnHover: 'default', textSize: 'normal', openFoldersInside: false, portal: null, virtualDesktops: [] };
     const mk = (id, title, also = {}) => ({ ...base, id, title, hostId: id, ...also });
     w.testState.fences = [
       mk('a', 'Work', { tabbed: true }), mk('c', 'Apps', { opacity: 'clear', iconSize: 32 }), mk('b', 'Plans', { host: 'Work', hostId: 'a', tabbed: true, layout: 'list' }),
@@ -5101,7 +5116,7 @@ async function runTests() {
     change(doc, 'fenceSort', 'name'); await settle();
     assert(lastBatch().changes.map(c => c.id).join() === 'a,c,b,d,inbox' && fenceOf('inbox').sort === 'name' && doc.getElementById('toastText').textContent === '已应用到 5 个栅栏', '排序方式 for all fences: ' + JSON.stringify(lastBatch().changes));
     doc.getElementById('toastUndo').click(); await settle();
-    assert(lastBatch().what === 'batch_undo' && fenceOf('inbox').sort === 'manual' && fenceOf('c').sort === 'manual', 'Undo of 排序方式 did not reach 「桌面」: ' + JSON.stringify(lastBatch().changes));
+    assert(lastBatch().what === 'batch_undo' && fenceOf('inbox').sort === 'manual' && fenceOf('c').sort === 'manual' && fenceOf('c').sortOrder === 'ascending', 'Undo of 排序方式 did not reach 「桌面」: ' + JSON.stringify(lastBatch().changes));
     // 图标名称 (Plans is a list and shows no icons), 图标大小 and 图标间距.
     change(doc, 'fenceLabelLines', '1'); await settle();
     assert(lastBatch().changes.map(c => c.id).join() === 'a,c,d,inbox' && fenceOf('inbox').labelLines === 1, '图标名称 for all fences: ' + JSON.stringify(lastBatch().changes));
@@ -5114,8 +5129,8 @@ async function runTests() {
     assert(!lastBatch().changes.some(c => c.id === 'inbox') && lastBatch().changes.length === 4, '不透明度 reached 「桌面」: ' + JSON.stringify(lastBatch().changes));
     change(doc, 'fenceLayout', 'list'); await settle();
     assert(!lastBatch().changes.some(c => c.id === 'inbox') && fenceOf('inbox').layout === 'icons', '视图 reached 「桌面」: ' + JSON.stringify(lastBatch().changes));
-    doc.querySelector('[data-fence=reverse]').click(); await settle();
-    assert(!lastBatch().changes.some(c => c.id === 'inbox'), '倒序 reached 「桌面」: ' + JSON.stringify(lastBatch().changes));
+    change(doc, 'fenceSortOrder', 'descending'); await settle();
+    assert(!lastBatch().changes.some(c => c.id === 'inbox'), '排序方向 reached 「桌面」: ' + JSON.stringify(lastBatch().changes));
     // 「桌面」 and one fence by the check boxes: the same.
     fenceRow(doc, 'inbox').click(); boxOf('d').click(); await settle();
     assert(rowShown('iconSize') && rowShown('sort') && rowNote('iconSize') === '' && rowShown('opacity'), 'Rows for 「桌面」 and one fence: ' + rowNote('iconSize'));
