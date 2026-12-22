@@ -1028,3 +1028,8 @@ new-fences         4   ec2    debug   fb286-new-fences.ps1
 new-fences-150     5   resize debug   free-placement.ps1             --part A --steps fb286-new-fences.ps1 --var Scale=150
 # The kept settings in the released 0.5.6 and back: run.sh --extra <the files of its portable zip>, debug build.
 new-fences-056     2   manual debug   fb286-new-fences.ps1           --var Part=O
+# GitHub #269 point 5, #310 point 3: 栅栏间距 0.5 px is one screen pixel at every scale: dragged beside, under and to the screen's edge, made with --right-of, after a restart, pushed; a gap of 1 is two pixels at 150 %.
+one-pixel-gap      2   ec2    release gh269-one-pixel-gap.ps1
+one-pixel-gap-150  3   resize release free-placement.ps1             --part A --steps gh269-one-pixel-gap.ps1 --var Scale=150
+# The setting in the released 0.5.6 (run.sh --extra <the files of its portable zip>): it reads the file as a gap of 1, and refuses one with gapPx 0.5.
+one-pixel-gap-056  1   manual release gh269-one-pixel-gap.ps1        --var Part=O
