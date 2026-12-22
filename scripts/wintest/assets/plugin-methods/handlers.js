@@ -1,4 +1,5 @@
-// Shared by the light main.js and the web page in the named-pipe regression.
+// The methods of the test plugins of tests/plugin-methods.ps1: main.js of the light one, a
+// script of the web one's page.
 let calls = 0;
 let release;
 pf.methods.handle("echo", async ({ text }) => {
@@ -31,3 +32,12 @@ pf.methods.handle("gesture", async () => {
   catch (e) { return String(e.message); }
   return "allowed";
 });
+// 30 ms of work: twenty of these at once are more than a plugin may use in a second.
+pf.methods.handle("work", () => {
+  const end = Date.now() + 30;
+  while (Date.now() < end);
+  return "done";
+});
+// Never comes back.
+pf.methods.handle("spin", () => { for (;;); });
+if (typeof document === "undefined") pf.show({ rows: [{ text: "Methods" }] });

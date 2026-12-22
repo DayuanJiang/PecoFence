@@ -180,6 +180,8 @@ plugin-image-previews 1 ec2   debug   plugin-media-files.ps1          --var Part
 plugin-drag        5   ec2    debug   plugin-drag.ps1
 plugin-drag-mon    3   manual debug   plugin-drag-monitors.ps1
 plugin-lan         2   ec2    debug   plugin-lan.ps1                 --var Lan=self
+# What a plugin offers other programs (pecofence-cli plugin list, describe, call; pull request #316), a light and a web plugin: errors, calls that wait, rolled-up, hidden and suspended fences, a handler that never comes back.
+plugin-methods     2   ec2    release plugin-methods.ps1
 # Plugin interface 3, lifted limits (L8 to L11): 127.0.0.1 and localhost in network, refused
 # ports for any host, a 1.5 MB answer, folders any with the Mark of the Web, batch files and
 # scripts with their arguments as text, no program from the web or the picked folder.
