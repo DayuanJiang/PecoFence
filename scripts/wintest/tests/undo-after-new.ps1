@@ -10,19 +10,6 @@
 # those of 「桌面」 with 自由摆放.
 trap { PfTrap $_; continue }
 Add-Type 'using System; using System.Runtime.InteropServices; public static class Un { [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l); [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string t); [DllImport("user32.dll")] static extern IntPtr GetShellWindow(); public static IntPtr List() { return FindWindowExW(FindWindowExW(GetShellWindow(), IntPtr.Zero, "SHELLDLL_DefView", null), IntPtr.Zero, "SysListView32", null); } }'
-# Explorer started again, so that a fault of one case does not reach the next (start-before-shell.ps1
-# has the reasons), and without the name of the test instance in its environment.
-function UnExplorer() {
-  [Un]::PostMessageW([G]::FindWindowW('Shell_TrayWnd', [NullString]::Value), 0x5B4, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-  for ($k = 0; $k -lt 40 -and (Get-Process explorer -ErrorAction SilentlyContinue); $k++) { Start-Sleep -Milliseconds 250 }
-  foreach ($p in @(Get-Process explorer -ErrorAction SilentlyContinue)) { & taskkill.exe /f /pid $p.Id 2>&1 | Out-Null }
-  Start-Sleep -Seconds 1
-  $name = $env:PECOFENCE_INSTANCE; Remove-Item Env:PECOFENCE_INSTANCE -ErrorAction SilentlyContinue
-  Start-Process explorer.exe
-  if ($name) { $env:PECOFENCE_INSTANCE = $name }
-  for ($k = 0; $k -lt 60 -and [G]::FindWindowW('Progman', [NullString]::Value) -eq [IntPtr]::Zero; $k++) { Start-Sleep -Milliseconds 500 }
-  Start-Sleep -Seconds 10
-}
 function UnMade() { return @(Get-ChildItem $PfDesk -Filter 'New *') }
 function UnHas($n) { return (Test-Path -LiteralPath "$PfDesk\$n") }
 function UnWait($n, $there, $sec = 6) { for ($k = 0; $k -lt $sec * 5 -and (UnHas $n) -ne $there; $k++) { Start-Sleep -Milliseconds 200 }; return ((UnHas $n) -eq $there) }
@@ -63,7 +50,8 @@ function UnFence($what) {
 function UnBegin() {
   if (Get-Process pecofence -ErrorAction SilentlyContinue) { PfQuit }
   UnMade | Remove-Item -Recurse; Get-ChildItem $PfDesk -Filter 'un *' | Remove-Item
-  UnExplorer
+  # So that a fault of one case does not reach the next.
+  ShellAgain
   PfStart; CloseNotice | Out-Null; Pf settings set featureTips false | Out-Null
   if (-not (PfFence 'UA')) { ClearFences | Out-Null; Pf fence create --title UA --rect '300,160,420,260' | Out-Null }
   foreach ($r in @(Rules)) { Pf rule remove $r.id | Out-Null }

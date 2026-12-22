@@ -807,6 +807,22 @@ function CloseWindows() {
   Start-Sleep -Milliseconds 400
 }
 
+# Explorer started again, without the name of the test instance in its environment (what Explorer
+# starts later would get it). Steps that ran the released 0.5.6 end with it: 0.5.6 can leave
+# Windows' desktop without Delete, F2 and Ctrl+Z, and the next line on the box then fails
+# (undo-after-new.ps1 has the reasons).
+function ShellAgain() {
+  [L]::PostMessageW([G]::FindWindowW('Shell_TrayWnd', [NullString]::Value), 0x5B4, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  for ($k = 0; $k -lt 40 -and (Get-Process explorer -ErrorAction SilentlyContinue); $k++) { Start-Sleep -Milliseconds 250 }
+  foreach ($p in @(Get-Process explorer -ErrorAction SilentlyContinue)) { & taskkill.exe /f /pid $p.Id 2>&1 | Out-Null }
+  Start-Sleep -Seconds 1
+  $name = $env:PECOFENCE_INSTANCE; Remove-Item Env:PECOFENCE_INSTANCE -ErrorAction SilentlyContinue
+  Start-Process explorer.exe
+  if ($name) { $env:PECOFENCE_INSTANCE = $name }
+  for ($k = 0; $k -lt 60 -and [G]::FindWindowW('Progman', [NullString]::Value) -eq [IntPtr]::Zero; $k++) { Start-Sleep -Milliseconds 500 }
+  Start-Sleep -Seconds 10
+}
+
 function Explorers() {
   $lines = @()
   foreach ($w in @((New-Object -ComObject Shell.Application).Windows())) {

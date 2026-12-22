@@ -468,5 +468,7 @@ if ($has -and $dll) {
   foreach ($k in $ExtKeys) { Remove-Item -LiteralPath $k -Force -ErrorAction SilentlyContinue }
   Remove-Item -Path "HKCU:\Software\Classes\CLSID\$ExtClsid" -Recurse -Force -ErrorAction SilentlyContinue
   foreach ($f in $script:MrFiles) { Remove-Item -LiteralPath $f -Recurse -Force -ErrorAction SilentlyContinue }
+  # The released 0.5.6 ran on this box.
+  ShellAgain
   Check 'the test extension is no longer registered' (-not (Test-Path -LiteralPath $ExtKeys[0]) -and -not (Test-Path -LiteralPath $ExtKeys[1]))
 }
