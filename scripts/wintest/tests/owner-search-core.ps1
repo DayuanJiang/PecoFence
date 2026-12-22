@@ -392,7 +392,7 @@ function PartC() {
   $fa = ScFenceRect '其他文件'; $fb = ScFenceRect '工作文件'
   DoubleCtrl; Start-Sleep -Milliseconds 1200
   $e0 = BoxRect
-  Check 'no clear place for an empty box between the two fences: the usual place' ($e0 -and $e0.L -eq $usual.L -and $e0.T -eq $usual.T -and [M]::BoxText() -eq '') "box=$(RectText $e0) text='$([M]::BoxText())'"
+  Check 'no place between the two fences for the list: the empty box is above them and covers neither' ($e0 -and -not (ScOverlap $e0 $fa) -and -not (ScOverlap $e0 $fb) -and $e0.L -eq $usual.L -and $e0.T -lt $usual.T -and [M]::BoxText() -eq '') "box=$(RectText $e0) text='$([M]::BoxText())'"
   [G]::Type('报'); Start-Sleep -Milliseconds 1200
   $e1 = BoxRect
   Shot 'C2-first-matches'

@@ -6,16 +6,17 @@
 #   h   Ctrl+Alt+Space, no search box          ht  Ctrl+Alt+Space, then "k" typed (box showing)
 #   d   double Ctrl (empty box showing)        dt  double Ctrl, then "k" typed
 #   da  double Ctrl, the file clicked at once
-# run.sh --var Part=h,ht,d,dt,da picks some of them (default: all).
-if (-not $Part) { $Part = 'h,ht,d,dt,da' }
+#   s   Ctrl+Alt+Space, the empty box showing (打开速览时显示搜索框 on, the default since 0.5.7)
+# run.sh --var Part=h,ht,d,dt,da,s picks some of them (default: all).
+if (-not $Part) { $Part = 'h,ht,d,dt,da,s' }
 $paths = @($Part -split '[ ,]+' | Where-Object { $_ })
-$how = @{ h = 'Ctrl+Alt+Space, no search box'; ht = 'Ctrl+Alt+Space, text in the search box'; d = 'double Ctrl, empty search box'; dt = 'double Ctrl, text in the search box'; da = 'double Ctrl, clicked at once' }
+$how = @{ h = 'Ctrl+Alt+Space, no search box'; ht = 'Ctrl+Alt+Space, text in the search box'; d = 'double Ctrl, empty search box'; dt = 'double Ctrl, text in the search box'; da = 'double Ctrl, clicked at once'; s = 'Ctrl+Alt+Space, empty search box' }
 $keys = @('del', 'f2', 'copy', 'cut', 'paste', 'ent', 'arr1', 'arr2', 'type')
 
 Case 'setup'
 CloseWindows
 Add-Type -AssemblyName System.Windows.Forms
-Get-ChildItem $PfDesk -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(k(h|ht|d|dt|da)-|pasted-)' } | Remove-Item -Force -ErrorAction SilentlyContinue
+Get-ChildItem $PfDesk -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(k(h|ht|d|dt|da|s)-|pasted-)' } | Remove-Item -Force -ErrorAction SilentlyContinue
 $made = @()
 foreach ($p in $paths) { foreach ($k in $keys) { $f = "$PfDesk\k$p-$k.txt"; Set-Content $f "$p $k"; $made += $f } }
 Set-Culture en-US
@@ -52,6 +53,7 @@ function OpenPeek($p) {
   TitleClick $script:np
   switch ($p) {
     'h' { PeekKey; Start-Sleep -Milliseconds 1200 }
+    's' { PeekKey; Start-Sleep -Milliseconds 1200 }
     'ht' { PeekKey; Start-Sleep -Milliseconds 1200; [G]::Type('k'); Start-Sleep -Milliseconds 900 }
     'd' { DoubleCtrl; Start-Sleep -Milliseconds 1200 }
     'dt' { DoubleCtrl; Start-Sleep -Milliseconds 1200; [G]::Type('k'); Start-Sleep -Milliseconds 900 }
@@ -74,7 +76,8 @@ foreach ($p in $paths) {
   Case "opened by $($how[$p])"
   # 「双击 Ctrl」 replaces the key combination: the Ctrl+Alt+Space groups run with it off.
   $dc = if ($p -like 'd*') { 'true' } else { 'false' }
-  Pf settings set peek.doubleCtrl $dc | Out-Null; Start-Sleep -Milliseconds 800
+  Pf settings set peek.doubleCtrl $dc | Out-Null
+  Pf settings set peek.showSearch "$($p -eq 's')".ToLower() | Out-Null; Start-Sleep -Milliseconds 800
   $box = $p -ne 'h'
 
   $ok = PeekAndClick $p 'del'

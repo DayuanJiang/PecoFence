@@ -127,7 +127,9 @@ Check 'new-note opens the editor' ($ed -ne [IntPtr]::Zero) "editor=$ed"
 - A long file can run in parts across calls: `run.sh --var Part=AB ...` sets `$Part = 'AB'`
   for the steps (`tests/holdout2-fixes.ps1` reads its part another way, from `--extra`).
 - `PfStart` starts the build under test as a portable instance (own config, own log; `-Script`
-  gives test-script lines, `-Lang`; `$env:` variables set before it reach the app), `PfQuit`
+  gives test-script lines, `-Lang`; `$env:` variables set before it reach the app; a Peek opens
+  without its search box, unlike PecoFence's default: `$PeekBox = 1` or `--var PeekBox=1` keeps
+  the box), `PfQuit`
   ends it like a sign-out, `Pf` / `PfJson` run `pecofence-cli` against it (`fence list`,
   `item list` and `rule list` print plain arrays), `PfFence`, `PfWaitLog`, `PfLogAll`,
   `PfLogErrors` (all logs of the job, also across restarts and of an installed copy).

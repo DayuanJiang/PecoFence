@@ -380,6 +380,9 @@ function Shot($name) {
 # A second PfStart in the same job keeps the config, so it tests a restart.
 # Variables set in $env: before PfStart reach the app (PECOFENCE_WEBVIEW_ARGS,
 # PECOFENCE_UI_TEST_WINDOWS for a debug build).
+# A Peek opens without its search box here (打开速览时显示搜索框 off): most steps were written before the box came with
+# every Peek, and check what a Peek does without it. $PeekBox = 1 in the steps, or --var PeekBox=1, keeps PecoFence's
+# default, the box; -Lang '' changes no setting at all, this one included.
 function PfStart([string[]]$Script = @('sleep 3600000'), [string]$Lang = 'en', [string]$LogLevel = 'pecofence=debug,pecofence::height_step=trace') {
   if (Get-Process pecofence -ErrorAction SilentlyContinue) { PfQuit }
   # A start renames the last log to .prev.log and a third start drops it: keep a copy of every
@@ -398,7 +401,10 @@ function PfStart([string[]]$Script = @('sleep 3600000'), [string]$Lang = 'en', [
   $h = WaitWin 'PecoFence.Control' 20 -Hidden
   Log "started $PfInst control=$h"
   Start-Sleep -Seconds 3
-  if ($Lang) { Pf settings set language $Lang | Out-Null }
+  if ($Lang) {
+    Pf settings set language $Lang | Out-Null
+    if (-not $PeekBox) { Pf settings set peek.showSearch false | Out-Null }
+  }
   if ($ModGuard -gt 0) { ModLook 'the start' }
 }
 
