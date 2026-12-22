@@ -12,6 +12,8 @@
 #   G  Esc during the drag, a drop on the taskbar, a press let go off the row: nothing moves
 #   H  the right-click menu, Enter, Ctrl+digit as before; 「把这次搜索放到桌面」 by a click
 #   I  a drag of an icon out of a fence with the box open: the box is away meanwhile
+#   J  with 打开速览时显示搜索框 on (only where the build has it): an icon out of a fence onto the
+#      window behind the empty box
 #   --var Open=ctrl  the Peek by double Ctrl instead of its shortcut
 # On a build before it A1 on fail (the press opens). Works at 100 % and 150 %.
 trap { PfTrap $_; continue }
@@ -247,6 +249,35 @@ $during = UnderBox
 MUp; Start-Sleep -Milliseconds 1200
 Check 'I1 the box is away meanwhile and comes back' ($during -ne 'PecoFence.PeekSearch' -and (UnderBox) -eq 'PecoFence.PeekSearch' -and (WaitItemFence "$q.txt" 归档 5) -eq '归档') "during $during, after $(UnderBox), fence $(ItemFence "$q.txt")"
 EndSearch
+
+# 打开速览时显示搜索框 (peek.showSearch): the box is there before anything is typed.
+$has = PfJson settings get peek
+if ($null -ne $has.showSearch) {
+  Case 'J an icon out of a fence onto the window behind the empty box'
+  Pf settings set peek.showSearch true | Out-Null
+  DeskFile "sdempty$Tag.txt" | Out-Null; Start-Sleep -Seconds 1
+  Pf fence create --title 空框 --rect "$(D 1240),$(D 300),$(D 300),$(D 200)" | Out-Null
+  Pf item move "$PfDesk\sdempty$Tag.txt" --to 空框 | Out-Null
+  Start-Process explorer.exe $Dest
+  $ex = $null
+  for ($i = 0; $i -lt 50 -and -not $ex; $i++) { Start-Sleep -Milliseconds 200; $ex = @([W]::Tops('CabinetWClass')) | Select-Object -First 1 }
+  [L]::MoveWindow($ex, (D 380), (D 60), (D 840), (D 740), $true) | Out-Null; Start-Sleep -Seconds 1
+  if ($Open -eq 'ctrl') { DoubleCtrl } else { PeekKey }
+  Start-Sleep -Milliseconds 1200
+  $b = BoxWin; $q = if ($b) { Rect $b } else { $null }
+  # The middle of the empty box, where the drop goes.
+  if ($q) { $script:row = @([int](($q.L + $q.R) / 2), [int](($q.T + $q.B) / 2)) }
+  $before = UnderBox; $text = [M]::BoxText()
+  $r = (FenceGet 空框).windowRect; $sx = [int]($r.x + (D 50)); $sy = [int]($r.y + (D 68))
+  [G]::MoveTo($sx, $sy); Start-Sleep -Milliseconds 200; MDown; Nap 250
+  Glide $sx $sy $row[0] $row[1] 22 40; Nap 700
+  $during = UnderBox; Shot 'j-over-the-empty-box'
+  MUp; Start-Sleep -Milliseconds 1800
+  Check 'J1 the empty box shows with the Peek and is away during the drag' ($before -eq 'PecoFence.PeekSearch' -and "$text" -eq '' -and $during -ne 'PecoFence.PeekSearch') "at the box before $before with '$text', during $during"
+  Check 'J2 the file is in the folder behind the box and the Peek ended' ((Test-Path "$Dest\sdempty$Tag.txt") -and -not (Test-Path "$PfDesk\sdempty$Tag.txt") -and -not (PeekOn)) "in the folder $(Test-Path "$Dest\sdempty$Tag.txt"), peek $(PeekOn)"
+  Pf settings set peek.showSearch false | Out-Null
+  CloseWindows
+}
 Check 'no error in the log' (@(PfLogErrors).Count -eq 0) "$(@(PfLogErrors) | Select-Object -First 3)"
 PfQuit
 if ($evStarted) { Stop-Process -Id $evStarted.Id -Force -ErrorAction SilentlyContinue }
