@@ -1989,6 +1989,7 @@ impl FenceWindow {
                 search_glyph,
                 desktop_icon: v.deco.desktop_icon,
                 locked: v.deco.locked,
+                view: false,
             };
             let changed = v.deco != deco || v.navigate_folders != navigate_folders;
             let portal_changed = v.is_portal != is_portal || v.portal_missing != folder_missing;
