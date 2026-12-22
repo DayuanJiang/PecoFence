@@ -2585,6 +2585,7 @@ impl App {
         }
         self.record_bounds(id, full, rolled, placed.h, "cli");
         self.apply_auto_height(id);
+        self.sync_light();
         self.schedule_save();
         let changed = self.state.fence(id) != Some(&before);
         self.push_settings_state();

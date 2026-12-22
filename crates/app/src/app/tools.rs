@@ -3,7 +3,8 @@
 //! time and date.
 
 use super::*;
-use crate::fence_window::{ScriptRowView, ScriptView};
+use crate::fence_window::{ScriptRowView, ScriptTarget, ScriptView};
+use crate::rename::RenameTarget;
 use crate::scripts::Outcome;
 use pecofence_core::{FenceTool, ScriptSpec};
 use std::collections::HashMap;
@@ -27,6 +28,13 @@ pub(super) struct ScriptRuns {
     /// not this one's) and the process.
     streams: HashMap<FenceId, (String, u64, crate::scripts::Stream)>,
     next_stream: u64,
+    /// What the header of each fence's script asked for when the script was started last, and
+    /// the content size a streaming script was told last.
+    wants: HashMap<FenceId, pecofence_core::script_output::Wants>,
+    told_size: HashMap<FenceId, (u32, u32)>,
+    /// What was typed in a script fence's text boxes (each box's action and its text): shown in
+    /// the box until the script has had it and prints again.
+    typed: HashMap<FenceId, Vec<(String, String)>>,
     /// The runs PecoFence started by itself (the interval came round) and when: their footer
     /// goes on showing the last run's time until the run has taken [`QUIET_RUN`], so a
     /// script that answers at once does not make the footer blink at every run.
@@ -100,6 +108,9 @@ impl Default for ScriptRuns {
             due: HashMap::new(),
             pending: HashMap::new(),
             streams: HashMap::new(),
+            wants: HashMap::new(),
+            told_size: HashMap::new(),
+            typed: HashMap::new(),
             next_stream: 0,
             quiet: HashMap::new(),
             rows_waiting: HashMap::new(),
@@ -567,9 +578,11 @@ impl App {
             (false, Some(status)) => (format!("{name} · {status}"), status),
             (false, None) => (name, String::new()),
         };
+        let hide_footer = matches!(outcome, Outcome::Done(_))
+            && (self.script_runs.wants.get(&id)).is_some_and(|w| w.no_footer);
         // Only a finished run's output is read as rows with actions; an error shows as text.
         let rows = match outcome {
-            Outcome::Done(_) => ScriptRowView::from_output(&text),
+            Outcome::Done(_) => self.script_rows(id).unwrap_or_default(),
             // What went wrong first, then what the script printed until it failed.
             Outcome::Failed { error, .. } => {
                 ScriptRowView::failed(pecofence_core::script_output::error_line(error), &text)
@@ -580,13 +593,26 @@ impl App {
             keys: false,
             dblclick: false,
             rows,
-            footer: status,
-            footer_short: short,
+            footer: if hide_footer { String::new() } else { status },
+            footer_short: if hide_footer { String::new() } else { short },
             quiet: false,
             caption: None,
             run: 0,
             old_sizes: false,
         }
+    }
+
+    /// The rows of what script fence `id`'s script printed, with the text typed in one of its
+    /// boxes since. None: it has printed nothing yet, or its last run failed.
+    pub(super) fn script_rows(&self, id: FenceId) -> Option<Vec<ScriptRowView>> {
+        let Some((Outcome::Done(text), _)) = self.script_runs.last.get(&id) else {
+            return None;
+        };
+        let mut rows = ScriptRowView::from_output(text);
+        for (action, typed) in self.script_runs.typed.get(&id).into_iter().flatten() {
+            ScriptRowView::set_typed(&mut rows, action, typed);
+        }
+        Some(rows)
     }
 
     /// Runs every script fence whose interval has passed (and those never run yet). Called by
@@ -707,6 +733,9 @@ impl App {
             action = action.is_some(),
             "script fence run started"
         );
+        self.script_runs
+            .wants
+            .insert(id, crate::scripts::wants(&path));
         let env = self.script_env(id, action.unwrap_or_default());
         let tx = self.script_runs.tx.clone();
         let control = self.control.hwnd().0 as isize;
@@ -744,9 +773,12 @@ impl App {
             .get(&id)
             .is_some_and(|(p, _, _)| *p == spec.path);
         if !running {
+            let wants = crate::scripts::wants(&self.script_file(&spec.path));
+            self.script_runs.wants.insert(id, wants);
             let start = self.script_runs.next_stream;
             self.script_runs.next_stream += 1;
             let env = self.script_env(id, String::new());
+            self.script_runs.told_size.insert(id, env.size);
             let tx = self.script_runs.tx.clone();
             let control = self.control.hwnd().0 as isize;
             let started =
@@ -766,7 +798,7 @@ impl App {
                 });
             match started {
                 Ok(stream) => {
-                    tracing::info!(%id, start, "script fence stream started");
+                    tracing::info!(%id, start, ?wants, theme = env.theme, size = ?env.size, "script fence stream started");
                     self.script_runs
                         .streams
                         .insert(id, (spec.path.clone(), start, stream));
@@ -792,6 +824,71 @@ impl App {
         {
             let sent = stream.send(&action);
             tracing::info!(%id, sent, "script fence stream got an action");
+        }
+    }
+
+    /// Script fence `fence` draws light text now, or dark: a streaming script that asked for it
+    /// hears `{"type":"theme","value":"dark"}` or `"light"`, as a plugin's `pf.theme` follows.
+    pub(super) fn script_ink_changed(&mut self, fence: FenceId, light_text: bool) {
+        if (self.script_runs.wants.get(&fence)).is_some_and(|w| w.theme) {
+            let value = pecofence_core::plugins::theme(light_text);
+            self.tell_script(
+                fence,
+                serde_json::json!({ "type": "theme", "value": value }),
+            );
+        }
+    }
+
+    /// Tells each streaming script that asked for it how large its content is, where that
+    /// changed since it was told last (a plugin's `resize`: `sync_light`).
+    pub(super) fn sync_script_sizes(&mut self) {
+        let asked = |id: &FenceId| self.script_runs.wants.get(id).is_some_and(|w| w.size);
+        let fences: Vec<FenceId> = (self.script_runs.streams.keys().copied())
+            .filter(asked)
+            .collect();
+        for fence in fences {
+            // Rolled up or behind another tab, the content has no size to tell.
+            let (_, (width, height), true) = self.light_shown(fence) else {
+                continue;
+            };
+            let size = (width.round() as u32, height.round() as u32);
+            if self.script_runs.told_size.insert(fence, size) != Some(size) {
+                self.tell_script(
+                    fence,
+                    serde_json::json!({ "type": "size", "width": size.0, "height": size.1 }),
+                );
+            }
+        }
+    }
+
+    /// The text box `action` of script fence `fence` was given `text`: it shows there at once and
+    /// goes to the script.
+    pub(super) fn script_text_typed(&mut self, fence: FenceId, action: String, text: String) {
+        let sent = pecofence_core::script_output::typed_action(&action, &text);
+        let typed = self.script_runs.typed.entry(fence).or_default();
+        typed.retain(|(a, _)| *a != action);
+        typed.push((action, text));
+        self.push_tool_view(self.state.host_of(fence));
+        self.start_script_with(fence, Some(sent));
+    }
+
+    /// New output of fence `fence`'s script shows from now on: it stands for what was typed,
+    /// but for a text that waits for its own run (typed while the script was running).
+    fn drop_typed(&mut self, fence: FenceId) {
+        let waits = self.script_runs.pending.get(&fence);
+        if let Some(typed) = self.script_runs.typed.get_mut(&fence) {
+            typed.retain(|(action, text)| {
+                let sent = pecofence_core::script_output::typed_action(action, text);
+                waits.is_some_and(|q| q.iter().flatten().any(|a| *a == sent))
+            });
+        }
+    }
+
+    /// A notice for fence `fence`'s streaming script, a line on its standard input.
+    fn tell_script(&mut self, fence: FenceId, notice: serde_json::Value) {
+        if let Some((_, _, stream)) = self.script_runs.streams.get_mut(&fence) {
+            let sent = stream.send(&notice.to_string());
+            tracing::debug!(%fence, %notice, sent, "script fence stream is told of its fence");
         }
     }
 
@@ -835,15 +932,20 @@ impl App {
         if let Err(e) = std::fs::create_dir_all(&data_dir) {
             tracing::warn!(%id, error = %e, "script data folder not made");
         }
+        // A script that hears of the theme is told what its fence draws from the start: light
+        // text also in the light theme over a dark wallpaper.
+        let window = self.window_for(id);
+        let asked = (self.script_runs.wants.get(&id)).is_some_and(|w| w.theme);
+        let dark = (window.filter(|_| asked)).map_or(self.theme_mode == ThemeMode::Dark, |w| {
+            w.draws_light_text(self.theme_mode)
+        });
+        let (width, height) = window.map_or((0.0, 0.0), |w| w.content_dips());
         crate::scripts::RunEnv {
             action,
             data_dir,
-            theme: if self.theme_mode == ThemeMode::Dark {
-                "dark"
-            } else {
-                "light"
-            },
+            theme: pecofence_core::plugins::theme(dark),
             fence: id.to_string(),
+            size: (width.round() as u32, height.round() as u32),
             language: pecofence_core::i18n::language().tag(),
         }
     }
@@ -1026,6 +1128,16 @@ impl App {
             RowsContent::Script(outcome, at) => {
                 let there = self.state.config.scripts.contains_key(&fence);
                 if there {
+                    // A name popup over a box inside a line of boxes (in a Peek, for a screen
+                    // reader): it closes when the new output has no such box at its place.
+                    let popup = crate::rename::active_target();
+                    if let (Some(RenameTarget::PluginLine(f, _)), Outcome::Done(text)) =
+                        (popup, &outcome)
+                        && f == fence
+                    {
+                        self.plugin_line_gone(fence, &ScriptRowView::from_output(text));
+                    }
+                    self.drop_typed(fence);
                     self.script_runs.last.insert(fence, (outcome, at));
                 }
                 there
@@ -1163,33 +1275,45 @@ impl App {
         });
     }
 
-    /// A click on row `index` of script fence `fence` (on its cell `cell` when the row is a row
-    /// of cells): what its parameters ask for. A slider's `fraction` (0 to 1) is added to its
+    /// A click on `target` of script fence `fence` (a row, a cell of a row of cells, a text box):
+    /// what its parameters ask for. A slider's `fraction` (0 to 1) is added to its
     /// action; `dragging` clicks (a slider held and moved) go to a script that keeps running
     /// only.
     pub(super) fn script_row_clicked(
         &mut self,
         fence: FenceId,
-        index: usize,
-        cell: usize,
+        target: ScriptTarget,
         fraction: Option<f32>,
         dragging: bool,
         double: bool,
     ) {
+        let (index, cell) = (target.row, target.cell);
         use pecofence_core::script_output::{
             RowAction, ScriptLine, TargetKind, click_allowed, parse,
         };
         let Some((Outcome::Done(text), at)) = self.script_runs.last.get(&fence).cloned() else {
             return;
         };
-        let mut row = match parse(&text).into_iter().nth(index) {
+        // The line of the output the row came from, and its first cell there.
+        let rows = ScriptRowView::from_output(&text);
+        let Some((line, first)) = rows.get(index).map(|r| r.source) else {
+            return;
+        };
+        let mut row = match parse(&text).into_iter().nth(line) {
             Some(ScriptLine::Row(row)) => row,
-            Some(ScriptLine::Cells(cells)) => match cells.into_iter().nth(cell) {
+            Some(ScriptLine::Cells(cells)) => match cells.into_iter().nth(first + cell) {
                 Some(row) => row,
                 None => return,
             },
             _ => return,
         };
+        if row.input.is_some() {
+            // (The double-click's second click falls into the open box.)
+            if !double && !dragging {
+                self.open_plugin_line(fence, target);
+            }
+            return;
+        }
         if double {
             // The second click of a double-click runs the row's `dblaction=` and nothing else.
             let Some(action) = row.dbl_action.take() else {
@@ -1343,7 +1467,7 @@ impl App {
                 };
                 // A to-do ticks at once; the script's next output has the final say.
                 if row.todo.is_some()
-                    && let Some(flipped) = pecofence_core::note::toggle(&text, index)
+                    && let Some(flipped) = pecofence_core::note::toggle(&text, line)
                 {
                     self.script_runs
                         .last
@@ -1452,6 +1576,9 @@ impl App {
         self.script_runs.last.remove(&id);
         self.script_runs.rows_waiting.remove(&id);
         self.script_runs.due.remove(&id);
+        self.script_runs.typed.remove(&id);
+        self.script_runs.wants.remove(&id);
+        self.script_runs.told_size.remove(&id);
     }
 
     pub(super) fn refresh_script(&mut self, id: FenceId) {

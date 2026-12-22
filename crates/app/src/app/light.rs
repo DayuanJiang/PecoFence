@@ -225,7 +225,7 @@ impl App {
     /// The fence of a hidden tab does not show; its size is still the content area of its
     /// window, which its tabs share: a plugin that starts in a hidden tab was told 0 x 0, and
     /// one that lays out by the width drew wrong until its first `resize`.
-    fn light_shown(&self, fence: FenceId) -> (bool, (f32, f32), bool) {
+    pub(super) fn light_shown(&self, fence: FenceId) -> (bool, (f32, f32), bool) {
         let Some(w) = self.fences.get(&self.state.host_of(fence)) else {
             return (false, (0.0, 0.0), false);
         };
@@ -573,6 +573,7 @@ impl App {
                 self.plugin_ink_changed(fence, ink);
             }
         }
+        self.sync_script_sizes();
         self.sync_media();
     }
 
