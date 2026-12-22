@@ -790,7 +790,7 @@ pub(super) fn on_mousemove(
         | (std::mem::replace(&mut v.tab_hover, tab) != tab);
     let on_control = up || chev || view_button || tab.is_some();
     // With 「鼠标悬停时切换标签页」 on, resting on another tab switches to it after the hover
-    // delay of 「展开快慢」 (the one a rolled fence waits); moving onto a different tab restarts
+    // delay of 「悬停等待时间」 (the one a rolled fence waits); moving onto a different tab restarts
     // the wait. Once a hover has switched a tab, the next ones follow the pointer after
     // `TAB_HOVER_NEXT_MS`, as Windows' menus and tips do.
     v.note_tab_strip_pointer(tab.is_some());

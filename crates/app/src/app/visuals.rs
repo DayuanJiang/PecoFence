@@ -1807,7 +1807,8 @@ impl App {
     /// (`SPI_GETICONTITLELOGFONT`, which already carries the Accessibility text size; re-read on
     /// WM_SETTINGCHANGE) unless the custom theme names its own (its size times the text size),
     /// and titles the theme's title font. 「字体」 (`font`, feedback #208) takes the place of
-    /// both families, at the sizes and weights they have. When a font changed, every fence
+    /// both families, at the sizes and weights they have, and 「图标名称字号」 (`label_size`,
+    /// feedback #239, #391) makes the names smaller or larger from there. When a font changed, every fence
     /// refits its labels and re-lays out its grid or rows, then settles its auto height.
     /// The texts the start is about to draw, laid out ahead on a thread of their own
     /// (`fence_chrome::prepare_text`). With `wake`, when the App is made: the fences' titles,
@@ -1892,6 +1893,8 @@ impl App {
         let title_family = chosen.clone().or(fonts.title_family);
         let system = sysparams::icon_title_font();
         let text_scale = sysparams::text_scale_percent() as f32 / 100.0;
+        // 图标名称字号, a step from the size the names have by themselves.
+        let step = self.state.config.settings.label_size.label_scale();
         let family = chosen
             .or(fonts.label_family)
             .or_else(|| system.as_ref().map(|f| f.family.clone()));
@@ -1905,7 +1908,7 @@ impl App {
                 .label_weight
                 .or(system.as_ref().map(|f| f.weight))
                 .unwrap_or(400);
-            (family, size, weight)
+            (family, size * step, weight)
         });
         (title_family, fonts.title_weight, label)
     }
@@ -1936,8 +1939,9 @@ impl App {
         if !titles && !labels {
             return;
         }
+        let size = self.ctx.chrome.label_size();
         let family = label.map(|(family, _, _)| family);
-        tracing::info!(label = ?family, title = ?title_family, "fonts changed");
+        tracing::info!(label = ?family, title = ?title_family, size, "fonts changed");
         // The shadows a theme draws under text were made from the old font's glyphs.
         self.ctx.chrome.forget_text_shadows();
         let ids: Vec<FenceId> = self.fences.keys().copied().collect();

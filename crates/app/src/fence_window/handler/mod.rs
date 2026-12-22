@@ -253,7 +253,7 @@ pub(super) fn put_back(view: &ViewCell, hwnd: HWND, rect: RECT) {
 }
 
 /// Arms the hover expand of the rolled fence under the pointer, or keeps it armed. The first
-/// wait (「展开快慢」) counts from the moment the pointer came to the title row, as it always
+/// wait (「悬停等待时间」) counts from the moment the pointer came to the title row, as it always
 /// did. The short wait that follows once a hover has opened a rolled fence counts only while
 /// the pointer rests, as Windows' own hover does: it begins again when the pointer has left
 /// the hover rectangle (`SPI_GETMOUSEHOVERWIDTH` / `HEIGHT`, 4 x 4 px unless changed) around

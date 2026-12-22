@@ -1414,6 +1414,8 @@ impl FenceViewState {
 
     pub(super) fn start_roll_anim(&mut self, rolled: bool) {
         self.hide_tip();
+        // 展开动画快慢: everything that belongs to the roll takes this share of its time.
+        let speed = self.behavior.roll_speed.get();
         if rolled {
             self.arrow_click_at = None;
             self.view_rest_at = None;
@@ -1526,6 +1528,7 @@ impl FenceViewState {
             rooms = ?self.expand_rooms_px(),
             expanded_h = self.expanded_h_px,
             mid_roll,
+            ?speed,
             "roll starts"
         );
         if rolled {
@@ -1535,7 +1538,7 @@ impl FenceViewState {
             let _ = self.motion.fade_to(
                 &self.content_panel.visual,
                 0.0,
-                motion::FASTER,
+                speed.time(motion::FASTER),
                 Curve::Linear,
             );
         } else {
@@ -1566,7 +1569,7 @@ impl FenceViewState {
             let _ = self.motion.fade_to(
                 &self.content_panel.visual,
                 1.0,
-                motion::FASTER,
+                speed.time(motion::FASTER),
                 Curve::Linear,
             );
         }
@@ -1578,6 +1581,7 @@ impl FenceViewState {
         } else {
             (motion::SLOW, Curve::Decelerate)
         };
+        let dur = speed.time(dur);
         let curve = if self.theme.liquid_glass {
             Curve::Smooth
         } else {

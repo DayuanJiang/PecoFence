@@ -213,12 +213,15 @@ if ($Part -eq 'A') {
   $mid = FenceMid
   $fw = FenceHwnd
   Check 'File Explorer covers the fence' ([W]::RootClassAt($mid[0], $mid[1]) -ne 'PecoFence.Fence') ([W]::RootClassAt($mid[0], $mid[1]))
+  Pf settings set peek.showSearch true | Out-Null
   [G]::KeyDown(0x11); [G]::KeyDown(0x12); [G]::Press(0x4C); [G]::KeyUp(0x12); [G]::KeyUp(0x11); Start-Sleep -Seconds 2
   $dim = @([W]::Tops('PecoFence.PeekDimmer')).Count
   $over = [W]::RootClassAt($mid[0], $mid[1])
   $others = @(@([W]::Tops('PecoFence.Fence')) | Where-Object { $_ -ne $fw -and [LX]::Topmost($_) }).Count
   Shot 'shortcut-shown'
   Check 'the fence is over File Explorer, above the dimmer, the other fences stay below' ($over -eq 'PecoFence.Fence' -and $dim -ge 1 -and $others -eq 0) "at=$over dimmers=$dim other topmost fences=$others"
+  Check '打开速览时显示搜索框 is on: no search box beside a fence that is up alone' ($null -eq [M]::BoxText()) "box '$([M]::BoxText())'"
+  Pf settings set peek.showSearch false | Out-Null
   Check 'the plugin got command {id: show, via: key}' ([bool](PfWaitLog 'plugin shortcut pressed.*command="?show' 3) -and [bool](PfWaitLog 'plugin event.*name=.?command' 3)) ''
   [G]::KeyDown(0x11); [G]::KeyDown(0x12); [G]::Press(0x4C); [G]::KeyUp(0x12); [G]::KeyUp(0x11); Start-Sleep -Seconds 2
   Check 'pressed again, the Peek ends and File Explorer covers the fence again' ([W]::RootClassAt($mid[0], $mid[1]) -ne 'PecoFence.Fence' -and @([W]::Tops('PecoFence.PeekDimmer')).Count -eq 0) ([W]::RootClassAt($mid[0], $mid[1]))

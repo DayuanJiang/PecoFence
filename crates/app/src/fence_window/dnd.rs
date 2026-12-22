@@ -2291,7 +2291,7 @@ impl FenceViewState {
 
     /// A drag is over the pill of tab `tab` (None: over no pill, or the drag is gone). Resting
     /// on the pill of a tab that is not shown brings that tab up after the hover delay of
-    /// 「展开快慢」, as the taskbar brings a window up and a browser a tab, so that what is dragged
+    /// 「悬停等待时间」, as the taskbar brings a window up and a browser a tab, so that what is dragged
     /// can be let go at a place in it: on a program or a folder there, or between its icons
     /// (feedback #321, #213, #286). A drop on the pill itself lands in that tab as before.
     /// The pointer moving to another pill starts the wait again.

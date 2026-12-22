@@ -343,7 +343,9 @@ about a minute after start and then once a day, and a card once per new version;
 `autostart`, `peek.enabled`, `peek.doubleCtrl` (`true` makes
 Peek open by pressing Ctrl twice quickly, with its search box, instead of the shortcut, which stays
 saved but is not registered; setting `peek.hotkey` or `peek.customHotkey` turns it off; works only
-while `peek.enabled` is on; default off), `quickHide.enabled`,
+while `peek.enabled` is on; default off), `peek.showSearch` (「打开速览时显示搜索框」: Peek opens with
+its empty search box, however it is opened; the arrow keys and Tab still go into the fences while
+nothing is typed; off, the box comes with the first letter; default off), `quickHide.enabled`,
 `titleAlign` (left/center/right: the title and tab strip in every title row),
 `menuColor` (「菜单颜色」: followMode/light/dark: the colours of every popup menu of PecoFence, the
 tray menu and the fence and item menus with the entries Windows adds, and their tips; followMode
@@ -373,6 +375,9 @@ whatever the theme says; default followTheme),
 `font` (「字体」 on the settings page: the family of the fence titles, tabs and item names, such as
 `"Malgun Gothic"` or `"微软雅黑"`; it takes the place of the theme file's fonts and of Windows'
 fonts at their sizes and weights; a family that is not installed is left aside; `null` = 默认),
+`labelSize` (「图标名称字号」: small/normal/large/extraLarge: the size of the item names in every fence
+and view; `normal` is the size of the names on Windows' desktop, or a theme file's `labelFontSize`,
+the others 10/12, 14/12 and 16/12 of it; default normal),
 `tabBar` (top/left: a fence with two or more tabs shows them in its title row, or lists them in a
 column on its left that takes the title row's place; rolled up, such a fence shrinks to the
 column; default top),
@@ -380,7 +385,7 @@ column; default top),
 `clickToExpand` true expands a rolled fence on one title click, rolls an open one up on the next,
 and ignores `hoverPeek` for the pointer (the page
 keeps `hoverPeek` on with it, so a file dragged onto a rolled title still expands it); both false
-leaves the double-click and the chevron; default hover), `rollUp.hoverSpeed` (the page's 「展开快慢」:
+leaves the double-click and the chevron; default hover), `rollUp.hoverSpeed` (the page's 「悬停等待时间」, 「展开快慢」 up to 0.5.6:
 how long the pointer or a dragged file rests on a rolled fence before it expands, and how long
 the pointer rests on a tab before `rollUp.switchTabOnHover` switches to it, `fast` 150 ms,
 `normal` Windows' mouse hover time (400 ms unless changed), `slow` 1 s; default `normal`; that
@@ -390,6 +395,10 @@ rest on its title row (a pointer that only crosses the row opens nothing), and a
 switch the next tabs of the strip follow the pointer after 50 ms; the full wait is back when
 the pointer has been off the rolled titles, or the tabs, for a second or a mouse button was
 pressed),
+`rollUp.rollSpeed` (the page's 「展开动画快慢」: how long the animation of a fence that opens or rolls
+up takes, on hover and on a click: `fast` 167 ms open and 83 ms closed, `normal` 333 and 167 ms,
+`slow` 667 and 333 ms; default `normal`; Windows' animation effects switched off take the
+animation away whatever it says),
 `rollUp.pushNeighbors` (an expanded fence pushes the
 fences stacked below it down and they slide back when it rolls up; their `rect` stays where it was;
 when they reach the bottom of the work area, a fence opened by a click or by the command line opens
