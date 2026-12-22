@@ -533,6 +533,38 @@ pub fn pipe_server_age(pipe: &std::fs::File) -> Option<std::time::Duration> {
     ))
 }
 
+/// The signed-in user as Windows names folders after them ("S-1-5-21-…"), such as the user's
+/// own part of a drive's Recycle Bin.
+pub fn user_sid() -> Option<String> {
+    windows_core::link!("advapi32.dll" "system" fn ConvertSidToStringSidW(sid: *mut core::ffi::c_void, text: *mut PWSTR) -> windows_core::BOOL);
+    // A TOKEN_USER and the SID it points to, which has at most 68 bytes.
+    let mut user = [0u64; 16];
+    let mut len = 0u32;
+    let mut text = PWSTR::null();
+    // SAFETY: plain FFI calls; `user` is as large as said, aligned for the TOKEN_USER at its
+    // start, and lives while its SID is read. The token and the string are freed here.
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY as u32, &mut token)
+            .ok()
+            .ok()?;
+        let read = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(user.as_mut_ptr().cast()),
+            size_of_val(&user) as u32,
+            &mut len,
+        );
+        let _ = CloseHandle(token);
+        read.ok().ok()?;
+        let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        ConvertSidToStringSidW(sid.0, &mut text).ok().ok()?;
+        let sid = text.to_string().ok();
+        LocalFree(HANDLE(text.0.cast()));
+        sid
+    }
+}
+
 /// Whether process `pid` runs elevated (as administrator). `None` when its token cannot be
 /// read, which for another user's or an elevated process is the usual answer.
 pub fn is_elevated(pid: u32) -> Option<bool> {
