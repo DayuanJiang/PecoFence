@@ -214,6 +214,8 @@ fn main() {
     if !dpi_aware || ole.is_err() {
         tracing::warn!(dpi_aware, ole = ole.is_ok(), "start: not all set up");
     }
+    // Before any window. The menus take PecoFence's mode later (`take_mode`).
+    tray::follow_apps_mode();
     let input = BufReader::new(input);
     if args.iter().any(|a| a == shell::ARG_MENU) {
         menu_mode(input, &out)
