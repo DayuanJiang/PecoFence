@@ -11,9 +11,9 @@
 //!   Once [`Came::Started`] came it is never done here and never asked again, whatever follows.
 //! * Every wait has an end: for a dialog and for a drop target [`START_LIMIT`] from the ask
 //!   to the process's start and [`SHOWN_LIMIT`] from there to [`Line::Shown`] or to the
-//!   target; 30 s for an operation that shows no window, 10 s after a cancelled operation's
-//!   window is gone. Past a limit the caller ends
-//!   the process ([`Shot::end`]). A window that stands waits for the person.
+//!   target; for a file operation and a drop 30 s in which the process shows no window and
+//!   does nothing with files, 10 s once it has shown one ([`Quiet`]). Past a limit the caller
+//!   ends the process ([`Shot::end`]). A window that stands waits for the person.
 //! * A process that Windows is still making when its ask is given up gets no request: it is
 //!   ended the moment it is there. Nothing of it comes on screen after the notice.
 //! * The process is started, written to and read on a thread of its own. [`Shot::next`]
@@ -32,7 +32,7 @@
 use crate::shell_host::{self, Shared};
 use pecofence_ipc::shell::{self, Line};
 use pecofence_platform::com::{self, NoItem, StaReceiver};
-use pecofence_platform::{HWND, process, window};
+use pecofence_platform::{HWND, desktop, process, window};
 use std::io::{BufRead, BufReader, Write};
 use std::process::ChildStdin;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -48,6 +48,10 @@ pub const SHOWN_LIMIT: Duration = shell_host::BUILD_LIMIT;
 /// Defender's cloud check takes up to ten seconds); a busy disk adds to it. Past this limit
 /// the ask is given up.
 pub const START_LIMIT: Duration = Duration::from_secs(30);
+/// How long an operation's process may do nothing before it has shown a window ([`Quiet`]).
+const SILENT_LIMIT: Duration = Duration::from_secs(30);
+/// The same once a window of it was on screen: the person answered it, or stopped it there.
+const CANCEL_LIMIT: Duration = Duration::from_secs(10);
 /// How long [`Shot::end`] waits for the process to be gone, to say in the log whether it is:
 /// one that ends as it should is gone within a few milliseconds.
 const GONE_WAIT_MS: u32 = 100;
@@ -56,6 +60,54 @@ const GONE_WAIT_MS: u32 = 100;
 const KEPT_VERBS: [&str; 2] = [shell::VERB_DIALOG, shell::VERB_FILES];
 /// The process that has answered a request and waits for the next, and when it was asked last.
 static KEPT: Mutex<Option<(Shot, Instant)>> = Mutex::new(None);
+
+/// Watches the process of an operation for the time in which it does nothing: no window of it
+/// is on screen, and Windows' count of its file operations stands still. A module of another
+/// program that hangs in it looks so. A bin of a hundred thousand files is emptied for longer
+/// than [`CANCEL_LIMIT`] after the question, without a window: ended for that alone, the files
+/// stayed (GitHub #355).
+pub struct Quiet {
+    since: Instant,
+    operations: Option<u64>,
+    /// A window of the process was on screen at some time.
+    shown: bool,
+    /// One was on screen at the last look.
+    pub window: bool,
+}
+
+impl Quiet {
+    pub fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            operations: None,
+            shown: false,
+            window: false,
+        }
+    }
+
+    /// A look at process `pid`: the reason to end it, once it has done nothing for its limit.
+    pub fn look(&mut self, pid: u32) -> Option<&'static str> {
+        let on_screen = |w: &HWND| desktop::window_pid(*w) == pid && desktop::is_visible(*w);
+        self.window = desktop::top_level_windows().iter().any(on_screen);
+        self.shown |= self.window;
+        let operations = process::io_operations(pid);
+        if self.window || operations != self.operations {
+            self.operations = operations;
+            self.since = Instant::now();
+        }
+        let (limit, why) = match self.shown {
+            true => (
+                CANCEL_LIMIT,
+                "no window, no work with files and no answer for 10 s",
+            ),
+            false => (
+                SILENT_LIMIT,
+                "no window, no work with files and no answer for 30 s",
+            ),
+        };
+        (self.since.elapsed() >= limit).then_some(why)
+    }
+}
 
 /// What [`Shot::next`] came back with.
 #[derive(Debug, PartialEq)]

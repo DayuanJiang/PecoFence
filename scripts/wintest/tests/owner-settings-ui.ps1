@@ -174,13 +174,13 @@ Js "(() => { const s = document.getElementById('fenceLayout'); s.scrollIntoView(
 $f = FenceGet '工作文档'
 Check '视图, Down on the list: the fence shows a list' ($f.layout -eq 'list') "layout=$($f.layout)"
 PageSet '#fenceSort' 'name'
-PageClick '#page-fences .toggle[data-fence=reverse]'; Start-Sleep -Milliseconds 500
+PageSet '#fenceSortOrder' 'descending'; Start-Sleep -Milliseconds 500
 PageClick '#page-fences .toggle[data-fence=foldersFirst]'; Start-Sleep -Milliseconds 500
 $f = FenceGet '工作文档'
-Check '排序方式 按名称, 倒序 and 文件夹优先 reach the fence' ($f.sort -eq 'name' -and $f.reverse -and $f.foldersFirst) "sort=$($f.sort) reverse=$($f.reverse) foldersFirst=$($f.foldersFirst)"
+Check '排序方式 按名称, 降序 and 文件夹优先 reach the fence' ($f.sort -eq 'name' -and $f.reverse -and $f.foldersFirst) "sort=$($f.sort) reverse=$($f.reverse) foldersFirst=$($f.foldersFirst)"
 Pf fence set '工作文档' sort date | Out-Null
 Pf fence set '工作文档' layout icons | Out-Null
-$back = JsWait "document.getElementById('fenceSort').value === 'date' && document.getElementById('fenceLayout').value === 'icons' && document.querySelector('#page-fences .toggle[data-fence=reverse]').classList.contains('on')" 8
+$back = JsWait "document.getElementById('fenceSort').value === 'date' && document.getElementById('fenceLayout').value === 'icons' && document.getElementById('fenceSortOrder').value === 'ascending'" 8
 Check 'a change made with the CLI shows on the page' $back "sort=$(Js "document.getElementById('fenceSort').value") view=$(Js "document.getElementById('fenceLayout').value")"
 Shot 'fence-view-sort'
 

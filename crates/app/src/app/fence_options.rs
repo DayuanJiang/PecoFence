@@ -241,6 +241,8 @@ pub(super) enum FenceProp {
     Layout(ViewLayout),
     Sort(SortMode),
     Reverse(bool),
+    /// 排序方向 of the settings page, true for 降序 (the CLI has `reverse`).
+    Descending(bool),
     GroupByDate(bool),
     FoldersFirst(bool),
     LabelLines(u8),
@@ -276,6 +278,7 @@ impl FenceProp {
                 | Self::Layout(_)
                 | Self::Sort(_)
                 | Self::Reverse(_)
+                | Self::Descending(_)
                 | Self::GroupByDate(_)
                 | Self::FoldersFirst(_)
                 | Self::LabelLines(_)
@@ -442,6 +445,14 @@ pub(super) fn parse_fence_prop(
             })
         }
         "reverse" => FenceProp::Reverse(as_bool()?),
+        "sortOrder" => {
+            const ALLOWED: &[&str] = &["ascending", "descending"];
+            match value.as_str() {
+                Some("ascending") => FenceProp::Descending(false),
+                Some("descending") => FenceProp::Descending(true),
+                _ => return Err(bad(ALLOWED)),
+            }
+        }
         "groupByDate" => FenceProp::GroupByDate(as_bool()?),
         "foldersFirst" => FenceProp::FoldersFirst(as_bool()?),
         "labelLines" => {
@@ -816,11 +827,20 @@ impl App {
         if follow {
             title_rgb = tint;
         }
-        // The other tabs whose title follows the window's tint follow the new one.
+        // The other tabs whose title follows the window's tint follow the new one, and so does
+        // the tint a tab keeps for itself (its colour bar has it) when it was the window's. One
+        // that came into the window with another tint keeps that until a tint is chosen on its
+        // own page.
         for tab in self.state.tabs_of(host) {
             let (tab_tint, tab_title, tab_size) = self.style_of(tab);
-            if tab != host && tab_title.is_some() && tab_title == old_tint {
-                self.state.set_style(tab, tab_tint, tint, tab_size);
+            let follows = |own: Option<[u8; 3]>| own.is_some() && own == old_tint;
+            let title = if follows(tab_title) { tint } else { tab_title };
+            let own = match tab == fence || follows(tab_tint) {
+                true => tint,
+                false => tab_tint,
+            };
+            if tab != host && (own, title) != (tab_tint, tab_title) {
+                self.state.set_style(tab, own, title, tab_size);
                 self.refresh_fence(tab);
             }
         }
@@ -1046,7 +1066,11 @@ impl App {
             "layout": layout_name(f.view.layout),
             // 排序方式 on the 栅栏 page (the fence menu's own choices).
             "sort": sort_name(self.state.shown_sort(f)),
-            "reverse": f.view.reverse,
+            "sortOrder": if self.state.shown_sort(f).descending(f.view.reverse) {
+                "descending"
+            } else {
+                "ascending"
+            },
             "foldersFirst": f.view.folders_first,
             "iconAlign": match f.view.icon_align {
                 IconAlign::Left => "left",
@@ -1107,6 +1131,9 @@ impl App {
         } else {
             match parse_fence_prop(prop, &value) {
                 Ok(p) => {
+                    if let FenceProp::Sort(sort) = p {
+                        self.start_sort_direction(fence, sort);
+                    }
                     self.snap_held = is_live_tick(v);
                     self.apply_fence_prop(fence, p);
                     self.snap_held = false;
@@ -1147,7 +1174,7 @@ impl App {
             "titleOnHover",
             "layout",
             "sort",
-            "reverse",
+            "sortOrder",
             "foldersFirst",
             "iconSize",
             "spacingPx",
@@ -1202,6 +1229,12 @@ impl App {
             };
             match parse_fence_prop(prop, &value) {
                 Ok(p) if !(is_tool && p.is_about_icons()) => {
+                    // 撤销 gives each fence its order and its direction back, one after the other.
+                    if let FenceProp::Sort(sort) = p
+                        && !undo
+                    {
+                        self.start_sort_direction(fence, sort);
+                    }
                     if self.apply_fence_prop(fence, p) {
                         changed += 1;
                     }
@@ -1366,6 +1399,11 @@ impl App {
             }
             FenceProp::Reverse(on) => {
                 self.state.set_reverse(fence, on);
+                self.refresh_fence(fence);
+                self.schedule_save();
+            }
+            FenceProp::Descending(on) => {
+                self.set_sort_direction(fence, on);
                 self.refresh_fence(fence);
                 self.schedule_save();
             }

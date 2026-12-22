@@ -143,6 +143,7 @@ pub use api::FenceWindow;
 pub use box_edit::BoxDo;
 pub use dnd::{filter_folder_paths, shell_drop_landed};
 pub use frame::FrameHandle;
+pub use hit::view_after_click;
 pub use state::{DesktopArea, PluginDrops, WindowsIconPlaces};
 
 use self::consts::*;
@@ -1333,6 +1334,8 @@ pub struct TabView {
     pub desktop_icon: bool,
     /// Items and files can be dropped on its pill (not on a smart fence's).
     pub takes_drops: bool,
+    /// A tool (小工具): it holds no icons.
+    pub tool: bool,
 }
 
 type ViewCell = Rc<RefCell<Option<FenceViewState>>>;

@@ -21,14 +21,6 @@ pub(super) fn sort_column(sort: SortMode) -> Option<HeaderColumn> {
     }
 }
 
-/// Whether the details header's chevron points down (the largest value on top), as File
-/// Explorer's does. 修改日期 and 大小 start with the newest and the largest, in Explorer too, so
-/// their first order is the descending one and 倒序 the ascending one; 名称 and 类型 start
-/// ascending. The chevron pointed up for every column's first order (feedback #217).
-pub(super) fn sort_descending(sort: SortMode, reverse: bool) -> bool {
-    matches!(sort, SortMode::Date | SortMode::Size) != reverse
-}
-
 pub(super) fn column_sort(c: DetailColumn) -> SortMode {
     match c {
         DetailColumn::Name => SortMode::Name,
@@ -78,6 +70,9 @@ pub(super) enum ChromeKey {
     Count,
     /// The lock glyph of a locked fence: shown while the pointer is over the fence.
     Lock,
+    /// The view button: shown while the pointer is over the fence, and its hover fill.
+    View,
+    ViewHover,
     /// A tab pill under the pointer, by the tab's id: a reorder moves the fade with its pill.
     Tab(FenceId),
     /// A tab head with files dragged over it (drop-target look).
@@ -1078,6 +1073,14 @@ impl FenceViewState {
         let plate_clear = 1.0 - self.plate_reveal.value_at(now).clamp(0.0, 1.0);
         let shown = (!self.bare()) as u8 as f32;
         let lock_shown = self.locked && self.pointer_reveals() && !self.row_gone();
+        // The view button, where the row has room for one, while the pointer is over the fence.
+        let view_box = self.view_button_box();
+        let view_shown = view_box.is_some() && self.pointer_reveals();
+        let view_glyph = if self.layout == ViewLayout::Icons {
+            pecofence_render::fence_chrome::VIEW_LIST_GLYPH
+        } else {
+            pecofence_render::fence_chrome::VIEW_ICONS_GLYPH
+        };
         // Open only by a hover expansion: the chevron keeps the rolled glyph (the roll's own
         // progress is 1 as the peek begins, so nothing jumps) and turns once a click keeps
         // the fence open, with the timing of a roll-up.
@@ -1112,6 +1115,13 @@ impl FenceViewState {
         );
         f.set(animate, ChromeKey::Count, rolled as u8 as f32, now);
         f.set(animate, ChromeKey::Lock, lock_shown as u8 as f32, now);
+        f.set(animate, ChromeKey::View, view_shown as u8 as f32, now);
+        f.set(
+            animate,
+            ChromeKey::ViewHover,
+            self.view_hovered as u8 as f32,
+            now,
+        );
         let pulse = self.lock_pulse.map(|t| now.saturating_duration_since(t));
         let lock = lock_alpha(f.value(&ChromeKey::Lock, now), pulse);
         if pulse.is_some_and(|since| since >= LOCK_PULSE) {
@@ -1138,6 +1148,9 @@ impl FenceViewState {
             );
         }
         let inside = self.press_inside;
+        let view_a = f.value(&ChromeKey::View, now) * (1.0 - f.value(&ChromeKey::Count, now));
+        let view_hover = f.value(&ChromeKey::ViewHover, now);
+        let view_pressed = self.pressed == Some(PressTarget::View) && inside;
         TitleState {
             title: f.value(&ChromeKey::Title, now) * shown,
             hover: f.value(&ChromeKey::Hover, now) * shown,
@@ -1155,6 +1168,14 @@ impl FenceViewState {
             strip_clip: self.tab_strip_clip(),
             lock,
             peek,
+            // It gives its place to the rolled count while that fades out after an expand.
+            view: view_box.map(|rect| pecofence_render::fence_chrome::ViewButton {
+                rect,
+                glyph: view_glyph,
+                alpha: view_a,
+                hover: view_hover,
+                pressed: view_pressed,
+            }),
         }
     }
 
@@ -3878,7 +3899,8 @@ impl FenceViewState {
             icon_size: metrics.icon,
             header_h: metrics.header_h,
             sort_column: sort_column(self.sort),
-            sort_descending: sort_descending(self.sort, self.sort_reverse),
+            // The chevron points down with the largest value on top, as File Explorer's.
+            sort_descending: self.sort.descending(self.sort_reverse),
             header_hover: &header_alphas,
             header_pressed,
             scrollbar,

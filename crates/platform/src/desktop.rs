@@ -828,8 +828,28 @@ pub fn mask_alt_release() {
 /// inside it (a live wallpaper's player). Windows 10 and Windows 11 up to 23H2 make and destroy
 /// the `WorkerW` ones when the desktop is raised or lowered and when the wallpaper layer is
 /// split off: a log without them could not tell which window a wallpaper that went black for a
-/// moment (#187) belonged to. Class names, handles and counts only.
+/// moment (#187) belonged to. Windows 11 24H2 and later keep all of it inside `Progman` once a
+/// player asked for the split: what is in there follows from the top down in `[…]`, the icon
+/// view with `layered` (what is under it shows) and `hidden` (its icons), `other` for a window
+/// of another program. A player that nobody sees (feedback #393) lies under one that covers
+/// it. Class names, handles and counts only.
 pub fn describe_desktop_windows() -> String {
+    // The windows directly inside `parent`, from the top down.
+    let children = |parent: HWND| {
+        let mut all = Vec::new();
+        let next = |after: Option<HWND>| {
+            // SAFETY: plain FFI enumeration of the window's direct children.
+            unsafe { FindWindowExW(Some(parent), after, PCWSTR::null(), PCWSTR::null()) }
+        };
+        let mut child = next(None);
+        // (A window that leaves meanwhile ends the walk; one that keeps coming does not go on
+        // for ever.)
+        while !child.0.is_null() && all.len() < 64 {
+            all.push(child);
+            child = next(Some(child));
+        }
+        all
+    };
     let explorer = window_pid(shell_window());
     let mut out = String::new();
     for hwnd in top_level_windows() {
@@ -847,20 +867,32 @@ pub fn describe_desktop_windows() -> String {
         if !find_child(hwnd, "SHELLDLL_DefView").0.is_null() {
             out.push_str("(icons)");
         }
-        let mut foreign = 0;
-        // SAFETY: plain FFI enumeration of the window's direct children.
-        let mut child = unsafe { FindWindowExW(Some(hwnd), None, PCWSTR::null(), PCWSTR::null()) };
-        while !child.0.is_null() {
-            if is_visible(child) && window_pid(child) != explorer {
-                foreign += 1;
+        let foreign = |w: &HWND| is_visible(*w) && window_pid(*w) != explorer;
+        let count = |parent| match children(parent).iter().filter(|w| foreign(w)).count() {
+            0 => String::new(),
+            n => format!("+{n}"),
+        };
+        out.push_str(&count(hwnd));
+        let inside = children(hwnd);
+        if class != "Progman" || !inside.iter().any(|w| class_name(*w) == "WorkerW") {
+            continue;
+        }
+        let parts = inside.iter().filter(|w| is_visible(**w)).map(|&w| {
+            let layered = ex_style(w) & WS_EX_LAYERED as u32 != 0;
+            match class_name(w).as_str() {
+                _ if foreign(&w) => "other".to_string(),
+                "SHELLDLL_DefView" => format!(
+                    "icons{}{}",
+                    if layered { ":layered" } else { "" },
+                    match is_visible(find_child(w, "SysListView32")) {
+                        true => "",
+                        false => ":hidden",
+                    }
+                ),
+                class => format!("{class}{}", count(w)),
             }
-            // SAFETY: as above, from the child found last.
-            child =
-                unsafe { FindWindowExW(Some(hwnd), Some(child), PCWSTR::null(), PCWSTR::null()) };
-        }
-        if foreign > 0 {
-            out.push_str(&format!("+{foreign}"));
-        }
+        });
+        out.push_str(&format!("[{}]", parts.collect::<Vec<_>>().join(" ")));
     }
     out
 }

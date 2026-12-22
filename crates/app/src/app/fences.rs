@@ -1269,6 +1269,19 @@ impl App {
             })
     }
 
+    /// The view button of `fence`'s title row (GitHub #310): icons become a list, a list or
+    /// details become icons; the button never selects 详细信息. The same change as the fence
+    /// menu's 视图 rows and the settings page make.
+    pub(super) fn toggle_view(&mut self, fence: FenceId) {
+        let Some(f) = self.state.fence(fence) else {
+            return;
+        };
+        let to = crate::fence_window::view_after_click(f.view.layout);
+        let _ = self.apply_fence_prop(fence, super::fence_options::FenceProp::Layout(to));
+        // An open settings page shows the fence's view too.
+        self.push_settings_state();
+    }
+
     /// Shows `fence`'s grid (icon size, label lines, spacing, alignment, layout) in its window,
     /// when it is the tab on show.
     pub(super) fn show_grid(&self, fence: FenceId) {

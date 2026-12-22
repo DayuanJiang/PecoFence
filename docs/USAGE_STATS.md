@@ -132,7 +132,7 @@ from a few central places of the program:
   option's name (never its value): `title`, `icon_size`, `spacing`, `spacing_px`, `icon_align`,
   `auto_height`, `locked`, `expand_upward`, `exclude_from_quick_hide`, `opacity`, `tint`,
   `tint_title_only`, `tab_color`, `title_color`, `title_size`, `text_size`, `title_on_hover`,
-  `transparent_on_hover`, `layout`, `sort`, `reverse`, `group_by_date`, `folders_first`,
+  `transparent_on_hover`, `layout`, `sort`, `sort_order` (`reverse` up to 0.5.6), `group_by_date`, `folders_first`,
   `label_lines`, `open_folders_inside`, `portal_navigate`, `portal_title_icon`,
   `hide_when_empty`, `desktop_layout`, `free_placement`, `note_text`, `script_path`,
   `script_interval`, `smart_folder`, `smart_match`, `smart_subfolders`, `smart_within_days`,
@@ -168,7 +168,8 @@ from a few central places of the program:
   `rules.apply`, `snapshots.save`, `snapshots.restore`, `snapshots.delete`, `config.import`,
   `backups.restore`.
 - **A command of the program**, one name for each thing a click, a key or a drop asks it to do:
-  `fence_dropped` (a fence was moved), `toggle_roll_up`, `fit_to_content`, `commit_expanded`,
+  `fence_dropped` (a fence was moved), `toggle_roll_up`, `toggle_view` (the view button of a
+  title row), `fit_to_content`, `commit_expanded`,
   `launch_item`, `run_as_admin`, `move_items`, `reorder_items`, `drop_into_folder`, `drag_out_finished`,
   `portal_enter`, `portal_up`, `portal_forward`, `open_portal_folder`, `focus_next_fence`,
   `merge_fence`, `set_column_widths`, `switch_tab`, `detach_tab`, `cancel_detach`,

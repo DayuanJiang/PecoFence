@@ -1047,7 +1047,8 @@
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE8CB;</span><div><div class="t">排序方式</div></div></div>
           <select id="fenceSort" data-fence="sort"><option value="manual">手动</option><option value="name">按名称</option><option value="type">按类型</option><option value="date">按修改日期</option><option value="size">按大小</option><option value="openCount">按打开次数</option></select></div>
-        <div class="card child"><div class="l"><div><div class="t">倒序</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="reverse"></div></div>
+        <div class="card child"><div class="l"><div><div class="t">排序方向</div></div></div>
+          <select id="fenceSortOrder" data-fence="sortOrder"><option value="ascending">升序</option><option value="descending">降序</option></select></div>
         <div class="card child"><div class="l"><div><div class="t">文件夹优先</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="foldersFirst"></div></div>
       </div>
       <div class="card"><div class="l"><span class="ic">&#xE8B9;</span><div><div class="t">图标大小</div><div class="s">也可以在栅栏内按住 Ctrl 滚动鼠标滚轮</div></div></div>
@@ -3228,11 +3229,13 @@
   // arranged like the desktop has no plate, title or view of its own and is left out; tool
   // fences take the looks only.
   const LOOKS_PROPS = ['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleColor', 'titleSize', 'titleOnHover'];
-  const LAYOUT_PROPS = ['layout', 'sort', 'reverse', 'foldersFirst', 'iconSize', 'spacingPx', 'labelLines', 'iconAlign'];
+  const LAYOUT_PROPS = ['layout', 'sort', 'sortOrder', 'foldersFirst', 'iconSize', 'spacingPx', 'labelLines', 'iconAlign'];
   const applyTargets = (src, props) => (state.fences || []).filter(x => x.id !== src.id
     && !(x.kind === 'inbox' && x.desktopLayout && !x.tabbed) && !(props === LAYOUT_PROPS && x.tool));
+  // The program resets a fence's 排序方向 when its 排序方式 changes. So 排序方向 is always sent
+  // together with a changed 排序方式, also when both fences have the same 排序方向 now.
   const applyToAllChanges = (src, props) => applyTargets(src, props).flatMap(x => props
-    .filter(p => JSON.stringify(x[p] ?? null) !== JSON.stringify(src[p] ?? null))
+    .filter(p => JSON.stringify(x[p] ?? null) !== JSON.stringify(src[p] ?? null) || (p === 'sortOrder' && x.sort !== src.sort))
     .map(p => ({ id: x.id, prop: p, value: src[p] ?? null, old: x[p] ?? null })));
   function applyToAll(src, props) {
     const changes = applyToAllChanges(src, props);
@@ -3352,10 +3355,11 @@
   }
   // What else a change of one property changes on a fence in the program, so that 撤销 puts
   // that back too: a cleared tint clears a title colour that followed it; 文件夹优先 ends the
-  // manual order and the manual order ends 文件夹优先.
+  // manual order and the manual order ends 文件夹优先; a choice in 排序方式 also sets 排序方向
+  // (按名称 begins with 升序, 按修改日期 with 降序).
   const batchAlsoChanges = (f, prop, next) => prop === 'tint' ? (!next && f.titleColor === 'tint' ? ['titleColor'] : [])
     : prop === 'foldersFirst' ? (next && f.sort === 'manual' ? ['sort'] : [])
-    : prop === 'sort' ? (next === 'manual' && f.foldersFirst ? ['foldersFirst'] : []) : [];
+    : prop === 'sort' ? ['sortOrder', ...(next === 'manual' && f.foldersFirst ? ['foldersFirst'] : [])] : [];
   // A choice of a list or a slider goes to every one of the fences, also to one that has the
   // value already: the page's state can be a change behind the program's (a key held down in a
   // list). A switch goes to the fences that differ: 向上展开 set again on a fence that has it

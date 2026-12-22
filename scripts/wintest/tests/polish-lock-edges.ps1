@@ -118,8 +118,17 @@ if ($Part -match 'L') {
   $overL = SlotInk $L
   Crop 'UX4-locked-pointer-over' ($L.L - 10) ($L.T - 10) 360 120 | Out-Null
   [G]::MoveTo($F.L + 170, $F.T + 150); Start-Sleep -Milliseconds 600
-  $overF = SlotInk $F
   Crop 'UX4-free-pointer-over' ($F.L - 10) ($F.T - 10) 360 120 | Out-Null
+  # An icon fence's view button stands before the chevron while the pointer is over the fence, over this
+  # slot in a fence without a lock: the slot is read with 隐藏数量和箭头 on, which takes the button (and the
+  # chevron) away and leaves a lock glyph where it is.
+  Pf settings set rollUp.hideCountAndChevron true | Out-Null; Start-Sleep -Milliseconds 700
+  [G]::MoveTo($F.L + 172, $F.T + 150); Start-Sleep -Milliseconds 600
+  $overF = SlotInk $F
+  [G]::MoveTo($L.L + 170, $L.T + 150); Start-Sleep -Milliseconds 600
+  $overLHidden = SlotInk $L
+  Pf settings set rollUp.hideCountAndChevron false | Out-Null; Start-Sleep -Milliseconds 700
+  Check 'UX4 with 隐藏数量和箭头 the locked fence still shows its lock glyph' ($overLHidden -ge 40) "ink in the slot: $overLHidden"
   Check 'UX4 the lock glyph shows while the pointer is over a locked fence' ($overL -ge 40 -and $restL -lt 25) "ink in the slot: pointer over the fence $overL, pointer away $restL"
   Check 'UX4 a fence that is not locked shows no glyph' ($overF -lt 25) "ink in the slot of the unlocked fence: $overF"
   Check 'UX4 the long title ends before the glyph (nothing in its slot at rest)' ($restL -lt 25) "ink at rest $restL"

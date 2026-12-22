@@ -160,6 +160,9 @@ pub enum Command {
     /// if it now covers another fence, it moves to the nearest free spot.
     FenceDropped(FenceId),
     ToggleRollUp(FenceId),
+    /// The view button of a title row was clicked: the fence (the tab that shows) goes from
+    /// icons to a list, from a list or details to icons.
+    ToggleView(FenceId),
     /// A rolled title row as wide as it needs (`rollUp.compactRolled`) needs another width: a
     /// clock's time got longer or shorter (9:59 to 10:00).
     RolledWidthStale(FenceId),

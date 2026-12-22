@@ -1136,7 +1136,9 @@ impl App {
                     .as_ref()
                     .filter(|h| !h.ready)
                     .map(|h| h.opened.elapsed().as_millis() as u64);
-                tracing::info!(ms, "settings: page ready");
+                // (Its version decides how the page's lists and boxes behave: GitHub #350.)
+                let webview2 = (self.web_env.as_ref()).map(|e| e.env.browser_version());
+                tracing::info!(ms, webview2, "settings: page ready");
                 if let Some(h) = self.settings.as_mut() {
                     h.ready = true;
                 }

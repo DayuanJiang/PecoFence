@@ -538,11 +538,37 @@ pub struct TitleDeco {
     /// 锁定位置和大小: the lock glyph's slot before the chevron's box is kept free
     /// ([`TitleDeco::LOCK_W`]); an unlocked fence gives its title that room.
     pub locked: bool,
+    /// The view button's place before the lock glyph's slot is kept free, also while the
+    /// button is not drawn ([`TitleDeco::VIEW_W`], GitHub #310): in every fence of icons.
+    pub view: bool,
 }
 
 /// Lock (Segoe Fluent E72E): the glyph of a fence whose position and size are locked, shown
 /// before the chevron while the pointer is over the fence.
 pub const LOCK_GLYPH: &str = "\u{E72E}";
+
+/// The view button of an icon fence's title row (GitHub #310): a 28 DIP button before the lock
+/// glyph's slot and the chevron that switches the fence between icons and a list. It is drawn
+/// while the pointer is over the fence; its place is kept free ([`TitleDeco::view`]). The app
+/// says where it is and how it looks now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewButton {
+    /// Its box (DIPs), as the app hit-tests it.
+    pub rect: Rect,
+    /// The view a click switches to: [`VIEW_LIST_GLYPH`] or [`VIEW_ICONS_GLYPH`].
+    pub glyph: &'static str,
+    /// Shown while the pointer is over the fence (83 ms).
+    pub alpha: f32,
+    /// Hover fill / pressed.
+    pub hover: f32,
+    pub pressed: bool,
+}
+
+/// BulletedList (Segoe Fluent E8FD): the view button of a fence that shows icons.
+pub const VIEW_LIST_GLYPH: &str = "\u{E8FD}";
+/// ViewAll (Segoe Fluent E8A9, the glyph of the fence menu's 视图 row): the view button of a
+/// fence that shows a list or details.
+pub const VIEW_ICONS_GLYPH: &str = "\u{E8A9}";
 
 /// Interaction state of the title row, sampled per draw: fade alphas (0..=1) from the app's
 /// client tweens plus the instant pressed flags (WinUI swaps pressed brushes at KeyTime 0).
@@ -588,6 +614,8 @@ pub struct TitleState {
     /// keeps it open, so the chevron stays the one of a rolled fence and turns when the click
     /// comes (1 → 0, 167 ms).
     pub peek: f32,
+    /// The view button, where the row has one now.
+    pub view: Option<ViewButton>,
 }
 
 /// The visible span of a scrolled tab strip (DIPs). An end with more pills behind it fades out
@@ -597,8 +625,8 @@ pub struct StripClip {
     pub left: f32,
     /// The right end beside the roll-up chevron.
     pub right: f32,
-    /// The right end while the chevron is hidden (an expanded fence, pointer away from the
-    /// title): the strip runs on under the chevron's place.
+    /// The right end while the chevron and the view button are hidden (an expanded fence, the
+    /// pointer away from it): the strip runs on under their places.
     pub rest_right: f32,
     /// Where the last pill ends: the right end fades while pills lie past it.
     pub content_right: f32,
@@ -610,8 +638,8 @@ pub const STRIP_FADE_W: f32 = 12.0;
 
 /// Starts drawing a scrolled tab strip into a layer cut to `clip` (`title_h` tall) whose
 /// opacity falls to 0 over `STRIP_FADE_W` at the ends with pills behind them. The right end
-/// moves from `rest_right` to `right` as the chevron fades in (`chevron` 0..=1). The returned
-/// brush must live until `pop_strip_fade` ends the layer.
+/// moves from `rest_right` to `right` as the chevron or the view button fades in (`chevron`
+/// 0..=1). The returned brush must live until `pop_strip_fade` ends the layer.
 fn push_strip_fade(
     session: &DrawingSession<'_>,
     clip: StripClip,
@@ -842,6 +870,52 @@ impl TitleDeco {
             Self::CHEVRON_W,
             Self::CHEVRON_W,
         )
+    }
+
+    /// The view button: a 28 × 28 box, as the up button's.
+    pub const VIEW_W: f32 = 28.0;
+
+    /// The view button's box (DIPs) in the title row of a fence `width` wide: right before the
+    /// lock glyph's slot, or the chevron's box without one. The app hit-tests the same box.
+    pub fn view_box(&self, width: f32, title_h: f32) -> Rect {
+        Rect::from_xywh(
+            Self::chevron_box(width, title_h).left - self.end_w(),
+            (title_h - Self::VIEW_W) / 2.0,
+            Self::VIEW_W,
+            Self::VIEW_W,
+        )
+    }
+
+    /// The view button in a left tab column: right after the column's chevron
+    /// ([`TitleDeco::rail_chevron_box`]), in the chevron's room. None in a column too narrow
+    /// for both.
+    pub fn rail_view_box(
+        rail_w: f32,
+        height: f32,
+        rows_end: f32,
+        rows_start: Option<f32>,
+    ) -> Option<Rect> {
+        let chevron = Self::rail_chevron_box(rail_w, height, rows_end, rows_start);
+        (chevron.right + Self::VIEW_W <= rail_w).then(|| {
+            Rect::from_xywh(
+                chevron.right,
+                chevron.top + (chevron.height() - Self::VIEW_W) / 2.0,
+                Self::VIEW_W,
+                Self::VIEW_W,
+            )
+        })
+    }
+
+    /// Room kept free for the view button: none in a row without one.
+    pub fn view_w(&self) -> f32 {
+        if self.view { Self::VIEW_W } else { 0.0 }
+    }
+
+    /// Room kept free before the chevron's box for the view button and the lock glyph: the
+    /// name, the tabs, a smart fence's capsule and a filter tag end before it. The count of a
+    /// rolled fence, which shows no view button, stands in the button's place.
+    pub fn end_w(&self) -> f32 {
+        self.lock_w() + self.view_w()
     }
 
     /// Room the lock glyph takes before the chevron's box (DIPs): a 12 DIP glyph in a 16 DIP
@@ -1105,28 +1179,42 @@ fn draw_up_box_fill(
     state: TitleState,
     alpha: f32,
 ) -> Result<()> {
-    if theme.liquid_glass && (state.up_pressed || state.up_hover > 0.0) {
+    let (hover, pressed) = (state.up_hover, state.up_pressed);
+    draw_button_fill(
+        session, backdrop, theme, scale, 3, box_r, hover, pressed, alpha,
+    )
+}
+
+/// The hover / pressed fill of a small title-row button (the up button, the view button);
+/// `key` names its glass lens among the row's.
+#[allow(clippy::too_many_arguments)]
+fn draw_button_fill(
+    session: &DrawingSession<'_>,
+    backdrop: &Backdrop<'_>,
+    theme: &Theme,
+    scale: f32,
+    key: u128,
+    box_r: Rect,
+    hover: f32,
+    pressed: bool,
+    alpha: f32,
+) -> Result<()> {
+    if theme.liquid_glass && (pressed || hover > 0.0) {
         draw_header_glass(
             session,
             backdrop,
             theme,
             scale,
-            3,
+            key,
             box_r,
-            if state.up_pressed { 0.85 } else { 0.45 },
-            alpha
-                * if state.up_pressed {
-                    1.0
-                } else {
-                    state.up_hover
-                },
+            if pressed { 0.85 } else { 0.45 },
+            alpha * if pressed { 1.0 } else { hover },
         )?;
-    } else if state.up_pressed {
+    } else if pressed {
         let pill = session.create_solid_brush(with_alpha(theme.subtle_pressed, alpha))?;
         session.fill_rounded_rect(&RoundedRect::uniform(box_r, 4.0), &pill);
-    } else if state.up_hover > 0.0 {
-        let pill =
-            session.create_solid_brush(with_alpha(theme.subtle_hover, state.up_hover * alpha))?;
+    } else if hover > 0.0 {
+        let pill = session.create_solid_brush(with_alpha(theme.subtle_hover, hover * alpha))?;
         session.fill_rounded_rect(&RoundedRect::uniform(box_r, 4.0), &pill);
     }
     Ok(())
@@ -3087,7 +3175,7 @@ impl FenceChrome {
     }
 
     /// Where a smart fence's count capsule lies in a title row `width` x `title_h` (DIPs; the
-    /// width without a lock glyph's slot), as drawn: the pointer over it gets its infotip.
+    /// width without [`TitleDeco::end_w`]), as drawn: the pointer over it gets its infotip.
     pub fn count_capsule_box(&self, count: &str, width: f32, title_h: f32) -> Rect {
         let w = crate::text::measure_width(count, &self.badge_format) + COUNT_CAPSULE_PAD * 2.0;
         let right = TitleDeco::chevron_box(width, title_h).left - 2.0;
@@ -3331,17 +3419,17 @@ impl FenceChrome {
             16.0
         };
         let glyph_w = deco.glyphs_w();
-        // A locked fence keeps the lock glyph's slot before the chevron: what sits at the right
-        // end (the capsule, the tag) is laid out in a row that much narrower.
-        let lock_w = deco.lock_w();
+        // The view button's place and a locked fence's lock glyph's slot are kept before the
+        // chevron: what sits at the right end (the capsule, the tag) is laid out in a row that
+        // much narrower. The rolled count (`reserve`) stands in the view button's place.
         // A smart fence's count is a capsule at the right end, before the chevron.
         let tag_w = tag
-            .and_then(|t| self.filter_tag_fit(width - lock_w, 0.0, t, count))
+            .and_then(|t| self.filter_tag_fit(width - deco.end_w(), 0.0, t, count))
             .map_or(0.0, |f| f.rect.width() + 6.0);
         let end = width
             - TITLE_RIGHT_RESERVE
-            - lock_w
-            - reserve
+            - deco.lock_w()
+            - deco.view_w().max(reserve)
             - tag_w
             - count.map_or(0.0, |c| self.count_capsule_w(c));
         let title_w = (end - start - glyph_w).max(0.0);
@@ -3386,12 +3474,13 @@ impl FenceChrome {
             + crate::text::measure_width(title, &self.title_format(size)).ceil()
             + 1.0
             + TITLE_RIGHT_RESERVE
-            + deco.lock_w()
+            + deco.end_w()
             + count.map_or(0.0, |c| self.count_capsule_w(c))
     }
 
-    /// `deco` as a single title in a row `width` DIPs wide can show it: the lock glyph gives
-    /// way when its slot would leave the name less than its first two characters. That is a
+    /// `deco` as a single title in a row `width` DIPs wide can show it: the view button's place
+    /// gives way when it would leave the name less than its first two characters (a fence one
+    /// icon wide; its menu has 视图), and then the lock glyph's slot. That is a
     /// fence sized to its narrowest and locked afterwards: the lock keeps it from being
     /// widened, so the glyph cannot ask for room, and the name says more than the mark (the
     /// fence still refuses drags; its menu says 「解除锁定」).
@@ -3401,16 +3490,12 @@ impl FenceChrome {
         count: Option<&str>,
         size: u8,
         width: f32,
-        deco: TitleDeco,
+        mut deco: TitleDeco,
     ) -> TitleDeco {
-        if deco.locked && width < self.lone_title_min_width(title, count, size, deco) {
-            TitleDeco {
-                locked: false,
-                ..deco
-            }
-        } else {
-            deco
-        }
+        let short = |deco| width < self.lone_title_min_width(title, count, size, deco);
+        deco.view = deco.view && !short(deco);
+        deco.locked = deco.locked && !short(deco);
+        deco
     }
 
     /// The up button of a single folder title inside a subfolder: the square around its folder
@@ -3423,7 +3508,7 @@ impl FenceChrome {
         size: u8,
         align: pecofence_core::TitleAlign,
         width: f32,
-        (desktop_icon, locked): (bool, bool),
+        deco: TitleDeco,
         reserve: f32,
         title_h: f32,
     ) -> Rect {
@@ -3431,8 +3516,7 @@ impl FenceChrome {
             folder_icon: true,
             up_button: true,
             search_glyph: false,
-            desktop_icon,
-            locked,
+            ..deco
         };
         let (x, _, _) = self.lone_title_place(title, None, tag, size, align, width, deco, reserve);
         glyph_up_square(x + 8.0, title_h)
@@ -3773,6 +3857,13 @@ impl FenceChrome {
                     session, &backdrop, theme, scale, opacity, style.tint, box_r, lock_a,
                 )?;
             }
+            // The view button on the chevron's other side.
+            if let Some(view) = state.view {
+                let open = 1.0 - roll_t.clamp(0.0, 1.0);
+                self.draw_view_button(
+                    session, &backdrop, theme, scale, opacity, style.tint, view, open,
+                )?;
+            }
             if style.hide_count_and_chevron {
                 return Ok(());
             }
@@ -3788,17 +3879,18 @@ impl FenceChrome {
             return Ok(());
         }
         // Title text; leave room for the roll-up chevron on the right, ellipsize the rest.
-        // A locked fence keeps the lock glyph's slot before the chevron: the count, a smart
-        // fence's capsule and a filter tag are laid out in a row that much narrower.
-        let lock_w = deco.lock_w();
+        // A locked fence keeps the lock glyph's slot before the chevron, a fence of icons the
+        // view button's place: a smart fence's capsule and a filter tag are laid out in a row
+        // that much narrower. The rolled count stands in the view button's place.
+        let (lock_w, end_w) = (deco.lock_w(), deco.end_w());
         let title_width = self
             .title_width(title, style.title_size)
-            .min((width - deco.title_x() - TITLE_RIGHT_RESERVE - lock_w).max(1.0));
+            .min((width - deco.title_x() - TITLE_RIGHT_RESERVE - end_w).max(1.0));
         let sample_x = aligned_x(
             style.title_align,
             width,
             deco.title_x(),
-            width - TITLE_RIGHT_RESERVE - lock_w,
+            width - TITLE_RIGHT_RESERVE - end_w,
             title_width,
         );
         let foreground = header_foreground(
@@ -3865,7 +3957,11 @@ impl FenceChrome {
         };
         if tabs.len() > 1 {
             let strip_fade = match state.strip_clip {
-                Some(clip) => Some(push_strip_fade(session, clip, title_h, chevron_shown)?),
+                Some(clip) => {
+                    // The view button comes with the pointer anywhere over the fence.
+                    let shown = chevron_shown.max(state.view.map_or(0.0, |v| v.alpha));
+                    Some(push_strip_fade(session, clip, title_h, shown)?)
+                }
                 None => None,
             };
             let inset = if theme.liquid_glass { 4.0 } else { 6.0 };
@@ -4215,7 +4311,7 @@ impl FenceChrome {
                     theme,
                     &foreground,
                     count,
-                    width - lock_w,
+                    width - end_w,
                     title_h,
                     title_a,
                     chip_legible,
@@ -4226,7 +4322,7 @@ impl FenceChrome {
                     session,
                     theme,
                     &foreground,
-                    width - lock_w,
+                    width - end_w,
                     title_h,
                     tag,
                     title_count,
@@ -4281,6 +4377,12 @@ impl FenceChrome {
         // the chevron stays fully shown until the height has settled, so an expand started
         // with the pointer off the title row (context menu, keyboard) does not pop it to the
         // hover alpha on its first frame.
+        // The view button in its place before the lock and the chevron.
+        if let Some(view) = state.view {
+            self.draw_view_button(
+                session, &backdrop, theme, scale, opacity, style.tint, view, title_a,
+            )?;
+        }
         if style.hide_count_and_chevron {
             return Ok(());
         }
@@ -4320,6 +4422,47 @@ impl FenceChrome {
         let ink =
             session.create_solid_brush(with_alpha(foreground.text_secondary, alpha.min(1.0)))?;
         session.draw_text(LOCK_GLYPH, &self.glyph_format, &box_r, &ink);
+        Ok(())
+    }
+
+    /// The view button in its box: the up button's hover and pressed fills, its glyph in the
+    /// secondary text colour of what lies behind it (tertiary while pressed).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_view_button(
+        &self,
+        session: &DrawingSession<'_>,
+        backdrop: &Backdrop<'_>,
+        theme: &Theme,
+        scale: f32,
+        opacity: f32,
+        tint: Option<ColorF>,
+        view: ViewButton,
+        title_a: f32,
+    ) -> Result<()> {
+        let alpha = (view.alpha * title_a).min(1.0);
+        if alpha <= 0.0 {
+            return Ok(());
+        }
+        let r = view.rect;
+        draw_button_fill(
+            session,
+            backdrop,
+            theme,
+            scale,
+            9,
+            r,
+            view.hover,
+            view.pressed,
+            alpha,
+        )?;
+        let foreground = header_foreground(backdrop, theme, 10, r, scale, opacity, tint);
+        let color = if view.pressed {
+            foreground.text_tertiary
+        } else {
+            foreground.text_secondary
+        };
+        let ink = session.create_solid_brush(with_alpha(color, alpha))?;
+        session.draw_text(view.glyph, &self.glyph_format, &r, &ink);
         Ok(())
     }
 
@@ -9823,6 +9966,7 @@ mod tests {
             search_glyph: false,
             desktop_icon: true,
             locked: false,
+            view: false,
         };
         assert_eq!(both.title_x(), 16.0 + 2.0 * TitleDeco::ICON_W);
         let glyph = chrome.lone_desktop_box("2026", None, None, 1, Left, 300.0, both, 0.0, 36.0);
@@ -9838,7 +9982,7 @@ mod tests {
             (14.0, 16.0 + TitleDeco::ICON_W)
         );
         // The lone up button keeps its glyph's place with the Task View glyph after it.
-        let up = chrome.lone_up_box("2026", None, 1, Left, 300.0, (true, false), 0.0, 36.0);
+        let up = chrome.lone_up_box("2026", None, 1, Left, 300.0, both, 0.0, 36.0);
         assert_eq!(up.left, 14.0);
     }
 
@@ -10047,6 +10191,75 @@ mod tests {
         );
     }
 
+    /// A fence of icons keeps the view button's 28 DIP place before the lock glyph's slot (or
+    /// the chevron's box) free: the name, a capsule and a filter tag end before it, and the
+    /// rolled count takes that place, so the name loses the larger of the two.
+    #[test]
+    fn a_fence_of_icons_keeps_the_view_buttons_place() {
+        use pecofence_core::TitleAlign::Left;
+        let chrome = FenceChrome::new().unwrap();
+        let chevron = TitleDeco::chevron_box(300.0, 36.0);
+        let lock = TitleDeco::lock_box(300.0, 36.0);
+        let icons = TitleDeco {
+            view: true,
+            ..TitleDeco::default()
+        };
+        let locked = TitleDeco {
+            locked: true,
+            ..icons
+        };
+        let long = "A long title that does not fit the row of this fence at all";
+        for (deco, right) in [(icons, chevron.left), (locked, lock.left)] {
+            let r = deco.view_box(300.0, 36.0);
+            assert_eq!((r.right, r.width(), r.height()), (right, 28.0, 28.0));
+            assert_eq!(r.top, TitleDeco::up_box(36.0).top);
+            let place = |tag, count, reserve| {
+                let (x, _, w) =
+                    chrome.lone_title_place(long, count, tag, 1, Left, 300.0, deco, reserve);
+                x + w
+            };
+            assert!(place(None, None, 0.0) <= r.left);
+            let capsule = chrome.count_capsule_box("128", 300.0 - deco.end_w(), 36.0);
+            assert!(capsule.right <= r.left && place(None, Some("128"), 0.0) <= capsule.left);
+            let tag = ("", "pdf", "3 / 31");
+            let fit = chrome.filter_tag_fit(300.0 - deco.end_w(), 36.0, tag, None);
+            let tag_r = fit.unwrap().rect;
+            assert!(tag_r.right <= r.left && place(Some(tag), None, 0.0) <= tag_r.left);
+            // The rolled count: narrower than the place it costs nothing more, wider the rest.
+            assert_eq!(place(None, None, 20.0), place(None, None, 0.0));
+            assert_eq!(place(None, None, 64.0), place(None, None, 0.0) - 36.0);
+        }
+    }
+
+    /// In a fence too narrow for the name's first two characters beside it the view button's
+    /// place gives way first, then the lock glyph's.
+    #[test]
+    fn the_view_buttons_place_gives_way_to_the_name() {
+        let chrome = FenceChrome::new().unwrap();
+        let title = "季度报告与工作计划";
+        let both = TitleDeco {
+            locked: true,
+            view: true,
+            ..TitleDeco::default()
+        };
+        let bare = chrome.lone_title_min_width(title, None, 1, TitleDeco::default());
+        for (width, want) in [
+            (bare, (false, false)),
+            (bare + 16.0, (true, false)),
+            (bare + 43.0, (true, false)),
+            (bare + 44.0, (true, true)),
+        ] {
+            let deco = chrome.lone_deco_in(title, None, 1, width, both);
+            assert_eq!((deco.locked, deco.view), want, "{width}");
+        }
+        // The left tab column: beside its chevron, none in a column too narrow for both.
+        let chevron = TitleDeco::rail_chevron_box(120.0, 300.0, 100.0, None);
+        let r = TitleDeco::rail_view_box(120.0, 300.0, 100.0, None).unwrap();
+        assert_eq!((r.left, r.top), (chevron.right, chevron.top + 2.0));
+        assert!(TitleDeco::rail_view_box(96.0, 300.0, 100.0, None).is_some());
+        assert!(TitleDeco::rail_view_box(80.0, 300.0, 100.0, None).is_none());
+    }
+
     /// A locked fence keeps the lock glyph's 16 DIP slot before the chevron's box free: the
     /// title, a smart fence's capsule and a filter tag end that much earlier; an unlocked fence
     /// gives its title the room.
@@ -10111,39 +10324,22 @@ mod tests {
             search_glyph: false,
             desktop_icon: false,
             locked: false,
+            view: false,
         };
         assert_eq!(up.title_x(), 16.0 + TitleDeco::ICON_W);
-        let left = chrome.lone_up_box("2026", None, 1, Left, 300.0, (false, false), 0.0, 36.0);
+        let left = chrome.lone_up_box("2026", None, 1, Left, 300.0, up, 0.0, 36.0);
         assert_eq!(
             (left.left, left.top, left.right, left.bottom),
             (14.0, 8.0, 34.0, 28.0)
         );
         // It moves with the title, which keeps clear of the rolled count.
-        let right = chrome.lone_up_box(
-            "2026",
-            None,
-            1,
-            Right,
-            300.0,
-            (false, false),
-            ROLLED_COUNT_W,
-            36.0,
-        );
+        let right = chrome.lone_up_box("2026", None, 1, Right, 300.0, up, ROLLED_COUNT_W, 36.0);
         assert!(right.left > left.left);
         assert!(right.right <= 300.0 - TITLE_RIGHT_RESERVE - ROLLED_COUNT_W);
         // And of a filter tag, as drawn (one layout for both).
         let tag = ("", "pdf", "3 / 31");
         let tag_r = chrome.filter_tag_fit(300.0, 36.0, tag, None).unwrap().rect;
-        let tagged = chrome.lone_up_box(
-            "2026",
-            Some(tag),
-            1,
-            Right,
-            300.0,
-            (false, false),
-            0.0,
-            36.0,
-        );
+        let tagged = chrome.lone_up_box("2026", Some(tag), 1, Right, 300.0, up, 0.0, 36.0);
         assert!(tagged.right <= tag_r.left, "{tagged:?} {tag_r:?}");
         // With the glyph hidden, the button stays at the far left.
         let hidden = TitleDeco {
@@ -10152,6 +10348,7 @@ mod tests {
             search_glyph: false,
             desktop_icon: false,
             locked: false,
+            view: false,
         };
         assert!(hidden.up_at_left());
         assert_eq!(hidden.title_x(), 16.0 + TitleDeco::UP_W);
