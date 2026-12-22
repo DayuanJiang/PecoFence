@@ -575,6 +575,14 @@ impl App {
         asked
     }
 
+    /// The desktop icons show again after the desktop's menu was open while they were hidden:
+    /// from then on Explorer's undo may do nothing (`shell_icons::end_lost_name_edit`).
+    pub(super) fn end_lost_name_edit(&mut self) {
+        if let Some(view) = self.desktop_view() {
+            pecofence_platform::shell_icons::end_lost_name_edit(view);
+        }
+    }
+
     /// 「立即应用」 (settings page, tray menu, 快速添加): sorts the desktop by the rules and notes
     /// the moves for Ctrl+Z. Returns how many icons moved and the step's id (None: nothing
     /// moved, no step).

@@ -4,10 +4,12 @@
 # with its 「显示桌面图标」 off and on again): Ctrl+Z, Delete and F2 did nothing on the desktop from
 # then on, and Ctrl+Z in a fence brought no deleted file back, until Explorer was started again.
 # The name box ends by Esc, Enter, a click beside, a second 新建, a typed name; the icons come back
-# by PecoFence's end, by 「临时显示 Windows 桌面」 and by the watchdog after PecoFence was ended from outside. After each:
-# Delete and Ctrl+Z on the desktop, and in a fence of the next PecoFence.
+# by PecoFence's end, by 「临时显示 Windows 桌面」, by the setting 隐藏 Windows 桌面图标, by Windows' own menu
+# and by the watchdog after PecoFence was ended from outside. After each: Delete and Ctrl+Z on the
+# desktop, and in a fence of the next PecoFence. The icons keep their places, Windows' own and
+# those of 「桌面」 with 自由摆放.
 trap { PfTrap $_; continue }
-Add-Type 'using System; using System.Runtime.InteropServices; public static class Un { [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l); }'
+Add-Type 'using System; using System.Runtime.InteropServices; public static class Un { [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l); [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string t); [DllImport("user32.dll")] static extern IntPtr GetShellWindow(); public static IntPtr List() { return FindWindowExW(FindWindowExW(GetShellWindow(), IntPtr.Zero, "SHELLDLL_DefView", null), IntPtr.Zero, "SysListView32", null); } }'
 # Explorer started again, so that a fault of one case does not reach the next (start-before-shell.ps1
 # has the reasons), and without the name of the test instance in its environment.
 function UnExplorer() {
@@ -66,6 +68,22 @@ function UnBegin() {
   if (-not (PfFence 'UA')) { ClearFences | Out-Null; Pf fence create --title UA --rect '300,160,420,260' | Out-Null }
   foreach ($r in @(Rules)) { Pf rule remove $r.id | Out-Null }
 }
+# 查看 › 显示桌面图标 in Windows' own menu.
+function UnWindowsMenu() {
+  $p = FreeSpot 780 480
+  [G]::KeyDown(0x10); [G]::RClick($p[0], $p[1]); [G]::KeyUp(0x10)
+  $h = MenuWin 6; Start-Sleep -Milliseconds 400
+  MenuPick '^View$' $h | Out-Null; Start-Sleep -Milliseconds 900
+  $sub = @([W]::Tops('#32768')) | Where-Object { (MenuTexts $_) -match 'Show desktop icons' } | Select-Object -First 1
+  if (-not $sub) { Log 'no View submenu'; CloseMenus; return }
+  MenuPick 'Show desktop icons' $sub | Out-Null; Start-Sleep -Seconds 2
+}
+. C:\pf\kit\deskicons.ps1
+function UnInbox() { return @(PfJson fence list) | Where-Object { $_ -and $_.kind -eq 'inbox' } | Select-Object -First 1 }
+function UnPlaces() {
+  $f = PfJson fence get (UnInbox).id; if ($f.fence) { $f = $f.fence }
+  return "Windows: $((@([DeskIcons]::List()) | Where-Object { $_ -notmatch 'New ' } | Sort-Object) -join '; ') / PecoFence: $($f.desktopCells | ConvertTo-Json -Compress)"
+}
 CloseWindows
 foreach ($way in 'Esc', 'Enter', 'a click beside', 'a second new file', 'a typed name') {
   Case "the name box ended by $way, then PecoFence ends"
@@ -92,6 +110,22 @@ Pf windows-desktop start | Out-Null; Start-Sleep -Seconds 2
 UnDesktop "Windows' desktop shown for a while"
 Pf windows-desktop end | Out-Null; Start-Sleep -Seconds 2
 UnFence 'the fences back'
+
+foreach ($by in 'the setting', "Windows' own menu") {
+  Case "the icons back by $by"
+  UnBegin; Pf fence set (UnInbox).id freePlacement true | Out-Null; Start-Sleep -Seconds 1
+  UnNew
+  Check "$($by): the new file has PecoFence's name box" ((WaitWin 'PecoFence.Rename' 3) -ne [IntPtr]::Zero) (Fg)
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 700
+  $places = UnPlaces
+  if ($by -eq 'the setting') { Pf settings set hideRealIcons false | Out-Null; Start-Sleep -Seconds 2 } else { UnWindowsMenu }
+  $shown = [G]::IsWindowVisible([Un]::List())
+  $now = UnPlaces
+  Check "$($by): the icons show and keep their places" ($shown -and $now -eq $places -and $now -match 'Windows: .+ / PecoFence: \{.+') "shown $shown; before $places; after $now"
+  UnDesktop $by
+  if ($by -eq 'the setting') { Pf settings set hideRealIcons true | Out-Null; Start-Sleep -Seconds 2 } else { UnWindowsMenu }
+  UnFence "$by, hidden again"
+}
 
 Case 'the icons back by the watchdog'
 UnBegin; UnNew; [G]::Press(0x1B); Start-Sleep -Milliseconds 700
