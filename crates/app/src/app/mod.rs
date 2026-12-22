@@ -4993,7 +4993,7 @@ impl App {
                 } else if self.light_runs(fence) {
                     self.plugin_row_clicked(fence, target, fraction, dragging, double)
                 } else {
-                    self.script_row_clicked(fence, row, cell, fraction, dragging, double)
+                    self.script_row_clicked(fence, target, fraction, dragging, double)
                 }
             }
             Command::ScriptPressCancelled { fence } => self.plugin_press_cancelled(fence),
@@ -5029,6 +5029,7 @@ impl App {
             } => self.plugin_reordered(fence, target, before),
             Command::ScriptPicturesReady { fence, serial } => self.rows_ready(fence, serial),
             Command::FenceInkChanged { fence, light_text } => {
+                self.script_ink_changed(fence, light_text);
                 self.plugin_ink_changed(fence, light_text)
             }
             Command::PluginLineClosed {
