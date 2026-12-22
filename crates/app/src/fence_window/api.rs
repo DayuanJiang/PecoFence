@@ -2949,8 +2949,9 @@ impl FenceWindow {
         });
     }
 
-    /// Width the window expands to and the horizontal anchor it narrows against while collapsed
-    /// to its left tab column (`Left`) or rolled to a compact title row (`compact_align`).
+    /// Width the window expands to and the side edge it keeps while it is narrower: collapsed to
+    /// its left tab column (`Left`), rolled to a compact title row (`compact_align`), or on its
+    /// way back from one of them (the edge that opening keeps).
     pub fn collapsed_expanded_span_px(&self) -> Option<(i32, HorizontalAnchor)> {
         let guard = self.view.try_borrow().ok()?;
         let v = guard.as_ref()?;
@@ -2959,12 +2960,12 @@ impl FenceWindow {
         } else if v.compact_collapsed {
             Some((v.expanded_w_px, v.compact_align))
         } else {
-            None
+            let opening = v.roll_anim.as_ref().and_then(|a| a.width);
+            opening.map(|a| (v.expanded_w_px, a.align))
         }
     }
 
-    /// Width the window expands to while it is collapsed to its left tab column or rolled to
-    /// a compact title row (None otherwise: the window has its expanded width).
+    /// Width the window expands to while it is narrower (None otherwise: it has that width).
     pub fn collapsed_expanded_width_px(&self) -> Option<i32> {
         self.collapsed_expanded_span_px().map(|(ew, _)| ew)
     }

@@ -741,13 +741,13 @@ impl App {
                 {
                     rect.bottom = rect.top + full;
                 }
-                // Collapsed to its left tab column or compacted to its title row: the saved rect is
-                // the open one, which reaches out from the side the row keeps (`rect` is that rect
-                // already when the CLI or undo placed the fence). A row that no longer stands where
-                // that side puts it was dragged: it takes the side it stands at now.
+                // Collapsed to its left tab column, compacted to its title row or still on its way
+                // back from there: the saved rect is the open one, never a passing width, and
+                // reaches out from the side the row keeps (`rect` is that rect already when the CLI
+                // or undo placed the fence). A row that no longer stands where that side puts it was
+                // dragged: it takes the side it stands at now.
                 let mut held = None;
-                if rolled
-                    && let Some((ew, side)) = w.collapsed_expanded_span_px()
+                if let Some((ew, side)) = w.collapsed_expanded_span_px()
                     && rect.right - rect.left < ew
                 {
                     let row = rect;
