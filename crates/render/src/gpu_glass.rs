@@ -296,6 +296,8 @@ pub struct Stats {
     pub map_builds: u64,
     pub control_frames: u64,
     pub control_map_builds: u64,
+    /// The lenses of controls alive now (the roll arrow's, a tab's, a hovered button's).
+    pub controls: u64,
 }
 
 /// kube.io's SVG chain: displace the backdrop once, let a strongly saturated copy of the
@@ -590,7 +592,23 @@ impl GpuGlass {
         *self = Self::default();
     }
     pub fn stats(&self) -> Stats {
-        self.stats
+        Stats {
+            controls: self.controls.len() as u64,
+            ..self.stats
+        }
+    }
+
+    /// Drawing has gone quiet: the lens of a control that the last frame did not draw goes
+    /// (a hovered button's, once the pointer has left it). `draw` drops such a lens only two
+    /// frames later, and a fence at rest draws none: the lens stayed until the pointer came
+    /// back to the fence, about 90 KB each in software drawing. The lenses `draw` keeps for
+    /// good (keys under 5) stay. Returns how many went.
+    pub fn drop_idle_controls(&mut self) -> usize {
+        let before = self.controls.len();
+        let frames = self.stats.frames;
+        self.controls
+            .retain(|key, control| *key < 5 || control.frame >= frames);
+        before - self.controls.len()
     }
     pub fn failed(&self) -> bool {
         self.failed

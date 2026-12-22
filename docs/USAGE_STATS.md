@@ -168,7 +168,8 @@ from a few central places of the program:
   `rules.apply`, `snapshots.save`, `snapshots.restore`, `snapshots.delete`, `config.import`,
   `backups.restore`.
 - **A command of the program**, one name for each thing a click, a key or a drop asks it to do:
-  `fence_dropped` (a fence was moved), `toggle_roll_up`, `fit_to_content`, `commit_expanded`,
+  `fence_dropped` (a fence was moved), `toggle_roll_up`, `toggle_view` (the view button of a
+  title row), `fit_to_content`, `commit_expanded`,
   `launch_item`, `run_as_admin`, `move_items`, `reorder_items`, `drop_into_folder`, `drag_out_finished`,
   `portal_enter`, `portal_up`, `portal_forward`, `open_portal_folder`, `focus_next_fence`,
   `merge_fence`, `set_column_widths`, `switch_tab`, `detach_tab`, `cancel_detach`,

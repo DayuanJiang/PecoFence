@@ -632,8 +632,9 @@ impl FenceViewState {
         // end its clip uses; otherwise the next tab lands whole under a resting pointer after
         // each hover switch, and the switches run on to the last tab.
         // A locked fence keeps the lock glyph's slot before the chevron's place clear, with
-        // the chevron hidden too.
-        let lock_w = self.deco.lock_w();
+        // the chevron hidden too, and a row with a tab of icons the view button's place, which
+        // the rolled count takes.
+        let (lock_w, view_w) = (self.deco.lock_w(), self.row_deco().view_w());
         let reserve = if self.behavior.hide_count_and_chevron.get() {
             if lock_w > 0.0 {
                 TAB_RIGHT_RESERVE + lock_w
@@ -649,8 +650,9 @@ impl FenceViewState {
                     self.deco.title_x(),
                     self.rolled_count_room(),
                 )
+                .max(view_w)
         } else {
-            TAB_RIGHT_RESERVE + lock_w
+            TAB_RIGHT_RESERVE + lock_w + view_w
         };
         (TAB_LEFT, (width - reserve).max(TAB_LEFT))
     }
@@ -687,10 +689,9 @@ impl FenceViewState {
         }
         let scroll = self.tab_scroll.get();
         let width = self.chrome_panel.size_px().0 as f32 / self.scale();
-        // The lock glyph shows whenever the pointer is over the fence, not only on the title
-        // row: a locked fence's strip never runs on under its slot.
+        // A locked fence's strip never runs on under the lock glyph's slot.
         let rest_right = if self.locked {
-            end
+            end + self.row_deco().view_w()
         } else {
             (width - TAB_LEFT).max(end)
         };
@@ -1000,12 +1001,14 @@ impl FenceViewState {
             self.rolled_count_room()
         };
         let lock = self.deco.lock_w();
+        // The count stands in the view button's place, which is kept without one too.
+        let count_or_view = count.max(self.row_deco().view_w());
         let dip = if self.tabs.len() > 1 {
             let span = tab_strip_span(&self.tab_natural_widths(), None);
             let end = if hide && lock == 0.0 {
                 TAB_LEFT
             } else {
-                TAB_RIGHT_RESERVE + lock + count
+                TAB_RIGHT_RESERVE + lock + count_or_view
             };
             TAB_LEFT + span + end
         } else {
@@ -1023,9 +1026,9 @@ impl FenceViewState {
             // The count shows only where the row keeps 64 DIPs for the name and 44 for the
             // chevron beside it (`header_count_width`).
             if count > 0.0 {
-                row.max(self.deco.title_x() + 64.0 + 44.0 + lock) + count
+                row.max(self.deco.title_x() + 64.0 + 44.0 + lock) + count_or_view
             } else {
-                row
+                row + count_or_view
             }
         };
         ((dip * self.scale()).ceil() as i32).clamp(1, self.expanded_w_px.max(1))

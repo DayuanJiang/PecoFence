@@ -162,6 +162,9 @@ impl FenceWindow {
             deco: TitleDeco::default(),
             up_hovered: false,
             chevron_hovered: false,
+            view_hovered: false,
+            view_click: None,
+            view_rest_at: None,
             pressed: None,
             pressed_script_id: None,
             press_inside: false,
@@ -1986,6 +1989,7 @@ impl FenceWindow {
                 search_glyph,
                 desktop_icon: v.deco.desktop_icon,
                 locked: v.deco.locked,
+                view: false,
             };
             let changed = v.deco != deco || v.navigate_folders != navigate_folders;
             let portal_changed = v.is_portal != is_portal || v.portal_missing != folder_missing;
@@ -2765,6 +2769,7 @@ impl FenceWindow {
             }
             v.queue.push(Command::EndHoverFront(v.hwnd));
             tracing::info!(fence = %v.fence_id, "hover expansion kept open: the chevron turns");
+            v.hold_view_button("a hover expansion is kept open");
             // The chevron turns from the rolled glyph to the open one: the click's answer.
             let _ = v.redraw_chrome_only();
         });
@@ -3765,6 +3770,15 @@ impl FenceWindow {
     /// How many redraws of this fence failed with an error that is no device loss.
     pub fn redraws_failed(&self) -> u32 {
         (self.view.borrow().as_ref()).map_or(0, |v| v.redraw_failures.failed)
+    }
+
+    /// Drawing has gone quiet: the Liquid Glass lenses of controls the last frame did not draw
+    /// go (`GpuGlass::drop_idle_controls`). How many went.
+    pub fn drop_idle_glass(&self) -> usize {
+        let guard = self.view.try_borrow().ok();
+        (guard.as_ref().and_then(|g| g.as_ref()))
+            .and_then(|v| v.gpu_glass.try_borrow_mut().ok())
+            .map_or(0, |mut glass| glass.drop_idle_controls())
     }
 
     /// After the render stack rebuilt its device: new surfaces on the same visuals + redraw.

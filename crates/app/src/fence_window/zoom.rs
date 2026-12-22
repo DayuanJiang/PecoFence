@@ -62,6 +62,7 @@ impl FenceViewState {
             && self.hit_item(x, y).is_none()
             && !self.title_row_at(x, y)
             && !self.chevron_at(x, y)
+            && !self.view_button_at(x, y)
             && !self.up_button_at(x, y)
             && !self.count_capsule_at(x, y)
             && !self.lock_glyph_at(x, y)

@@ -148,6 +148,7 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
     let on_control = v.tab_at(left, top).is_some()
         || v.up_button_at(left, top)
         || v.chevron_at(left, top)
+        || v.view_button_at(left, top)
         || v.filter_tag_clear_at(left, top);
     let clear_of_edges = if in_rail {
         rolled || (left >= border && bottom > border)
@@ -252,6 +253,7 @@ pub(super) fn on_ncmousemove(
         // A title press on a locked fence that turns into a drag: the lock glyph pulses.
         v.note_lock_drag((msg::lo_i16(lparam), msg::hi_i16(lparam)));
         v.forget_arrow_click((msg::lo_i16(lparam), msg::hi_i16(lparam)));
+        v.forget_view_rest((msg::lo_i16(lparam), msg::hi_i16(lparam)));
         // Beside a left tab column the column is the title bar (the only caption area there).
         let top = window::window_rect(hwnd).top;
         let is_title = wparam as isize == msg::HTCAPTION
@@ -591,9 +593,9 @@ pub(super) fn on_nclbuttonup(
 
 pub(super) fn on_nclbuttondblclk(
     h: &HandlerCtx,
-    _hwnd: HWND,
+    hwnd: HWND,
     wparam: usize,
-    _lparam: isize,
+    lparam: isize,
 ) -> Option<isize> {
     let HandlerCtx { view, queue, .. } = h;
     let fence_id = h.fence_id;
@@ -609,6 +611,18 @@ pub(super) fn on_nclbuttondblclk(
         return Some(0);
     }
     if wparam as isize == msg::HTCAPTION {
+        // The second press of a double-click on the view button, whose place the first
+        // click's view change gave to the title: nothing, as on the button itself.
+        let pt = window::screen_to_client(
+            hwnd,
+            pecofence_platform::POINT {
+                x: msg::lo_i16(lparam),
+                y: msg::hi_i16(lparam),
+            },
+        );
+        if (view.borrow().as_ref()).is_some_and(|v| v.view_click_again(pt.x, pt.y)) {
+            return Some(0);
+        }
         let suppressed = view
             .borrow_mut()
             .as_mut()
