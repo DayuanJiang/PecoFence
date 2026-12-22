@@ -75,8 +75,25 @@ function DmPick($p) {
   Start-Sleep -Milliseconds 700
   return $t
 }
+# Explorer leaves by its own exit command (start-before-shell.ps1), so Windows starts no new one.
+# One that has had a folder window keeps its process and is ended. The new one is started here,
+# without the name of a test instance: Explorer gives its environment to what the row starts.
+Add-Type 'using System; using System.Runtime.InteropServices; public static class Dm { [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l); }'
+function DmExplorerLeaves() {
+  [Dm]::PostMessageW([G]::FindWindowW('Shell_TrayWnd', [NullString]::Value), 0x5B4, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  for ($k = 0; $k -lt 40 -and (Get-Process explorer -ErrorAction SilentlyContinue); $k++) { Start-Sleep -Milliseconds 250 }
+  foreach ($p in @(Get-Process explorer -ErrorAction SilentlyContinue)) { & taskkill.exe /f /pid $p.Id 2>&1 | Out-Null }
+  Start-Sleep -Seconds 1
+  return (-not (Get-Process explorer -ErrorAction SilentlyContinue))
+}
+function DmExplorerBack() {
+  Start-Process explorer.exe
+  for ($k = 0; $k -lt 60 -and [G]::FindWindowW('Progman', [NullString]::Value) -eq [IntPtr]::Zero; $k++) { Start-Sleep -Milliseconds 500 }
+  Start-Sleep -Seconds 12
+}
 Remove-Item $DmKey -Recurse -Force -ErrorAction SilentlyContinue
 CloseWindows
+DmExplorerLeaves | Out-Null; DmExplorerBack
 
 if ($Part -eq 'T') {
   Case 'pictures'
@@ -92,22 +109,27 @@ if ($Part -eq 'T') {
   PfQuit
   Check 'the pictures are made' ($null -ne $pt) ''
 } else {
-Case 'off as it comes, on by its setting'
+Case 'on as it comes, gone by its setting'
 DmStart $DmMy
 Ipf settings set language en | Out-Null
 # A card at the bottom right would take the right-clicks there.
 Ipf settings set featureTips false | Out-Null
 CloseNotice | Out-Null
-Check 'a new copy has the switch off and writes no entry' ((Ipf settings get desktopMenuNewFence) -match 'false' -and (DmEntry) -eq 'none') (DmEntry)
+$e = DmWaitEntry '^New fence'
+Check 'a new copy has the switch on, and the entry starts this copy' ((Ipf settings get desktopMenuNewFence) -match 'true' -and $e -eq "New fence | $DmMy\pecofence.exe,0 | `"$DmMy\pecofence.exe`" --portable --new-fence") $e
+$under = try { [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Classes\DesktopBackground\Shell\PecoFence.NewFence', $true).CreateSubKey('x') | Out-Null; 'an ordinary key' } catch { $_.Exception.InnerException.Message }
+Check 'Windows drops the entry with the session (its key is volatile)' ($under -match 'volatile') $under
+Ipf settings set desktopMenuNewFence false | Out-Null; Start-Sleep -Milliseconds 700
+Check 'switched off, nothing is left in the registry' (-not (Test-Path $DmKey)) (DmEntry)
 $spot = FreeRect (S 420) (S 320) (S 760) (S 160)
 $at = @(($spot[0] + 20), ($spot[1] + 20))
 $h = DmMenu $at; $texts = MenuTexts $h; CloseMenus
-Check 'the desktop''s menu has no such row' ($texts -match 'Refresh' -and $texts -notmatch 'New fence') $texts
+Check 'and the desktop''s menu has no such row' ($texts -match 'Refresh' -and $texts -notmatch 'New fence') $texts
 # Another program's entry beside ours stays.
 New-Item "$DmKey\Shell\Other\command" -Force | Out-Null; Set-ItemProperty "$DmKey\Shell\Other" MUIVerb 'Other program'
 Ipf settings set desktopMenuNewFence true | Out-Null
 $e = DmWaitEntry 'New fence'
-Check 'switched on, the entry starts this copy' ($e -eq "New fence | $DmMy\pecofence.exe,0 | `"$DmMy\pecofence.exe`" --portable --new-fence") $e
+Check 'switched on again, the entry is back' ($e -eq "New fence | $DmMy\pecofence.exe,0 | `"$DmMy\pecofence.exe`" --portable --new-fence") $e
 
 Case 'the row makes a fence where the desktop was clicked'
 $before = @(DmFences)
@@ -149,12 +171,41 @@ $h = DmMenu $spot; $t = MenuPick '^新建栅栏$' $h
 WaitWin 'PecoFence.Control' 25 -Hidden | Out-Null; $box = (WaitWin 'PecoFence.Rename' 15) -ne [IntPtr]::Zero
 Check 'and the row then starts PecoFence, which makes the fence' ($t -and $box) "row '$t', name box $box"
 [G]::Press(0x1B); Start-Sleep -Milliseconds 700
-Ipf settings set desktopMenuNewFence false | Out-Null
-Start-Sleep -Milliseconds 700
-Check 'switched off, nothing is left in the registry' (-not (Test-Path $DmKey)) "$(@(Get-ChildItem $DmKey -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', ')"
-Ipf settings set desktopMenuNewFence true | Out-Null; DmWaitEntry '新建栅栏' | Out-Null
+
+Case 'two copies in two folders'
+$second = "$PfRun\second"; New-Item -ItemType Directory -Force $second | Out-Null; Copy-Item "$PfBin\*" $second -Force
+Start-Process "$second\pecofence.exe" -ArgumentList '--portable' -WorkingDirectory $second; Start-Sleep -Seconds 5
+[Dm]::PostMessageW([G]::FindWindowW('PecoFence.Settings', [NullString]::Value), 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+Check 'the second one started beside the first leaves the entry as it is' ((DmEntry) -match [regex]::Escape("$moved\pecofence.exe`" --portable") -and @(Get-Process pecofence).Count -eq 1) (DmEntry)
+Get-Process pecofence-watchdog, pecofence -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 1
+$script:CliExe = "$second\pecofence-cli.exe"
+DmStart $second
+$e = DmWaitEntry 'second'; Check 'started after a crash of the first, it has the entry' ($e -match [regex]::Escape("$second\pecofence.exe`" --portable --new-fence")) $e
 PfQuit
-Check 'nor after the end with it on' (-not (Test-Path $DmKey)) "$(@(Get-ChildItem $DmKey -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', ')"
+Check 'its end takes the entry away' (-not (Test-Path $DmKey)) (DmEntry)
+
+Case 'a start while Explorer is not there yet'
+if (-not (DmExplorerLeaves)) { Log 'Explorer did not leave' }
+Start-Process "$second\pecofence.exe" -ArgumentList '--portable' -WorkingDirectory $second; Start-Sleep -Seconds 6
+$gone = -not (Get-Process explorer -ErrorAction SilentlyContinue)
+DmExplorerBack
+$e = DmWaitEntry 'second' 20
+Ipf settings set featureTips false | Out-Null; CloseNotice | Out-Null; CloseWindows
+$spot = FreeSpot (S 900) (S 300); $before = @(DmFences)
+$t = DmPick $spot; $new = DmNew $before; [G]::Press(0x1B); Start-Sleep -Milliseconds 700
+Check 'the entry is there and its row makes a fence' ($gone -and $e -match 'second' -and $t -and $new) "no Explorer at the start: $gone; $e; fence '$($new.title)'"
+
+Case 'the folder deleted after a crash'
+Get-Process pecofence-watchdog, pecofence -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 2
+Remove-Item $second -Recurse -Force -ErrorAction SilentlyContinue
+$h = DmMenu $spot; $t = MenuPick '^(New fence|新建栅栏)$' $h; Start-Sleep -Seconds 3
+$boxes = @([W]::Tops('#32770')); Shot 'folder-deleted'
+Check 'the row stands until the session ends; a click on it does nothing, without a box' ((-not (Test-Path "$second\pecofence.exe")) -and $t -and $boxes.Count -eq 0 -and (Fg) -match 'Progman|WorkerW') "row '$t'; $($boxes.Count) boxes; in front: $(Fg)"
+$script:CliExe = "$moved\pecofence-cli.exe"
+DmStart $moved
+$e = DmWaitEntry 'moved'; Check 'the next start of any copy takes the entry over' ($e -match [regex]::Escape("$moved\pecofence.exe`"")) $e
+PfQuit
+Check 'nothing is left after its end' (-not (Test-Path $DmKey)) "$(@(Get-ChildItem $DmKey -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', ')"
 $bad = @(Get-Content (UserLog) | Select-String ' (ERROR|WARN) ' | Where-Object { $_ -notmatch 'stale icons-hidden marker' } | Select-Object -First 3)
 Check 'no error in the log' ($bad.Count -eq 0) "$bad"
 ScaleBack
