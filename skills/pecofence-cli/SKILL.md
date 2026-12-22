@@ -147,8 +147,8 @@ change something). Find a fence that runs the plugin: `script.path` is `plugin:<
 '{"text":"Pay the rent"}' | pecofence-cli plugin call todo add --fence Work --stdin
 ```
 
-Use `--stdin`: Windows PowerShell 5.1 takes the quotes out of `--json '{"a":1}'` (`--json '{}'` is
-fine). The plugin's result is on stdout as it is. `plugin_error` is the plugin's own refusal
+Use `--stdin`: Windows PowerShell 5.1 takes the quotes out of `--json '{"a":1}'`. A method without
+arguments needs neither. The plugin's result is on stdout as it is. `plugin_error` is the plugin's own refusal
 (`details.pluginCode`). After a `timeout` with `details.outcome` `unknown`, read the plugin's state
 before you repeat a call that changes something.
 
