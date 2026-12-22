@@ -21,7 +21,7 @@ const fixture = {
     showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 'followTheme', labelSize: 'normal', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
-    rollUp: { hoverPeek: true, clickToExpand: false, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
+    rollUp: { hoverPeek: true, clickToExpand: false, hoverSpeed: 'normal', rollSpeed: 'normal', pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
     snapping: { enabled: true, gapPx: 8, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false },
     tools: { enabled: false, clockSeconds: false, dialogJump: false, everything: false, allowSystem: false },
   },
@@ -1379,7 +1379,7 @@ async function runTests() {
     const sel = doc.querySelector('[data-bind=labelSize]'), card = sel.closest('.card');
     assert([...sel.options].map(o => o.value + '=' + o.textContent).join() === 'small=小,normal=标准,large=大,extraLarge=特大', 'Options: ' + [...sel.options].map(o => o.value + '=' + o.textContent).join());
     assert(sel.value === 'normal' && card.previousElementSibling.querySelector('#fontFamily'), 'Default not shown, or not right under 字体: ' + sel.value);
-    change(doc, 'labelSize', 'large'); await settle();
+    sel.value = 'large'; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle();
     const patch = frame.contentWindow.testMessages.filter(m => m.type === 'patchSettings').at(-1);
     assert(patch && patch.settings.labelSize === 'large', 'Not posted: ' + JSON.stringify(patch && patch.settings.labelSize));
     const box = doc.getElementById('settingsSearch');
@@ -2311,7 +2311,26 @@ async function runTests() {
     assert(list.value === 'click', 'Both on not shown as click');
     change(doc, 'rollExpand', 'hover'); await settle();
   });
-  await test('展开快慢 shows while a rolled fence expands on hover or tabs switch on hover', async () => {
+  await test('展开动画快慢 stands under 悬停等待时间 (展开快慢 up to 0.5.6), shows with every way of opening, posts the choice, and the old name finds the wait (feedback #280)', async () => {
+    const sel = doc.querySelector('[data-bind="rollUp.rollSpeed"]'), card = sel.closest('.card');
+    const wait = doc.getElementById('hoverSpeedCard'), options = s => [...s.options].map(o => o.value + '=' + o.textContent).join();
+    assert(options(sel) === 'fast=快,normal=默认,slow=慢' && sel.value === 'normal', 'Options: ' + options(sel) + ', shown ' + sel.value);
+    assert(wait.querySelector('.t').textContent === '悬停等待时间' && options(wait.querySelector('select')) === 'fast=短,normal=默认,slow=长', 'The wait: ' + wait.querySelector('.t').textContent + ' ' + options(wait.querySelector('select')));
+    assert(wait.closest('.group').nextElementSibling === card, 'Not right under the wait');
+    change(doc, 'rollExpand', 'double'); await settle();
+    assert(card.offsetHeight > 0 && !sel.disabled, 'Hidden or off with 只在双击标题或点箭头时');
+    change(doc, 'rollExpand', 'hover'); await settle();
+    const pick = async v => { sel.value = v; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle(); };
+    await pick('fast');
+    assert(current().settings.rollUp.rollSpeed === 'fast' && current().settings.rollUp.hoverSpeed === 'normal', 'Posted: ' + JSON.stringify(current().settings.rollUp));
+    await pick('normal');
+    const box = doc.getElementById('settingsSearch');
+    box.value = '展开快慢'; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
+    const found = [...doc.querySelectorAll('#settingsSearchList [role=option] b')].map(b => b.textContent);
+    assert(found.includes('悬停等待时间'), 'Found by the old name: ' + found.join());
+    box.value = ''; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
+  });
+  await test('悬停等待时间 shows while a rolled fence expands on hover or tabs switch on hover', async () => {
     const card = doc.getElementById('hoverSpeedCard'), tabs = doc.querySelector('[data-bind="rollUp.switchTabOnHover"]');
     assert(!card.hidden, 'Hidden with hover expand');
     change(doc, 'rollExpand', 'click'); await settle();

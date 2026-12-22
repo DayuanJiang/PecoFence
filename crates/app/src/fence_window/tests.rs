@@ -2243,7 +2243,7 @@ fn hover_switches_only_to_another_tab() {
 
 #[test]
 fn hover_switch_waits_less_after_the_first_one() {
-    // The first tab waits the hover delay of 「展开快慢」; the tabs after it the short wait.
+    // The first tab waits the hover delay of 「悬停等待时间」; the tabs after it the short wait.
     assert_eq!(tab_hover_wait_ms(400, false), 400);
     assert_eq!(tab_hover_wait_ms(400, true), TAB_HOVER_NEXT_MS);
     assert_eq!(tab_hover_wait_ms(1000, true), TAB_HOVER_NEXT_MS);

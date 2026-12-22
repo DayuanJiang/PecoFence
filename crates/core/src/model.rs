@@ -802,7 +802,7 @@ pub enum QuickHideScope {
     FencesOnly,
 }
 
-/// 「展开快慢」 beside 「收起的栅栏怎么展开」: the hover delay before a rolled fence expands and,
+/// 「悬停等待时间」 (「展开快慢」 up to 0.5.6) under 「收起的栅栏怎么展开」: the hover delay before a rolled fence expands and,
 /// with 「鼠标悬停时切换标签页」, before the tab under the pointer is switched to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -824,6 +824,32 @@ impl HoverSpeed {
             Self::Fast => 150,
             Self::Normal => system,
             Self::Slow => 1000,
+        }
+    }
+}
+
+/// 「展开动画快慢」 (feedback #280): how long a fence takes to open and to roll up on the screen,
+/// however it is opened. Apart from [`HoverSpeed`], the wait before a hover opens it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum RollSpeed {
+    /// Half the time of `normal`.
+    Fast,
+    /// Opens in 333 ms, rolls up in 167 ms.
+    #[default]
+    Normal,
+    /// Twice the time of `normal`.
+    Slow,
+}
+
+impl RollSpeed {
+    /// What takes `normal` at the default speed takes this long.
+    pub fn time(self, normal: std::time::Duration) -> std::time::Duration {
+        match self {
+            Self::Fast => normal / 2,
+            Self::Normal => normal,
+            Self::Slow => normal * 2,
         }
     }
 }
@@ -853,6 +879,9 @@ pub struct RollUpSettings {
     /// time (feedback #98).
     #[serde(default)]
     pub hover_speed: HoverSpeed,
+    /// How long the animation of a fence that opens or rolls up takes (feedback #280).
+    #[serde(default)]
+    pub roll_speed: RollSpeed,
     /// Draw the title (and tabs) only while the mouse is over the fence; a fence's
     /// `appearance.titleOnHover` overrides it.
     #[serde(default)]
@@ -888,6 +917,7 @@ impl Default for RollUpSettings {
             close_grace_ms: 400,
             click_to_expand: false,
             hover_speed: HoverSpeed::Normal,
+            roll_speed: RollSpeed::Normal,
             title_on_hover: false,
             hide_inactive_scrollbar: false,
             push_neighbors: true,
@@ -3769,6 +3799,24 @@ mod tests {
         v.as_object_mut().unwrap().remove("iconAlign");
         let old: FenceView = serde_json::from_value(v).unwrap();
         assert_eq!(old.icon_align, IconAlign::Left);
+    }
+
+    /// 展开动画快慢 (feedback #280): settings from before it run at `normal`, which leaves every
+    /// time as it was; the other two halve and double it.
+    #[test]
+    fn roll_speed_defaults_to_the_times_there_were() {
+        use std::time::Duration;
+        let mut json = serde_json::to_value(Settings::default()).unwrap();
+        json["rollUp"].as_object_mut().unwrap().remove("rollSpeed");
+        let mut settings: Settings = serde_json::from_value(json).unwrap();
+        let open = Duration::from_millis(333);
+        assert_eq!(settings.roll_up.roll_speed.time(open), open);
+        settings.roll_up.roll_speed = RollSpeed::Slow;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["rollUp"]["rollSpeed"], "slow");
+        let back: Settings = serde_json::from_value(json).unwrap();
+        assert_eq!(back.roll_up.roll_speed.time(open), 2 * open);
+        assert_eq!(RollSpeed::Fast.time(2 * open), open);
     }
 
     /// Settings from before `rollUp.hideCountAndChevron` keep the count and chevron; the switch

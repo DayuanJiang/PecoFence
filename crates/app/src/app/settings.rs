@@ -1856,6 +1856,7 @@ impl App {
             .click_to_expand
             .set(new.roll_up.click_to_expand);
         self.ctx.behavior.hover_speed.set(new.roll_up.hover_speed);
+        self.ctx.behavior.roll_speed.set(new.roll_up.roll_speed);
         self.ctx
             .behavior
             .title_on_hover

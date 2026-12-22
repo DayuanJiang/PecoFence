@@ -946,9 +946,11 @@
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE70D;</span><div><div class="t" id="rollExpandTitle">收起的栅栏怎么展开</div><div class="s">停在上面展开的栅栏，鼠标移开后自动收起；单击标题展开的，再单击标题收起；不管选哪种，双击标题或点折叠箭头都能展开和收起</div></div></div>
           <select id="rollExpand" aria-labelledby="rollExpandTitle"><option value="hover">鼠标停在上面时</option><option value="click">单击标题时</option><option value="double">只在双击标题或点箭头时</option></select></div>
-        <div class="card child" id="hoverSpeedCard"><div class="l"><div><div class="t" id="hoverSpeedTitle">展开快慢</div><div class="s">鼠标停多久才展开栅栏，悬停切换标签页也等这么久。刚展开或切换过一个后，接着移到的下一个不用等。“默认”跟随 Windows 的鼠标悬停时间</div></div></div>
-          <select data-bind="rollUp.hoverSpeed" aria-labelledby="hoverSpeedTitle"><option value="fast">快</option><option value="normal">默认</option><option value="slow">慢</option></select></div>
+        <div class="card child" id="hoverSpeedCard"><div class="l"><div><div class="t" id="hoverSpeedTitle">悬停等待时间</div><div class="s">鼠标停多久才展开栅栏，悬停切换标签页也等这么久。刚展开或切换过一个后，接着移到的下一个不用等。“默认”跟随 Windows 的鼠标悬停时间</div></div></div>
+          <select data-bind="rollUp.hoverSpeed" aria-labelledby="hoverSpeedTitle"><option value="fast">短</option><option value="normal">默认</option><option value="slow">长</option></select></div>
       </div>
+      <div class="card"><div class="l"><span class="ic">&#xEC4A;</span><div><div class="t">展开动画快慢</div><div class="s">栅栏展开和收起的动画放得快一些还是慢一些，悬停展开和单击展开都一样。Windows 的动画效果关闭时没有动画</div></div></div>
+        <select data-bind="rollUp.rollSpeed"><option value="fast">快</option><option value="normal">默认</option><option value="slow">慢</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE74B;</span><div><div class="t">展开时把下面的栅栏推开</div><div class="s">收起后它们会回到原位</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.pushNeighbors"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE73F;</span><div><div class="t">收起时缩到标题的宽度</div><div class="s">收起的栅栏只有名称或标签页那么宽，展开后恢复原来的宽度</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.compactRolled"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE740;</span><div><div class="t">双击空白处放大栅栏</div><div class="s">双击栅栏里没有图标的地方，或用鼠标中键点栅栏里任意位置（图标上也行），栅栏放大到屏幕正中，图标一起变大；再双击空白处或再点一下中键回到原位。放大时不能拖动，也不能改大小；“像桌面一样排列”的栅栏不参与</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="zoom.enabled"></div></div>
@@ -1715,6 +1717,8 @@
     ['#wdHotkey', t("搜索别名\x04看桌面|热键|组合键")],
     ['[data-bind=showDesktop]', t("搜索别名\x04最小化|显示桌面")],
     ['#rollExpand', t("搜索别名\x04折叠|卷起|收缩|悬停展开|点击展开")],
+    // Its name up to 0.5.6.
+    ['[data-bind="rollUp.hoverSpeed"]', t("展开快慢")],
     ['[data-bind="snapping.enabled"]', t("搜索别名\x04磁吸|贴边|网格|自动对齐")],
     ['[data-bind="snapping.gapPx"]', t("搜索别名\x04间隔|边距|缝隙")],
     ['[data-bind="peek.enabled"]', t("搜索别名\x04速览|预览|置顶|显示在最前")],
@@ -4085,7 +4089,7 @@
   // 收起与展开 › 收起的栅栏怎么展开: hover (hoverPeek), one title click (clickToExpand, which
   // overrides hover) or neither (double-click or the chevron). A click keeps hoverPeek on, as the
   // old switch did: a file dragged onto a rolled title still opens the fence (dnd.rs).
-  // 展开快慢 is the hover delay of a rolled fence (「鼠标停在上面时」) and of
+  // 悬停等待时间 is the hover delay of a rolled fence (「鼠标停在上面时」) and of
   // 「鼠标悬停时切换标签页」: shown while either is on.
   function renderHoverSpeed() {
     const r = state.settings.rollUp;

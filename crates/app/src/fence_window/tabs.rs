@@ -95,7 +95,7 @@ pub(super) fn hover_switch_target(
     hovered.filter(|&i| enabled && !renaming && n > 1 && i < n && i != active)
 }
 
-/// The wait before the hover switch: the hover delay of 「展开快慢」 (`full`), or the short wait
+/// The wait before the hover switch: the hover delay of 「悬停等待时间」 (`full`), or the short wait
 /// once a hover has switched a tab of the strip (`quick`).
 pub(super) fn tab_hover_wait_ms(full: u32, quick: bool) -> u32 {
     if quick {
@@ -1405,7 +1405,12 @@ impl FenceViewState {
         let rects = self.tab_rects();
         // A pressed tab still within the drag threshold sits in its slot and slides with it.
         let dragged = self.tab_drag.as_ref().filter(|d| d.moved).map(|d| d.index);
-        let dur = self.anim_dur(motion::FAST);
+        // With a fence that opens or rolls up they move at its pace (展开动画快慢).
+        let dur = match self.roll_anim {
+            Some(_) => self.behavior.roll_speed.get().time(motion::FAST),
+            None => motion::FAST,
+        };
+        let dur = self.anim_dur(dur);
         let mut live = false;
         for (i, tab) in self.tabs.iter().enumerate() {
             let Some(&(slot, _)) = rects.get(i) else {

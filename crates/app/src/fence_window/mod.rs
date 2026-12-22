@@ -209,6 +209,8 @@ pub struct Behavior {
     /// How long the pointer rests on a rolled fence before it expands, and on a tab before
     /// the hover switch (`rollUp.hoverSpeed`).
     pub hover_speed: std::cell::Cell<pecofence_core::HoverSpeed>,
+    /// How long a fence takes to open and to roll up (`rollUp.rollSpeed`).
+    pub roll_speed: std::cell::Cell<pecofence_core::RollSpeed>,
     /// Title row drawn only while hovered; at rest the plate starts at the content.
     pub title_on_hover: std::cell::Cell<bool>,
     /// Title (or tab strip) position in the title row (`titleAlign`).
@@ -416,7 +418,7 @@ impl Behavior {
     }
 
     /// The wait before the rolled fence the pointer came to expands: the hover delay of
-    /// 「展开快慢」, or the short wait once a hover has expanded a rolled fence.
+    /// 「悬停等待时间」, or the short wait once a hover has expanded a rolled fence.
     /// With whether it is the short wait, which counts only while the pointer rests
     /// (`handler::arm_peek_open`).
     pub fn peek_open_wait(&self) -> (u32, bool) {

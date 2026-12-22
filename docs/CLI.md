@@ -376,7 +376,7 @@ column; default top),
 `clickToExpand` true expands a rolled fence on one title click, rolls an open one up on the next,
 and ignores `hoverPeek` for the pointer (the page
 keeps `hoverPeek` on with it, so a file dragged onto a rolled title still expands it); both false
-leaves the double-click and the chevron; default hover), `rollUp.hoverSpeed` (the page's 「展开快慢」:
+leaves the double-click and the chevron; default hover), `rollUp.hoverSpeed` (the page's 「悬停等待时间」, 「展开快慢」 up to 0.5.6:
 how long the pointer or a dragged file rests on a rolled fence before it expands, and how long
 the pointer rests on a tab before `rollUp.switchTabOnHover` switches to it, `fast` 150 ms,
 `normal` Windows' mouse hover time (400 ms unless changed), `slow` 1 s; default `normal`; that
@@ -386,6 +386,10 @@ rest on its title row (a pointer that only crosses the row opens nothing), and a
 switch the next tabs of the strip follow the pointer after 50 ms; the full wait is back when
 the pointer has been off the rolled titles, or the tabs, for a second or a mouse button was
 pressed),
+`rollUp.rollSpeed` (the page's 「展开动画快慢」: how long the animation of a fence that opens or rolls
+up takes, on hover and on a click: `fast` 167 ms open and 83 ms closed, `normal` 333 and 167 ms,
+`slow` 667 and 333 ms; default `normal`; Windows' animation effects switched off take the
+animation away whatever it says),
 `rollUp.pushNeighbors` (an expanded fence pushes the
 fences stacked below it down and they slide back when it rolls up; their `rect` stays where it was;
 when they reach the bottom of the work area, a fence opened by a click or by the command line opens
