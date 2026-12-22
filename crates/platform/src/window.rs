@@ -1757,8 +1757,13 @@ pub fn pointer_history(now: POINT) -> (Vec<(u32, POINT)>, (i32, i32)) {
 
 /// The time the pointer's reports carry (`GetTickCount`), now.
 pub fn tick_count() -> u32 {
+    uptime_ms() as u32
+}
+
+/// Monotonic Windows clock shared by the CLI and app processes.
+pub fn uptime_ms() -> u64 {
     // SAFETY: no arguments.
-    unsafe { GetTickCount64() as u32 }
+    unsafe { GetTickCount64() }
 }
 
 /// Sets the pointer to where it is. Nothing moves; Windows takes it as mouse input and looks

@@ -161,7 +161,8 @@ fn typed_settings(saved: &serde_json::Map<String, Value>) -> usize {
 }
 
 impl App {
-    fn light_send(&self, cmd: host::Command) {
+    /// False: there is no plugin thread.
+    pub(super) fn light_send(&self, cmd: host::Command) -> bool {
         // What is sent to a plugin whose main.js is still being read waits for its start and
         // follows it, in its order (a box's text that a held restart let through, a day
         // picked while the restart waited: the new run hears them, as it did when the start
@@ -169,16 +170,27 @@ impl App {
         let fence = match &cmd {
             host::Command::Shown(f, _) | host::Command::Event(f, ..) => Some(*f),
             host::Command::Message(f, ..) => Some(*f),
+            host::Command::Method { fence, .. } => Some(*fence),
             _ => None,
         };
         let mut reading = self.light.reading.borrow_mut();
         if let Some(waiting) = fence.and_then(|f| reading.get_mut(&f)) {
-            return waiting.push(cmd);
+            waiting.push(cmd);
+            return true;
         }
         drop(reading);
-        if let Some((tx, _)) = &self.light.thread {
-            let _ = tx.send(cmd);
-        }
+        (self.light.thread.as_ref()).is_some_and(|(tx, _)| tx.send(cmd).is_ok())
+    }
+
+    pub(super) fn light_method_generation(
+        &self,
+        fence: FenceId,
+        id: &str,
+        version: &str,
+    ) -> Option<u32> {
+        let running = self.light.running.get(&fence)?;
+        let manifest = self.light.host.as_ref()?.manifest(fence)?;
+        (manifest.id == id && manifest.version == version).then_some(running.3)
     }
 
     /// The app's side of the `pf` calls (made with the first plugin or web page call).
@@ -743,6 +755,7 @@ impl App {
         let mut opens: Vec<(FenceId, usize)> = Vec::new();
         for output in outputs {
             let (host::Output::Show(fence, number, _)
+            | host::Output::MethodReply(fence, number, ..)
             | host::Output::Post(fence, number, _)
             | host::Output::Stopped(fence, number, _)
             | host::Output::Listens(fence, number, _)
@@ -753,6 +766,14 @@ impl App {
                 continue;
             };
             match output {
+                host::Output::MethodReply(fence, generation, id, answer) => {
+                    self.finish_method(
+                        fence,
+                        super::plugin_methods::Runtime::Light(generation),
+                        &id,
+                        answer,
+                    );
+                }
                 host::Output::Show(fence, _, mut view) => {
                     let menu = std::mem::take(&mut view.menu);
                     let caption = view.caption.take();

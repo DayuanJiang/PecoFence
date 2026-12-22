@@ -136,6 +136,22 @@ pecofence-cli config export "C:\Users\me\Desktop\pecofence-backup.json"   # sett
 - `peek.showSearch` (default on): every Peek opens with its empty search box; `false`: the box comes
   with the first letter typed.
 
+## Plugins that can be asked to do something
+
+Some plugins offer methods (`plugin list` shows `hasMethods`), for example a to-do plugin that adds a
+task. `plugin describe <pluginId>` lists them with `inputSchema`, `outputSchema` and `mutates` (it can
+change something). Find a fence that runs the plugin: `script.path` is `plugin:<pluginId>` in
+`fence list --fields 'id,title,script.path'`.
+
+```powershell
+'{"text":"Pay the rent"}' | pecofence-cli plugin call todo add --fence Work --stdin
+```
+
+Use `--stdin`: Windows PowerShell 5.1 takes the quotes out of `--json '{"a":1}'`. A method without
+arguments needs neither. The plugin's result is on stdout as it is. `plugin_error` is the plugin's own refusal
+(`details.pluginCode`). After a `timeout` with `details.outcome` `unknown`, read the plugin's state
+before you repeat a call that changes something.
+
 ## Script fences
 
 Each printed line is a row (at most 40 lines, 300 characters each); keep them short.
