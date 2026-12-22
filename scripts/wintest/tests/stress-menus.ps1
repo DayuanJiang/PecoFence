@@ -241,7 +241,7 @@ if (SmOn 'R') {
   RecStop
   SmEsc
   $vc = @($view | Where-Object { $_.state -band 8 }); $sc = @($sort | Where-Object { $_.state -band 8 })
-  Check 'R the chosen layout, icon size and sort order are marked as one of several' (@($vc | Where-Object { $_.state -band 0x200 }).Count -eq $vc.Count -and $vc.Count -eq 2 -and @($sc | Where-Object { $_.state -band 0x200 }).Count -eq 1) "视图: $(@($vc | ForEach-Object { "$($_.text) 0x$('{0:x}' -f $_.state)" }) -join ', '); 排序方式: $(@($sc | ForEach-Object { "$($_.text) 0x$('{0:x}' -f $_.state)" }) -join ', ')"
+  Check 'R the chosen layout, icon size and sort order are marked as one of several' (@($vc | Where-Object { $_.state -band 0x200 }).Count -eq $vc.Count -and $vc.Count -eq 2 -and @($sc | Where-Object { $_.state -band 0x200 }).Count -eq $sc.Count -and $sc.Count -eq 2) "视图: $(@($vc | ForEach-Object { "$($_.text) 0x$('{0:x}' -f $_.state)" }) -join ', '); 排序方式: $(@($sc | ForEach-Object { "$($_.text) 0x$('{0:x}' -f $_.state)" }) -join ', ')"
   # a switch keeps its check mark
   Pf fence set $SmF foldersFirst true | Out-Null; Start-Sleep -Milliseconds 600
   $m = SmFenceMenu; Start-Sleep -Milliseconds 500

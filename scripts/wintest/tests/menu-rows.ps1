@@ -143,6 +143,7 @@ $Known = @(
   @('\| only in this build: sub\|\|Cast to Device$|^[^|]+\| Cast to Device \| only in this build: ', 'Windows'' own row for pictures, music and videos, which File Explorer''s classic menu has: it comes with the flag Explorer builds that menu with (CMF_ASYNCVERBSTATE), which the menu of an icon is built with since 0.5.6; the release before built it without'),
   @('^fence background \| top \| only in this build: row\|[^|]*\|(Filter…|筛选…) ~ Ctrl\+F$', '筛选… in the menu of an ordinary fence: Ctrl+F and this row filter every fence that shows icons in a frame since PR #333 (GitHub #332); the last release had them in folder fences and smart fences only.'),
   @('^fence background \| New \| only in this build: row\|[^|]*\|(Rich Text Document|RTF 文档|RTF 格式)$', 'RTF 文档 in the fence menu''s 新建 where Windows offers it (Windows 10: File Explorer''s own 新建 has it): its starting content is text in the registry, and the last release read starting bytes alone and left the kind out.')
+  @('^[^|]+\| top \| only in this build: row\|[^|]*\|(Rename|重命名) ~ F2$', '重命名 in the menu of several icons, as in File Explorer (feedback #392): one name for all of them; until the next release is the one compared with')
 )
 # On a box with WinRAR (the twelve real programs): the last release's helper told the
 # extensions Windows 6.2, and WinRAR put its entries straight into the menu; this build's has
@@ -467,5 +468,7 @@ if ($has -and $dll) {
   foreach ($k in $ExtKeys) { Remove-Item -LiteralPath $k -Force -ErrorAction SilentlyContinue }
   Remove-Item -Path "HKCU:\Software\Classes\CLSID\$ExtClsid" -Recurse -Force -ErrorAction SilentlyContinue
   foreach ($f in $script:MrFiles) { Remove-Item -LiteralPath $f -Recurse -Force -ErrorAction SilentlyContinue }
+  # The released 0.5.6 ran on this box.
+  ShellAgain
   Check 'the test extension is no longer registered' (-not (Test-Path -LiteralPath $ExtKeys[0]) -and -not (Test-Path -LiteralPath $ExtKeys[1]))
 }

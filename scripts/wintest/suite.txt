@@ -354,9 +354,20 @@ polish-undo-C      1   ec2    debug   polish-undo.ps1                --var Part=
 rename-listing     1   ec2    debug   rename-during-listing.ps1
 polish-undo-D      1   ec2    release polish-undo.ps1                --var Part=D
 polish-undo-E      1   ec2    release polish-undo.ps1                --var Part=E
+# Delete and Ctrl+Z on the desktop and in a fence after 新建 in the desktop's own menu, once the desktop icons were shown again (Explorer lost track of the new file's name edit; fails on 0.5.6). Explorer is started again at every case.
+undo-after-new     7   ec2    release undo-after-new.ps1
 polish-rename      1   ec2    release polish-rename.ps1
+# 「新建栅栏」 in the desktop's own right-click menu (feedback #359): a portable copy without a test instance's name.
+desktop-menu-fence 1   ec2    release desktop-menu-new-fence.ps1
+desktop-menu-fence-150 3 resize release free-placement.ps1           --part A --steps desktop-menu-new-fence.ps1 --var Scale=150
+# F2 and 重命名 on several selected icons (feedback #392), against what File Explorer gives.
+multi-rename       2   ec2    release multi-rename.ps1
+multi-rename-150   4   resize release free-placement.ps1             --part A --steps multi-rename.ps1 --var Scale=150
+multi-rename-public 1  manual release multi-rename.ps1               --var Part=P
 # GitHub #314: what 新建 makes has its name in edit at once, by every way and in every place: a fence's own menu and Ctrl+Shift+N (a plain fence, a folder fence), and the desktop's own menu (「桌面」 arranged like the desktop with and without 自由摆放, a plain 「桌面」, a rule that takes the file into a fence, one that is rolled up); Enter or a click elsewhere keeps the typed name and the item is selected, Esc keeps the default name; the menu's 粘贴 opens no box, nor does an empty file another program writes to the desktop after the menu's own item, after a click on a fence, or after another program's window came to the front. Part H (GitHub #341): the desktop's menu after a right-click where one of Windows' own (hidden) icons stands while another program's window is in front, a click Windows takes without bringing the desktop to the front: the new folder that a rule files has its name box and keeps the typed name in its fence, a zipped folder goes under the click, and the right-click after a menu closed with Esc is noticed too (10 checks fail on 0.5.6).
 new-rename         5   ec2    release gh314-new-rename.ps1
+# The empty window that Explorer keeps of Windows 11's desktop menu comes to the front when a window over it closes (a new fence's name box, a Peek, another program): PecoFence sees no menu then, and the fence, or after a Peek the desktop, has the keyboard.
+desktop-menu-window 2  ec2    release desktop-menu-window.ps1
 # The same part with Windows 11's old desktop menu switched back on (a registry value of pf and a restart of Explorer, both undone at the end): the menu is a classic one, no window comes to the front with it, and it is known by the menu that starts in the desktop's window. Manual because it restarts Explorer on the box.
 new-rename-classic-menu 2 manual release gh314-new-rename.ps1        --var Part=H --var Classic=1
 # Feedback #225 ("无法创建文件夹 文件系统错误（16389）"): Windows 11's desktop menu makes what its 新建 makes inside the icon that is selected among Windows' own desktop icons when the menu opens, and the hidden icon list keeps a selection for good (a file let go on the bare desktop from File Explorer is selected by Explorer). A file and a folder dragged from a File Explorer window onto the bare desktop, then the desktop menu's New > Folder: the folder is made on the desktop, no "Unable to create folder" box, not inside the folder let go there; a selection made through the view is gone within 2 s; with Windows' icons shown their selection stays. 6 of the 10 checks fail on 0.5.6.
@@ -395,6 +406,8 @@ polish-quit-name   1   ec2    release polish-quit-namebox.ps1
 # PecoFence is asked to close (what Windows sends at the end of the session, or when an installer or a package update wants it closed) while a box that takes typing is open: a fence title's name box, an icon's name box, a light plugin's one-line box, box of several lines and number box (typed in on the fence itself, and as the popup with tools.ownEditor off), date picker and colour dialog, a note's editor, a fence's filter box. It ends within 5 s with exit code 0 (with the filter box, 0.4.0 to 0.5.6 stayed for 90 s without a window, ended with 0xC0000409 and the watchdog started it again; the builds of 0.5.7 did the same with every name box and plugin box).
 quit-open-box      3   ec2    release quit-open-box.ps1
 polish-peek        3   ec2    release polish-peek.ps1
+# The same fade and every way a Peek ends, with the search box that comes with a Peek by default.
+polish-peek-box    3   ec2    release polish-peek.ps1                --var Part=AB --var PeekBox=1
 polish-ink-AD      3   ec2    release polish-ink.ps1                 --var Part=AD
 polish-ink-BC      4   ec2    release polish-ink.ps1                 --var Part=BC
 polish-tool-place  2   ec2    release polish-tool-place.ps1
@@ -430,6 +443,8 @@ issues-conflict    5   ec2    release issues-crash.ps1               --var Part=
 shellext-load      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=A
 shellext-hang      2   ec2    release shellext-fault.ps1             --extra @shellext --var Part=H
 dialogs-helper     4   ec2    release dialogs-helper.ps1             --extra @shellext
+# Windows' boxes shown by the helper (delete a folder, replace, empty the bin, 属性, the folder picker, a paste out of a zip) are dark when Windows' mode for apps is, as Explorer's are (GitHub #359).
+dark-dialogs       2   ec2    release dark-dialogs.ps1
 shellext-stall     2   ec2    debug   shellext-fault.ps1             --extra @shellext --var Part=S
 # Feedback #251 (0.5.1): the log splits the wait for an icon's menu into its parts and says when the menu was on screen (a test extension that takes 0.4 s shows in both); Windows' menu object of the last icon menu is kept as File Explorer keeps the selected icon's, so a folder's menu 8 s later does not wait for Windows' helper processes again (parts T and K fail on 0.5.3). Part L: released after five minutes. Part R measures a box with real programs' extensions.
 menu-wait          2   ec2    release 251-menu-wait.ps1              --extra @shellext
@@ -664,6 +679,7 @@ dialog-jump-autodesk 2 manual release dialog-jump-autodesk.ps1
 restore-autoheight 1   ec2    release restore-auto-height.ps1
 # Issues round 2026-11-20: a Peek drop into an Explorer name clash, new icons under a desktop right-click, 自定义… by mouse.
 i1120-peek-drop    2   ec2    release issues1120-peek.ps1           --var Part=AB
+i1120-drop-box     1   ec2    release issues1120-peek.ps1           --var Part=A --var PeekBox=1
 i1120-peek-key     1   ec2    debug   issues1120-peek.ps1           --var Part=C
 # GitHub #241: processor time at rest and with a moving pointer; the busy line in the log; the reporter layout at 200 % (manual: needs a 200 % session, WINTEST_SCALE=200).
 cpu-rest           2   ec2    release 241-cpu.ps1
@@ -705,8 +721,8 @@ index3-old         2   manual release plugin-index3.ps1             --var Part=o
 # Round 2026-11-27: the wheel over a note that is a plugin's (feedback #233) and over one without a plugin, in every state; the Peek's shortcuts for a clicked file under every way of opening it (feedback #240); a key right after Delete (Windows' hidden progress window took it, Esc ended PecoFence).
 fb-note-wheel      1   ec2    release fb-note-wheel.ps1
 fb-note-wheel-old  1   ec2    release fb-note-wheel.ps1              --var Kind=builtin
-fb-peek-keys-A     3   ec2    release fb-peek-keys.ps1               --var Part=h,ht,d
-fb-peek-keys-B     2   ec2    release fb-peek-keys.ps1               --var Part=dt,da
+fb-peek-keys-A     3   ec2    release fb-peek-keys.ps1               --var Part=h,ht,s
+fb-peek-keys-B     3   ec2    release fb-peek-keys.ps1               --var Part=d,dt,da
 fb-peek-keys-ime   1   ec2    release fb-peek-keys-ime.ps1
 delete-then-key    1   ec2    release delete-then-key.ps1
 # Round 2026-11-27. The rectangle drawn on the desktop: its wash and its border in every frame of a drag in four directions (feedback #216).
@@ -923,8 +939,14 @@ config-one-place-cards-2  5   manual release config-one-place.ps1           --va
 start-menu-press   2   ec2    release start-menu-press.ps1
 # Round 2026-12-07: a Peek opened with a key (its shortcut, Ctrl twice) while the Start menu, Search, the notification center or Quick settings is in front: that window closes and the Peek has the keyboard (Esc closes the Peek, typed letters are in the search box); the press with nothing clicked on a box just signed in, Notepad in front as the control, the shortcut's keys held, the tray menu and Settings with the Start menu open (18 of 41 checks fail on the program before). On Windows 11 preview build 26300 the session's first Start menu keeps the keyboard after it has closed: the case checks that state (the Start menu closed, the shortcut closes the Peek, a click on a fence gives it the keyboard) and runs once more.
 peek-shell-front   3   ec2    release peek-shell-front.ps1
-# 打开速览时显示搜索框 (linux.do 3135080): off, the box comes with the first letter; on, a Peek by the shortcut and by the command line opens with the empty box, which has the keyboard; Esc, the shortcut again and a click beside end it. While nothing is typed the arrows and Tab go into the fences (also in the empty box of double Ctrl) and the box stays; a letter goes into it; pinyin is composed in it from the first letter.
+# 打开速览时显示搜索框 (linux.do 3135080): a configuration without the setting has it on; off, the box comes with the first letter; on, a Peek by the shortcut and by the command line opens with the empty box, which has the keyboard; Esc, the shortcut again and a click beside end it. While nothing is typed the arrows and Tab go into the fences (also in the empty box of double Ctrl) and the box stays; a letter goes into it; pinyin is composed in it from the first letter.
 peek-search-shown  2   ec2    release peek-search-shown.ps1
+# Where that box stands on crowded desktops: a fence in the upper middle, a row along the top and two fences under it, fences over the whole screen, loose icons of 「桌面」 up to the middle; at 100 %, at 150 % (1920 x 1080) and on 1366 x 768. It covers nothing wherever the steps find room for it themselves; on a full screen it stands in the upper middle.
+peek-box-place     3   ec2    release peek-box-place.ps1
+peek-box-place-150 4   resize release free-placement.ps1             --part NURFL --steps peek-box-place.ps1 --var Size=1920x1080@150
+peek-box-place-768 4   resize release free-placement.ps1             --part NURFL --steps peek-box-place.ps1 --var Size=1366x768
+# The same on a second monitor of another scale. Manual: two monitors on a console session (the steps file's head).
+peek-box-mon2      1   manual release peek-box-mon2.ps1
 # Feedback #306: another program that answers Ctrl twice as well (Listary 6.3, its launcher's default hot key). Its window takes the foreground about 30 ms after the Peek began: the Peek ends, as in 0.5.5, and is never left on under that window; a request for the foreground that Windows refuses leaves the Peek its keyboard; the shareable log names the window (a WPF class has ';'). Manual: Listary must be installed on the box (the file's header).
 peek-listary       2   manual release peek-listary.ps1
 # GitHub #323: with 双击桌面空白处隐藏或显示栅栏 off, a double-click on the bare desktop goes on to Windows' hidden icon view, where other programs listen for it (Listary's menu: 0 of 3 on 0.5.6, with the view hidden by Windows' own switch too). The file under a hidden icon of Windows is not opened, the view does not keep the mouse; with the switch on the fences hide and nothing is handed on; with Windows' icons shown Explorer gets the double-click itself. Manual: Listary must be installed on the box.
@@ -994,6 +1016,9 @@ stderr-unread      1   ec2    release stderr-unread.ps1
 card-ink           4   ec2    release fb324-card-ink.ps1             --var Part=WUO
 # GitHub #330: a download onto the desktop is filed by the rules when it is done. The steps make the files of a download in the order Chrome, Edge, Yandex Browser and Firefox made them on a test box (a .tmp, the name of the download in flight, the final name; Firefox: a .part beside the empty file of the final name), then rename files that are no download (one put into a fence by hand and one renamed in PecoFence keep their fence), then the renames to another extension that another program makes (a file the rules filed, a download under a temporary name PecoFence does not know, a .tmp renamed after 70 s: each goes to the fence the rule for the new name names; on 0.5.6 they stayed). On 0.5.6 Yandex Browser's "Unconfirmed 82135.~" stood in 「桌面」 and the finished file stayed there.
 download-rename    4   ec2    release gh330-download-rename.ps1
+# The rule condition 「从网上下载的文件」; the second line runs the last release (--bin with its folder).
+web-downloads      1   ec2    release web-downloads.ps1
+web-downloads-old  1   manual release web-downloads.ps1              --var Part=O
 # GitHub #185: the icon of a file in a cloud folder carries File Explorer's mark (a cloud: only online, a green tick: on this PC, a white tick on green: always kept). Two cloud folders made through Windows' Cloud Files API without an account, one shown as a folder fence and pf's Desktop itself: what each of seven files carries (item list's cloud), the pixels of the marks, a smart fence over the folder, attrib +P and -P, a file the cloud folder takes later, a file that is only online brought here by a double-click in the fence; pictures of the three views and three icon sizes.
 cloud-marks        2   ec2    release gh185-cloud-marks.ps1
 # GitHub #310: 允许栅栏重叠 (snapping.allowOverlap, off by default). Off: a fence let go on another moves to free room. On: it stays and is in front; a press, a right press and Tab bring a fence up; a restart keeps places and order; a merge needs a title row in sight; a hover-open still slides the fence below away and an open fence pushes none; 自动高度 stops above the fence below; an edge dragged by hand goes past a neighbour; Win+D, the Peek and a restored snapshot keep the stack. Off again: the fences part, and Ctrl+Z puts back the ones moved for good. On once more: a restart of Explorer keeps the order and the places.
@@ -1055,4 +1080,5 @@ one-pixel-gap-056  1   manual release gh269-one-pixel-gap.ps1        --var Part=
 # Feedback #306 point 1: a file is dragged straight out of the Peek's search list, onto a folder window under the box, another fence and the desktop, from a fence, a folder fence and the whole computer; Esc and a drop on the taskbar; a row opens at the release; the box is away during any drag of a Peek. Needs Everything. A build before it opens the row at the press (A1 on fail).
 search-drag        4   ec2    release fb306-search-drag.ps1
 search-drag-ctrl   4   ec2    release fb306-search-drag.ps1          --var Open=ctrl
+search-drag-box    4   ec2    release fb306-search-drag.ps1          --var PeekBox=1
 search-drag-150    5   resize release free-placement.ps1             --part A --steps fb306-search-drag.ps1 --var Scale=150

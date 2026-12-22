@@ -59,6 +59,7 @@ use windows_core::Result;
 mod arrange;
 mod busy;
 mod desktop_import;
+mod desktop_menu;
 mod dnd;
 mod dock;
 mod everything_setup;
@@ -70,6 +71,7 @@ mod fileops;
 mod filter;
 mod found_layout;
 mod group;
+mod group_rename;
 mod helper_drop;
 mod helper_files;
 mod ipc;
@@ -315,6 +317,9 @@ const TIMER_WINDOWS_DESKTOP_FADE: usize = 87;
 /// How long the fences stay after File Explorer was asked for its icons, at 退出 and for
 /// 「临时显示 Windows 桌面」.
 const ICONS_BACK_HOLD_MS: u32 = 400;
+/// The desktop icons show again, with Windows' own menu for one: Explorer's name edit is ended
+/// a moment later (one shot; `App::end_lost_name_edit`).
+const TIMER_NAME_EDIT: usize = 174;
 /// Looks whether Explorer has answered the show or hide of its desktop icons that something
 /// waits for (`App::after_icons_answer`), every 30 ms until it has.
 const TIMER_ICONS_ANSWER: usize = 171;
@@ -527,6 +532,8 @@ pub struct Args {
     pub exit_after_ms: Option<u32>,
     pub dump_stats: bool,
     pub open_settings: bool,
+    /// Started by 「新建栅栏」 of Windows' desktop menu (`second_start::NEW_FENCE_ARG`).
+    pub new_fence: bool,
     /// `--portal <folder>`: create (or reveal) a folder-portal fence for this folder at start.
     pub portal: Option<String>,
     /// `--test-script <file>`: drive the app from a script (see `testscript.rs`).
@@ -576,10 +583,16 @@ pub struct App {
     /// `dnd::DROP_PLACE_FOR` after a drop that was only heard); taken by the first icons
     /// placed.
     desktop_menu_at: Option<(Instant, POINT)>,
+    /// The caption of the entry PecoFence has in Windows' desktop menu now
+    /// (`sync_desktop_menu_entry`).
+    desktop_menu_entry: Option<&'static str>,
     /// Until when the wait for what the desktop menu's 新建 makes stands, whose name box is
     /// due: from a right-click on the bare desktop until the first new desktop items or
     /// another program's window in front (`name_what_the_desktop_menu_made`, GitHub #314).
     name_after_menu: Option<Instant>,
+    /// The desktop's menu was open while the desktop icons were hidden: Explorer may keep the
+    /// name edit of a new file for the moment they show (`end_lost_name_edit`).
+    name_edit_waits: bool,
     /// An item the desktop menu's 新建 made in 「桌面」 with free places (its fence, since
     /// when): its name box opens once its cell is placed (`name_what_the_desktop_menu_made`).
     name_box_due: Option<(FenceId, ItemId, Instant)>,
@@ -1135,6 +1148,7 @@ fn log_start_state(state: &AppState) {
         hover_peek = s.roll_up.hover_peek,
         snapping = s.snapping.enabled,
         offer_new_fence = s.offer_new_fence,
+        desktop_menu_new_fence = s.desktop_menu_new_fence,
         per_desktop_fences = s.per_desktop_fences,
         feature_tips = s.feature_tips,
         undo_notices = s.undo_notices,
@@ -2046,6 +2060,14 @@ impl App {
                                     {
                                         window::kill_timer(hwnd, TIMER_UNDO_DELETE_CHECK);
                                         app.check_undone_delete();
+                                    }
+                                }
+                                TIMER_NAME_EDIT => {
+                                    if let Ok(mut guard) = cell.try_borrow_mut()
+                                        && let Some(app) = guard.as_mut()
+                                    {
+                                        window::kill_timer(hwnd, TIMER_NAME_EDIT);
+                                        app.end_lost_name_edit();
                                     }
                                 }
                                 TIMER_QUIT_FADE => {
@@ -3097,7 +3119,9 @@ impl App {
             usage: None,
             marquee_base: None,
             desktop_menu_at: None,
+            desktop_menu_entry: None,
             name_after_menu: None,
+            name_edit_waits: false,
             name_box_due: None,
             desktop_had_cells: HashSet::new(),
             marquee_band: None,
@@ -3872,6 +3896,9 @@ impl App {
         if args.open_settings {
             app.queue.push(Command::OpenSettings);
         }
+        if args.new_fence {
+            app.new_fence_from_desktop_menu();
+        }
         if let Some(path) = args.test_script.as_deref() {
             app.test = testscript::TestScript::load(path);
             if app.test.is_some() {
@@ -3899,6 +3926,8 @@ impl App {
             );
             log_layered_covers();
         }
+        // After the fences show: it writes the registry.
+        app.sync_desktop_menu_entry(true);
         app.begin_usage(&args, after_explorer_s);
         crate::read_own_file_ahead();
         // The first item menu would load every installed program's menu extensions while the
@@ -5096,9 +5125,18 @@ impl App {
             }
             Command::BeginFenceRename(fence) => self.begin_rename_after_fade(fence),
             Command::EditFenceName(fence) => self.begin_rename(fence),
-            Command::RenameItem { fence, item } => self.begin_item_rename(fence, item),
+            Command::RenameItem {
+                fence,
+                item,
+                selection: true,
+            } => {
+                let items = self.window_for(fence).map(|w| w.selected_items());
+                self.rename_items(fence, item, items.unwrap_or_default());
+            }
+            Command::RenameItem { fence, item, .. } => self.begin_item_rename(fence, item),
             Command::RenameItemCommit {
                 item,
+                rest,
                 name,
                 restore_focus,
             } => {
@@ -5110,7 +5148,10 @@ impl App {
                 // the name is not taken and a notice says why.
                 let confirmed = (self.ext_change_confirmed.take())
                     .is_some_and(|(i, n)| i == item && n == name.trim());
-                let unconfirmed = !confirmed && self.extension_change(item, &name).is_some();
+                // Several icons keep their own extensions, whatever was typed.
+                let single = rest.is_empty();
+                let unconfirmed =
+                    single && !confirmed && self.extension_change(item, &name).is_some();
                 if restore_focus.is_some() {
                     // Enter took a name: "once per name" (`reopen_refused_name`) ended with
                     // this box.
@@ -5123,7 +5164,7 @@ impl App {
                 // Closed by a click elsewhere over a name that cannot be taken: the box
                 // comes back with the name instead of dropping it.
                 let reopened = (restore_focus.is_none() || unconfirmed)
-                    && self.reopen_refused_name(item, &name);
+                    && self.reopen_refused_name(item, &rest, &name);
                 if !reopened {
                     if unconfirmed {
                         tracing::info!(%item, "name box closed over a changed extension without the Enter that confirms it: the name is not taken");
@@ -5133,8 +5174,10 @@ impl App {
                             )
                             .to_string(),
                         );
-                    } else {
+                    } else if single {
                         self.rename_item_file(item, &name);
+                    } else {
+                        self.rename_group(item, rest, &name);
                     }
                     self.after_item_name_box(keyboard, "item name box committed");
                 }
@@ -5462,6 +5505,7 @@ impl App {
 
     pub fn shutdown(&mut self) {
         self.quit_light();
+        self.drop_desktop_menu_entry();
         self.end_peek_now();
         self.commit_open_note();
         self.go_on_after_saves(true);

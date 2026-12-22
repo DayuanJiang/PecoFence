@@ -1532,8 +1532,14 @@ impl FenceWindow {
                     && let Some(index) = v.items.iter().position(|it| it.id == item)
                 {
                     // New items enter rename without a preceding click. Keep keyboard
-                    // actions on the edited item after the popup closes.
-                    v.select_only(index);
+                    // actions on the edited item after the popup closes. An item among
+                    // several selected ones gets the focus and leaves the others selected:
+                    // the box names all of them.
+                    if v.selected.len() > 1 && v.selected.contains(&index) {
+                        v.anchor_index = Some(index);
+                    } else {
+                        v.select_only(index);
+                    }
                 }
                 if !v.rolled_up {
                     let _ = v.redraw_content();
@@ -3852,6 +3858,13 @@ impl FenceWindow {
             .borrow()
             .as_ref()
             .and_then(|v| v.item_cell_rect(item))
+    }
+
+    /// Screen rectangles of the cells of all its icons.
+    pub fn icon_rects(&self) -> Vec<RECT> {
+        let view = self.view.borrow();
+        view.as_ref()
+            .map_or(vec![], |v| v.cell_rects(0..v.items.len()))
     }
 
     /// Screen rectangle of an item's label, for the rename popup.

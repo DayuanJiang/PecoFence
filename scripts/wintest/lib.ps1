@@ -37,6 +37,18 @@ Add-Type -ReferencedAssemblies System.Drawing @'
 using System;
 using System.Runtime.InteropServices;
 using System.Drawing;
+// Where Windows shows the icon that the window has in the notification area: 0 (1: it is a hidden icon,
+// and the place is that of the arrow that shows them), left, top, width, height. TrayIconRect, user.ps1.
+public static class TrayAt {
+  [StructLayout(LayoutKind.Sequential)] struct ID { public int cb; public IntPtr hWnd; public int uID; public Guid guid; }
+  [StructLayout(LayoutKind.Sequential)] struct RC { public int L, T, R, B; }
+  [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref ID id, out RC r);
+  public static int[] Of(IntPtr control) {
+    var id = new ID { cb = Marshal.SizeOf(typeof(ID)), hWnd = control, uID = 1 }; RC r;
+    int hr = Shell_NotifyIconGetRect(ref id, out r);
+    return new[] { hr, r.L, r.T, r.R - r.L, r.B - r.T };
+  }
+}
 public static class G {
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
@@ -380,6 +392,9 @@ function Shot($name) {
 # A second PfStart in the same job keeps the config, so it tests a restart.
 # Variables set in $env: before PfStart reach the app (PECOFENCE_WEBVIEW_ARGS,
 # PECOFENCE_UI_TEST_WINDOWS for a debug build).
+# A Peek opens without its search box here (打开速览时显示搜索框 off): most steps were written before the box came with
+# every Peek, and check what a Peek does without it. $PeekBox = 1 in the steps, or --var PeekBox=1, keeps PecoFence's
+# default, the box; -Lang '' changes no setting at all, this one included.
 function PfStart([string[]]$Script = @('sleep 3600000'), [string]$Lang = 'en', [string]$LogLevel = 'pecofence=debug,pecofence::height_step=trace') {
   if (Get-Process pecofence -ErrorAction SilentlyContinue) { PfQuit }
   # A start renames the last log to .prev.log and a third start drops it: keep a copy of every
@@ -398,7 +413,10 @@ function PfStart([string[]]$Script = @('sleep 3600000'), [string]$Lang = 'en', [
   $h = WaitWin 'PecoFence.Control' 20 -Hidden
   Log "started $PfInst control=$h"
   Start-Sleep -Seconds 3
-  if ($Lang) { Pf settings set language $Lang | Out-Null }
+  if ($Lang) {
+    Pf settings set language $Lang | Out-Null
+    if (-not $PeekBox) { Pf settings set peek.showSearch false | Out-Null }
+  }
   if ($ModGuard -gt 0) { ModLook 'the start' }
 }
 
@@ -799,6 +817,22 @@ function CloseWindows() {
   (New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
   Start-Sleep -Milliseconds 400
+}
+
+# Explorer started again, without the name of the test instance in its environment (what Explorer
+# starts later would get it). Steps that ran the released 0.5.6 end with it: 0.5.6 can leave
+# Windows' desktop without Delete, F2 and Ctrl+Z, and the next line on the box then fails
+# (undo-after-new.ps1 has the reasons).
+function ShellAgain() {
+  [L]::PostMessageW([G]::FindWindowW('Shell_TrayWnd', [NullString]::Value), 0x5B4, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  for ($k = 0; $k -lt 40 -and (Get-Process explorer -ErrorAction SilentlyContinue); $k++) { Start-Sleep -Milliseconds 250 }
+  foreach ($p in @(Get-Process explorer -ErrorAction SilentlyContinue)) { & taskkill.exe /f /pid $p.Id 2>&1 | Out-Null }
+  Start-Sleep -Seconds 1
+  $name = $env:PECOFENCE_INSTANCE; Remove-Item Env:PECOFENCE_INSTANCE -ErrorAction SilentlyContinue
+  Start-Process explorer.exe
+  if ($name) { $env:PECOFENCE_INSTANCE = $name }
+  for ($k = 0; $k -lt 60 -and [G]::FindWindowW('Progman', [NullString]::Value) -eq [IntPtr]::Zero; $k++) { Start-Sleep -Milliseconds 500 }
+  Start-Sleep -Seconds 10
 }
 
 function Explorers() {
@@ -1525,7 +1559,11 @@ function PfDialogs() { return @(@([W]::Tops('#32770')) | Where-Object { @('pecof
 
 # ---- job start: a known desktop
 
-[G]::Press(0x1B)
+# After a Paste from the desktop's menu on Windows Server 2022 Explorer's hidden progress window has the
+# keyboard: a space or Esc there asks "This will cancel all transfers in progress", and the question
+# stood over the fences of the box's next line (view-button after new-rename, 2026-12-23).
+function ProgressFront() { return ([W]::Cls([L]::GetForegroundWindow()) -eq 'OperationStatusWindow') }
+if (-not (ProgressFront)) { [G]::Press(0x1B) }
 CloseWindows
 # One virtual desktop: an earlier job may have left more.
 VdOnlyOne

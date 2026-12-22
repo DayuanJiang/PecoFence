@@ -17,12 +17,12 @@ const fixture = {
   locale: 'zh-CN', translations: {},
   settings: {
     language: 'zh-CN', idleOpacity: 1, newFences: null,
-    autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
+    autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, desktopMenuNewFence: true, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
     showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 'followTheme', labelSize: 'normal', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, hoverSpeed: 'normal', rollSpeed: 'normal', pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
-    snapping: { enabled: true, gapPx: 8, onePixelGap: false, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false, showSearch: false },
+    snapping: { enabled: true, gapPx: 8, onePixelGap: false, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false, showSearch: true },
     tools: { enabled: false, clockSeconds: false, dialogJump: false, everything: false, allowSystem: false },
   },
   rules: {
@@ -164,7 +164,7 @@ function bridge() {
           const id = 'tpl-' + message.template;
           state.fences.push({ id, title: message.template, kind: 'virtual', host: null, iconSize: 48, spacing: 'normal', spacingPx: 0, labelLines: 2, layout: 'icons', autoHeight: false, locked: false, excludeFromQuickHide: false, opacity: 'default', tint: null, titleColor: 'theme', titleSize: 'normal', titleOnHover: 'default', portal: null });
           const idle = message.template === 'cleanup';
-          const allOf = idle ? [{ cond: 'type', value: ['installers', 'archives'] }, { cond: 'idleDays', value: { min: 30 } }] : [{ cond: 'type', value: [message.template] }];
+          const allOf = idle ? [{ cond: 'type', value: ['installers', 'archives'] }, { cond: 'idleDays', value: { min: 30 } }] : message.template === 'downloads' ? [{ cond: 'fromWeb', value: null }] : [{ cond: 'type', value: [message.template] }];
           const at = idle ? 0 : state.rules.list.findIndex(r => !r.allOf.some(c => c.cond === 'idleDays'));
           // 游戏 is one shortcut-target rule per kind of game shortcut.
           const games = message.template === 'games' && [['Steam 游戏', 'steam://rungameid/'], ['Steam 游戏', '\\steamapps\\common\\'], ['Epic 游戏', 'com.epicgames.launcher://apps/'], ['Epic 游戏', '\\Epic Games\\'], ['Xbox 游戏', '\\XboxGames\\']];
@@ -2028,6 +2028,14 @@ async function runTests() {
     assert(errorShown(doc), 'Zero idle days accepted');
     doc = await reset(); rulesPage(doc); // the template fence must not leak into later fixture-count checks
   });
+  await test('The downloads template adds the rule for downloaded files', async () => {
+    const chip = doc.querySelector('#templates [data-template=downloads]');
+    assert(chip && chip.textContent.includes('下载'), 'Downloads chip missing');
+    chip.click(); await settle();
+    assert(frame.contentWindow.testMessages.some(m => m.name === 'addTemplate' && m.template === 'downloads'), 'addTemplate downloads not posted');
+    assert(doc.querySelector('#ruleList [data-row-id] .conds').textContent.startsWith('从网上下载的文件 → '), 'Condition not labelled');
+    doc = await reset(); rulesPage(doc);
+  });
   await test('The games template adds a shortcut-target rule per kind of game shortcut (feedback #83)', async () => {
     const chip = doc.querySelector('#templates [data-template=games]');
     assert(chip && chip.textContent.includes('游戏'), 'Games chip missing');
@@ -2332,6 +2340,11 @@ async function runTests() {
     offer.click(); await settle();
     assert(current().settings.offerNewFence === false, 'New fence offer switch did not post');
     offer.click(); await settle();
+    const menu = doc.querySelector('[data-bind=desktopMenuNewFence]');
+    assert(menu.getAttribute('aria-checked') === 'true' && !doc.getElementById('desktopMenuCard').hidden, 'The desktop menu switch is not there, on');
+    menu.click(); await settle();
+    assert(current().settings.desktopMenuNewFence === false, 'The desktop menu switch did not post');
+    menu.click(); await settle();
     const tips = doc.querySelector('[data-bind=featureTips]');
     assert(tips.getAttribute('aria-checked') === 'true', 'Feature tips not shown on');
     tips.click(); await settle();
@@ -2391,15 +2404,15 @@ async function runTests() {
     assert(list.value === 'click', 'Both on not shown as click');
     change(doc, 'rollExpand', 'hover'); await settle();
   });
-  await test('打开速览时显示搜索框 is the first row of 搜索, off by default, posts the switch, and 输入框 finds it (linux.do 3135080)', async () => {
+  await test('打开速览时显示搜索框 is the first row of 搜索, on by default, posts the switch, and 输入框 finds it (linux.do 3135080)', async () => {
     doc.querySelector('[data-page=peek]').click(); await settle();
     const toggle = doc.querySelector('[data-bind="peek.showSearch"]'), card = toggle.closest('.card');
     assert(card.previousElementSibling.tagName === 'H3' && card.previousElementSibling.textContent === '搜索', 'Not the first row of 搜索');
-    assert(toggle.getAttribute('aria-checked') === 'false', 'Not off by default');
+    assert(toggle.getAttribute('aria-checked') === 'true', 'Not on by default');
     toggle.click(); await settle();
-    assert(current().settings.peek.showSearch === true, 'Not posted');
+    assert(current().settings.peek.showSearch === false, 'Not posted');
     toggle.click(); await settle();
-    assert(current().settings.peek.showSearch === false, 'Not switched off again');
+    assert(current().settings.peek.showSearch === true, 'Not switched on again');
     const box = doc.getElementById('settingsSearch');
     box.value = '输入框'; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
     const found = [...doc.querySelectorAll('#settingsSearchList [role=option] b')].map(b => b.textContent);
@@ -2730,6 +2743,21 @@ async function runTests() {
     r = current().rules.list[0];
     assert(r.allOf.length === 1 && r.allOf[0].cond === 'type' && r.name === '待清理', 'Removed conditions were saved');
   });
+  await test('A rule for downloaded files needs no value, says what counts and keeps its other conditions', async () => {
+    doc = await reset(); rulesPage(doc);
+    change(doc, 'nrKind', 'web');
+    const shown = cls => doc.querySelector('#nrCond .' + cls).style.display !== 'none';
+    assert(!shown('c-value') && !shown('c-none') && shown('c-web'), 'The value part of the downloaded-files condition is wrong');
+    assert(doc.querySelector('#nrCond .c-web').textContent.includes('解压'), 'What does not count is not said');
+    await add(doc);
+    const rule = current().rules.list[0];
+    assert(JSON.stringify(rule.allOf) === '[{"cond":"fromWeb","value":null}]' && rule.name === '从网上下载的文件' && rule.priorityClass === 'custom', 'Downloaded-files rule wrong: ' + JSON.stringify(rule));
+    const form = await edit(doc, rule.id);
+    assert(form.querySelector('.c-kind').value === 'web', 'The editor does not show the condition');
+    form.querySelector('[data-act=save]').click(); await settle();
+    assert(JSON.stringify(current().rules.list[0].allOf) === '[{"cond":"fromWeb","value":null}]', 'Saving unchanged changed it');
+    change(doc, 'nrKind', 'type');
+  });
   await test('The new-rule form combines several conditions', async () => {
     rulesPage(doc);
     change(doc, 'nrKind', 'ext'); change(doc, 'nrValue', 'png');
@@ -3042,6 +3070,7 @@ async function runTests() {
     current().storeEdition = true;
     frame.contentWindow.testRefresh(); await settle();
     assert(!rate.hidden && rate.offsetWidth > 0, 'Rating button missing in the Store edition');
+    assert(doc.getElementById('desktopMenuCard').hidden, 'The desktop menu switch shows in the Store edition, which cannot have the entry');
     const actions = () => frame.contentWindow.testMessages.filter(m => m.type === 'action').map(m => m.name);
     manual.click(); rate.click(); star.click(); await settle();
     assert(actions().slice(-3).join() === 'openManual,rateInStore,openRepository', 'About buttons did not post their actions');

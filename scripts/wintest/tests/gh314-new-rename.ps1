@@ -70,7 +70,9 @@ function WinMenuClick($name) {
   Log "menu item '$name' not found"
   return $false
 }
-function CloseDeskMenu() { for ($i = 0; $i -lt 3; $i++) { [G]::Press(0x1B); Start-Sleep -Milliseconds 300 }; CloseMenus }
+# No key goes to Explorer's hidden progress window, which is in front after a Paste (lib.ps1).
+function Esc314() { if (-not (ProgressFront)) { [G]::Press(0x1B) } }
+function CloseDeskMenu() { for ($i = 0; $i -lt 3; $i++) { Esc314; Start-Sleep -Milliseconds 300 }; CloseMenus }
 # The desktop's own menu at a bare spot, then the names given, one after the other.
 function DeskMenu([string[]]$path) {
   $p = FreeSpot 700 620
@@ -111,8 +113,9 @@ function One($case, $dir, [scriptblock]$make, $typed, [int]$key = 0x0D, [bool]$w
   $front = [W]::Cls([L]::GetForegroundWindow())
   Shot ("gh314-" + ($case -replace '[^A-Za-z0-9]+', '-'))
   # The name is typed whether a box shows or not, as a person who knows Windows would.
-  [G]::Type($typed); Start-Sleep -Milliseconds 300
-  if ($key -eq 1) { $c = FreeSpot 500 760; [G]::Click($c[0], $c[1]) } else { [G]::Press($key) }
+  if (-not (ProgressFront)) { [G]::Type($typed) }; Start-Sleep -Milliseconds 300
+  if ($key -eq 1) { $c = FreeSpot 500 760; [G]::Click($c[0], $c[1]) }
+  elseif ($key -eq 0x1B) { Esc314 } else { [G]::Press($key) }
   Start-Sleep -Milliseconds 1500
   $after = @(Names $dir | Where-Object { $before -notcontains $_ })
   $wantName = if ($key -ne 0x1B) { "$typed$ext" } else { $leaf }

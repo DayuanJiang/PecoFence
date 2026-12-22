@@ -25,6 +25,8 @@ const LVM_GETHOTITEM: u32 = 0x1000 + 61; // LVM_FIRST + 61
 const LVM_GETITEMCOUNT: u32 = 0x1000 + 4; // LVM_FIRST + 4
 const LVM_GETITEMSTATE: u32 = 0x1000 + 44; // LVM_FIRST + 44
 const LVIS_DROPHILITED: isize = 0x0008;
+const LVM_EDITLABELW: u32 = 0x1000 + 118; // LVM_FIRST + 118
+const LVM_CANCELEDITLABEL: u32 = 0x1000 + 179; // LVM_FIRST + 179
 
 /// The shell's `SHELLSTATE`, with the flags in `mask` filled in.
 fn shell_state(mask: u32) -> SHELLSTATEW {
@@ -428,8 +430,8 @@ pub fn toggle_out() -> Option<bool> {
 /// [`set_desktop_icons_hidden`] on a worker thread, waiting `wait` at most for it. The UI
 /// thread waited on Explorer for 20.6 s here (the 1000 ms timeout of the call did not hold
 /// there), with every fence frozen. A toggle the other way still out is waited for first
-/// (within `wait`); one the same way is not sent again. A toggle the worker has not sent, or
-/// that Explorer has not taken, when the process ends is lost: PecoFence shows the icons with
+/// (within `wait`); one the same way is not sent again. A toggle the worker has not sent, or a
+/// hide that Explorer has not taken, when the process ends is lost: PecoFence shows the icons with
 /// [`show_desktop_icons_within`].
 pub fn set_desktop_icons_hidden_within(
     hidden: bool,
@@ -456,6 +458,67 @@ pub fn show_desktop_icons_within(
     wait: std::time::Duration,
 ) -> IconToggle {
     toggle_within(false, true, def_view, fallback, wait)
+}
+
+/// Hands Explorer the toggle that shows its icons, without a wait, and right behind it the end
+/// of a name edit.
+///
+/// What the desktop menu's 新建 makes while the icons are hidden is selected and gets its name
+/// edit only when they show again. Explorer opens that edit in the middle of showing and closes
+/// it some 20 ms later without noticing: from then on it takes its desktop for one with a name
+/// edit open, and Ctrl+Z, Delete and F2 do nothing there until Explorer starts again (build
+/// 26100, with Windows' own 「显示桌面图标」 and no PecoFence too; Server 2022, the Windows 10
+/// desktop, keeps track of it). Ended right behind the toggle, the edit closes the regular way.
+/// The end has to wait in Explorer's queue when the toggle is done: sent after the answer to
+/// the toggle it came too late. Without a name edit it does nothing.
+fn hand_over_show(target: HWND) -> bool {
+    let class = to_wide("SysListView32");
+    // SAFETY: plain FFI calls that do not wait; the string outlives the call and Explorer owns
+    // the windows.
+    unsafe {
+        let list = FindWindowExW(Some(target), None, PCWSTR(class.as_ptr()), PCWSTR::null());
+        let command = WPARAM(CMD_TOGGLE_DESKTOP_ICONS);
+        let handed = SendNotifyMessageW(target, WM_COMMAND as u32, command, LPARAM(0)).as_bool();
+        if handed && !list.0.is_null() {
+            let _ = SendNotifyMessageW(list, LVM_CANCELEDITLABEL, WPARAM(0), LPARAM(0));
+        }
+        handed
+    }
+}
+
+/// The icons were shown again by something else, Windows' own menu for one: a name edit of the
+/// last icon (the newest file) opened and ended in one go, before Explorer draws it. Once such
+/// an edit has ended the regular way, Explorer knows again that none is open (see
+/// [`hand_over_show`]).
+pub fn end_lost_name_edit(def_view: HWND) {
+    let class = to_wide("SysListView32");
+    let mut count: usize = 0;
+    // SAFETY: plain FFI calls, the only one that waits with a timeout; the string outlives the
+    // call and Explorer owns the windows.
+    unsafe {
+        let list = FindWindowExW(Some(def_view), None, PCWSTR(class.as_ptr()), PCWSTR::null());
+        if list.0.is_null() {
+            return;
+        }
+        let (none, flags) = ((WPARAM(0), LPARAM(0)), SMTO_ABORTIFHUNG as u32);
+        let got = SendMessageTimeoutW(
+            list,
+            LVM_GETITEMCOUNT,
+            none.0,
+            none.1,
+            flags,
+            100,
+            Some(&mut count),
+        );
+        if got.0 != 0 && count > 0 {
+            let _ = SendNotifyMessageW(list, LVM_EDITLABELW, WPARAM(count - 1), LPARAM(0));
+            let _ = SendNotifyMessageW(list, LVM_CANCELEDITLABEL, WPARAM(0), LPARAM(0));
+        }
+    }
+    tracing::info!(
+        icons = count,
+        "desktop icons shown again: a name edit Explorer lost is ended"
+    );
 }
 
 /// `ahead`: the toggle goes to Explorer before the worker starts (see
@@ -487,16 +550,7 @@ fn toggle_within(
     }
     if ahead {
         if desktop_icons_hidden() != hidden {
-            // SAFETY: plain FFI call that does not wait; Explorer owns the target window.
-            let handed = unsafe {
-                SendNotifyMessageW(
-                    target,
-                    WM_COMMAND as u32,
-                    WPARAM(CMD_TOGGLE_DESKTOP_ICONS),
-                    LPARAM(0),
-                )
-            }
-            .as_bool();
+            let handed = hand_over_show(target);
             tracing::info!(
                 hidden,
                 handed,
@@ -543,6 +597,8 @@ fn toggle_within(
             } else if ahead || desktop_icons_hidden() == hidden {
                 // Handed over before: Explorer has done it by the time it answers this.
                 Some(desktop_icons_hidden())
+            } else if !hidden {
+                (hand_over_show(target) && send(WM_NULL as u32, 0)).then(desktop_icons_hidden)
             } else {
                 send(WM_COMMAND as u32, CMD_TOGGLE_DESKTOP_ICONS).then(desktop_icons_hidden)
             };

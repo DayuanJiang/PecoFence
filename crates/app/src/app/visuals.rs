@@ -1781,6 +1781,10 @@ impl App {
             tracing::info!(info_tips, "Explorer's pop-up description setting changed");
         }
         self.follow_extensions_setting(false);
+        if self.name_edit_waits && !pecofence_platform::shell_icons::desktop_icons_hidden() {
+            self.name_edit_waits = false;
+            window::set_timer(self.control.hwnd(), TIMER_NAME_EDIT, 500);
+        }
         let icons_only = pecofence_platform::shell_icons::icons_only();
         if std::mem::replace(&mut self.icons_only, icons_only) != icons_only {
             let asked = self.ctx.icons.borrow_mut().recheck_previews();
@@ -2001,6 +2005,7 @@ impl App {
                     exit_after_ms: None,
                     dump_stats: false,
                     open_settings: false,
+                    new_fence: false,
                     portal: None,
                     test_script: None,
                     instance: None,

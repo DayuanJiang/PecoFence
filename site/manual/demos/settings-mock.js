@@ -422,7 +422,7 @@
 
     // 语言 › 显示语言; 外观: 主题风格 tiles (the first row of the page's cards: Fluent, Liquid Glass
     // and the ready-made theme 纯色; the page has 磨砂玻璃, 暖色 and 夜蓝 in a second row),
-    // 颜色模式, 文字颜色, 标题对齐, 自动隐藏滚动条; 图标 › 默认图标大小. With `custom` no tile is
+    // 颜色模式, 文字颜色, 标题对齐, 字体, 图标名称字号, 自动隐藏滚动条; 图标 › 默认图标大小. With `custom` no tile is
     // chosen and the row of theme files (a file, 打开主题文件夹, 写法说明) shows in the same card.
     // Returns the page and its three tiles (draw with drawTiles).
     function generalPage(w, { custom = false } = {}) {
@@ -471,6 +471,8 @@
         select(card(g, { ic: '\uE7A1', t: '颜色模式', textW: 120 }), '跟随 Windows 模式', sw);
         select(card(g, { ic: '\uE8D3', t: '文字颜色', s: '图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：每个栅栏按它背后壁纸的明暗选深色或浅色', textW: g.cardW - sw - 60 }), '自动', sw);
         select(card(g, { ic: '\uE8E4', t: '标题对齐', textW: 120 }), '左对齐', sw);
+        select(card(g, { ic: '\uE8E9', t: '字体', s: '栅栏标题、标签页和图标名称。默认：用主题文件里的字体，没有就跟随 Windows', textW: 120 }), '默认', sw);
+        select(card(g, { ic: '\uE8C1', t: '图标名称字号', s: '所有栅栏里图标名称的大小，列表和详细信息里的文字也一起变。“标准”和 Windows 桌面上的图标名称一样大', textW: g.cardW - sw - 60 }), '标准', sw);
         drawToggle(toggle(card(g, { ic: '\uE7B1', t: '自动隐藏滚动条', s: '鼠标移到栅栏上或滚动时才显示', textW: g.cardW - 34 - 52 - 24 })), false);
         h3(g, '图标');
         // The icon size slider at 48 px, with ticks at 32, 48, 64 and 96 (24 to 128 px).

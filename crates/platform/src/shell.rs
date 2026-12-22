@@ -435,6 +435,23 @@ pub fn open_facts(path: &Path, kind_of: &Path) -> OpenFacts {
     }
 }
 
+/// Whether `path` carries Windows' mark of a downloaded file (its `Zone.Identifier` stream,
+/// `folder_write::marked_as_download`). False without the stream and on a drive that has none
+/// (FAT). An online-only file of a cloud folder is not fetched for it.
+pub fn marked_as_download(path: &Path) -> bool {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_NO_RECALL: u32 = 0x0010_0000;
+    let mut text = Vec::new();
+    let read = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_NO_RECALL)
+        .open(format!("{}:Zone.Identifier", path.display()))
+        .and_then(|stream| stream.take(4096).read_to_end(&mut text));
+    read.is_ok()
+        && pecofence_core::folder_write::marked_as_download(&String::from_utf8_lossy(&text))
+}
+
 // Not in the generated bindings.
 const ASSOCSTR_COMMAND: ASSOCSTR = 1;
 const ASSOCSTR_EXECUTABLE: ASSOCSTR = 2;
@@ -2209,7 +2226,11 @@ pub fn run_files(request: &FilesRequest, owner: HWND) -> FilesDone {
         ),
         "delete" => delete_items(&sources, Some(owner), request.flag, &recycled),
         "recycle" => recycle_only(first, request.record_undo).map(|()| true),
-        "rename" => rename_with_prompt(first, &request.to, Some(owner)),
+        "rename" => {
+            let to = |(from, name): (&PathBuf, &str)| (from.clone(), from.with_file_name(name));
+            let files: Vec<_> = sources.iter().zip(request.to.split('|')).map(to).collect();
+            rename_with_prompt(&files, request.record_undo, Some(owner))
+        }
         "empty" => empty_recycle_bin(Some(owner)),
         _ => Err(E_FAIL.into()),
     };
@@ -2931,59 +2952,93 @@ const COPYENGINE_E_USER_CANCELLED: windows_core::HRESULT =
 /// HRESULT_FROM_WIN32(ERROR_CANCELLED).
 const E_CANCELLED: windows_core::HRESULT = windows_core::HRESULT(0x8007_04C7_u32 as i32);
 
-/// Renames `path` to `new_name` (the complete file name) with the shell's file operation, so
-/// a folder the user may not write to (the Public Desktop) gets Explorer's own
-/// administrator-permission prompt. Blocks like [`transfer_to_folder`]; returns false when
-/// the user cancelled.
-pub fn rename_with_prompt(path: &Path, new_name: &str, owner: Option<HWND>) -> Result<bool> {
-    if let Some(done) = files_outside("rename", &[path], new_name, false, true, owner) {
+/// Renames each file to its new path (another name in the same folder) with the shell's file
+/// operation, so a folder the user may not write to (the Public Desktop) gets Explorer's own
+/// administrator-permission prompt, one for all of them. Blocks like [`transfer_to_folder`];
+/// returns false when the user cancelled. `record_undo`: as there.
+pub fn rename_with_prompt(
+    files: &[(PathBuf, PathBuf)],
+    record_undo: bool,
+    owner: Option<HWND>,
+) -> Result<bool> {
+    let name_of = |p: &Path| {
+        p.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    let sources: Vec<&Path> = files.iter().map(|(from, _)| from.as_path()).collect();
+    let names: Vec<String> = files.iter().map(|(_, to)| name_of(to)).collect();
+    // No file name holds a `|`.
+    let to = names.join("|");
+    if let Some(done) = files_outside("rename", &sources, &to, false, record_undo, owner) {
         return done.result;
     }
     let started = std::time::Instant::now();
     // The Store edition: a rename this process is refused is made by File Explorer, which
-    // asks for the administrator's permission as it does on its own desktop. The rename is
-    // tried once more here, since the caller's try: what refuses it may have let go.
-    if crate::process::is_packaged() {
-        match rename_no_replace(path, &path.with_file_name(new_name)) {
-            Ok(()) => return Ok(true),
-            Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
-                return in_explorer("rename", path, "this process may not", started, || {
-                    rename_in_explorer(path, new_name)
-                });
+    // asks for the administrator's permission as it does on its own desktop (for each file).
+    // The rename is tried once more here, since the caller's try: what refuses it may have
+    // let go.
+    let by_explorer = |files: &[(PathBuf, PathBuf)], reason: &'static str| {
+        for (path, new) in files {
+            let run = || rename_in_explorer(path, &name_of(new));
+            if !in_explorer("rename", path, reason, started, run)? {
+                return Ok(false);
             }
-            Err(_) => {}
+        }
+        Ok(true)
+    };
+    let mut files = files.to_vec();
+    if crate::process::is_packaged() {
+        let mut refused = Vec::new();
+        files.retain(|(path, new)| match rename_no_replace(path, new) {
+            Ok(()) => false,
+            Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+                refused.push((path.clone(), new.clone()));
+                false
+            }
+            Err(_) => true,
+        });
+        if !by_explorer(&refused, "this process may not")? {
+            return Ok(false);
+        }
+        if files.is_empty() {
+            return Ok(true);
         }
     }
-    let done = rename_here(path, new_name, owner);
+    let done = rename_here(&files, record_undo, owner);
     if let Err(error) = &done {
-        log_refused("rename", path, error, started);
+        log_refused("rename", &files[0].0, error, started);
         if admin_step_failed(error) {
-            return in_explorer(
-                "rename",
-                path,
-                "the administrator step failed",
-                started,
-                || rename_in_explorer(path, new_name),
-            );
+            return by_explorer(&files, "the administrator step failed");
         }
     }
     done
 }
 
 /// [`rename_with_prompt`] by Windows' file operation in this process.
-fn rename_here(path: &Path, new_name: &str, owner: Option<HWND>) -> Result<bool> {
-    let name = to_wide(new_name);
+fn rename_here(
+    files: &[(PathBuf, PathBuf)],
+    record_undo: bool,
+    owner: Option<HWND>,
+) -> Result<bool> {
     // SAFETY: COM calls on objects created here; the caller's thread has COM initialized and
-    // `name` outlives the operation.
+    // each `name` outlives its call, which copies it.
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL as u32)?;
-        op.SetOperationFlags((FOF_ALLOWUNDO | FOFX_ADDUNDORECORD) as u32)
-            .ok()?;
+        let flags = match record_undo {
+            true => FOF_ALLOWUNDO | FOFX_ADDUNDORECORD,
+            false => 0,
+        };
+        op.SetOperationFlags(flags as u32).ok()?;
         if let Some(h) = owner {
             let _ = op.SetOwnerWindow(h);
         }
-        op.RenameItem(&shell_item(path)?, PCWSTR(name.as_ptr()), None)
-            .ok()?;
+        for (path, new) in files {
+            let name = path_wide(Path::new(new.file_name().unwrap_or_default()));
+            op.RenameItem(&shell_item(path)?, PCWSTR(name.as_ptr()), None)
+                .ok()?;
+        }
         // Declining the prompt fails the operation too: report that as a cancel, not an error.
         let performed = op.PerformOperations();
         if op.GetAnyOperationsAborted().is_ok_and(|b| b.as_bool()) {
@@ -4555,8 +4610,9 @@ mod move_tests {
         let file = base.join("probe.txt");
         std::fs::write(&file, b"x").unwrap();
         let lnk = create_shortcut(&file, &base).expect("shortcut");
-        assert!(rename_with_prompt(&file, "renamed.txt", None).expect("rename file"));
-        assert!(rename_with_prompt(&lnk, "renamed.lnk", None).expect("rename link"));
+        let to = |from: &Path, name: &str| (from.to_path_buf(), from.with_file_name(name));
+        let files = [to(&file, "renamed.txt"), to(&lnk, "renamed.lnk")];
+        assert!(rename_with_prompt(&files, true, None).expect("rename file and link"));
         let mut names: Vec<String> = std::fs::read_dir(&base)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())

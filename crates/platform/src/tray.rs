@@ -74,8 +74,24 @@ pub fn set_dark_menus(dark: bool) {
     /// `PreferredAppMode::ForceDark` / `ForceLight`.
     const FORCE_DARK: i32 = 2;
     const FORCE_LIGHT: i32 = 3;
+    if set_app_mode(if dark { FORCE_DARK } else { FORCE_LIGHT }) {
+        DARK_MENUS.store(dark, Ordering::Relaxed);
+    }
+}
+
+/// Windows' own boxes in this process (delete, replace, the progress of a copy, their menus)
+/// are dark when Windows' mode for apps is, as File Explorer's are. A process that says
+/// nothing gets them half dark: a dark title over a light box (GitHub #359).
+pub fn follow_apps_mode() {
+    /// `PreferredAppMode::AllowDark`, which File Explorer takes.
+    const ALLOW_DARK: i32 = 1;
+    set_app_mode(ALLOW_DARK);
+}
+
+/// False: this Windows has no such mode.
+fn set_app_mode(mode: i32) -> bool {
     if crate::desktop::os_build() < 18362 {
-        return;
+        return false;
     }
     let name = to_wide("uxtheme.dll");
     // SAFETY: loading a system DLL from System32 and looking up two exports by ordinal; the
@@ -87,13 +103,13 @@ pub fn set_dark_menus(dark: bool) {
             LOAD_LIBRARY_SEARCH_SYSTEM32 as u32,
         );
         if dll.0.is_null() {
-            return;
+            return false;
         }
         let (Some(set_mode), Some(flush)) = (
             GetProcAddress(dll, PCSTR(135 as *const u8)),
             GetProcAddress(dll, PCSTR(136 as *const u8)),
         ) else {
-            return;
+            return false;
         };
         let set_mode = std::mem::transmute::<
             unsafe extern "system" fn() -> isize,
@@ -103,10 +119,10 @@ pub fn set_dark_menus(dark: bool) {
             unsafe extern "system" fn() -> isize,
             unsafe extern "system" fn(),
         >(flush);
-        set_mode(if dark { FORCE_DARK } else { FORCE_LIGHT });
+        set_mode(mode);
         flush();
     }
-    DARK_MENUS.store(dark, Ordering::Relaxed);
+    true
 }
 
 /// Creates a 32-bit icon from premultiplied BGRA pixels.

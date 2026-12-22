@@ -145,7 +145,8 @@ $date = [T3]::Read($c.x + 14, $c.y + 86, 180, 18)
 $tab = [T3]::Read($t.x + 16, $t.y + 9, 32, 16)
 $done = [T3]::Read($n.x + 38, $n.y + 62, 110, 18)
 $foot = [T3]::Read($s.x + 14, $s.y + 176, 150, 16)
-$count = [T3]::Read($e.x + 222, $e.y + 11, 16, 16)
+# The count's capsule ends before the 28 DIP kept for the view button (0.5.7).
+$count = [T3]::Read($e.x + 194, $e.y + 11, 16, 16)
 Crop 's-fences' 360 0 1240 380 | Out-Null
 Log "S time=$time date=$date tab=$tab done=$done footer=$foot count=$count"
 Check 'the plate is one of middle brightness with light text (the time under 4.5 : 1)' ((Ratio $time) -lt 4.5 -and (Ratio $time) -gt 2.6) "clock time: $time"

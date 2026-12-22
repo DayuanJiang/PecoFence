@@ -129,6 +129,7 @@ pub(super) fn on_timer_rename(
         queue.push(Command::RenameItem {
             fence: v.active,
             item: id,
+            selection: false,
         });
     }
     Some(0)

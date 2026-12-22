@@ -333,6 +333,10 @@ pub struct Settings {
     /// 「在此显示文件夹…」 buttons at its corner.
     #[serde(default = "default_true")]
     pub offer_new_fence: bool,
+    /// 「新建栅栏」 stands in the menu of Windows' bare desktop while PecoFence runs (not in the
+    /// Store edition).
+    #[serde(default = "default_true")]
+    pub desktop_menu_new_fence: bool,
     /// 每个虚拟桌面各用一套栅栏: a new fence shows only on the Windows virtual desktop it is made
     /// on (its `virtualDesktops`); off, new fences show on every desktop. Fences that exist keep
     /// their own choice either way.
@@ -567,8 +571,8 @@ pub struct PeekSettings {
     #[serde(default)]
     pub double_ctrl: bool,
     /// 打开速览时显示搜索框 (linux.do 3135080): every Peek opens with the empty search box, as
-    /// one by `doubleCtrl` does. Off: the box comes with the first letter typed.
-    #[serde(default)]
+    /// one by `doubleCtrl` does. Off, as up to 0.5.6: the box comes with the first letter typed.
+    #[serde(default = "default_true")]
     pub show_search: bool,
 }
 
@@ -580,7 +584,7 @@ impl Default for PeekSettings {
             hotkey: PeekHotkey::CtrlAltSpace,
             custom_hotkey: None,
             double_ctrl: false,
-            show_search: false,
+            show_search: true,
         }
     }
 }
@@ -717,6 +721,7 @@ impl Default for Settings {
             keep_icons_hidden: false,
             hide_inbox_when_icons_shown: false,
             offer_new_fence: true,
+            desktop_menu_new_fence: true,
             per_desktop_fences: false,
             feature_tips: true,
             undo_notices: true,
@@ -3862,6 +3867,7 @@ mod tests {
         let mut json = serde_json::to_value(Settings::default()).unwrap();
         let obj = json.as_object_mut().unwrap();
         assert!(obj.remove("offerNewFence").is_some());
+        assert!(obj.remove("desktopMenuNewFence").is_some());
         assert!(obj.remove("featureTips").is_some());
         assert!(obj.remove("undoNotices").is_some());
         assert!(obj.remove("hideInboxWhenIconsShown").is_some());
@@ -3870,6 +3876,7 @@ mod tests {
         let legacy: Settings = serde_json::from_value(json).unwrap();
         assert!(legacy.show_tray_icon);
         assert!(legacy.offer_new_fence);
+        assert!(legacy.desktop_menu_new_fence);
         assert!(legacy.feature_tips);
         assert!(legacy.undo_notices);
         assert!(!legacy.hide_inbox_when_icons_shown);

@@ -302,6 +302,9 @@ struct QuickHide {
     /// When the right button last came up while its clicks were followed
     /// (`on_desktop_menu_button_up`): the menu that opens right after it is that click's.
     menu_click: Option<Instant>,
+    /// When Windows 11's desktop menu came up since: its 「显示更多选项」 opens the classic menu
+    /// for the same click (`on_menu_started`).
+    windows11_menu: Option<Instant>,
 }
 
 /// Raw input while the desktop is in front, counted for the log line written when it leaves
@@ -730,12 +733,16 @@ fn is_shell_popup(class: &str) -> bool {
 const DESKTOP_MENU_HOST: &str = "XamlExplorerHostIslandWindow_WASDK";
 
 /// Is `hwnd` that window?
-fn is_desktop_menu_host(hwnd: HWND) -> bool {
+pub fn is_desktop_menu_host(hwnd: HWND) -> bool {
     is_explorer_window(hwnd) && desktop::class_name(hwnd) == DESKTOP_MENU_HOST
 }
 
 /// A menu that opens this soon after a right-click that was seen is that click's menu.
 const MENU_OF_CLICK: Duration = Duration::from_millis(500);
+
+/// How long after Windows 11's desktop menu came up a classic menu on the desktop is the one
+/// behind its 「显示更多选项」.
+const MENU_STAYS: Duration = Duration::from_secs(30);
 
 /// The band of ordinary windows (`desktop::window_band`).
 const ORDINARY_BAND: u32 = 1;
@@ -792,17 +799,27 @@ pub fn follow_shell_flyout(fences: &[HWND]) -> usize {
 }
 
 thread_local! {
-    /// The window that came to the front last, of any program (`note_front`).
-    static FRONT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    /// The window that came to the front last, of any program (`note_front`), and the one that
+    /// was there before it.
+    static FRONT: std::cell::Cell<[isize; 2]> = const { std::cell::Cell::new([0; 2]) };
 }
 
 /// A window came to the front: another program's (the anchor's foreground hook) or one of
 /// ours (the hook of `app::fileops`, which leaves Windows' hidden progress windows out). Both
 /// hooks report on the UI thread, in the order the changes happened.
 pub fn note_front(hwnd: HWND) {
-    if FRONT.with(|f| f.replace(hwnd.0 as isize)) != hwnd.0 as isize {
+    let [last, _] = FRONT.get();
+    if last != hwnd.0 as isize {
+        FRONT.set([hwnd.0 as isize, last]);
         tracing::debug!(class = %desktop::class_name(hwnd), "the window in front is noted");
     }
+}
+
+/// Whether the window that came to the front last did so because the one before it closed:
+/// Windows then takes the next window in line.
+fn front_after_a_closed_one() -> bool {
+    let [_, before] = FRONT.get();
+    before != 0 && !desktop::is_visible(HWND(before as *mut core::ffi::c_void))
 }
 
 /// Whether a window of another program that came to the front is one the keyboard can go back
@@ -817,7 +834,7 @@ pub fn counts_as_front(class: &str, shows: bool) -> bool {
 
 /// The window that came to the front last (null: none yet).
 pub fn front_before() -> HWND {
-    HWND(FRONT.with(|f| f.get()) as *mut core::ffi::c_void)
+    HWND(FRONT.get()[0] as *mut core::ffi::c_void)
 }
 
 impl DesktopAnchor {
@@ -2218,8 +2235,19 @@ impl DesktopAnchor {
         let cls = desktop::class_name(root);
         // Windows 11's desktop menu: this window of Explorer's comes to the front with it, and
         // with no other menu (the taskbar's and a folder window's leave their window in front).
+        // Explorer keeps it, empty, after the menu closed. It can be the next in line when
+        // another window closes (a name box, the Peek, another program's): no menu is up then.
         if is_desktop_menu_host(root) {
-            self.on_desktop_menu_up("the window of Windows 11's desktop menu came to the front");
+            if front_after_a_closed_one() {
+                tracing::debug!(
+                    "the empty window of the desktop's menu came to the front after a window that closed: no menu is up"
+                );
+            } else {
+                self.on_desktop_menu_up(
+                    "the window of Windows 11's desktop menu came to the front",
+                );
+                self.quick.windows11_menu = Some(Instant::now());
+            }
         }
         // A window of the shell helper or of a 属性 process is a dialog of ours, as it was when
         // it opened inside PecoFence: no window of another program came to the front. One
@@ -3042,6 +3070,7 @@ impl DesktopAnchor {
     /// for the next new icons of 「桌面」 when it places them freely.
     fn on_desktop_menu_button_up(&mut self) {
         self.quick.menu_click = Some(Instant::now());
+        self.quick.windows11_menu = None;
         // With Windows' own icons shown 「桌面」 does not arrange like the desktop, and asking
         // Explorer which icon is under the pointer (up to 200 ms) would come just as it builds
         // its menu.
@@ -3106,9 +3135,18 @@ impl DesktopAnchor {
 
     /// A menu started in the window `owner` of another program (`dnd::watch_desktop_drops`):
     /// in the desktop's own window it is Windows' desktop menu in its classic form (Windows
-    /// 10's, and Windows 11's where the old menu is switched back on).
+    /// 10's, and Windows 11's where the old menu is switched back on). Behind 「显示更多选项」
+    /// of Windows 11's menu it belongs to that menu's right-click, whose place stands: the
+    /// pointer is on that row by now, some 300 px away, and what 新建 made went there.
     pub fn on_menu_started(&mut self, owner: HWND) {
         if self.is_desktop_window(owner) {
+            let first = self.quick.windows11_menu.take();
+            if first.is_some_and(|at| at.elapsed() < MENU_STAYS) {
+                tracing::debug!(
+                    "the classic desktop menu opened from Windows 11's: the place stays"
+                );
+                return;
+            }
             self.on_desktop_menu_up("a menu started in the desktop's window");
         }
     }
