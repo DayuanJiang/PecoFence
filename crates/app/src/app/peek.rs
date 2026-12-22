@@ -863,9 +863,15 @@ impl App {
     }
 
     /// 打开速览时显示搜索框: the Peek that starts brings its empty search box. Not a Peek of one
-    /// plugin's window (its shortcut), whose keys are the plugin's. False when it brings none.
+    /// plugin's window (its shortcut), whose keys are the plugin's, and not one opened while a
+    /// file of another program is held: it is to go into a fence, which the box might cover.
+    /// False when it brings none.
     fn show_search_with_peek(&mut self) -> bool {
         if !self.state.config.settings.peek.show_search || self.peek_only.is_some() {
+            return false;
+        }
+        if window::primary_button_down_async() {
+            tracing::info!("peek: a mouse button is held, no search box until something is typed");
             return false;
         }
         tracing::info!("peek: the search box shows before anything is typed");

@@ -30,11 +30,14 @@ pub(super) fn focus_session(view: &RefCell<Option<FenceViewState>>, hwnd: HWND) 
     if peeking {
         // The dimmer passes the keys on to this fence instead.
         crate::peek::set_key_fence(hwnd);
-        // The search box has the keyboard (a Peek by double Ctrl opens with it, feedback #240)
-        // and the user pressed a button here: the keys leave the box for the dimmer. Not for a
-        // fence that takes the keys without a press (hover select, Tab): typing goes on.
+        // The search box has the keyboard (a Peek opens with it, feedback #240) and the user
+        // pressed a button here: the keys leave the box for the dimmer. A fence that takes the
+        // keys without a press (hover select, Tab) gets them only from an empty box: with text
+        // in it typing goes on.
         const VK_RBUTTON: u32 = 0x02;
-        let pressed = window::key_down(msg::VK_LBUTTON) || window::key_down(VK_RBUTTON);
+        let pressed = window::key_down(msg::VK_LBUTTON)
+            || window::key_down(VK_RBUTTON)
+            || crate::peek_search::is_blank();
         // The same when no window has the keyboard: this Peek began while the Start menu was in
         // front, which kept the keyboard from the dimmer, and the press has just closed it
         // (`anchor::follow_shell_flyout`).

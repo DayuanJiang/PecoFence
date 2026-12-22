@@ -2268,6 +2268,14 @@ pub fn has_keyboard() -> bool {
     })
 }
 
+/// Whether the box is open with nothing typed.
+pub fn is_blank() -> bool {
+    ACTIVE.with(|a| {
+        a.try_borrow()
+            .is_ok_and(|a| a.as_ref().is_some_and(|s| s.edit.text().is_empty()))
+    })
+}
+
 /// Gives the box the keyboard again, if it is open.
 pub fn focus() {
     let Some(hwnd) = ACTIVE.with(|a| a.borrow().as_ref().map(|s| s.window.hwnd())) else {

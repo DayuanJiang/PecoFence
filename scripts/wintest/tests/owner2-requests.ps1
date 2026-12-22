@@ -80,7 +80,9 @@ Check 'F2 on the title renames the fence also while one of its icons is selected
 if ($ren -ne [IntPtr]::Zero -and -not (PfFence 'Zeta')) { [G]::Press(0x1B); Start-Sleep -Milliseconds 500 }
 
 Case 'HS during a Peek'
-# The dimmer has the keyboard then and hands the keys to the fence used last.
+# The dimmer has the keyboard then and hands the keys to the fence used last; the empty search box, which opens with
+# the Peek by default, gives it up to the fence the pointer rests in.
+Pf settings set peek.showSearch true | Out-Null
 DeskClick | Out-Null
 PeekKey; Start-Sleep -Milliseconds 1200
 $p = RqAlphaPt
@@ -93,6 +95,7 @@ Check 'resting on an icon during a Peek selects it' ($sel -eq '1') "Alpha select
 Check 'F2 renames it during the Peek' (Test-Path "$PfDesk\peek one.txt") "name box=$ren"
 [G]::Press(0x1B); Start-Sleep -Milliseconds 800
 if ((Fg) -match 'Peek|Dim') { [G]::Press(0x1B); Start-Sleep -Milliseconds 800 }
+Pf settings set peek.showSearch false | Out-Null
 Log "after the Peek: foreground=$(Fg)"
 
 Case 'HS another program in front keeps the keyboard'
