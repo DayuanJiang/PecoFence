@@ -135,6 +135,7 @@ impl App {
                 items,
             ) {
                 Ok(w) => {
+                    w.set_compact_align(fence.geometry.anchor.horizontal());
                     w.set_tabs(tabs, active);
                     // A fence of another virtual desktop is created hidden and stays so.
                     w.set_off_desktop(!self.on_current_desktop(fence.id));
@@ -1079,6 +1080,7 @@ impl App {
             bottom: px.bottom,
         };
         w.set_row_at_bottom(fence.bottom_anchored);
+        w.set_compact_align(fence.geometry.anchor.horizontal());
         w.restore_geometry(rect, fence.rolled_up, self.state.fence_expanded_px(fence));
     }
 
@@ -1102,6 +1104,7 @@ impl App {
             bottom: px.bottom,
         };
         w.set_row_at_bottom(fence.bottom_anchored);
+        w.set_compact_align(fence.geometry.anchor.horizontal());
         let glides = w.glide_to(to);
         if glides {
             tracing::debug!(fence = %fence.id, "restored fence glides to its saved place");

@@ -1,6 +1,6 @@
 //! Fence geometry normalization between physical pixels and per-monitor DIPs (plan §7.4).
 
-use crate::model::{Anchor, Fence, FenceId, NormGeometry};
+use crate::model::{Anchor, Fence, FenceId, HorizontalAnchor, NormGeometry};
 
 pub const MIN_W_DIP: f32 = 64.0;
 pub const MIN_H_DIP: f32 = 36.0;
@@ -95,23 +95,32 @@ impl PxRect {
     }
 }
 
+/// Horizontal side of `work_w` that a span `[x, x + w]` is closest to, matching [`pick_anchor`].
+fn pick_horizontal_side(x: f32, w: f32, work_w: f32, edge: f32) -> HorizontalAnchor {
+    let left = x;
+    let right = work_w - (x + w);
+    let hcenter = (x + w / 2.0 - work_w / 2.0).abs();
+    if hcenter < left.min(right) * 0.5 && left.min(right) > edge {
+        HorizontalAnchor::Center
+    } else if left <= right {
+        HorizontalAnchor::Left
+    } else {
+        HorizontalAnchor::Right
+    }
+}
+
 /// Picks the anchor by which edges the fence is closest to. A fence that reaches to within
 /// `EDGE_GAP_MAX_DIP` of both ends of an axis (a column as tall as the screen, a fence cut to
 /// fit) hangs from its nearer edge, the left or top one when they are equal: held by the
 /// middle it would float in the middle of a longer work area.
 fn pick_anchor(x: f32, y: f32, w: f32, h: f32, work_w: f32, work_h: f32, edge: f32) -> Anchor {
-    let left = x;
-    let right = work_w - (x + w);
     let top = y;
     let bottom = work_h - (y + h);
-    let hcenter = (x + w / 2.0 - work_w / 2.0).abs();
     let vcenter = (y + h / 2.0 - work_h / 2.0).abs();
-    let h_side = if hcenter < left.min(right) * 0.5 && left.min(right) > edge {
-        0 // centre
-    } else if left <= right {
-        1
-    } else {
-        2
+    let h_side = match pick_horizontal_side(x, w, work_w, edge) {
+        HorizontalAnchor::Center => 0,
+        HorizontalAnchor::Left => 1,
+        HorizontalAnchor::Right => 2,
     };
     let v_side = if vcenter < top.min(bottom) * 0.5 && top.min(bottom) > edge {
         0
@@ -131,6 +140,14 @@ fn pick_anchor(x: f32, y: f32, w: f32, h: f32, work_w: f32, work_h: f32, edge: f
         (0, 2) => Anchor::HCenterBottom,
         _ => Anchor::Center,
     }
+}
+
+/// Horizontal anchor of a physical rectangle on `work`, using the same rule as [`normalize`].
+pub fn horizontal_anchor(rect: PxRect, work: &WorkArea) -> HorizontalAnchor {
+    let s = work.scale();
+    let x = (rect.left - work.left) as f32 / s;
+    let w = (rect.width() as f32 / s).clamp(MIN_W_DIP, MAX_DIP);
+    pick_horizontal_side(x, w, work.width_dip(), edge_gap_max())
 }
 
 /// Converts a physical rectangle on `work` into monitor-relative DIPs.
@@ -687,5 +704,91 @@ mod tests {
         );
         let after: Vec<NormGeometry> = fences.iter().map(|f| f.geometry.clone()).collect();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn horizontal_anchor_matches_normalize_and_is_preserved_when_compacted() {
+        let wa = work(144, 3840, 2088);
+        // Right-anchored (issue #344 `work` and `game` examples).
+        let work_rect = PxRect {
+            left: 3280,
+            top: 12,
+            right: 3828,
+            bottom: 524,
+        };
+        assert_eq!(
+            normalize(work_rect, &wa).anchor.horizontal(),
+            HorizontalAnchor::Right
+        );
+        assert_eq!(horizontal_anchor(work_rect, &wa), HorizontalAnchor::Right);
+        let work_compact = PxRect {
+            left: 3828 - 282,
+            top: 12,
+            right: 3828,
+            bottom: 66,
+        };
+        assert_eq!(
+            horizontal_anchor(work_compact, &wa),
+            HorizontalAnchor::Right
+        );
+
+        let game_rect = PxRect {
+            left: 2744,
+            top: 1288,
+            right: 3840,
+            bottom: 2088,
+        };
+        assert_eq!(
+            normalize(game_rect, &wa).anchor.horizontal(),
+            HorizontalAnchor::Right
+        );
+        let game_compact = PxRect {
+            left: 3840 - 342,
+            top: 2034,
+            right: 3840,
+            bottom: 2088,
+        };
+        assert_eq!(
+            horizontal_anchor(game_compact, &wa),
+            HorizontalAnchor::Right
+        );
+
+        // Left-anchored.
+        let left_rect = PxRect {
+            left: 12,
+            top: 12,
+            right: 560,
+            bottom: 524,
+        };
+        assert_eq!(horizontal_anchor(left_rect, &wa), HorizontalAnchor::Left);
+        let left_compact = PxRect {
+            left: 12,
+            top: 12,
+            right: 12 + 282,
+            bottom: 66,
+        };
+        assert_eq!(horizontal_anchor(left_compact, &wa), HorizontalAnchor::Left);
+
+        // Center-anchored.
+        let center_rect = PxRect {
+            left: 1420,
+            top: 12,
+            right: 2420,
+            bottom: 524,
+        };
+        assert_eq!(
+            horizontal_anchor(center_rect, &wa),
+            HorizontalAnchor::Center
+        );
+        let center_compact = PxRect {
+            left: 1420 + (1000 - 282) / 2,
+            top: 12,
+            right: 1420 + (1000 - 282) / 2 + 282,
+            bottom: 66,
+        };
+        assert_eq!(
+            horizontal_anchor(center_compact, &wa),
+            HorizontalAnchor::Center
+        );
     }
 }
