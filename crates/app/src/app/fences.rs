@@ -874,6 +874,16 @@ impl App {
             tracing::debug!(fence = %id, "auto height waits: the icons make room for a drag");
             return;
         }
+        // Filtered by typing: the fence keeps its height for that while. It would shrink and grow
+        // at every letter, and the fences below with it.
+        if !room
+            && self
+                .typed_filter
+                .is_some_and(|f| self.state.host_of(f) == id)
+        {
+            tracing::debug!(fence = %id, "auto height waits: the fence is filtered by typing");
+            return;
+        }
         // Another layout is being shown (a display change, a snapshot restore, an import): the
         // window still stands where the old one had it, or is on its way to its new place, and
         // a rect saved now would go into the new layout. A fence put on the other monitor went

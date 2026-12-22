@@ -129,7 +129,7 @@ impl App {
         let count = count.filter(|_| active == host && self.state.tabs_of(host).len() <= 1);
         w.set_count_tip(count.as_ref().and_then(|_| self.smart_count_tip(f)));
         w.set_status_view(empty, action, count);
-        w.set_filtered(filtered);
+        w.set_filtered(filtered, filtered && self.typed_filter == Some(active));
         // The tag's count follows what the fence shows (files come and go).
         self.sync_filter_view(active);
         // A fence that says 找不到此文件夹 has nowhere to put a file: it takes no drop (the

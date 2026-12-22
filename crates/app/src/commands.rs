@@ -13,6 +13,13 @@ pub const WM_APP_COMMAND: u32 = msg::WM_APP + 1;
 /// File Explorer opens up to this many selected files with Enter and none beyond that; the
 /// fences ask before they open more (`Command::LaunchItems`, the item menu's 打开).
 pub const MANY_OPENS: usize = 15;
+/// Backspace pressed in a fence that is filtered by typing, as the text of
+/// `Command::TypeFenceFilter`: the last letter in the filter box goes.
+pub const BACKSPACE: &str = "\u{8}";
+/// Set in the key of `Command::FilterKeyToFence` for Ctrl and Shift as they were when it was
+/// pressed (Alt is `edit::KEY_ALT`): they may be up again when the command runs.
+pub const KEY_CTRL: u32 = 0x4_0000;
+pub const KEY_SHIFT: u32 = 0x8_0000;
 /// A folder watcher queued events; `wparam != 0` asks for a desktop sync whatever the batch
 /// holds (a menu verb that changed a namespace item).
 pub const WM_APP_FS_CHANGED: u32 = msg::WM_APP + 2;
@@ -535,11 +542,17 @@ pub enum Command {
     },
     /// Ctrl+F or 筛选… opens the filter box.
     OpenFenceFilter(FenceId),
-    /// Direct typing starts a fresh query. An IME needs the empty edit first.
+    /// Text typed in a fence without Ctrl+F: its filter box opens with it, or goes on with the
+    /// filter the fence has. Empty: an input method needs the box before its first letter.
+    /// [`BACKSPACE`]: the last letter goes.
     TypeFenceFilter(FenceId, String),
-    /// Up/down move through quick search results. Enter opens the highlighted item.
-    StepFenceFilter(FenceId, isize),
+    /// A key pressed in the filter box that is for the icons (`filter_box::on_key`): the fence
+    /// takes the keyboard, then the key (0: the keyboard alone).
+    FilterKeyToFence(FenceId, u32),
+    /// Enter in a box opened by typing: the selected match opens and the filter goes.
     AcceptFenceFilter(FenceId),
+    /// The keyboard may have left a fence that is filtered by typing (`App::watch_typed_filter`).
+    WatchTypedFilter,
     /// The filter box's text changed (empty: no filter).
     FenceFilterText {
         fence: FenceId,

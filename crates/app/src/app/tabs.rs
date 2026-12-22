@@ -256,9 +256,9 @@ impl App {
     /// The window of `host` is about to be told that it shows `next`: when that is another
     /// fence than it shows now, what is typed into the outgoing one ends first, with its text:
     /// a note's editor (the text is saved by the note's own id), a plugin's text box, a
-    /// plugin's name popup. A press on another tab ends them by itself; a switch without a
-    /// press (the hover switch, a Peek search, the command line, a merge that shows the fence
-    /// that joined, a delete) left them open over the content of the next tab.
+    /// plugin's name popup, the filter box. A press on another tab ends them by itself; a switch
+    /// without a press (the hover switch, a Peek search, the command line, a merge that shows the
+    /// fence that joined, a delete) left them open over the content of the next tab.
     pub(super) fn end_inputs_before_switch(&self, host: FenceId, next: FenceId) {
         let Some(w) = self.fences.get(&host) else {
             return;
@@ -282,8 +282,17 @@ impl App {
         if line {
             crate::rename::end_active(true);
         }
-        if note || boxed || line {
-            tracing::info!(%host, fence = %outgoing, %next, note, boxed, line, "tab switch: what is typed into the outgoing fence closes first, with its text (note: its note editor; boxed: a plugin's text box; line: a plugin's name popup)");
+        // The filter box stands over the title row; a filter typed without Ctrl+F goes with the
+        // fence that goes out of sight.
+        let filter = crate::filter_box::active_fence() == Some(outgoing);
+        if filter {
+            crate::filter_box::close();
+        }
+        if self.typed_filter == Some(outgoing) {
+            self.queue.push(Command::ClearFenceFilter(outgoing));
+        }
+        if note || boxed || line || filter {
+            tracing::info!(%host, fence = %outgoing, %next, note, boxed, line, filter, "tab switch: what is typed into the outgoing fence closes first, with its text (note: its note editor; boxed: a plugin's text box; line: a plugin's name popup; filter: its filter box)");
         }
     }
 

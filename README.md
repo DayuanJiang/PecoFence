@@ -80,11 +80,6 @@ Built for agents and scripts: `describe` exposes the command catalog and JSON Sc
 
 ### Find it as you type.
 
-Click inside an expanded icon fence and type to search just that fence. Matches include
-substrings and pinyin initials. Use Up or Down to choose a match, Enter to open it, or
-Esc to show everything again. Ctrl+F opens the filter in a mode where Enter keeps the
-results visible. On the bare desktop, typing still selects icons by name.
-
 Press **Ctrl + Alt + Space** and type. Matching files and folders in your
 fences show up at once, and **Enter** opens one. Chinese names can be found by pinyin too.
 Everything is a free file search tool: turn on Everything search in Settings, and the whole
@@ -92,6 +87,9 @@ computer is searched as well. The clip uses Press Ctrl twice, which you can choo
 shortcut in Settings.
 
 ![Pressing Ctrl twice opens Peek with its search box; typing "meet" lists Meeting notes.docx from a fence, then two files Everything found on the computer; the down arrow picks one and Enter opens it.](docs/assets/search.gif)
+
+To search one fence only, click it and type: it shows just the icons that match. **Enter** opens
+the selected one, **↓** moves to the icons, and **Esc** shows everything again.
 
 ### The right folder in Open and Save dialogs.
 
@@ -146,7 +144,7 @@ More in the manual: [a set of fences for each virtual desktop](https://pecofence
 | :--- | :--- |
 | **AI + CLI** | `pecofence-cli`: **Configure it in your own words.** Change themes, transparency, icon sizes and global settings, or adjust every fence at once. |
 | **Less sorting** | Rules for file types, extensions, names, wildcards, shortcut targets, time and size. New files find their fence automatically. |
-| **Smart fences** | A fence that shows the live result of a search, such as the downloads of the last 7 days or every file over 1 GB. The files stay where they are. Type in the fence to narrow the results. |
+| **Smart fences** | A fence that shows the live result of a search, such as the downloads of the last 7 days or every file over 1 GB. The files stay where they are. Press Ctrl+F in a fence to filter it as you type. |
 | **A set for each virtual desktop** | Each Windows virtual desktop can have its own fences. Switch desktops, and the fences of that desktop fade in. |
 | **Glass that fits your desktop** | Fluent and Liquid Glass themes, light/dark modes, per-fence colors, opacity and icon tinting. |
 | **Familiar file handling** | File Explorer context menus, drag and drop, copy/paste, multi-select, thumbnails and icon/list/details views. |
