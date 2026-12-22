@@ -594,6 +594,7 @@ if ($Part -match 'H') { PartH }
 function PartI() {
   trap { PfTrap $_; continue }
   Case 'I marquee-18: a fence name typed in Settings, then the window closed'
+  # The clicks: 栅栏 in the navigation, the first fence of the list beside the settings (0.5.7), its name box.
   DeskClick $X0 $Y0 | Out-Null
   Pf settings open-ui | Out-Null
   $h = WaitWin 'PecoFence.Settings' 15; Start-Sleep -Seconds 4
@@ -601,7 +602,7 @@ function PartI() {
   [G]::Click($sr.L + 75, $sr.T + 244); Start-Sleep -Milliseconds 1200
   RecOn 'I' 320 0 1280 760 15
   RecStep '在设置的「栅栏」页把「程序」改名为「常用程序」'
-  [G]::Click($sr.L + 796, $sr.T + 182); Start-Sleep -Milliseconds 400
+  [G]::Click($sr.L + 345, $sr.T + 178); Start-Sleep -Milliseconds 700; [G]::Click($sr.L + 796, $sr.T + 146); Start-Sleep -Milliseconds 400
   Chord 0x11 0x41; Start-Sleep -Milliseconds 100
   [G]::Type('常用程序'); Start-Sleep -Milliseconds 1500
   RecStep '不按 Enter，直接点窗口的关闭按钮'
@@ -616,7 +617,7 @@ function PartI() {
   $h = WaitWin 'PecoFence.Settings' 15; Start-Sleep -Seconds 3
   $sr = Rect $h
   [G]::Click($sr.L + 75, $sr.T + 244); Start-Sleep -Milliseconds 1200
-  [G]::Click($sr.L + 796, $sr.T + 182); Start-Sleep -Milliseconds 400
+  [G]::Click($sr.L + 345, $sr.T + 178); Start-Sleep -Milliseconds 700; [G]::Click($sr.L + 796, $sr.T + 146); Start-Sleep -Milliseconds 400
   Chord 0x11 0x41; Start-Sleep -Milliseconds 100
   [G]::Type('我的程序'); Start-Sleep -Milliseconds 600
   Chord 0x12 0x73; Start-Sleep -Milliseconds 2000
