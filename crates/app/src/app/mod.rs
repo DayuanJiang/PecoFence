@@ -456,6 +456,9 @@ struct BesideDrop {
     until: Instant,
     /// Never longer than this (`dnd::DROP_CLAIM_MAX` after the drop).
     end: Instant,
+    /// A program downloads the files after a drop on the fence itself (`Command::ShellDrop`):
+    /// taken until `end`, one long file after another, and not selected.
+    downloads: bool,
     /// The files taken so far.
     claimed: Vec<PathBuf>,
 }
@@ -4807,6 +4810,7 @@ impl App {
                         fence: to,
                         until: now + dnd::DROP_PLACE_FOR,
                         end: now + dnd::DROP_CLAIM_MAX,
+                        downloads: false,
                         claimed: Vec::new(),
                     });
                     // The place of an earlier drop on the bare desktop is not for these files.
@@ -4848,8 +4852,9 @@ impl App {
                 to,
                 landed,
                 on_desktop,
+                downloads,
                 place,
-            } => self.shell_drop_landed(to, landed, on_desktop, place),
+            } => self.shell_drop_landed(to, landed, on_desktop, downloads, place),
             Command::PluginDrop {
                 fence,
                 paths,

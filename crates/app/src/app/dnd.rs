@@ -361,6 +361,7 @@ impl App {
         to: FenceId,
         landed: Vec<PathBuf>,
         on_desktop: bool,
+        downloads: bool,
         place: Option<crate::commands::DropPlace>,
     ) {
         // Some drops are written only after `Drop` returned (the shortcut to This PC or the
@@ -372,8 +373,22 @@ impl App {
         // the desktop yet, the shortcuts that come next are claimed, see `on_fs_changed`.
         let written = landed.iter().filter(|p| p.exists()).count();
         let claims = on_desktop && written == 0;
-        tracing::info!(%to, landed = landed.len(), written, claims, "shell drop finished");
-        if claims {
+        tracing::info!(%to, landed = landed.len(), written, claims, downloads, "shell drop finished");
+        // The claim of a drop that began ends with it, unless its files are still to come.
+        if self.beside_drop.as_ref().is_some_and(|c| c.downloads) {
+            self.beside_drop = None;
+        }
+        if claims && downloads {
+            // FileZilla starts its download now, WinSCP asks first: whatever comes is claimed.
+            let end = Instant::now() + DROP_CLAIM_MAX;
+            self.beside_drop = Some(super::BesideDrop {
+                fence: to,
+                until: end,
+                end,
+                downloads,
+                claimed: Vec::new(),
+            });
+        } else if claims {
             self.shell_drop_claim = Some((to, Instant::now()));
         }
         if landed.is_empty() {

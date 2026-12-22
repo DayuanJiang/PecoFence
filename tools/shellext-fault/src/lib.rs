@@ -47,6 +47,9 @@
 //!              Windows' 「共享」 and Defender's entry have theirs)
 //!   invoke-info.txt  (any content) InvokeCommand also writes a line `InvokeInfo` with what
 //!              the host passed: size, flags, window class, directory, show command, point
+//!   refuse.txt  (any content) the copy hook refuses every copy and move of a folder and
+//!              writes the destination into this file, as FileZilla's and WinSCP's do to
+//!              learn where a drag ended
 //!   command.txt  how the menu command (below) answers when Windows asks for its state
 //!              without leave to be slow: `refuse-fast` fails (as the packaged command of
 //!              an archiver does to stay out of Explorer's classic menu), `pending-fast`
@@ -1001,12 +1004,23 @@ unsafe extern "system" fn copy(
     _flags: u32,
     _src: *const u16,
     _: u32,
-    _dest: *const u16,
+    dest: *const u16,
     _: u32,
 ) -> u32 {
     enter("CopyCallback", &format!("func={func}"));
     const IDYES: u32 = 6;
-    IDYES
+    const IDNO: u32 = 7;
+    let refuse = folder().join("refuse.txt");
+    if !refuse.exists() || dest.is_null() {
+        return IDYES;
+    }
+    // SAFETY: the shell passes a string that ends with a zero.
+    let dest = unsafe {
+        let len = (0..).take_while(|&i| *dest.add(i) != 0).count();
+        String::from_utf16_lossy(std::slice::from_raw_parts(dest, len))
+    };
+    let _ = std::fs::write(refuse, dest);
+    IDNO
 }
 
 unsafe extern "system" fn command_factory_query(
