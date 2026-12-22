@@ -22,7 +22,7 @@ const fixture = {
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, hoverSpeed: 'normal', rollSpeed: 'normal', pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
-    snapping: { enabled: true, gapPx: 8, onePixelGap: false, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false, showSearch: false },
+    snapping: { enabled: true, gapPx: 8, onePixelGap: false, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false, showSearch: true },
     tools: { enabled: false, clockSeconds: false, dialogJump: false, everything: false, allowSystem: false },
   },
   rules: {
@@ -2376,15 +2376,15 @@ async function runTests() {
     assert(list.value === 'click', 'Both on not shown as click');
     change(doc, 'rollExpand', 'hover'); await settle();
   });
-  await test('打开速览时显示搜索框 is the first row of 搜索, off by default, posts the switch, and 输入框 finds it (linux.do 3135080)', async () => {
+  await test('打开速览时显示搜索框 is the first row of 搜索, on by default, posts the switch, and 输入框 finds it (linux.do 3135080)', async () => {
     doc.querySelector('[data-page=peek]').click(); await settle();
     const toggle = doc.querySelector('[data-bind="peek.showSearch"]'), card = toggle.closest('.card');
     assert(card.previousElementSibling.tagName === 'H3' && card.previousElementSibling.textContent === '搜索', 'Not the first row of 搜索');
-    assert(toggle.getAttribute('aria-checked') === 'false', 'Not off by default');
+    assert(toggle.getAttribute('aria-checked') === 'true', 'Not on by default');
     toggle.click(); await settle();
-    assert(current().settings.peek.showSearch === true, 'Not posted');
+    assert(current().settings.peek.showSearch === false, 'Not posted');
     toggle.click(); await settle();
-    assert(current().settings.peek.showSearch === false, 'Not switched off again');
+    assert(current().settings.peek.showSearch === true, 'Not switched on again');
     const box = doc.getElementById('settingsSearch');
     box.value = '输入框'; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
     const found = [...doc.querySelectorAll('#settingsSearchList [role=option] b')].map(b => b.textContent);

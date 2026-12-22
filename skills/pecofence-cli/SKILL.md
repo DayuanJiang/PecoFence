@@ -133,6 +133,8 @@ pecofence-cli config export "C:\Users\me\Desktop\pecofence-backup.json"   # sett
   search box also lists Everything's whole-computer results; Everything must be installed and
   running). `peek.doubleCtrl` (default off): `true` makes Peek open by pressing Ctrl twice, with
   its search box, instead of the shortcut; setting `peek.hotkey` or `peek.customHotkey` turns it off.
+- `peek.showSearch` (default on): every Peek opens with its empty search box; `false`: the box comes
+  with the first letter typed.
 
 ## Script fences
 

@@ -338,7 +338,7 @@ Peek open by pressing Ctrl twice quickly, with its search box, instead of the sh
 saved but is not registered; setting `peek.hotkey` or `peek.customHotkey` turns it off; works only
 while `peek.enabled` is on; default off), `peek.showSearch` (「打开速览时显示搜索框」: Peek opens with
 its empty search box, however it is opened; the arrow keys and Tab still go into the fences while
-nothing is typed; off, the box comes with the first letter; default off), `quickHide.enabled`,
+nothing is typed; off, the box comes with the first letter, as up to 0.5.6; default on), `quickHide.enabled`,
 `titleAlign` (left/center/right: the title and tab strip in every title row),
 `menuColor` (「菜单颜色」: followMode/light/dark: the colours of every popup menu of PecoFence, the
 tray menu and the fence and item menus with the entries Windows adds, and their tips; followMode
