@@ -73,8 +73,7 @@ instance of the account it runs as from any session, an ssh login included. Only
 SYSTEM and elevated administrators can open the pipe.
 
 Every CLI call opens one connection, sends one JSON request line, reads one JSON response line and
-exits; there is no daemon and nothing stays resident. The app dispatches requests on its UI thread.
-Plugin handlers return asynchronously while the desktop continues processing events. While a PecoFence context menu or dialog is open a request may wait; after
+exits; there is no daemon and nothing stays resident. Requests are executed on the app's UI thread, so while a PecoFence context menu or dialog is open the reply waits (a plugin's method runs outside that thread); after
 `--timeout` (default 15 s) the CLI gives up with exit code 4 and the app discards the request instead
 of running it late. A request the app picked up right before that deadline may still have run, so
 after an exit 4 read the state back (`fence list`) before retrying a mutation.
@@ -139,6 +138,9 @@ unique id prefix, or a name (only while that name is unique).
 | `rule move <RULE> --to <INDEX>` | `pecofence-cli rule move PDFs --to 0` |
 | `rule import <FILE\|->` | `pecofence-cli rule import rules.json` |
 | `rule apply [--dry-run]` | `pecofence-cli rule apply --dry-run` |
+| `plugin list` | `pecofence-cli plugin list` |
+| `plugin describe <PLUGIN>` | `pecofence-cli plugin describe todo` (the methods the plugin offers) |
+| `plugin call <PLUGIN> <METHOD> --fence <FENCE> (--json <JSON> \| --stdin)` | `'{"text":"Pay the rent"}' \| pecofence-cli plugin call todo add --fence Work --stdin` |
 | `snapshot list` | `pecofence-cli snapshot list` |
 | `snapshot save <NAME>` | `pecofence-cli snapshot save before-cleanup` |
 | `snapshot restore <ID> [--dry-run]` | `pecofence-cli snapshot restore 3f9c2a1e --dry-run` |
@@ -476,29 +478,6 @@ pecofence-cli fence set Weather scriptInterval 15
 
 ## Plugins
 
-`plugin list` returns the plugins installed in the selected instance, including loaded local plugins.
-Each entry has `pluginId`, `name`, `version` and `hasMethods`. Use `plugin describe <pluginId>`
-to read the installed version's method names, descriptions, input and output JSON Schemas and
-`mutates` flags. Discovery also works when the plugin has no open fence.
-
-```powershell
-pecofence-cli plugin list
-pecofence-cli plugin describe my-plugin
-pecofence-cli fence list --fields 'id,title,script.path'
-# For a plugin that declares echo, use the full ID of a fence running that plugin.
-@{ text = "First line`nSecond line" } | ConvertTo-Json -Compress |
-    pecofence-cli plugin call my-plugin echo --fence $fenceId --stdin
-```
-
-Supply exactly one of `--json '<JSON>'` and `--stdin`. Windows PowerShell 5.1 users can set
-`$OutputEncoding = [Text.UTF8Encoding]::new($false)` before piping non-ASCII text.
-The handler's JSON result goes to stdout when its Promise settles. Errors go to stderr.
-`--instance` selects the same application instance for discovery and execution.
-`--timeout` bounds the wait. A definitive pre-dispatch timeout has
-`error.details.outcome = "not_dispatched"`. After delivery, a timeout or lost connection can leave
-the outcome unknown. Check the plugin's state before repeating a write.
-See the [plugin method contract](PLUGIN-METHODS.md) for the manifest and handler interface.
-
 Plugins come from the plugin store (the repository DayuanJiang/PecoFence-plugins on GitHub) and are
 installed, updated and uninstalled in Settings › 小工具 › 插件, where each install first shows what
 the plugin will do; the CLI has no install command. A fence of an installed plugin runs
@@ -516,6 +495,33 @@ plugin shows now (or why it stopped). `settings set tools.allowSystem true` is S
 programs to start start them. A plugin's settings, its commands' shortcuts and its data are kept in
 the configuration and in `<config folder>\plugins-data\<id>\`; the plugin itself is in
 `<config folder>\plugins\<id>\<version>\`.
+
+### What a plugin offers: its methods
+
+A plugin can offer methods: things its fence can be asked to do, for a script or a coding agent.
+Most plugins have none (`hasMethods` is false).
+
+```powershell
+pecofence-cli plugin list                                   # pluginId, name, version, hasMethods
+pecofence-cli plugin describe todo                          # each method, its arguments and its result
+pecofence-cli fence list --fields 'id,title,script.path'    # a fence with plugin:todo
+'{"text":"Pay the rent"}' | pecofence-cli plugin call todo add --fence Work --stdin
+pecofence-cli plugin call todo list --fence Work --json '{}'
+```
+
+- `plugin describe` prints for each method its `description`, `inputSchema` and `outputSchema` (JSON
+  Schema) and `mutates`: whether it can change something. It works without a fence of the plugin.
+- A call goes to one fence, which must run that plugin; a rolled-up or hidden fence answers too.
+- The arguments are one JSON value, with `--json` or as UTF-8 on `--stdin`. Windows PowerShell 5.1
+  takes the double quotes out of `--json '{"a":1}'`: use `--stdin` there, and for text that is not
+  ASCII set `$OutputEncoding = [Text.UTF8Encoding]::new($false)` first.
+- PecoFence checks the arguments before the plugin gets them, and the result before it is printed.
+- The call waits for the plugin's answer up to `--timeout` (15 s by default, five minutes at most).
+  At most four calls wait at the same time.
+- The plugin does what its own permissions allow, no more, and a call is no click of the user: what
+  a plugin may only do after a click stays refused.
+
+How a plugin declares its methods is in [PLUGIN-METHODS.md](PLUGIN-METHODS.md).
 
 ## Script fence output
 
@@ -918,9 +924,10 @@ The app ignores the field's value.
 
 ## Output contract
 
-- Success: the result on stdout. Plugin calls return their declared JSON value. Read-only app commands return the object or array itself; each mutating app
+- Success: the result on stdout. Read-only commands return the object or array itself; every mutating
   command returns `{"changed": bool, ...}` plus the affected object (`fence`, `rule`, `settings`,
-  ...). `changed: false` means the state was already as requested; it is not an error.
+  ...). `changed: false` means the state was already as requested; it is not an error. `plugin call`
+  prints what the plugin's method answers, as it is.
 - `snapshotId` is present only on the commands that take an automatic layout snapshot first:
   `fence delete` when the fence has items, `rule apply` when it moves something,
   `item move` when 20 or more desktop items change fence (not for file moves through a portal),
@@ -962,8 +969,8 @@ The app ignores the field's value.
 | `code` | Meaning |
 |---|---|
 | `not_running` | No PecoFence instance of this Windows account is listening on the pipe (checked by the CLI). |
-| `timeout` | The app or plugin did not reply within `--timeout`. Check the target's state before repeating a write. |
-| `busy` | Too many concurrent CLI connections; retry shortly. |
+| `timeout` | No reply within `--timeout`; the app is probably inside a menu or dialog. For `plugin call`: the plugin did not answer in time; `details.outcome` is `not_dispatched` when it never got the call, else `unknown` (read its state before you repeat a call that changes something). |
+| `busy` | Too many concurrent CLI connections, or four plugin calls are waiting for their answers already; retry shortly. |
 | `usage` | Malformed request, unknown method, missing or mistyped parameter. |
 | `version_mismatch` | CLI and app speak different protocol versions; update both. |
 | `fence_not_found` | No fence matches the selector. |
@@ -974,14 +981,15 @@ The app ignores the field's value.
 | `snapshot_not_found` | No snapshot matches the id or name, or several share that name (`details.candidates`; use the id). |
 | `invalid_value` | A parameter is out of range or not one of `details.allowed` (also: off-screen or oversized rects, names over 256 characters, a non-UTF-8 rules file). |
 | `invalid_path` | The `settings` path does not exist in Settings. |
-| `validation_failed` | A patched object did not deserialize, or a plugin's arguments or result failed its declared schema. |
+| `validation_failed` | The patched object did not deserialize; `details.expected` says what was expected. For `plugin call`: the arguments or the plugin's result do not fit the method's schema, `details.path` says where. |
 | `limit_reached` | The maximum number of fences or snapshots already exists, or four `watch` streams are already open. |
 | `unsupported` | The operation does not apply to this target (inbox fence, hosted tab, ...). |
 | `internal` | Unexpected failure in the app or in the transport. |
-| `plugin_not_found`, `plugin_method_not_found` | The plugin is absent, or its installed manifest does not declare the method. |
-| `plugin_fence_mismatch` | The fence runs a different plugin. |
-| `plugin_not_ready`, `plugin_runtime_gone` | The runtime or handler is unavailable, or the targeted runtime ended during the call. |
-| `plugin_error` | The handler rejected the call. Its code is in `error.details.pluginCode`. |
+| `plugin_not_found`, `plugin_method_not_found` | No plugin with this id is installed, or its installed version has no such method. |
+| `plugin_fence_mismatch` | The fence runs another plugin, or none. |
+| `plugin_not_ready` | The plugin does not run on this fence now (just started, stopped, tools switched off, waits for the user's yes), or it has no handler for the method; the message says which. |
+| `plugin_runtime_gone` | The plugin stopped or started again during the call. |
+| `plugin_error` | The plugin refused the call; the message is the plugin's, its code is in `details.pluginCode`. |
 
 ## Units and coordinates
 

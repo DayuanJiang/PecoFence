@@ -134,14 +134,23 @@ pecofence-cli config export "C:\Users\me\Desktop\pecofence-backup.json"   # sett
   running). `peek.doubleCtrl` (default off): `true` makes Peek open by pressing Ctrl twice, with
   its search box, instead of the shortcut; setting `peek.hotkey` or `peek.customHotkey` turns it off.
 
-## Script fences
+## Plugins that can be asked to do something
 
-For installed plugins, use `plugin list`, then `plugin describe <pluginId>` for the method schemas
-and mutation flags. Read `fence list --fields 'id,title,script.path'` and match `plugin:<pluginId>`.
-Pass that fence's full UUID to `plugin call <pluginId> <method> --fence <id> --stdin` with UTF-8
-JSON, or use `--json '{}'` for an empty object. Read the returned JSON value or stderr error.
-When a write times out after dispatch its outcome is unknown. Check state before retrying.
-For `plugin_error`, inspect `error.details.pluginCode` for the plugin's reason.
+Some plugins offer methods (`plugin list` shows `hasMethods`), for example a to-do plugin that adds a
+task. `plugin describe <pluginId>` lists them with `inputSchema`, `outputSchema` and `mutates` (it can
+change something). Find a fence that runs the plugin: `script.path` is `plugin:<pluginId>` in
+`fence list --fields 'id,title,script.path'`.
+
+```powershell
+'{"text":"Pay the rent"}' | pecofence-cli plugin call todo add --fence Work --stdin
+```
+
+Use `--stdin`: Windows PowerShell 5.1 takes the quotes out of `--json '{"a":1}'` (`--json '{}'` is
+fine). The plugin's result is on stdout as it is. `plugin_error` is the plugin's own refusal
+(`details.pluginCode`). After a `timeout` with `details.outcome` `unknown`, read the plugin's state
+before you repeat a call that changes something.
+
+## Script fences
 
 Each printed line is a row (at most 40 lines, 300 characters each); keep them short.
 - `text | key=value key="with spaces"` (SwiftBar's format; the parameters start at the first `|`

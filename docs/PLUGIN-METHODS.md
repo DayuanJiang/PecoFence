@@ -1,56 +1,89 @@
-# Public plugin methods
+# Methods a plugin offers
 
-A plugin can expose operations to local clients of the PecoFence named pipe. Declare them in the
-top-level `methods` array of `plugin.json`. Omitting it exposes an empty method list. Each call
-belongs to a specific fence and runs with that fence's existing permissions. A CLI call supplies
-no user gesture. Choose operations and return values that are suitable for local automation.
+A plugin can offer methods to programs on the same computer: a script or a coding agent asks for
+one with `pecofence-cli plugin call` ([CLI.md](CLI.md#what-a-plugin-offers-its-methods)), and the
+plugin's own code answers. This needs PecoFence 0.5.7.
+
+Any program that runs under the user's Windows account can call a method. Offer what is fine to be
+asked by one, and say in the description what it changes.
+
+## plugin.json
 
 ```json
 {
-  "methods": [{
-    "name": "echo",
-    "description": "Return the supplied text.",
-    "inputSchema": {
-      "type": "object",
-      "properties": { "text": { "type": "string" } },
-      "required": ["text"],
-      "additionalProperties": false
-    },
-    "outputSchema": { "type": "string" },
-    "mutates": false
-  }]
+  "methods": [
+    {
+      "name": "add",
+      "description": "Adds a task at the end of the list and returns it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "text": { "type": "string", "description": "The task, one line" } },
+        "required": ["text"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "id": { "type": "integer" }, "text": { "type": "string" } }
+      },
+      "mutates": true
+    }
+  ]
 }
 ```
 
-Names are unique, start with an ASCII letter, and contain up to 64 ASCII letters, digits,
-underscores or hyphens. Schemas use JSON Schema Draft 2020-12. Keep references within the schema
-document, for example `#/$defs/noteId`. The host validates input before dispatch and validates the
-handler's result before replying. The existing JSON message size limits apply, including envelopes.
-Pass large identifiers as strings. An integer argument that would change value when converted
-to a JavaScript number is rejected before the handler runs.
-`mutates` tells clients whether a call can change state. Describe relevant side effects and
-plugin-specific rejection codes in the method description.
+All five fields are needed. A name has up to 64 letters, digits, `_` and `-`, starts with a letter
+and is used once. The description is in English: agents read it. `mutates` says whether a call can
+change something; PecoFence shows it to the caller and does not act on it.
+
+### What a schema may say
+
+The schemas are JSON Schema. PecoFence checks this part of it:
+
+| Keyword | Value |
+|---|---|
+| `type` | `"object"`, `"array"`, `"string"`, `"number"`, `"integer"`, `"boolean"`, `"null"`, or a list of them |
+| `properties` | an object with a schema for each name |
+| `required` | a list of names that must be there |
+| `additionalProperties` | `false`: no other names (`true` or left out: any) |
+| `items` | one schema for every entry of an array |
+| `enum` | a list of the values that are allowed |
+| `minimum`, `maximum` | the least and the largest number allowed |
+
+`title`, `description`, `default` and `examples` are for the reader. `{}` takes any value.
+PecoFence refuses a plugin whose schema has any other keyword (`$ref`, `oneOf`, `pattern`,
+`maxLength` and so on), as it would not check it: check such things in the handler.
+
+## The handler
 
 ```js
-pf.methods.handle("echo", async ({ text }) => text);
+if (pf.methods) {
+  pf.methods.handle("add", async ({ text }) => {
+    if (list.length >= 200) throw Object.assign(new Error("The list is full"), { code: "full" });
+    // ...
+    return { id: 7, text };
+  });
+}
 ```
 
-Register once per runtime in the light plugin's `main.js` or in the web plugin's page script.
-A web plugin's optional companion `main.js` continues to receive its usual page messages.
-Return a JSON value or a Promise for one. Use explicit `null` for an empty result.
-To return a domain error, throw an error with a string code, for example
-`throw Object.assign(new Error("Save the draft first"), { code: "draft_conflict" })`.
-Clients receive the message and `error.details.pluginCode`.
+Register each method once, while `main.js` runs, or in the page's script for a web plugin (its
+`main.js` does not get the calls). PecoFence before 0.5.7 has no `pf.methods`: with the `if` the
+plugin runs there as before; without it, set `minPecoFence` to `0.5.7`.
 
-Handlers may overlap, including writes. The plugin owns its concurrency and draft rules.
-A hidden fence can receive calls while its runtime has background permission. A paused runtime
-returns `plugin_not_ready` until the fence runs again.
-The caller can time out after delivery. Reloading a page or stopping a fence invalidates
-pending calls for that runtime. Clients can read state to reconcile an uncertain write.
+- The handler gets the arguments, checked against `inputSchema`, and returns a JSON value or a
+  Promise of one: `null` when there is nothing to say. What does not fit `outputSchema` reaches the
+  caller as an error.
+- To refuse a call, throw an error. The caller gets its message, and its `code` when it has one.
+- A call is no click of the user: `pf.open`, `pf.launch`, `pf.menu` and what else needs a click are
+  refused. All other permissions are those of `plugin.json`.
+- The caller waits 15 s unless it asked for another time. An answer that comes later is dropped.
+- Calls can come at any time and one before the last has been answered.
+- A light plugin gets a call while its fence is rolled up or hidden. Its timers (`pf.after`,
+  `pf.every`) stand still there unless it has the permission `background`: do not wait for one. A run
+  has the usual 50 ms; calls that come quickly one after another wait for the plugin's time.
+- The page of a web plugin that is hidden is woken for a call.
+- Arguments and result have at most 1 MB as JSON. JavaScript keeps integers up to 2^53 exactly; a
+  larger one in the arguments is refused: use a string for a long id.
 
-On a Windows desktop, run `uv run --offline --no-project scripts/wintest/plugin-methods.py target/release` after a workspace
-build to exercise both runtimes over the named pipe in an isolated portable test instance.
-
-Store adoption requires matching manifest validation, index fields, author documentation and
-Self-check support in PecoFence-plugins. Set `minPecoFence` to the first published host version
-that provides this API when that version is known.
+`pecofence-plugin-check` calls every method of a light plugin once with small arguments that fit
+(`default`, the first of `examples` or `enum`, else the least of its type) and fails when there is no
+handler or the result does not fit.
