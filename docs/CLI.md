@@ -694,9 +694,9 @@ decides what stays.
 Write the value percent-encoded as UTF-8 (`[uri]::EscapeDataString` in PowerShell,
 `urllib.parse.quote` in Python, `encodeURIComponent` in JavaScript): spaces, quotes and `::` in it
 then break nothing. A simple value can stand as it is, `input=2027-01-15` or `input="two words"`.
-Give every box of the output its own action. In a row of cells `width=` and `fill=true` set how wide
-the box is. A box takes 500 characters; a line that holds one is not cut at 300 or 2000 characters,
-but the output keeps its limit of 16 KB.
+Give every box of the output its own action. In a row of cells `width=` (the whole box, 100 for a
+date) and `fill=true` set how wide the box is. A box takes 500 characters; a line that holds one is
+not cut at 300 or 2000 characters, but the output keeps its limit of 16 KB.
 
 Projects with the days that are left, whose names and dates are changed in the fence:
 
