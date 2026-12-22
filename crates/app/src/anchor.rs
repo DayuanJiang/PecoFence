@@ -799,17 +799,27 @@ pub fn follow_shell_flyout(fences: &[HWND]) -> usize {
 }
 
 thread_local! {
-    /// The window that came to the front last, of any program (`note_front`).
-    static FRONT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    /// The window that came to the front last, of any program (`note_front`), and the one that
+    /// was there before it.
+    static FRONT: std::cell::Cell<[isize; 2]> = const { std::cell::Cell::new([0; 2]) };
 }
 
 /// A window came to the front: another program's (the anchor's foreground hook) or one of
 /// ours (the hook of `app::fileops`, which leaves Windows' hidden progress windows out). Both
 /// hooks report on the UI thread, in the order the changes happened.
 pub fn note_front(hwnd: HWND) {
-    if FRONT.with(|f| f.replace(hwnd.0 as isize)) != hwnd.0 as isize {
+    let [last, _] = FRONT.get();
+    if last != hwnd.0 as isize {
+        FRONT.set([hwnd.0 as isize, last]);
         tracing::debug!(class = %desktop::class_name(hwnd), "the window in front is noted");
     }
+}
+
+/// Whether the window that came to the front last did so because the one before it closed:
+/// Windows then takes the next window in line.
+fn front_after_a_closed_one() -> bool {
+    let [_, before] = FRONT.get();
+    before != 0 && !desktop::is_visible(HWND(before as *mut core::ffi::c_void))
 }
 
 /// Whether a window of another program that came to the front is one the keyboard can go back
@@ -824,7 +834,7 @@ pub fn counts_as_front(class: &str, shows: bool) -> bool {
 
 /// The window that came to the front last (null: none yet).
 pub fn front_before() -> HWND {
-    HWND(FRONT.with(|f| f.get()) as *mut core::ffi::c_void)
+    HWND(FRONT.get()[0] as *mut core::ffi::c_void)
 }
 
 impl DesktopAnchor {
@@ -2225,9 +2235,19 @@ impl DesktopAnchor {
         let cls = desktop::class_name(root);
         // Windows 11's desktop menu: this window of Explorer's comes to the front with it, and
         // with no other menu (the taskbar's and a folder window's leave their window in front).
+        // Explorer keeps it, empty, after the menu closed. It can be the next in line when
+        // another window closes (a name box, the Peek, another program's): no menu is up then.
         if is_desktop_menu_host(root) {
-            self.on_desktop_menu_up("the window of Windows 11's desktop menu came to the front");
-            self.quick.windows11_menu = Some(Instant::now());
+            if front_after_a_closed_one() {
+                tracing::debug!(
+                    "the empty window of the desktop's menu came to the front after a window that closed: no menu is up"
+                );
+            } else {
+                self.on_desktop_menu_up(
+                    "the window of Windows 11's desktop menu came to the front",
+                );
+                self.quick.windows11_menu = Some(Instant::now());
+            }
         }
         // A window of the shell helper or of a 属性 process is a dialog of ours, as it was when
         // it opened inside PecoFence: no window of another program came to the front. One
