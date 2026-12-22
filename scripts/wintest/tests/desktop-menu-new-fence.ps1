@@ -62,6 +62,9 @@ function DesktopNewAt($p) {
   $it = @(IpfJson item list --fence $inbox.id) | Where-Object { $_ -and $_.fileName -match '^New Text Document' } | Select-Object -First 1
   $c = $f.desktopCells."$($it.id)"
   Log "new file '$($it.fileName)' in cell $($c -join ',')"
+  # Gone at once: with the file left there Explorer's own undo did nothing any more afterwards, in
+  # this job and in the ones after it (2026-12-22, builds before this row too).
+  Remove-Item -LiteralPath (Join-Path $PfDesk "$($it.fileName)") -ErrorAction SilentlyContinue
   if (-not $c) { return $null }
   return @([int]($f.windowRect.x + (S 4) + $c[0] * (S 80) + (S 40)), [int]($f.windowRect.y + (S 4) + $c[1] * (S 96) + (S 48)))
 }
