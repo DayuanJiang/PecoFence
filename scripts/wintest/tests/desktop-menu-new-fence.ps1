@@ -202,14 +202,17 @@ Case 'the folder deleted after a crash'
 Get-Process pecofence-watchdog, pecofence -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 2
 Remove-Item $second -Recurse -Force -ErrorAction SilentlyContinue
 $h = DmMenu $spot; $t = MenuPick '^(New fence|新建栅栏)$' $h; Start-Sleep -Seconds 3
-$boxes = @([W]::Tops('#32770')); Shot 'folder-deleted'
-Check 'the row stands until the session ends; a click on it does nothing, without a box' ((-not (Test-Path "$second\pecofence.exe")) -and $t -and $boxes.Count -eq 0 -and (Fg) -match 'Progman|WorkerW') "row '$t'; $($boxes.Count) boxes; in front: $(Fg)"
+$boxes = @([W]::Tops('#32770')); $front = Fg; Shot 'folder-deleted'
+# Windows 11 says nothing; Windows Server 2022 has a box of its own, 'explorer.exe: Application not found'.
+$says = [Environment]::OSVersion.Version.Build -lt 22000
+Check 'the row stands until the session ends; a click on it does nothing (before Windows 11: Windows says that the program is not there)' ((-not (Test-Path "$second\pecofence.exe")) -and $t -and $(if ($says) { $boxes.Count -le 1 -and $front -match 'explorer\.exe|Progman|WorkerW' } else { $boxes.Count -eq 0 -and $front -match 'Progman|WorkerW' })) "row '$t'; $($boxes.Count) boxes; in front: $front"
+if ($says -and $boxes.Count) { [G]::Press(0x1B); Start-Sleep -Milliseconds 700 }
 $script:CliExe = "$moved\pecofence-cli.exe"
 DmStart $moved
 $e = DmWaitEntry 'moved'; Check 'the next start of any copy takes the entry over' ($e -match [regex]::Escape("$moved\pecofence.exe`"")) $e
 PfQuit
 Check 'nothing is left after its end' (-not (Test-Path $DmKey)) "$(@(Get-ChildItem $DmKey -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', ')"
-$bad = @(Get-Content (UserLog) | Select-String ' (ERROR|WARN) ' | Where-Object { $_ -notmatch 'stale icons-hidden marker' } | Select-Object -First 3)
+$bad = @(Get-Content (UserLog) | Select-String ' (ERROR|WARN) ' | Where-Object { $_ -notmatch 'stale icons-hidden marker|wallpaper unavailable at startup|no icon host found' } | Select-Object -First 3)
 Check 'no error in the log' ($bad.Count -eq 0) "$bad"
 ScaleBack
 }

@@ -37,15 +37,16 @@ Add-Type -ReferencedAssemblies System.Drawing @'
 using System;
 using System.Runtime.InteropServices;
 using System.Drawing;
-// Where Windows shows the icon that the window has in the notification area (left, top, width, height;
-// empty: none): TrayIconRect, user.ps1.
+// Where Windows shows the icon that the window has in the notification area: 0 (1: it is a hidden icon,
+// and the place is that of the arrow that shows them), left, top, width, height. TrayIconRect, user.ps1.
 public static class TrayAt {
   [StructLayout(LayoutKind.Sequential)] struct ID { public int cb; public IntPtr hWnd; public int uID; public Guid guid; }
   [StructLayout(LayoutKind.Sequential)] struct RC { public int L, T, R, B; }
   [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref ID id, out RC r);
   public static int[] Of(IntPtr control) {
     var id = new ID { cb = Marshal.SizeOf(typeof(ID)), hWnd = control, uID = 1 }; RC r;
-    return Shell_NotifyIconGetRect(ref id, out r) == 0 ? new[] { r.L, r.T, r.R - r.L, r.B - r.T } : new int[0];
+    int hr = Shell_NotifyIconGetRect(ref id, out r);
+    return new[] { hr, r.L, r.T, r.R - r.L, r.B - r.T };
   }
 }
 public static class G {
@@ -1558,7 +1559,11 @@ function PfDialogs() { return @(@([W]::Tops('#32770')) | Where-Object { @('pecof
 
 # ---- job start: a known desktop
 
-[G]::Press(0x1B)
+# After a Paste from the desktop's menu on Windows Server 2022 Explorer's hidden progress window has the
+# keyboard: a space or Esc there asks "This will cancel all transfers in progress", and the question
+# stood over the fences of the box's next line (view-button after new-rename, 2026-12-23).
+function ProgressFront() { return ([W]::Cls([L]::GetForegroundWindow()) -eq 'OperationStatusWindow') }
+if (-not (ProgressFront)) { [G]::Press(0x1B) }
 CloseWindows
 # One virtual desktop: an earlier job may have left more.
 VdOnlyOne

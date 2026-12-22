@@ -127,8 +127,14 @@ function StillRect($el) {
 # stand in: there Windows says where the icon of PecoFence's control window (id 1, TRAY_ID) is ([TrayAt], lib.ps1).
 function TrayIconRect() {
   if ([Environment]::OSVersion.Version.Build -lt 22000) {
-    $a = [TrayAt]::Of([G]::FindWindowW('PecoFence.Control', [NullString]::Value))
-    if ($a.Count -eq 4) { return (New-Object Windows.Rect $a[0], $a[1], $a[2], $a[3]) }
+    for ($try = 0; $try -lt 3; $try++) {
+      $a = [TrayAt]::Of([G]::FindWindowW('PecoFence.Control', [NullString]::Value))
+      if ($a[0] -eq 0) { return (New-Object Windows.Rect $a[1], $a[2], $a[3], $a[4]) }
+      if ($a[0] -eq 1) { [G]::Click([int]($a[1] + $a[3] / 2), [int]($a[2] + $a[4] / 2)) }
+      Start-Sleep -Milliseconds 900
+    }
+    Log "tray: Windows names no place for PecoFence's icon ($($a -join ','))"
+    return $null
   }
   $any = [Windows.Automation.Condition]::TrueCondition
   for ($try = 0; $try -lt 3; $try++) {
