@@ -1942,7 +1942,7 @@ impl App {
             || new.fence_corners != old.fence_corners
             || new.backdrop != old.backdrop;
         let icons_changed = new.icons != old.icons;
-        let font_changed = new.font != old.font;
+        let font_changed = new.font != old.font || new.label_size != old.label_size;
         let overlap_changed = new.snapping.allow_overlap != old.snapping.allow_overlap;
         // 允许栅栏重叠 changes which fences push: the pass runs for it as for 推开 itself.
         let push_changed =

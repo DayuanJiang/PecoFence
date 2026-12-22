@@ -250,6 +250,11 @@ pub struct Settings {
     /// icon font for names). A family that is not installed is ignored.
     #[serde(default)]
     pub font: Option<String>,
+    /// 图标名称字号 (feedback #239, #391): the size of the item names in every fence and view,
+    /// in steps from the size they have by themselves (the theme file's, else that of the names
+    /// on Windows' desktop, which Windows' text size enlarges).
+    #[serde(default)]
+    pub label_size: TitleSize,
     /// Colour of the item names in every fence; fence titles have their own `titleColor`.
     #[serde(default)]
     pub label_color: LabelColor,
@@ -602,6 +607,7 @@ impl Default for Settings {
             custom_theme: None,
             fence_corners: FenceCorners::FollowTheme,
             font: None,
+            label_size: TitleSize::Normal,
             label_color: LabelColor::Auto,
             title_align: TitleAlign::Left,
             tab_bar: TabBar::Top,
@@ -1274,6 +1280,19 @@ pub enum TitleSize {
     Normal,
     Large,
     ExtraLarge,
+}
+
+impl TitleSize {
+    /// 图标名称字号: the item names' size over the one they have at `normal`, the default: 10,
+    /// 12, 14 and 16 DIPs where that is Windows' 12.
+    pub fn label_scale(self) -> f32 {
+        match self {
+            Self::Small => 10.0 / 12.0,
+            Self::Normal => 1.0,
+            Self::Large => 14.0 / 12.0,
+            Self::ExtraLarge => 16.0 / 12.0,
+        }
+    }
 }
 
 /// Distance between icons in the grid (Fences "icon spacing").
@@ -3677,9 +3696,13 @@ mod tests {
         json.as_object_mut().unwrap().remove("menuColor");
         json.as_object_mut().unwrap().remove("menuStyle");
         json.as_object_mut().unwrap().remove("fenceCorners");
+        json.as_object_mut().unwrap().remove("labelSize");
         let legacy: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(legacy.theme_style, ThemeStyle::Fluent);
         assert_eq!(legacy.fence_corners, FenceCorners::FollowTheme);
+        // The names keep their size to the last bit: nothing is laid out again.
+        assert_eq!(legacy.label_size, TitleSize::Normal);
+        assert_eq!(12.3_f32 * legacy.label_size.label_scale(), 12.3);
         assert_eq!(legacy.menu_color, MenuColor::FollowMode);
         assert_eq!(legacy.menu_style, MenuStyle::Compact);
         assert_eq!(legacy.custom_theme, None);
@@ -3699,11 +3722,13 @@ mod tests {
                 menu_color: MenuColor::Light,
                 menu_style: MenuStyle::Windows11,
                 fence_corners: FenceCorners::Square,
+                label_size: TitleSize::ExtraLarge,
                 ..legacy.clone()
             };
             let json = serde_json::to_value(&settings).unwrap();
             assert_eq!(json["themeStyle"], "liquidGlass");
             assert_eq!(json["fenceCorners"], "square");
+            assert_eq!(json["labelSize"], "extraLarge");
             assert_eq!(json["menuColor"], "light");
             assert_eq!(json["menuStyle"], "windows11");
             assert_eq!(json["labelColor"], "white");

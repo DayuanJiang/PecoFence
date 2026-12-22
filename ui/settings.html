@@ -899,6 +899,8 @@
         <select data-bind="titleAlign"><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE8E9;</span><div><div class="t" id="fontTitle">字体</div><div class="s">栅栏标题、标签页和图标名称。默认：用主题文件里的字体，没有就跟随 Windows</div></div></div>
         <select id="fontFamily" aria-labelledby="fontTitle"></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xE8C1;</span><div><div class="t">图标名称字号</div><div class="s">所有栅栏里图标名称的大小，列表和详细信息里的文字也一起变。“标准”和 Windows 桌面上的图标名称一样大</div></div></div>
+        <select data-bind="labelSize"><option value="small">小</option><option value="normal">标准</option><option value="large">大</option><option value="extraLarge">特大</option></select></div>
       <div class="card"><div class="l"><span class="ic" data-alt="&#xE8CB;">&#xE7B1;</span><div><div class="t">自动隐藏滚动条</div><div class="s">鼠标移到栅栏上或滚动时才显示</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.hideInactiveScrollbar"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE706;</span><div><div class="t">闲置时的不透明度</div><div class="s">鼠标移开时淡化背景、图标和文字；悬停或操作时恢复正常</div></div></div>
         <select data-bind="idleOpacity"><option value="1">不淡化</option><option value="0.7">70%</option><option value="0.45">45%</option><option value="0.25">25%</option></select></div>
@@ -1724,6 +1726,7 @@
     ['#fenceOpacity', t("搜索别名\x04透明度|透明|玻璃")],
     ['[data-fence=locked]', t("搜索别名\x04固定|锁住|防止移动")],
     ['[data-fence=textSize]', t("搜索别名\x04字体大小|字号|放大文字|看不清")],
+    ['[data-bind=labelSize]', t("搜索别名\x04字体大小|字号|放大文字|看不清")],
     ['[data-bind="rules.keepUpdated"]', t("搜索别名\x04自动整理|自动分类|分类")],
     ['#cfgExport', t("搜索别名\x04备份|迁移|换电脑|恢复设置")],
     ['#copyAiPrompt', t("搜索别名\x04命令行|CLI|终端|控制台")],

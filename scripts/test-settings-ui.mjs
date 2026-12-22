@@ -18,7 +18,7 @@ const fixture = {
   settings: {
     language: 'zh-CN', idleOpacity: 1,
     autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
-    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 'followTheme', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
+    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 'followTheme', labelSize: 'normal', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
@@ -1373,6 +1373,18 @@ async function runTests() {
     assert(radii().split(',').every(r => r === '0px'), 'The pictures of the styles are not square: ' + radii());
     current().settings.fenceCorners = 'followTheme'; frame.contentWindow.testRefresh(); await settle();
     assert(radii() === round, 'Not round again: ' + radii());
+  });
+  await test('图标名称字号 has the four steps of 标题字号 right under 字体, posts the choice, and 字号 finds it (feedback #239, #391)', async () => {
+    doc = await reset();
+    const sel = doc.querySelector('[data-bind=labelSize]'), card = sel.closest('.card');
+    assert([...sel.options].map(o => o.value + '=' + o.textContent).join() === 'small=小,normal=标准,large=大,extraLarge=特大', 'Options: ' + [...sel.options].map(o => o.value + '=' + o.textContent).join());
+    assert(sel.value === 'normal' && card.previousElementSibling.querySelector('#fontFamily'), 'Default not shown, or not right under 字体: ' + sel.value);
+    change(doc, 'labelSize', 'large'); await settle();
+    const patch = frame.contentWindow.testMessages.filter(m => m.type === 'patchSettings').at(-1);
+    assert(patch && patch.settings.labelSize === 'large', 'Not posted: ' + JSON.stringify(patch && patch.settings.labelSize));
+    const box = doc.getElementById('settingsSearch');
+    box.value = '字体大小'; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
+    assert(doc.getElementById('settingsSearchList').textContent.includes('图标名称字号'), 'Not found by 字体大小: ' + doc.getElementById('settingsSearchList').textContent);
   });
   await test('字体 lists 默认 and the installed families, each in its face, and posts the choice (feedback #208)', async () => {
     doc = await reset();

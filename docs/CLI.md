@@ -366,6 +366,9 @@ whatever the theme says; default followTheme),
 `font` (「字体」 on the settings page: the family of the fence titles, tabs and item names, such as
 `"Malgun Gothic"` or `"微软雅黑"`; it takes the place of the theme file's fonts and of Windows'
 fonts at their sizes and weights; a family that is not installed is left aside; `null` = 默认),
+`labelSize` (「图标名称字号」: small/normal/large/extraLarge: the size of the item names in every fence
+and view; `normal` is the size of the names on Windows' desktop, or a theme file's `labelFontSize`,
+the others 10/12, 14/12 and 16/12 of it; default normal),
 `tabBar` (top/left: a fence with two or more tabs shows them in its title row, or lists them in a
 column on its left that takes the title row's place; rolled up, such a fence shrinks to the
 column; default top),

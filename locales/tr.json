@@ -230,6 +230,8 @@
   "白色": "Beyaz",
   "黑色": "Siyah",
   "标题字号": "Başlık yazı boyutu",
+  "图标名称字号": "Simge adlarının yazı boyutu",
+  "所有栅栏里图标名称的大小，列表和详细信息里的文字也一起变。“标准”和 Windows 桌面上的图标名称一样大": "Bütün kutulardaki simge adlarının boyutu; Liste ve Ayrıntılar görünümlerindeki yazı da değişir. Standart, Windows masaüstündeki simge adlarıyla aynıdır",
   "小": "Küçük",
   "标准": "Standart",
   "大": "Büyük",

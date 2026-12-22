@@ -224,6 +224,8 @@
   "白色": "Branco",
   "黑色": "Preto",
   "标题字号": "Tamanho do texto do título",
+  "图标名称字号": "Tamanho do texto dos ícones",
+  "所有栅栏里图标名称的大小，列表和详细信息里的文字也一起变。“标准”和 Windows 桌面上的图标名称一样大": "Tamanho dos nomes dos ícones em todos os grupos; o texto dos modos Lista e Detalhes também muda. Padrão é igual ao da área de trabalho do Windows",
   "小": "Pequeno",
   "标准": "Padrão",
   "大": "Grande",
