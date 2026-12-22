@@ -91,7 +91,7 @@
   "download.requirements_heading": "시작하기 전에",
   "download.req1": "Windows 10 1809 이상 또는 Windows 11, x64.",
   "download.req2": "설정 창에는 Microsoft Edge WebView2 Runtime이 필요합니다. Windows 11에는 이미 포함되어 있으며 Windows 10에서는 설치가 필요할 수 있습니다.",
-  "download.req3": "<code>WebView2Loader.dll</code>과 <code>pecofence-watchdog.exe</code>는 앱 옆에 그대로 두세요.",
+  "download.req3": "<code>WebView2Loader.dll</code>, <code>pecofence-watchdog.exe</code>, <code>pecofence-shell.exe</code>는 앱 옆에 그대로 두세요.",
   "download.req4": "포터블 빌드는 코드 서명이 되어 있지 않습니다. 첫 실행 때 Windows SmartScreen이 나타나면 추가 정보, 실행을 차례로 선택하세요. Microsoft Store나 winget으로 설치하면 나타나지 않습니다.",
   "download.req5": "선택 사항: 미리 보기 검색으로 PC 전체의 파일도 찾으려면 voidtools의 무료 프로그램 Everything을 씁니다. 설정의 미리 보기와 검색에서 Everything 1.5를 클릭 한 번으로 설치할 수 있습니다. 스크립트 펜스는 PowerShell과 배치 스크립트를 그대로 실행하고, Python과 JavaScript 스크립트에는 Python 또는 Node.js가 필요합니다.",
   "download.portable": "포터블 버전 안내",

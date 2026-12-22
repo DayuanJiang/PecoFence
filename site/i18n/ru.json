@@ -91,7 +91,7 @@
   "download.requirements_heading": "Перед началом",
   "download.req1": "Windows 10 1809 и новее или Windows 11, x64.",
   "download.req2": "Microsoft Edge WebView2 Runtime для окна настроек: в Windows 11 он уже установлен, в Windows 10 его может понадобиться установить.",
-  "download.req3": "Держите <code>WebView2Loader.dll</code> и <code>pecofence-watchdog.exe</code> рядом с приложением.",
+  "download.req3": "Держите <code>WebView2Loader.dll</code>, <code>pecofence-watchdog.exe</code> и <code>pecofence-shell.exe</code> рядом с приложением.",
   "download.req4": "Портативные сборки не подписаны. Если при первом запуске появится Windows SmartScreen, выберите «Подробнее», затем «Выполнить в любом случае». При установке из Microsoft Store или через winget предупреждения нет.",
   "download.req5": "По желанию: чтобы поиск в режиме «Поверх окон» находил файлы на всём компьютере, нужна бесплатная программа Everything от voidtools; версия 1.5 ставится одним щелчком в разделе «Поверх окон и поиск» настроек. Области скриптов сразу запускают скрипты PowerShell и пакетные файлы; для скриптов Python и JavaScript нужен Python или Node.js.",
   "download.portable": "Руководство по портативной версии",

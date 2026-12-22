@@ -91,7 +91,7 @@
   "download.requirements_heading": "開始之前",
   "download.req1": "Windows 10 1809 以上，或 Windows 11，x64。",
   "download.req2": "設定視窗需要 Microsoft Edge WebView2 Runtime，Windows 11 已內建，Windows 10 可能需要另行安裝。",
-  "download.req3": "請將 <code>WebView2Loader.dll</code> 和 <code>pecofence-watchdog.exe</code> 與主程式放在同一個資料夾。",
+  "download.req3": "請將 <code>WebView2Loader.dll</code>、<code>pecofence-watchdog.exe</code> 和 <code>pecofence-shell.exe</code> 與主程式放在同一個資料夾。",
   "download.req4": "免安裝版沒有程式碼簽章。首次執行若出現 Windows SmartScreen，請點「其他資訊」再點「仍要執行」。透過 Microsoft Store 或 winget 安裝不會有此提示。",
   "download.req5": "選用：預覽搜尋要找整台電腦上的檔案，使用的是 voidtools 免費的 Everything，可以在設定的「預覽和搜尋」頁裡一鍵安裝 1.5 版。腳本圍欄直接執行 PowerShell 和批次檔腳本；Python 和 JavaScript 腳本需要先安裝 Python 或 Node.js。",
   "download.portable": "免安裝版說明",

@@ -91,7 +91,7 @@
   "download.requirements_heading": "はじめる前に",
   "download.req1": "Windows 10 1809 以降、または Windows 11、x64。",
   "download.req2": "設定画面には Microsoft Edge WebView2 Runtime が必要です。Windows 11 には標準で含まれていますが、Windows 10 ではインストールが必要な場合があります。",
-  "download.req3": "<code>WebView2Loader.dll</code> と <code>pecofence-watchdog.exe</code> は、アプリと同じフォルダーに置いたままにしてください。",
+  "download.req3": "<code>WebView2Loader.dll</code>、<code>pecofence-watchdog.exe</code>、<code>pecofence-shell.exe</code> は、アプリと同じフォルダーに置いたままにしてください。",
   "download.req4": "ポータブル版はコード署名されていません。初回起動時に Windows SmartScreen が表示されたら「詳細情報」→「実行」を選んでください。Microsoft Store または winget からのインストールでは表示されません。",
   "download.req5": "任意：手前に表示中の検索で PC 全体のファイルも探すには、voidtools の無料ソフト Everything を使います。設定の「手前に表示と検索」から Everything 1.5 をワンクリックでインストールできます。スクリプトフェンスは PowerShell とバッチのスクリプトをそのまま実行し、Python と JavaScript のスクリプトには Python または Node.js が必要です。",
   "download.portable": "ポータブル版ガイド",

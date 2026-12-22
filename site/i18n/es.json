@@ -91,7 +91,7 @@
   "download.requirements_heading": "Antes de empezar",
   "download.req1": "Windows 10 1809 o posterior, o Windows 11, x64.",
   "download.req2": "Microsoft Edge WebView2 Runtime para la ventana de Configuración: ya incluido en Windows 11; en Windows 10 puede ser necesario instalarlo.",
-  "download.req3": "Mantén <code>WebView2Loader.dll</code> y <code>pecofence-watchdog.exe</code> junto a la aplicación.",
+  "download.req3": "Mantén <code>WebView2Loader.dll</code>, <code>pecofence-watchdog.exe</code> y <code>pecofence-shell.exe</code> junto a la aplicación.",
   "download.req4": "Las versiones portátiles no están firmadas. Si Windows SmartScreen aparece en el primer inicio, elige Más información y luego Ejecutar de todas formas. Instalar desde Microsoft Store o con winget evita el aviso.",
   "download.req5": "Opcional: la búsqueda de la vista rápida encuentra archivos de todo el equipo con Everything de voidtools, que es gratuito; la versión 1.5 se instala con un clic desde Configuración › Vista rápida y búsqueda. Los grupos de script ejecutan directamente scripts de PowerShell y por lotes; los de Python y JavaScript necesitan Python o Node.js.",
   "download.portable": "Guía de la edición portátil",

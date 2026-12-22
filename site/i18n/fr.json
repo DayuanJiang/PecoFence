@@ -91,7 +91,7 @@
   "download.requirements_heading": "Avant de commencer",
   "download.req1": "Windows 10 1809 ou version ultérieure, ou Windows 11, x64.",
   "download.req2": "Microsoft Edge WebView2 Runtime pour la fenêtre Paramètres : déjà inclus dans Windows 11, à installer éventuellement sous Windows 10.",
-  "download.req3": "Conservez <code>WebView2Loader.dll</code> et <code>pecofence-watchdog.exe</code> à côté de l’application.",
+  "download.req3": "Conservez <code>WebView2Loader.dll</code>, <code>pecofence-watchdog.exe</code> et <code>pecofence-shell.exe</code> à côté de l’application.",
   "download.req4": "Les versions portables ne sont pas signées. Si Windows SmartScreen s’affiche au premier lancement, choisissez « Informations complémentaires » puis « Exécuter quand même ». L’installation via le Microsoft Store ou winget évite cet avertissement.",
   "download.req5": "Facultatif : la recherche de l’aperçu trouve les fichiers de tout l’ordinateur avec Everything de voidtools, gratuit ; Paramètres › Aperçu et recherche installe la version 1.5 en un clic. Les groupes de script exécutent directement les scripts PowerShell et batch ; les scripts Python et JavaScript demandent Python ou Node.js.",
   "download.portable": "Guide de l’édition portable",

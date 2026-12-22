@@ -173,7 +173,7 @@ L’edizione Microsoft Store è firmata da Microsoft, si aggiorna automaticament
 
 - Windows 10 1809 o versioni successive (edizione Microsoft Store: 2004 o successive), oppure Windows 11 22H2 o versioni successive. Le Impostazioni richiedono Microsoft Edge WebView2 Runtime. È già incluso in Windows 11; su Windows 10 installalo dal sito di Microsoft se le Impostazioni non si aprono.
 - Al primo avvio vengono creati quattro riquadri nella lingua scelta: Programmi, Cartelle, File e documenti e Desktop. Le icone del desktop di Windows ricompaiono quando esci.
-- La configurazione si trova in `%APPDATA%\PecoFence\config.json`. Avvia il programma con `--portable` per tenerla in una cartella `config` accanto all’eseguibile.
+- La configurazione si trova in `%APPDATA%\PecoFence\config.json`. Avvia il programma con `--portable` per tenerla in una cartella `config` accanto all’eseguibile. Un file vuoto di nome `.portable` accanto all’eseguibile ha lo stesso effetto.
 - Lo ZIP e il programma d’installazione non sono firmati. Se al primo avvio compare Windows SmartScreen, scegli **Ulteriori informazioni → Esegui comunque**.
 
 [Guida all’edizione portatile](../PORTABLE.md) · [Guida alle lingue](../LOCALIZATION.md) · [Guida al programma d’installazione per Windows](../INSTALLER.md)

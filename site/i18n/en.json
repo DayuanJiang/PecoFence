@@ -91,7 +91,7 @@
   "download.requirements_heading": "Before you start",
   "download.req1": "Windows 10 1809 or later, or Windows 11, x64.",
   "download.req2": "Microsoft Edge WebView2 Runtime for the Settings window. Windows 11 already includes it; Windows 10 may need to install it.",
-  "download.req3": "Keep <code>WebView2Loader.dll</code> and <code>pecofence-watchdog.exe</code> beside the app.",
+  "download.req3": "Keep <code>WebView2Loader.dll</code>, <code>pecofence-watchdog.exe</code> and <code>pecofence-shell.exe</code> beside the app.",
   "download.req4": "Portable builds are unsigned. If Windows SmartScreen appears on first launch, choose More info, then Run anyway. Installing from the Microsoft Store or through winget avoids the prompt.",
   "download.req5": "Optional: Peek search finds files on the whole computer with the free Everything by voidtools; Settings › Peek and search installs version 1.5 in one click. Script fences run PowerShell and batch scripts as they are; Python and JavaScript scripts need Python or Node.js installed.",
   "download.portable": "Portable edition guide",
