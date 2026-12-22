@@ -185,6 +185,10 @@ pub enum Cond {
     IdleDays {
         min: u32,
     },
+    /// A file that was downloaded ([`ItemFacts::from_web`]). `config.json` saves it as
+    /// `{"cond":"ext","value":[],"fromWeb":true}`: versions without it read an empty list of
+    /// extensions, which no file matches.
+    FromWeb,
 }
 
 /// Everything the engine may look at for one item.
@@ -207,6 +211,16 @@ pub struct ItemFacts {
     pub idle_days: Option<u32>,
     /// Seconds since the later of creation and last write; `None` when unknown.
     pub age_secs: Option<u64>,
+    /// It carries Windows' mark of a download (`folder_write::marked_as_download`), and it is no
+    /// copy ([`written_here`]). Read only while a rule asks for it ([`RuleSet::asks_from_web`]).
+    pub from_web: bool,
+}
+
+/// Whether a file made at `created` and last written at `modified` (Unix seconds) was written
+/// where it is, as a download is. A copy keeps the last write of the original, before it was
+/// made, and Windows' mark comes along with it. 2 s: the times of a FAT drive.
+pub fn written_here(created: i64, modified: i64) -> bool {
+    modified + 2 >= created
 }
 
 /// Extensions that are never routed (downloads in flight). `.~` is Yandex Browser's: it downloads
@@ -466,6 +480,7 @@ pub fn cond_matches(cond: &Cond, facts: &ItemFacts) -> bool {
             .unwrap_or(false),
         Cond::Origin(o) => facts.origin == *o,
         Cond::IdleDays { min } => facts.idle_days.is_some_and(|d| d >= *min),
+        Cond::FromWeb => facts.from_web && !facts.is_folder,
     }
 }
 
@@ -553,6 +568,11 @@ impl RuleSet {
             .any(|r| r.enabled && r.all_of.iter().any(|c| matches!(c, Cond::IdleDays { .. })))
     }
 
+    /// Whether an enabled rule asks for downloaded files: the mark is read for each file then.
+    pub fn asks_from_web(&self) -> bool {
+        (self.list.iter()).any(|r| r.enabled && r.all_of.contains(&Cond::FromWeb))
+    }
+
     /// Stardock-style first-run presets: 程序 / 文件夹 / 文件与文档 (+ 下载 by name).
     pub fn default_presets(programs: FenceId, folders: FenceId, documents: FenceId) -> Self {
         Self {
@@ -591,7 +611,9 @@ impl RuleSet {
 
 /// How `config.json` stores the rules (`#[serde(with)]` on `Config::rules`): a 「普通文件」
 /// condition is written as `{"cond":"filesOnly","plain":true}`. Versions without it (0.2.1 and
-/// older) read that as 「仅文件」; an unknown `"cond"` would make them refuse the whole file.
+/// older) read that as 「仅文件」; an unknown `"cond"` would make them refuse the whole file. So
+/// is 「从网上下载的文件」 ([`Cond::FromWeb`](super::Cond::FromWeb)), which 0.5.6 and older read
+/// as a list of no extensions.
 pub mod saved {
     use super::RuleSet;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -612,6 +634,9 @@ pub mod saved {
         for c in conds(&mut v).filter(|c| c["cond"] == "plainFiles") {
             *c = json!({ "cond": "filesOnly", "plain": true });
         }
+        for c in conds(&mut v).filter(|c| c["cond"] == "fromWeb") {
+            *c = json!({ "cond": "ext", "value": [], "fromWeb": true });
+        }
         v.serialize(s)
     }
 
@@ -619,6 +644,9 @@ pub mod saved {
         let mut v = Value::deserialize(d)?;
         for c in conds(&mut v).filter(|c| c["cond"] == "filesOnly" && c["plain"] == true) {
             *c = json!({ "cond": "plainFiles" });
+        }
+        for c in conds(&mut v).filter(|c| c["cond"] == "ext" && c["fromWeb"] == true) {
+            *c = json!({ "cond": "fromWeb" });
         }
         RuleSet::deserialize(v).map_err(serde::de::Error::custom)
     }
@@ -641,6 +669,8 @@ pub enum Template {
     Cleanup,
     /// Steam, Epic and Xbox game shortcuts (feedback #83), apart from the other programs.
     Games,
+    /// What a browser downloads onto the desktop, whatever its type.
+    Downloads,
 }
 
 /// Where a game shortcut points, by store: text its target contains. Steam and Epic put `.url`
@@ -655,7 +685,7 @@ pub const GAME_SHORTCUT_TARGETS: [(&str, &str); 5] = [
 ];
 
 impl Template {
-    pub const ALL: [Template; 7] = [
+    pub const ALL: [Template; 8] = [
         Template::Images,
         Template::Music,
         Template::Video,
@@ -663,6 +693,7 @@ impl Template {
         Template::Installers,
         Template::Cleanup,
         Template::Games,
+        Template::Downloads,
     ];
 
     /// Stable identifier used by the settings page and stored in [`Rule::template`].
@@ -675,6 +706,7 @@ impl Template {
             Template::Installers => "installers",
             Template::Cleanup => "cleanup",
             Template::Games => "games",
+            Template::Downloads => "downloads",
         }
     }
 
@@ -692,6 +724,7 @@ impl Template {
             Template::Installers => "安装包",
             Template::Cleanup => "待清理",
             Template::Games => "游戏",
+            Template::Downloads => "下载",
         })
         .to_string()
     }
@@ -707,6 +740,7 @@ impl Template {
             Template::Video => one(vec![Cond::Type(vec![TypeCategory::Video])]),
             Template::Archives => one(vec![Cond::Type(vec![TypeCategory::Archives])]),
             Template::Installers => one(vec![Cond::Type(vec![TypeCategory::Installers])]),
+            Template::Downloads => one(vec![Cond::FromWeb]),
             Template::Cleanup => one(vec![
                 Cond::Type(vec![TypeCategory::Installers, TypeCategory::Archives]),
                 Cond::IdleDays {
@@ -1040,6 +1074,50 @@ mod tests {
                 .unwrap()
                 .contains("plainFiles")
         );
+    }
+
+    #[test]
+    fn a_download_is_marked_and_written_where_it_is() {
+        let mut rs = RuleSet::default();
+        assert!(!rs.asks_from_web());
+        let fence = Uuid::new_v4();
+        let rule = Template::Downloads.rules(fence).remove(0);
+        rs.list.push(rule);
+        assert!(rs.asks_from_web());
+        let mut f = facts("report.pdf");
+        assert_eq!(rs.evaluate(&f), Decision::Default(Target::Inbox));
+        f.from_web = true;
+        assert!(
+            matches!(rs.evaluate(&f), Decision::Route { target, .. } if target == Target::Fence(fence))
+        );
+        f.is_folder = true;
+        assert_eq!(rs.evaluate(&f), Decision::Default(Target::Inbox));
+        rs.list[0].enabled = false;
+        assert!(!rs.asks_from_web());
+
+        // A download: made first, written until it is done. A copy keeps the older last write.
+        assert!(written_here(1000, 1000) && written_here(1000, 1600) && written_here(1000, 998));
+        assert!(!written_here(1000, 990));
+    }
+
+    #[test]
+    fn downloaded_files_are_saved_in_a_form_older_versions_read() {
+        #[derive(Serialize, Deserialize)]
+        struct Saved(#[serde(with = "saved")] RuleSet);
+        let conds = vec![Cond::FromWeb, Cond::Ext(vec![".pdf".into()])];
+        let mut rs = RuleSet::default();
+        rs.list.push(Rule::new("web", Target::Inbox, conds.clone()));
+        let text = serde_json::to_string(&Saved(rs)).unwrap();
+        assert!(
+            text.contains(r#"{"cond":"ext","fromWeb":true,"value":[]}"#),
+            "{text}"
+        );
+        let Saved(back) = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.list[0].all_of, conds);
+        // What an older version makes of it: extensions, none of them, so no file.
+        let old: Cond =
+            serde_json::from_str(r#"{"cond":"ext","value":[],"fromWeb":true}"#).unwrap();
+        assert!(!cond_matches(&old, &facts("report.pdf")));
     }
 
     #[test]

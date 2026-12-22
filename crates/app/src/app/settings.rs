@@ -1996,6 +1996,7 @@ impl App {
         // height with whole icons (redrawn above), and rounding would undo fences lined up.
         self.state.config.settings = new;
         self.refresh_language();
+        self.sync_desktop_menu_entry(false);
         self.state.mark_dirty();
         self.schedule_save();
         if tray_changed {

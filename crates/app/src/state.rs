@@ -84,8 +84,13 @@ pub struct AppState {
     /// The real path of config.json, kept ([`Self::config_path_on_disk`]).
     on_disk: std::cell::RefCell<OnDisk>,
     /// When the youngest `.tmp` the rules skipped as too new has lasted `TMP_SETTLE_SECS`
-    /// (Unix seconds): the App syncs the desktop again then (`take_tmp_settle_at`).
+    /// (Unix seconds), or a download may have its mark (`waits_for_mark`): the App syncs the
+    /// desktop again then (`take_tmp_settle_at`).
     tmp_settle_at: std::cell::Cell<Option<i64>>,
+    /// Young desktop files the rules placed without Windows' mark of a download, while a rule
+    /// asks for it: a browser writes the mark a moment after the file has its name
+    /// (`mark_came`).
+    mark_awaited: std::cell::RefCell<HashSet<ItemKey>>,
     /// Fences that new desktop files of these paths go to at once, whatever the rules say: the
     /// files a paste or a drop is bringing (`set_routes_for_new`).
     routes_for_new: HashMap<ItemKey, FenceId>,
@@ -532,6 +537,7 @@ impl AppState {
             note_inputs: HashSet::new(),
             on_disk: Default::default(),
             tmp_settle_at: std::cell::Cell::new(None),
+            mark_awaited: Default::default(),
             routes_for_new: HashMap::new(),
             refile: HashSet::new(),
             names_read: None,
@@ -933,6 +939,7 @@ impl AppState {
             note_inputs: HashSet::new(),
             on_disk: Default::default(),
             tmp_settle_at: std::cell::Cell::new(None),
+            mark_awaited: Default::default(),
             routes_for_new: HashMap::new(),
             refile: HashSet::new(),
             names_read: None,
@@ -1718,6 +1725,10 @@ impl AppState {
         }
         if self.config.rules.keep_updated {
             let facts = self.facts_for(entry);
+            if self.may_be_marked(entry) && !facts.from_web {
+                let key = ItemKey::from_path(&entry.path.to_string_lossy());
+                self.mark_awaited.borrow_mut().insert(key);
+            }
             // A shortcut with no bytes yet: the shell creates the file a moment before it
             // writes the link (Send To › 桌面快捷方式, feedback #125), and the rules would see
             // no target. It is routed once written (the write is the next folder event), or
@@ -1735,8 +1746,7 @@ impl AppState {
             {
                 let at = pecofence_core::now_unix()
                     + (pecofence_core::rules::TMP_SETTLE_SECS - age) as i64;
-                let soonest = self.tmp_settle_at.get().map_or(at, |t| t.min(at));
-                self.tmp_settle_at.set(Some(soonest));
+                self.sync_again_at(at);
             }
             (decision, Some(facts))
         } else {
@@ -1788,6 +1798,7 @@ impl AppState {
             folder = facts.is_some_and(|f| f.is_folder),
             size = facts.map_or(0, |f| f.size_bytes),
             age_s = ?facts.and_then(|f| f.age_secs),
+            from_web = facts.is_some_and(|f| f.from_web),
             placed = target.is_some(),
             inbox = target.is_some_and(|(f, _)| Some(*f) == self.inbox_id()),
             "desktop item routed"
@@ -1849,7 +1860,56 @@ impl AppState {
             .get(&ItemKey::from_path(&entry.path.to_string_lossy()))
             .and_then(|id| self.config.items.get(id))
             .and_then(|it| it.last_opened);
-        Self::facts_at(entry, last_opened, pecofence_core::now_unix())
+        let mut facts = Self::facts_at(entry, last_opened, pecofence_core::now_unix());
+        facts.from_web = self.may_be_marked(entry) && shell::marked_as_download(&entry.path);
+        facts
+    }
+
+    /// A rule asks for downloaded files and `entry` can be one: no folder, and no copy.
+    fn may_be_marked(&self, entry: &DesktopEntry) -> bool {
+        self.config.rules.asks_from_web()
+            && !entry.is_folder
+            && pecofence_core::rules::written_here(entry.created, entry.mtime)
+    }
+
+    /// The desktop is synced again at `at` (Unix seconds), or sooner if that was asked for.
+    fn sync_again_at(&self, at: i64) {
+        let soonest = self.tmp_settle_at.get().map_or(at, |t| t.min(at));
+        self.tmp_settle_at.set(Some(soonest));
+    }
+
+    /// A download that just got its name (a file in no fence until now) and has no mark yet, while
+    /// a rule asks for it: Edge wrote the mark 0.1 to 0.5 s after the name. It is left out of this
+    /// pass, once, so that its icon does not show in another fence first.
+    fn waits_for_mark(&self, key: &ItemKey, entry: &DesktopEntry) -> bool {
+        let now = pecofence_core::now_unix();
+        let age = Self::age_secs(entry.created, entry.mtime, now);
+        let waits = self.config.rules.keep_updated
+            && age.is_some_and(|s| s < pecofence_core::rules::TMP_SETTLE_SECS)
+            && !pecofence_core::rules::is_temporary(&entry.file_name, age)
+            && self.may_be_marked(entry)
+            && !shell::marked_as_download(&entry.path)
+            && self.mark_awaited.borrow_mut().insert(key.clone());
+        if waits {
+            tracing::debug!("a download has its name and not its mark yet: the rules wait for it");
+            self.sync_again_at(now + 1);
+        }
+        waits
+    }
+
+    /// The file `key`, which the rules placed as one without Windows' mark of a download, has
+    /// it now. It is looked at again at each sync until its last write is a minute old.
+    fn mark_came(&self, key: &ItemKey, entry: &DesktopEntry) -> bool {
+        let mut awaited = self.mark_awaited.borrow_mut();
+        if !awaited.contains(key) {
+            return false;
+        }
+        let came = self.may_be_marked(entry) && shell::marked_as_download(&entry.path);
+        let age = Self::age_secs(entry.created, entry.mtime, pecofence_core::now_unix());
+        if came || age.is_none_or(|s| s >= pecofence_core::rules::TMP_SETTLE_SECS) {
+            awaited.remove(key);
+        }
+        came
     }
 
     /// Whole days between `now` and the later of last write and last open; `None` when the
@@ -1934,6 +1994,7 @@ impl AppState {
             },
             is_hidden: false,
             is_system: false,
+            from_web: false,
             idle_days: Self::idle_days(entry.mtime, last_opened, now),
             age_secs: Self::age_secs(entry.created, entry.mtime, now),
         }
@@ -2096,8 +2157,13 @@ impl AppState {
                 // stands in its cell again.
                 // So is a file that another program renamed to another extension
                 // (`refile_after_rename`): where the rules want it elsewhere, it goes there.
+                // And a download whose mark came after it was placed (`mark_came`).
                 let renamed = self.refile.remove(&id);
-                if (returned || renamed) && in_fence.contains(&id) && !self.placed_by_user(id) {
+                let marked = self.mark_came(&key, entry);
+                if (returned || renamed || marked)
+                    && in_fence.contains(&id)
+                    && !self.placed_by_user(id)
+                {
                     let (decision, facts) = self.route_decision(entry);
                     let from = self.config.fence_of_item(self.layout, id);
                     let target = self.target_fence(decision);
@@ -2108,6 +2174,8 @@ impl AppState {
                     self.log_route(
                         if renamed {
                             "renamed file"
+                        } else if marked {
+                            "file marked as a download"
                         } else {
                             "returned file"
                         },
@@ -2120,7 +2188,7 @@ impl AppState {
                         && from != Some(fence)
                         && self.config.assign(self.layout, id, fence, by).is_some()
                     {
-                        tracing::info!(%fence, renamed, "a returned desktop file is placed by the rules again");
+                        tracing::info!(%fence, renamed, marked, "a returned desktop file is placed by the rules again");
                         report.updated += 1;
                         if shown.contains(&fence) {
                             arrived.push((fence, id));
@@ -2131,7 +2199,7 @@ impl AppState {
                 }
                 // An item that exists but is in no fence (e.g. its fence was deleted, or a .tmp
                 // skipped while fresh) → route. Counted, so the caller refreshes the windows.
-                if !in_fence.contains(&id) {
+                if !in_fence.contains(&id) && !self.waits_for_mark(&key, entry) {
                     let (decision, facts) = self.route_decision(entry);
                     let target = self.target_fence(decision);
                     report.note_route(target.as_ref());
@@ -4303,6 +4371,9 @@ impl AppState {
         let rules = template.rules(id);
         // Idle-days rules must stay ahead of the type-only ones ("待清理" before "安装包"),
         // otherwise a plain type rule claims every installer first and the idle rule never fires.
+        // So must the one for downloaded files, whatever their type.
+        let web = |r: &pecofence_core::rules::Rule| r.all_of.contains(&Cond::FromWeb);
+        let adds_web = rules.iter().any(web);
         let at = if rules.iter().any(Self::has_idle_cond) {
             0
         } else {
@@ -4310,7 +4381,7 @@ impl AppState {
                 .rules
                 .list
                 .iter()
-                .take_while(|r| Self::has_idle_cond(r))
+                .take_while(|r| Self::has_idle_cond(r) || (!adds_web && web(r)))
                 .count()
         };
         self.config.rules.list.splice(at..at, rules);
@@ -4927,6 +4998,7 @@ mod tests {
             note_inputs: HashSet::new(),
             on_disk: Default::default(),
             tmp_settle_at: std::cell::Cell::new(None),
+            mark_awaited: Default::default(),
             routes_for_new: HashMap::new(),
             refile: HashSet::new(),
             names_read: None,
@@ -6676,6 +6748,57 @@ mod tests {
         state.sync_desktop(&there);
         assert_eq!(fence_of(&state, "other.pdf"), Some(inbox));
     }
+
+    /// The rule for downloaded files: a download waits one pass for its mark, goes by its type
+    /// when none comes, and moves when the mark comes later; a copy goes by its type.
+    #[test]
+    fn a_download_goes_by_its_mark_also_when_the_mark_comes_later() {
+        use pecofence_core::rules::Rule;
+        let dir = std::env::temp_dir().join(format!("pf-mark-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = test_state();
+        let web = state.new_fence("Web", rect(20, 20, 200, 200)).unwrap();
+        let docs = state.new_fence("Docs", rect(250, 20, 200, 200)).unwrap();
+        let pdf = Cond::Ext(vec!["pdf".into()]);
+        state.config.rules.list = vec![
+            Rule::new("web", Target::Fence(web), vec![Cond::FromWeb]),
+            Rule::new("pdf", Target::Fence(docs), vec![pdf]),
+        ];
+        let now = pecofence_core::now_unix();
+        let entry = |name: &str, written: i64| DesktopEntry {
+            path: dir.join(name),
+            created: now,
+            mtime: written,
+            ..desktop_entry(name)
+        };
+        let mark = |name: &str| {
+            let stream = format!("{}:Zone.Identifier", dir.join(name).display());
+            std::fs::write(stream, pecofence_core::folder_write::MARK_OF_THE_WEB).unwrap();
+        };
+        let fence_of = |state: &AppState, name: &str| {
+            let id = state.item_id_for_path(&dir.join(name)).unwrap();
+            state.config.fence_of_item(0, id)
+        };
+        for name in ["a.pdf", "copy.pdf"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        state.sync_desktop(&[entry("a.pdf.crdownload", now)]);
+        assert_eq!(fence_of(&state, "a.pdf.crdownload"), None);
+        assert!(state.rename_item(&dir.join("a.pdf.crdownload"), &dir.join("a.pdf")));
+        let done = [entry("a.pdf", now)];
+        state.sync_desktop(&done);
+        assert_eq!(fence_of(&state, "a.pdf"), None);
+        assert!(state.take_tmp_settle_at().is_some());
+        state.sync_desktop(&done);
+        assert_eq!(fence_of(&state, "a.pdf"), Some(docs));
+        mark("a.pdf");
+        mark("copy.pdf");
+        state.sync_desktop(&[entry("a.pdf", now), entry("copy.pdf", now - 1000)]);
+        assert_eq!(fence_of(&state, "a.pdf"), Some(web));
+        assert_eq!(fence_of(&state, "copy.pdf"), Some(docs));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// GitHub #330 also asked that no file is handled twice. A save through a temporary file
     /// (Word: the document goes to ~WRL0001.tmp, the new copy ~WRD0000.tmp takes its name) is
     /// two renames to another extension on disk, and neither brings the rules: the first goes to

@@ -16,6 +16,7 @@ pub mod model;
 pub mod note;
 pub mod page_csp;
 pub mod plugins;
+pub mod rename_series;
 pub mod rules;
 pub mod script_output;
 pub mod second_start;

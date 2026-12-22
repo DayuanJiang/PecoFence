@@ -21,6 +21,17 @@ pub fn marked_from_web(zone_identifier: &str) -> bool {
         .any(|z| z.trim().parse::<u32>().is_ok_and(|z| z >= 3))
 }
 
+/// Whether the text of a `Zone.Identifier` stream marks a file that was downloaded itself. File
+/// Explorer marks what it unpacks from a downloaded archive too, and names the archive
+/// (`ReferrerUrl=C:\Users\me\Desktop\a.zip`) where a browser names the page.
+pub fn marked_as_download(zone_identifier: &str) -> bool {
+    let unpacked = |l: &str| {
+        (l.trim().strip_prefix("ReferrerUrl="))
+            .is_some_and(|from| from.starts_with(r"\\") || from.get(1..3) == Some(r":\"))
+    };
+    marked_from_web(zone_identifier) && !zone_identifier.lines().any(unpacked)
+}
+
 /// The bytes of standard base64 with padding (what `pf.folder.writeBytes` takes); None for
 /// anything else.
 pub fn decode_base64(text: &str) -> Option<Vec<u8>> {
@@ -244,6 +255,21 @@ mod tests {
         assert!(marked_from_web("[ZoneTransfer]\nZoneId=4\nReferrerUrl=x"));
         assert!(!marked_from_web("[ZoneTransfer]\r\nZoneId=1\r\n"));
         assert!(!marked_from_web(""));
+    }
+
+    #[test]
+    fn a_file_out_of_a_downloaded_archive_is_no_download() {
+        let browser = "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://a.com/\r\nHostUrl=https://a.com/b.zip\r\n";
+        assert!(marked_as_download(browser));
+        assert!(marked_as_download(MARK_OF_THE_WEB));
+        assert!(!marked_as_download("[ZoneTransfer]\r\nZoneId=1\r\n"));
+        for archive in [r"C:\Users\me\Desktop\b.zip", r"\\nas\files\b.zip"] {
+            let unpacked = format!("[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl={archive}\r\n");
+            assert!(
+                marked_from_web(&unpacked) && !marked_as_download(&unpacked),
+                "{archive}"
+            );
+        }
     }
 
     #[test]

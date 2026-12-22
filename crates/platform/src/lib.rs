@@ -67,6 +67,7 @@ pub mod crashlog;
 pub mod d2d;
 pub mod datepick;
 pub mod desktop;
+pub mod desktop_verb;
 pub mod dialogs;
 pub mod dispatcher;
 pub mod dopus;

@@ -287,7 +287,7 @@ PDF rule can take precedence over an existing Documents rule. Without `--index`,
 
 `rule add` conditions (all must match): `--ext pdf,docx`, `--type programs,folders,documents,images,
 music,video,archives,shortcuts,installers`, `--name-contains`, `--name-not-contains`, `--starts-with`,
-`--ends-with`, `--name-is`, `--glob "*.bak"`, `--folders-only` / `--files-only`, `--plain-files`, and
+`--ends-with`, `--name-is`, `--glob "*.bak"`, `--folders-only` / `--files-only`, `--plain-files`, `--from-web`, and
 `--json` with an array of `Cond` objects (`describe --schema Cond`) for everything else (size, creation
 time, idle days). `--plain-files` (`plainFiles`) matches a file that is not a folder, a program (the
 `programs` type), a shortcut (`.lnk`, `.url`, `.website`) or This PC and friends; rules are first match,
@@ -295,6 +295,13 @@ so a `--plain-files` rule added last takes every file the rules before it left, 
 included. `config.json` and `config export` files write this condition as
 `{"cond":"filesOnly","plain":true}`, so 0.2.1 and older still open them (and read the rule as
 `--files-only`); `rule list`, `rule import` and `--json` use `{"cond":"plainFiles"}`.
+`--from-web` (`{"cond":"fromWeb"}`) matches a file that was downloaded: it carries Windows' mark of a
+file from the internet (its `Zone.Identifier` stream, zone 3 or 4) and was written where it is. A copy
+of a downloaded file and a file unpacked from a downloaded archive do not match, although both carry
+the mark; nor does any file on a FAT or exFAT drive, which keeps no mark. Put it first
+(`--index 0`), or the rule for the file's type takes the file. `config.json` and `config export` write it
+as `{"cond":"ext","value":[],"fromWeb":true}`: 0.5.6 and older open such a file, and the rule matches
+nothing there. A smart fence cannot have this condition.
 
 `rule import` reads UTF-8 (a BOM is fine). Windows PowerShell 5 writes UTF-16 with `>`; such a file
 is rejected with `invalid_value` and the hint to re-save it (`| Set-Content -Encoding utf8`).
@@ -311,7 +318,7 @@ hidden when PecoFence exits, so they do not flash at the next sign-in; default o
 fence shows no window and its items only show among the Windows desktop icons; a tab or a host of
 tabs stays; default off), `offerNewFence` (a rectangle drawn on empty desktop that touches no fence
 and is at least a row or a column of icons (160 x 64 or 80 x 128 at 100 %; the fence is made 160 x 128 or larger) shows two small buttons beside the corner where
-the mouse button went up, 「新建栅栏」 and 「在此显示文件夹…」; default on), `featureTips` (「功能提示」: one-time cards in the corner when a
+the mouse button went up, 「新建栅栏」 and 「在此显示文件夹…」; default on), `desktopMenuNewFence` (「新建栅栏」 in the menu of a right-click on the empty desktop, while PecoFence runs; Windows 11 shows it under "Show more options"; not in the Store edition, where the setting does nothing; default on), `featureTips` (「功能提示」: one-time cards in the corner when a
 feature would help, such as rolling up fences once there are many, showing a folder opened often on
 the desktop, or a rule for files of one type dragged into one fence; each shows once; default on),
 `undoNotices` (「撤销提示」: the card with 撤销 after a fence is deleted from its menu, after
