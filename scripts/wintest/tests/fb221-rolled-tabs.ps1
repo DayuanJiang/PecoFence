@@ -42,7 +42,8 @@ Case 'five tabs in a 300 px fence: the strip scrolls'
 RtLastTab 'Alpha'
 $open = DumpOf 'Alpha'
 $last = $open.rects[4][0] + $open.rects[4][1]
-Check 'open: the strip is longer than its room and ends 44 px before the right edge' ($open.ntabs -eq 5 -and $open.rects[0][0] -lt 8 -and [math]::Abs($last - ($open.cw - 44)) -lt 1.5) "rects=$(RtRects $open) cw=$($open.cw)"
+# 28 for the view button's place (GitHub #310) and 44 for the chevron's.
+Check 'open: the strip is longer than its room and ends 72 px before the right edge' ($open.ntabs -eq 5 -and $open.rects[0][0] -lt 8 -and [math]::Abs($last - ($open.cw - 72)) -lt 1.5) "rects=$(RtRects $open) cw=$($open.cw)"
 RtRow $open 'crowded-open' | Out-Null
 RtRoll 'Alpha' $true
 $rolled = DumpOf 'Alpha'
