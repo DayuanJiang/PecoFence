@@ -347,8 +347,10 @@ polish-undo-E      1   ec2    release polish-undo.ps1                --var Part=
 polish-rename      1   ec2    release polish-rename.ps1
 # 「新建栅栏」 in the desktop's own right-click menu (feedback #359): a portable copy without a test instance's name.
 desktop-menu-fence 1   ec2    release desktop-menu-new-fence.ps1
+desktop-menu-fence-150 3 resize release free-placement.ps1           --part A --steps desktop-menu-new-fence.ps1 --var Scale=150
 # F2 and 重命名 on several selected icons (feedback #392), against what File Explorer gives.
 multi-rename       2   ec2    release multi-rename.ps1
+multi-rename-150   4   resize release free-placement.ps1             --part A --steps multi-rename.ps1 --var Scale=150
 multi-rename-public 1  manual release multi-rename.ps1               --var Part=P
 # GitHub #314: what 新建 makes has its name in edit at once, by every way and in every place: a fence's own menu and Ctrl+Shift+N (a plain fence, a folder fence), and the desktop's own menu (「桌面」 arranged like the desktop with and without 自由摆放, a plain 「桌面」, a rule that takes the file into a fence, one that is rolled up); Enter or a click elsewhere keeps the typed name and the item is selected, Esc keeps the default name; the menu's 粘贴 opens no box, nor does an empty file another program writes to the desktop after the menu's own item, after a click on a fence, or after another program's window came to the front. Part H (GitHub #341): the desktop's menu after a right-click where one of Windows' own (hidden) icons stands while another program's window is in front, a click Windows takes without bringing the desktop to the front: the new folder that a rule files has its name box and keeps the typed name in its fence, a zipped folder goes under the click, and the right-click after a menu closed with Esc is noticed too (10 checks fail on 0.5.6).
 new-rename         5   ec2    release gh314-new-rename.ps1

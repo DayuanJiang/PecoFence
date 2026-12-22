@@ -3,7 +3,23 @@
 # starts what the entry names. Windows 11 (and Server 2025) shows such an entry under "Show more
 # options"; Shift with the right button opens that menu at once.
 #   --var Part=T  only the pictures of the two menus (with 「新建栅栏」 in Chinese)
+#   --var Scale=150  the same in a session at 150 % (under tests/free-placement.sh)
 
+if (-not $Scale) { $Scale = 100 }
+$ScaleBy = [int]$Scale / 100
+function S($v) { return [int][Math]::Round($v * $ScaleBy) }
+if ($Scale -ne 100) {
+  Case "the desktop at $Scale %"
+  Set-Content C:\pf\resize-want.txt "$(S 1600)x$(S 900)@$Scale" -Encoding ASCII
+  for ($k = 0; $k -lt 150 -and (Test-Path C:\pf\resize-want.txt); $k++) { Start-Sleep -Seconds 1 }
+  Start-Sleep -Seconds 5
+  Check "the session is at $Scale %" ([Windows.Forms.Screen]::PrimaryScreen.Bounds.Width -eq (S 1600)) "$([Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+}
+function ScaleBack() {
+  if ($Scale -eq 100) { return }
+  Set-Content C:\pf\resize-want.txt '1600x900' -Encoding ASCII
+  for ($k = 0; $k -lt 150 -and (Test-Path C:\pf\resize-want.txt); $k++) { Start-Sleep -Seconds 1 }
+}
 $DmKey = 'HKCU:\Software\Classes\DesktopBackground'
 $DmMy = "$PfRun\my"; New-Item -ItemType Directory -Force $DmMy | Out-Null
 Copy-Item "$PfBin\*" $DmMy -Force
@@ -47,7 +63,7 @@ function DesktopNewAt($p) {
   $c = $f.desktopCells."$($it.id)"
   Log "new file '$($it.fileName)' in cell $($c -join ',')"
   if (-not $c) { return $null }
-  return @([int]($f.windowRect.x + 4 + $c[0] * 80 + 40), [int]($f.windowRect.y + 4 + $c[1] * 96 + 48))
+  return @([int]($f.windowRect.x + (S 4) + $c[0] * (S 80) + (S 40)), [int]($f.windowRect.y + (S 4) + $c[1] * (S 96) + (S 48)))
 }
 function DmPick($p) {
   $h = DmMenu $p
@@ -76,8 +92,11 @@ if ($Part -eq 'T') {
 Case 'off as it comes, on by its setting'
 DmStart $DmMy
 Ipf settings set language en | Out-Null
+# A card at the bottom right would take the right-clicks there.
+Ipf settings set featureTips false | Out-Null
+CloseNotice | Out-Null
 Check 'a new copy has the switch off and writes no entry' ((Ipf settings get desktopMenuNewFence) -match 'false' -and (DmEntry) -eq 'none') (DmEntry)
-$spot = FreeRect 420 320 760 160
+$spot = FreeRect (S 420) (S 320) (S 760) (S 160)
 $at = @(($spot[0] + 20), ($spot[1] + 20))
 $h = DmMenu $at; $texts = MenuTexts $h; CloseMenus
 Check 'the desktop''s menu has no such row' ($texts -match 'Refresh' -and $texts -notmatch 'New fence') $texts
@@ -100,13 +119,13 @@ Check 'one PecoFence runs and no settings window opened' (@(Get-Process pecofenc
 Chord 0x11 0x5A; Start-Sleep -Seconds 1
 Check 'Ctrl+Z takes the new fence away' (-not (DmFences | Where-Object { $_.id -eq $new.id })) "$(@(DmFences | ForEach-Object { $_.title }) -join ', ')"
 $pt = DesktopNewAt $at
-Check 'a new file from the same menu lands at the right-click too' ($pt -and [Math]::Abs($pt[0] - $at[0]) -le 90 -and [Math]::Abs($pt[1] - $at[1]) -le 110) "clicked $($at -join ','); the icon's cell is at $($pt -join ',')"
+Check 'a new file from the same menu lands at the right-click too' ($pt -and [Math]::Abs($pt[0] - $at[0]) -le (S 90) -and [Math]::Abs($pt[1] - $at[1]) -le (S 110)) "clicked $($at -join ','); the icon's cell is at $($pt -join ',')"
 $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 $edge = FreeSpot ($wa.Right - 30) ($wa.Bottom - 30) 20
 $before = @(DmFences); DmPick $edge | Out-Null; [G]::Press(0x1B); Start-Sleep -Milliseconds 700
 $new = DmNew $before; $r = $new.windowRect; if (-not $r) { $r = $new.rect }
 Check 'near the corner of the screen it stays inside the work area' ($new -and ($r.x + $r.w) -le $wa.Right -and ($r.y + $r.h) -le $wa.Bottom -and $r.x -ge $wa.Left) "clicked $($edge -join ','); $($r.x),$($r.y) $($r.w)x$($r.h) in $wa"
-$beside = @(($r.x - 60), ($r.y + 40))
+$beside = FreeSpot ($r.x - (S 60)) ($r.y + (S 40)) 15
 $before = @(DmFences); DmPick $beside | Out-Null; [G]::Press(0x1B); Start-Sleep -Milliseconds 700
 $new2 = DmNew $before; $q = $new2.windowRect; if (-not $q) { $q = $new2.rect }
 Check 'where it has no room it takes the nearest free place' ($new2 -and (($q.x + $q.w) -le $r.x -or $q.x -ge ($r.x + $r.w) -or ($q.y + $q.h) -le $r.y -or $q.y -ge ($r.y + $r.h))) "clicked $($beside -join ','); $($q.x),$($q.y) $($q.w)x$($q.h) beside $($r.x),$($r.y) $($r.w)x$($r.h)"
@@ -122,7 +141,7 @@ DmStart $moved
 $e = DmWaitEntry 'moved'; Check 'started from another folder, the entry starts the copy there' ($e -match [regex]::Escape("$moved\pecofence.exe`" --portable --new-fence")) $e
 Get-Process pecofence-watchdog, pecofence -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 1
 Check 'a copy that is ended by force leaves it' ((DmEntry) -match 'moved') (DmEntry)
-$spot = FreeSpot 900 300
+$spot = FreeSpot (S 900) (S 300)
 $h = DmMenu $spot; $t = MenuPick '^新建栅栏$' $h
 WaitWin 'PecoFence.Control' 25 -Hidden | Out-Null; $box = (WaitWin 'PecoFence.Rename' 15) -ne [IntPtr]::Zero
 Check 'and the row then starts PecoFence, which makes the fence' ($t -and $box) "row '$t', name box $box"
@@ -135,4 +154,5 @@ PfQuit
 Check 'nor after the end with it on' (-not (Test-Path $DmKey)) "$(@(Get-ChildItem $DmKey -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', ')"
 $bad = @(Get-Content (UserLog) | Select-String ' (ERROR|WARN) ' | Where-Object { $_ -notmatch 'stale icons-hidden marker' } | Select-Object -First 3)
 Check 'no error in the log' ($bad.Count -eq 0) "$bad"
+ScaleBack
 }

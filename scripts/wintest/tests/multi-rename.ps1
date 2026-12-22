@@ -6,11 +6,27 @@
 # over; "name (7)" counts on from 7; one Ctrl+Z takes all of them back. Before this change F2 named
 # the one icon with the focus and the menu of several icons had no 重命名.
 #   --var Part=A  icons of a fence, a folder fence, 「桌面」 arranged like the desktop (default)
+#   --var Scale=150  the same in a session at 150 % (under tests/free-placement.sh)
 #   --var Part=P  icons of the desktop and of the public desktop together (manual: before it
 #                 uac.sh admin-on <box>, and as Administrator mr-3.txt and mr-4.txt written into
 #                 C:\Users\Public\Desktop with their own names as text; uac.sh admin-off after)
 
 if (-not $Part) { $Part = 'A' }
+if (-not $Scale) { $Scale = 100 }
+$ScaleBy = [int]$Scale / 100
+function S($v) { return [int][Math]::Round($v * $ScaleBy) }
+if ($Scale -ne 100) {
+  Case "the desktop at $Scale %"
+  Set-Content C:\pf\resize-want.txt "$(S 1600)x$(S 900)@$Scale" -Encoding ASCII
+  for ($k = 0; $k -lt 150 -and (Test-Path C:\pf\resize-want.txt); $k++) { Start-Sleep -Seconds 1 }
+  Start-Sleep -Seconds 5
+  Check "the session is at $Scale %" ([Windows.Forms.Screen]::PrimaryScreen.Bounds.Width -eq (S 1600)) "$([Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+}
+function ScaleBack() {
+  if ($Scale -eq 100) { return }
+  Set-Content C:\pf\resize-want.txt '1600x900' -Encoding ASCII
+  for ($k = 0; $k -lt 150 -and (Test-Path C:\pf\resize-want.txt); $k++) { Start-Sleep -Seconds 1 }
+}
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class MrExt {
@@ -55,11 +71,21 @@ function MrBox($sec = 3) { return ((WaitWin 'PecoFence.Rename' $sec) -ne [IntPtr
 function MrNoBox($sec = 3) { return (WaitGoneWin 'PecoFence.Rename' $sec) }
 # The name an item shows, which ItemPt wants (the extension may be hidden).
 function MrName($fence, $file) { return "$((@(PfJson item list --fence $fence) | Where-Object { $_ -and $_.fileName -eq $file } | Select-Object -First 1).name)" }
+# Where the icon of a file is in a fence sorted by name (ItemPt, at any scale).
+function MrPt($fence, $file) {
+  $f = PfJson fence get $fence; if ($f.fence) { $f = $f.fence }
+  $i = [array]::IndexOf(@(NameOrder (PfJson item list --fence $fence) | ForEach-Object { $_.fileName }), $file)
+  if ($i -lt 0) { return $null }
+  $wr = $f.windowRect
+  $cols = if ($f.fit -and $f.fit.columns) { [int]$f.fit.columns } else { [Math]::Max(1, [Math]::Floor($wr.w / (S 80))) }
+  $pitch = $wr.w / $cols
+  return @([int]($wr.x + ($i % $cols) * $pitch + $pitch / 2), [int]($wr.y + (S 44) + [Math]::Floor($i / $cols) * (S 96) + (S 32)))
+}
 # Selects the icons with the mouse, Ctrl held from the second on: the last one has the focus.
 function MrSelect($fence, [string[]]$names) {
   $first = $true
   foreach ($n in $names) {
-    $p = ItemPt $fence (MrName $fence $n)
+    $p = MrPt $fence $n
     if (-not $p) { Log "no point for '$n'"; continue }
     if ($first) { [G]::Click($p[0], $p[1]); $first = $false } else { [G]::KeyDown(0x11); Start-Sleep -Milliseconds 60; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 60; [G]::KeyUp(0x11) }
     Start-Sleep -Milliseconds 700
@@ -73,7 +99,7 @@ function MrRound($what, $fence, $dir, [string[]]$pick, $typed, $want, [switch]$M
   $before = MrNow $dir
   MrSelect $fence $pick
   if ($Menu) {
-    $m = RClickItem $fence (MrName $fence $pick[-1])
+    $p = MrPt $fence $pick[-1]; [G]::RClick($p[0], $p[1]); $m = MenuWin 8
     Check "$($what): the menu of several icons has 重命名" ((MenuTexts $m) -match 'Rename|重命名') (MenuTexts $m)
     MenuPick '^(Rename|重命名)' $m | Out-Null
   } else { [G]::Press(0x71) }
@@ -112,9 +138,9 @@ $MrDir = "$PfRun\资料"; New-Item -ItemType Directory -Force $MrDir | Out-Null
 PfStart
 ClearFences
 Start-Sleep -Seconds 1
-Pf fence create --portal $MrDir --title 资料 --rect '700,80,520,420' | Out-Null
-Pf fence create --title 照片 --rect '60,80,520,300' | Out-Null
-$MrAway = FreeSpot 640 700
+Pf fence create --portal $MrDir --title 资料 --rect "$(S 700),$(S 80),$(S 520),$(S 420)" | Out-Null
+Pf fence create --title 照片 --rect "$(S 60),$(S 80),$(S 520),$(S 300)" | Out-Null
+$MrAway = FreeSpot (S 640) (S 700)
 Start-Sleep -Seconds 1
 
 Case 'icons of a fence'
@@ -179,7 +205,7 @@ if (@(@([W]::Tops('OperationStatusWindow')) | Where-Object { [G]::IsWindowVisibl
 $now = MrWait $MrDir '清单.txt=归档 (1).txt; 说明.txt=归档 (2).txt; 会议=会议; 合同=合同; 报价.pdf=报价.pdf; 计算.lnk=计算.lnk' 10
 Check 'let go and tried again, they have their names' ($now -match '清单.txt=归档 \(1\).txt' -and $now -match '说明.txt=归档 \(2\).txt') $now
 Start-Sleep -Seconds 1
-$at = ItemPt '资料' (MrName '资料' '归档 (1).txt'); [Windows.Forms.Clipboard]::Clear(); [G]::Press(0x70 + 15); Chord 0x11 0x43; Start-Sleep -Milliseconds 600
+[Windows.Forms.Clipboard]::Clear(); Chord 0x11 0x43; Start-Sleep -Milliseconds 600
 $sel = @(ClipFiles | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object) -join '; '
 Check 'they are still selected' ($sel -ceq '归档 (1).txt; 归档 (2).txt') "selected: $sel; in front: $(Fg)"
 MrSelect '资料' @('归档 (1).txt')
@@ -200,14 +226,19 @@ Chord 0x11 0x5A; Start-Sleep -Seconds 1
 Case '「桌面」 arranged like the desktop, with the Recycle Bin among the selected'
 $inbox = @(PfJson fence list) | Where-Object { $_.kind -eq 'inbox' } | Select-Object -First 1
 Pf item move $pics --to $inbox.id | Out-Null
-Pf fence set $inbox.id desktopLayout true | Out-Null
+Pf fence set $inbox.id desktopLayout true | Out-Null; Pf fence set $inbox.id freePlacement true | Out-Null
 Start-Sleep -Seconds 2
-$list = @(PfJson item list --fence $inbox.id); $pt = ItemPt $inbox.id '合影'
-Log "on the desktop: $(@($list | ForEach-Object { $_.name }) -join ', '); 合影 at $pt"
+$list = @(PfJson item list --fence $inbox.id)
+Log "on the desktop: $(@($list | ForEach-Object { $_.name }) -join ', ')"
 # From the Recycle Bin on: This PC and Edge's shortcut on the public desktop stay out.
-$bin = ItemPt $inbox.id (@($list | Where-Object { $_.kind -eq 'namespace' })[0].name)
+function MrCell($name) {
+  $f = PfJson fence get $inbox.id; if ($f.fence) { $f = $f.fence }
+  $c = $f.desktopCells."$((@($list) | Where-Object { $_.name -eq $name } | Select-Object -First 1).id)"
+  return @([int]($f.windowRect.x + (S 4) + $c[0] * (S 80) + (S 40)), [int]($f.windowRect.y + (S 4) + $c[1] * (S 96) + (S 30)))
+}
+$bin = MrCell (@($list | Where-Object { $_.kind -eq 'namespace' })[0].name)
 [G]::Click($bin[0], $bin[1]); Start-Sleep -Milliseconds 700
-foreach ($n in '山路', '海边', '夜景', '合影') { $pt = ItemPt $inbox.id $n; [G]::KeyDown(0x11); Start-Sleep -Milliseconds 60; [G]::Click($pt[0], $pt[1]); Start-Sleep -Milliseconds 60; [G]::KeyUp(0x11); Start-Sleep -Milliseconds 700 }
+foreach ($n in '山路', '海边', '夜景', '合影') { $pt = MrCell $n; [G]::KeyDown(0x11); Start-Sleep -Milliseconds 60; [G]::Click($pt[0], $pt[1]); Start-Sleep -Milliseconds 60; [G]::KeyUp(0x11); Start-Sleep -Milliseconds 700 }
 [G]::Press(0x71); $box = MrBox; Start-Sleep -Milliseconds 300
 Shot 'desktop-box'
 [G]::Type('旅行'); [G]::Press(0x0D); Start-Sleep -Seconds 2
@@ -221,6 +252,7 @@ Check 'one Ctrl+Z gives all of them their names back' ($got -ceq (MrSorted (($pi
 Case 'end'
 Check 'no error in the log' (@(PfLogErrors).Count -eq 0) "$(@(PfLogErrors) | Select-Object -First 2)"
 PfQuit
+ScaleBack
 }
 
 if ($Part -eq 'P') {
