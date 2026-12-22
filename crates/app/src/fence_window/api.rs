@@ -3104,7 +3104,8 @@ impl FenceWindow {
     /// Moves the window to `to` with a glide from where it is now (167 ms, decelerate): a
     /// fence let go a little over another one arrives at its free spot instead of jumping
     /// there. False when the caller should place it at once: animations off, a hidden window,
-    /// another size, or 2 px or less to go.
+    /// another size, 2 px or less to go, or a roll that moves its left edge at every step (a row
+    /// held at the right or in the middle opens): both would set where the window is.
     pub fn glide_to(&self, to: RECT) -> bool {
         self.end_zoom();
         self.start_glide(to, motion::FAST, Curve::Decelerate, true)
@@ -3118,13 +3119,21 @@ impl FenceWindow {
             r.right - r.left == to.right - to.left && r.bottom - r.top == to.bottom - to.top;
         let far = (to.left - r.left).abs() > 2 || (to.top - r.top).abs() > 2;
         self.view.borrow_mut().as_mut().is_some_and(|v| {
-            let glide =
-                same_size && far && v.motion.enabled() && !v.retired && desktop::is_visible(hwnd);
+            let left_moves = (v.roll_anim.as_ref())
+                .and_then(|a| a.width)
+                .is_some_and(|w| w.align != HorizontalAnchor::Left);
+            let glide = same_size
+                && far
+                && !left_moves
+                && v.motion.enabled()
+                && !v.retired
+                && desktop::is_visible(hwnd);
             tracing::debug!(
                 fence = %v.fence_id,
                 from = ?(r.left, r.top),
                 to = ?(to.left, to.top),
                 same_size,
+                left_moves,
                 glide,
                 by_user = notify,
                 "fence goes to its landing place"
