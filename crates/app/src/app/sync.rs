@@ -1011,7 +1011,7 @@ impl App {
                 })
                 .collect();
             if !new.is_empty() {
-                let first = claim.claimed.is_empty();
+                let first = claim.claimed.is_empty() && !claim.downloads;
                 let joined = !first
                     && self
                         .pasted
@@ -1022,6 +1022,7 @@ impl App {
                     files = new.len(),
                     before = claim.claimed.len(),
                     selected = first || joined,
+                    downloads = claim.downloads,
                     "new desktop files after a drop beside a fence: they go into it"
                 );
                 for path in &new {
@@ -1046,7 +1047,9 @@ impl App {
                     // Its own record, not the one of a paste into the fence meanwhile.
                     p.paths.extend(new);
                 }
-                claim.until = (Instant::now() + super::dnd::DROP_PLACE_FOR).min(claim.end);
+                if !claim.downloads {
+                    claim.until = (Instant::now() + super::dnd::DROP_PLACE_FOR).min(claim.end);
+                }
             }
             self.beside_drop = Some(claim);
         }

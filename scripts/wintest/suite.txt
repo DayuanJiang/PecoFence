@@ -500,6 +500,8 @@ shell-files-F      3   ec2    release shell-files.ps1                --extra @sh
 shell-files-T      3   ec2    release shell-files.ps1                --var Part=T
 # GitHub #355: 清空回收站 with 30,000 entries in the bin: Windows reads them all for more than 10 s without a window after its question, and the helper goes on until the bin is empty (0.5.6 ended it after 10 s: 4 of 8 checks fail there); the full bin is known without Windows counting it; a folder of 20,000 files deleted for good.
 big-bin            5   ec2    release gh355-big-bin.ps1
+# Feedback #394: a file dragged out of 7-Zip or FileZilla is gone when the drop returns: it lands in the fence, the folder fence and the folder it was dropped on (0.5.6: none of the first six).
+temp-drag          2   ec2    release fb394-temp-drag.ps1            --extra @shellext
 shell-drop-A       2   ec2    release shell-drop.ps1                 --var Part=A
 shell-drop-F       1   ec2    release shell-drop.ps1                 --var Part=F
 shell-drop-Z       2   ec2    release shell-drop.ps1                 --var Part=Z
