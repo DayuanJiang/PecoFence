@@ -12,6 +12,7 @@ pub mod hotkey;
 pub mod i18n;
 pub mod log_file;
 pub mod matcher;
+pub mod method_schema;
 pub mod model;
 pub mod note;
 pub mod page_csp;

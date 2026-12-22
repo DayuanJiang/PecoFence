@@ -85,6 +85,12 @@ pub enum Command {
         #[command(subcommand)]
         cmd: RuleCmd,
     },
+    /// Installed plugins and the methods they offer (what a plugin's fence can be asked to do)
+    #[command(after_help = "Example: pecofence-cli plugin describe todo")]
+    Plugin {
+        #[command(subcommand)]
+        cmd: PluginCmd,
+    },
     /// Layout snapshots
     Snapshot {
         #[command(subcommand)]
@@ -144,6 +150,34 @@ pub enum Command {
     /// Where PecoFence keeps its files: config, backups, log, crash dumps (works offline)
     #[command(after_help = "Example: pecofence-cli paths")]
     Paths,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PluginCmd {
+    /// Installed plugins: id, name, version, whether they have methods
+    #[command(after_help = "Example: pecofence-cli plugin list")]
+    List,
+    /// A plugin's methods: what each does, its arguments and result (JSON Schema), whether it
+    /// changes something
+    #[command(after_help = "Example: pecofence-cli plugin describe todo")]
+    Describe { plugin_id: String },
+    /// Call a method on a fence of the plugin and wait for its result
+    #[command(
+        after_help = "Example: '{\"text\":\"Pay the rent\"}' | pecofence-cli plugin call todo add --fence Work --stdin"
+    )]
+    Call {
+        plugin_id: String,
+        method: String,
+        /// Fence id, id prefix or title
+        #[arg(long)]
+        fence: String,
+        /// The arguments
+        #[arg(long, required_unless_present = "stdin", conflicts_with = "stdin")]
+        json: Option<String>,
+        /// Read the arguments from stdin (UTF-8 JSON)
+        #[arg(long)]
+        stdin: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

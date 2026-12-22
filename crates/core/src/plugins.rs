@@ -3,6 +3,7 @@
 //! addresses of a plugin's files (from the reviewed commit, never from the index) and says what
 //! an update may do. It touches neither the network nor the disk.
 
+use crate::method_schema::MethodSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -477,6 +478,20 @@ pub struct Manifest {
     pub layer: String,
     #[serde(default)]
     pub settings: Vec<Setting>,
+    #[serde(default)]
+    pub methods: Vec<PluginMethod>,
+}
+
+/// What the plugin offers other programs through `pecofence-cli plugin call`: main.js (or the
+/// page of a web plugin) handles it with `pf.methods.handle(name, fn)`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginMethod {
+    pub name: String,
+    pub description: String,
+    pub input_schema: MethodSchema,
+    pub output_schema: MethodSchema,
+    pub mutates: bool,
 }
 
 fn first_api() -> u32 {
@@ -880,6 +895,33 @@ pub fn valid_file_name(name: &str) -> bool {
 /// The checks every manifest passes, in `plugin.json` and in the index. An `api` newer than
 /// this PecoFence's passes: its row says 需要更新 PecoFence ([`needs_newer_app`]).
 pub fn check_manifest(m: &Manifest) -> Result<(), String> {
+    let mut names = std::collections::HashSet::new();
+    for method in &m.methods {
+        let name = &method.name;
+        if name.len() > 64
+            || !name.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            || !names.insert(name)
+            || method.description.trim().is_empty()
+        {
+            return Err(format!(
+                "{}: method {name:?}: a name is up to 64 letters, digits, _ or - (a letter first), each once, with a description",
+                m.id
+            ));
+        }
+        // A later interface may check more of JSON Schema than this one.
+        let sides = [
+            ("inputSchema", &method.input_schema),
+            ("outputSchema", &method.output_schema),
+        ];
+        for (side, schema) in sides.iter().filter(|_| m.api <= API) {
+            schema
+                .check()
+                .map_err(|e| format!("{}: method {name}: {side} {e}", m.id))?;
+        }
+    }
     let short = |texts: &BTreeMap<String, String>, max: usize| {
         texts.values().all(|t| t.chars().count() <= max)
     };
@@ -1349,6 +1391,35 @@ mod tests {
         let mut v = entry("countdown");
         f(&mut v);
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn methods_are_checked_and_optional() {
+        let make = |change: fn(&mut serde_json::Value)| {
+            manifest(|m| {
+                m["methods"] = json!([{ "name": "readNote", "description": "Read a note", "mutates": false,
+                    "inputSchema": { "type": "object" }, "outputSchema": { "type": "string" } }]);
+                change(m);
+            })
+        };
+        assert!(manifest(|_| {}).methods.is_empty());
+        check_manifest(&make(|_| {})).unwrap();
+        let bad: [fn(&mut serde_json::Value); 5] = [
+            |m| m["methods"][0]["name"] = json!("read note"),
+            |m| m["methods"][0]["name"] = json!("1st"),
+            |m| m["methods"][0]["description"] = json!(" "),
+            |m| m["methods"] = json!([m["methods"][0], m["methods"][0]]),
+            |m| m["methods"][0]["outputSchema"] = json!({ "pattern": "a" }),
+        ];
+        for change in bad {
+            assert!(check_manifest(&make(change)).is_err());
+        }
+        // What a later interface knows passes: its row says that it needs a newer PecoFence.
+        let later = make(|m| {
+            m["api"] = json!(API + 1);
+            m["methods"][0]["outputSchema"] = json!({ "pattern": "a" });
+        });
+        check_manifest(&later).unwrap();
     }
 
     /// A PNG's first 24 bytes (signature, IHDR's length and name, width, height) and `rest`.
