@@ -1239,12 +1239,16 @@ impl App {
             // The search box that Esc closed still has the keyboard while it fades out; when
             // it is gone the keyboard goes to the next window in line all the same.
             let search = class == "PecoFence.PeekSearch";
-            let taskbar = front.0.is_null() || card || search || class == "Shell_TrayWnd";
+            // Explorer keeps the window of Windows 11's desktop menu, empty, once that menu was
+            // open: it can be the next in line, too.
+            let menu = crate::anchor::is_desktop_menu_host(front);
+            let taskbar = front.0.is_null() || card || search || menu || class == "Shell_TrayWnd";
             let given = taskbar && window::claim_foreground(back);
             tracing::debug!(
                 taskbar,
                 card,
                 search,
+                menu,
                 given,
                 "peek ended: the keyboard goes back to where it was"
             );

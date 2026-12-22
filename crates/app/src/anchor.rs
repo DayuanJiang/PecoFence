@@ -733,7 +733,7 @@ fn is_shell_popup(class: &str) -> bool {
 const DESKTOP_MENU_HOST: &str = "XamlExplorerHostIslandWindow_WASDK";
 
 /// Is `hwnd` that window?
-fn is_desktop_menu_host(hwnd: HWND) -> bool {
+pub fn is_desktop_menu_host(hwnd: HWND) -> bool {
     is_explorer_window(hwnd) && desktop::class_name(hwnd) == DESKTOP_MENU_HOST
 }
 
