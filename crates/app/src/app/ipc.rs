@@ -2516,15 +2516,7 @@ impl App {
             && full.left == cur.left
             && full.right == cur.right
             && full.top == top;
-        w.set_compact_align(pecofence_core::geometry::horizontal_anchor(
-            pecofence_core::geometry::PxRect {
-                left: full.left,
-                top: full.top,
-                right: full.right,
-                bottom: full.bottom,
-            },
-            &work,
-        ));
+        w.set_compact_align(self.state.fence_side(id, crate::state::px_rect(&full)));
         if glide_height && height_only {
             // The window snaps by itself when it cannot animate (hidden, animations off).
             tracing::debug!(

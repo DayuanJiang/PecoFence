@@ -1063,6 +1063,26 @@ impl Anchor {
             Self::HCenterTop | Self::HCenterBottom | Self::Center => HorizontalAnchor::Center,
         }
     }
+
+    /// The same edge up and down, held at `side` across.
+    pub const fn held_at(self, side: HorizontalAnchor) -> Self {
+        use HorizontalAnchor::{Center, Left, Right};
+        match (self, side) {
+            (Self::LeftTop | Self::HCenterTop | Self::RightTop, Left) => Self::LeftTop,
+            (Self::LeftTop | Self::HCenterTop | Self::RightTop, Center) => Self::HCenterTop,
+            (Self::LeftTop | Self::HCenterTop | Self::RightTop, Right) => Self::RightTop,
+            (Self::LeftBottom | Self::HCenterBottom | Self::RightBottom, Left) => Self::LeftBottom,
+            (Self::LeftBottom | Self::HCenterBottom | Self::RightBottom, Center) => {
+                Self::HCenterBottom
+            }
+            (Self::LeftBottom | Self::HCenterBottom | Self::RightBottom, Right) => {
+                Self::RightBottom
+            }
+            (Self::LeftVCenter | Self::Center | Self::RightVCenter, Left) => Self::LeftVCenter,
+            (Self::LeftVCenter | Self::Center | Self::RightVCenter, Center) => Self::Center,
+            (Self::LeftVCenter | Self::Center | Self::RightVCenter, Right) => Self::RightVCenter,
+        }
+    }
 }
 
 /// Fence geometry relative to a monitor's work area, in DIPs (plan §7.4).

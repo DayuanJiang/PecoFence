@@ -10,6 +10,7 @@
 use super::*;
 use crate::state::{DeletedFence, FolderRename};
 use items::RenameError;
+use pecofence_core::HorizontalAnchor;
 
 /// Steps kept; the oldest go first.
 const UNDO_KEPT: usize = 20;
@@ -19,12 +20,13 @@ const SAME_GESTURE: Duration = Duration::from_millis(400);
 const DISPLACED_WITHIN: Duration = Duration::from_secs(2);
 
 pub(super) enum UndoStep {
-    /// Fences moved or resized: where each one was (its expanded rect, device px). `icons`:
+    /// Fences moved or resized: where each one was (its expanded rect, device px, and the side of
+    /// the screen a row as wide as its title stood at in it, `AppState::fence_side`). `icons`:
     /// the hand-placed icons of the 「桌面」 fence that the move sent to other cells, with the
     /// cell each had and the cell it was sent to (`note_displaced_for_undo`).
     Bounds {
         at: Instant,
-        rects: Vec<(FenceId, RECT)>,
+        rects: Vec<(FenceId, RECT, HorizontalAnchor)>,
         icons: Option<(FenceId, Vec<(ItemId, [u16; 2], [u16; 2])>)>,
     },
     /// Desktop icons moved into `to`: where each one was.
@@ -195,8 +197,14 @@ impl App {
         self.undo_notice = None;
     }
 
-    /// A user move or resize of `fence` that left `before` (its expanded rect until then).
-    pub(super) fn note_bounds_for_undo(&mut self, fence: FenceId, before: RECT) {
+    /// A user move or resize of `fence` that left `before` (its expanded rect until then), held
+    /// at `side`.
+    pub(super) fn note_bounds_for_undo(
+        &mut self,
+        fence: FenceId,
+        before: RECT,
+        side: HorizontalAnchor,
+    ) {
         // The drag that tore this tab off ends here: where the new window was let go belongs
         // to the split, which Ctrl+Z takes back as a whole.
         if let Some(UndoStep::Split { change, settled }) = self.undo.last_mut()
@@ -210,15 +218,15 @@ impl App {
         let now = Instant::now();
         if let Some(UndoStep::Bounds { at, rects, .. }) = self.undo.last_mut()
             && now.duration_since(*at) < SAME_GESTURE
-            && !rects.iter().any(|(f, _)| *f == fence)
+            && !rects.iter().any(|(f, ..)| *f == fence)
         {
-            rects.push((fence, before));
+            rects.push((fence, before, side));
             *at = now;
             return;
         }
         self.push_undo(UndoStep::Bounds {
             at: now,
-            rects: vec![(fence, before)],
+            rects: vec![(fence, before, side)],
             icons: None,
         });
     }
@@ -321,11 +329,11 @@ impl App {
             tracing::debug!(%fence, "undo: merge not noted, no move of the window before it");
             return;
         };
-        let Some(i) = rects.iter().position(|(f, _)| *f == fence) else {
+        let Some(i) = rects.iter().position(|(f, ..)| *f == fence) else {
             tracing::debug!(%fence, "undo: merge not noted, the last move was another fence's");
             return;
         };
-        let (_, before) = rects.remove(i);
+        let (_, before, _) = rects.remove(i);
         if rects.is_empty() {
             self.undo.pop();
         }
@@ -628,8 +636,8 @@ impl App {
             UndoStep::Bounds { rects, icons, .. } => {
                 let mut n = 0;
                 let mut glides = false;
-                for (fence, rect) in rects {
-                    n += usize::from(self.put_fence_at(fence, rect));
+                for (fence, rect, side) in rects {
+                    n += usize::from(self.put_fence_at(fence, rect, Some(side)));
                     glides |= self.fences.get(&fence).is_some_and(|w| w.move_pending());
                 }
                 if n > 0
@@ -905,7 +913,7 @@ impl App {
             }
             tracing::debug!(%fence, %host, brought, "undo: merged fence split out again");
         }
-        self.put_fence_at(fence, before)
+        self.put_fence_at(fence, before, None)
     }
 
     /// Takes a split back: the tab returns to its window at the place it had in the strip. A
@@ -923,9 +931,15 @@ impl App {
         back
     }
 
-    /// Moves `fence` back to `rect` (its expanded rect) the way `fence move` does. False when
-    /// it is gone, a tab, or placed by 像桌面一样排列.
-    pub(super) fn put_fence_at(&mut self, fence: FenceId, rect: RECT) -> bool {
+    /// Moves `fence` back to `rect` (its expanded rect) the way `fence move` does, a row as wide
+    /// as its title to `side` of it (None: the side `rect` is nearest to). False when it is gone,
+    /// a tab, or placed by 像桌面一样排列.
+    pub(super) fn put_fence_at(
+        &mut self,
+        fence: FenceId,
+        rect: RECT,
+        side: Option<HorizontalAnchor>,
+    ) -> bool {
         if self.state.fence(fence).is_none_or(|f| f.tab_host.is_some()) {
             return false;
         }
@@ -950,23 +964,12 @@ impl App {
         // off: placed at once, as before.
         let now = w.rect();
         let upward = self.state.fence(fence).is_some_and(|f| f.expand_upward);
-        let align = self
-            .work_area_at((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2)
-            .map_or(w.compact_align(), |wa| {
-                pecofence_core::geometry::horizontal_anchor(
-                    pecofence_core::geometry::PxRect {
-                        left: rect.left,
-                        top: rect.top,
-                        right: rect.right,
-                        bottom: rect.bottom,
-                    },
-                    &wa,
-                )
-            });
-        w.set_compact_align(align);
+        let side =
+            side.unwrap_or_else(|| self.state.fence_side(fence, crate::state::px_rect(&rect)));
+        w.set_compact_align(side);
         let now_w = now.right - now.left;
         let to_left = if rolled && w.is_compact_collapsed() {
-            crate::fence_window::compact_left_for_width(align, &rect, now_w)
+            crate::fence_window::compact_left_for_width(side, &rect, now_w)
         } else {
             rect.left
         };
@@ -997,6 +1000,10 @@ impl App {
             w.restore_geometry(rect, rolled, h);
         }
         self.record_bounds(fence, rect, rolled, h, "undo");
+        self.state.hold_fence_at(fence, side);
+        if let Some(w) = self.fences.get(&fence) {
+            w.set_compact_align(side);
+        }
         self.apply_auto_height(fence);
         true
     }

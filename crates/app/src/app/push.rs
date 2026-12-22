@@ -721,7 +721,7 @@ impl App {
             self.arrange_desktop_fence();
             return;
         }
-        let (rect, row_bottom, choose, compact_align) = match self.fences.get(&id) {
+        let (rect, row_bottom, choose, held) = match self.fences.get(&id) {
             Some(w) => {
                 let mut rect = self.ctx.behavior.resting_rect(w.hwnd(), rect);
                 // Open, but a roll or height animation is still in flight (a move, a snap or a
@@ -743,58 +743,51 @@ impl App {
                 }
                 // Collapsed to its left tab column or compacted to its title row: reconstruct the
                 // expanded horizontal span on its anchored side (a no-op if `rect` is already the
-                // expanded rect, as from the CLI or undo).
-                let mut compact_align = None;
-                if rolled && let Some((ew, cur_align)) = w.collapsed_expanded_span_px() {
-                    if rect.right - rect.left < ew {
-                        let align = if w.is_compact_collapsed() {
-                            let chosen = self
-                                .work_area_at(
-                                    (rect.left + rect.right) / 2,
-                                    (rect.top + rect.bottom) / 2,
-                                )
-                                .map_or(cur_align, |wa| {
-                                    pecofence_core::geometry::horizontal_anchor(
-                                        pecofence_core::geometry::PxRect {
-                                            left: rect.left,
-                                            top: rect.top,
-                                            right: rect.right,
-                                            bottom: rect.bottom,
-                                        },
-                                        &wa,
-                                    )
-                                });
-                            compact_align = Some(chosen);
-                            chosen
+                // expanded rect, as from the CLI or undo). A row that no longer stands where that
+                // side puts it was dragged: it takes the side it stands at now.
+                let mut held = None;
+                if rolled
+                    && let Some((ew, side)) = w.collapsed_expanded_span_px()
+                    && rect.right - rect.left < ew
+                {
+                    let span = |side| crate::fence_window::expanded_span_for_width(side, &rect, ew);
+                    let side = if w.is_compact_collapsed() {
+                        let stands = self.state.fence(id).is_some_and(|f| {
+                            let saved = self.state.fence_px_rect(f);
+                            (saved.left - span(side).0).abs() <= 1
+                                && (saved.right - span(side).1).abs() <= 1
+                        });
+                        let side = if stands {
+                            side
                         } else {
-                            cur_align
+                            self.state.fence_side(id, crate::state::px_rect(&rect))
                         };
-                        let (left, right) =
-                            crate::fence_window::expanded_span_for_width(align, &rect, ew);
-                        rect.left = left;
-                        rect.right = right;
-                    }
+                        held = Some(side);
+                        side
+                    } else {
+                        side
+                    };
+                    (rect.left, rect.right) = span(side);
                 }
                 let choose = rolled
                     && w.rolled_at_rest()
                     && self.state.fence(id).is_some_and(|f| f.expand_upward);
-                (rect, w.row_at_bottom(), choose, compact_align)
+                (rect, w.row_at_bottom(), choose, held)
             }
             None => (rect, false, false, None),
         };
         let row_bottom = self
             .state
             .set_fence_bounds(id, rect, rolled, expanded, row_bottom, choose);
+        if let Some(side) = held {
+            self.state.hold_fence_at(id, side);
+        }
         if let Some(w) = self.fences.get(&id) {
             if choose {
                 w.set_row_at_bottom(row_bottom);
             }
-            if let Some(align) = compact_align {
-                w.set_compact_align(align);
-            } else if !rolled
-                && let Some(align) = self.state.fence(id).map(|f| f.geometry.anchor.horizontal())
-            {
-                w.set_compact_align(align);
+            if let Some(f) = self.state.fence(id) {
+                w.set_compact_align(f.geometry.anchor.horizontal());
             }
         }
         // Wherever a fence now rests (a drag, the CLI, a snap, a push, auto height), the loose

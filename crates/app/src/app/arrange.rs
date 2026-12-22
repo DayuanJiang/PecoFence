@@ -179,6 +179,7 @@ impl App {
                         right,
                         bottom,
                     },
+                    f.geometry.anchor.horizontal(),
                 );
                 moved += 1;
             }

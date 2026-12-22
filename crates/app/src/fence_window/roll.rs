@@ -116,13 +116,7 @@ fn compact_align_at(rect: &RECT, fallback: HorizontalAnchor) -> HorizontalAnchor
         mon_right: m.work_area.right,
         mon_bottom: m.work_area.bottom,
     };
-    let px = pecofence_core::geometry::PxRect {
-        left: rect.left,
-        top: rect.top,
-        right: rect.right,
-        bottom: rect.bottom,
-    };
-    pecofence_core::geometry::horizontal_anchor(px, &wa)
+    pecofence_core::geometry::horizontal_anchor(crate::state::px_rect(rect), &wa)
 }
 
 /// Width component of a roll animation: the tween, which horizontal edge stays still, and the

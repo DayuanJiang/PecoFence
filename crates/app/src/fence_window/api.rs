@@ -2978,15 +2978,6 @@ impl FenceWindow {
             .is_some_and(|g| g.as_ref().is_some_and(|v| v.compact_collapsed))
     }
 
-    /// Horizontal edge (or centre) kept still when `rollUp.compactRolled` narrows this fence.
-    pub fn compact_align(&self) -> HorizontalAnchor {
-        self.view
-            .try_borrow()
-            .ok()
-            .and_then(|g| g.as_ref().map(|v| v.compact_align))
-            .unwrap_or_default()
-    }
-
     /// Updates the horizontal edge (or centre) kept still for `rollUp.compactRolled`.
     pub fn set_compact_align(&self, align: HorizontalAnchor) {
         self.with_view(|v| v.compact_align = align);
