@@ -1319,6 +1319,9 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::PluginWheel { .. }
             // One for every typed character or move of the caret in a note.
             | Command::PeekSearchType(_)
+            | Command::TypeFenceFilter(..)
+            | Command::StepFenceFilter(..)
+            | Command::AcceptFenceFilter(_)
             | Command::PeekSearchChanged
             | Command::FenceFilterText { .. }
             | Command::EditorMessage(_)
@@ -4900,7 +4903,10 @@ impl App {
                 self.open_smart_editor(fence, (x, y), by)
             }
             Command::SmartResults { kind, bytes } => self.on_smart_results(kind, &bytes),
-            Command::OpenFenceFilter(fence) => self.open_fence_filter(fence, "ctrl+f"),
+            Command::OpenFenceFilter(fence) => self.open_fence_filter(fence, "ctrl+f", false),
+            Command::TypeFenceFilter(fence, text) => self.type_fence_filter(fence, &text),
+            Command::StepFenceFilter(fence, step) => self.step_fence_filter(fence, step),
+            Command::AcceptFenceFilter(fence) => self.accept_fence_filter(fence),
             Command::FenceFilterText { fence, text } => {
                 self.set_fence_filter(fence, text, "filter box")
             }
