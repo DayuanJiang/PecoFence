@@ -37,6 +37,17 @@ Add-Type -ReferencedAssemblies System.Drawing @'
 using System;
 using System.Runtime.InteropServices;
 using System.Drawing;
+// Where Windows shows the icon that the window has in the notification area (left, top, width, height;
+// empty: none): TrayIconRect, user.ps1.
+public static class TrayAt {
+  [StructLayout(LayoutKind.Sequential)] struct ID { public int cb; public IntPtr hWnd; public int uID; public Guid guid; }
+  [StructLayout(LayoutKind.Sequential)] struct RC { public int L, T, R, B; }
+  [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref ID id, out RC r);
+  public static int[] Of(IntPtr control) {
+    var id = new ID { cb = Marshal.SizeOf(typeof(ID)), hWnd = control, uID = 1 }; RC r;
+    return Shell_NotifyIconGetRect(ref id, out r) == 0 ? new[] { r.L, r.T, r.R - r.L, r.B - r.T } : new int[0];
+  }
+}
 public static class G {
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);

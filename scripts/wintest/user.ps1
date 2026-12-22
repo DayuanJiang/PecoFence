@@ -123,7 +123,13 @@ function StillRect($el) {
   }
   return $r
 }
+# On Windows 10 and Windows Server 2022 UI Automation shows of the taskbar's icons only the area they
+# stand in: there Windows says where the icon of PecoFence's control window (id 1, TRAY_ID) is ([TrayAt], lib.ps1).
 function TrayIconRect() {
+  if ([Environment]::OSVersion.Version.Build -lt 22000) {
+    $a = [TrayAt]::Of([G]::FindWindowW('PecoFence.Control', [NullString]::Value))
+    if ($a.Count -eq 4) { return (New-Object Windows.Rect $a[0], $a[1], $a[2], $a[3]) }
+  }
   $any = [Windows.Automation.Condition]::TrueCondition
   for ($try = 0; $try -lt 3; $try++) {
     $tray = [Windows.Automation.AutomationElement]::FromHandle([G]::FindWindowW('Shell_TrayWnd', [NullString]::Value))

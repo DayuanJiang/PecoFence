@@ -56,7 +56,8 @@ function DesktopNewAt($p) {
   MenuPick '^New$' $h | Out-Null; Start-Sleep -Milliseconds 900
   $sub = @([W]::Tops('#32768')) | Where-Object { (MenuTexts $_) -match 'Text Document' } | Select-Object -First 1
   if (-not $sub) { Log 'no New submenu'; return $null }
-  MenuPick 'Text Document' $sub | Out-Null; Start-Sleep -Seconds 3
+  # Whole names: Windows Server 2022 has a Rich Text Document above it.
+  MenuPick '^Text Document$' $sub | Out-Null; Start-Sleep -Seconds 3
   [G]::Press(0x1B); Start-Sleep -Milliseconds 700
   $f = IpfJson fence get $inbox.id; if ($f.fence) { $f = $f.fence }
   $it = @(IpfJson item list --fence $inbox.id) | Where-Object { $_ -and $_.fileName -match '^New Text Document' } | Select-Object -First 1
@@ -64,7 +65,9 @@ function DesktopNewAt($p) {
   Log "new file '$($it.fileName)' in cell $($c -join ',')"
   # Gone at once: with the file left there Explorer's own undo did nothing any more afterwards, in
   # this job and in the ones after it (2026-12-22, builds before this row too).
-  Remove-Item -LiteralPath (Join-Path $PfDesk "$($it.fileName)") -ErrorAction SilentlyContinue
+  # No file, no name: the path would be the desktop's own folder, and Remove-Item then asks and waits.
+  if (-not $it) { return $null }
+  Remove-Item -LiteralPath (Join-Path $PfDesk $it.fileName) -ErrorAction SilentlyContinue
   if (-not $c) { return $null }
   return @([int]($f.windowRect.x + (S 4) + $c[0] * (S 80) + (S 40)), [int]($f.windowRect.y + (S 4) + $c[1] * (S 96) + (S 48)))
 }
