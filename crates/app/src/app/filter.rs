@@ -158,8 +158,7 @@ impl App {
         tracing::debug!(asked, "type filter: the fences' shortcut targets asked for");
     }
 
-    /// Fences that can be filtered: every fence that shows icons in a frame (ordinary, folder
-    /// and smart fences). Not the 「桌面」 arranged like the desktop, and not a tool.
+    /// A boxed icon list can be filtered. Leave the bare desktop and widgets alone.
     pub(super) fn filterable(&self, id: FenceId) -> bool {
         self.state.fence(id).is_some_and(|f| f.tool.is_none())
             && !self
@@ -195,7 +194,7 @@ impl App {
     }
 
     /// Ctrl+F or 筛选… in fence `fence`: opens its filter box over the title row.
-    pub(super) fn open_fence_filter(&mut self, fence: FenceId, why: &str) {
+    pub(super) fn open_fence_filter(&mut self, fence: FenceId, why: &str, quick: bool) {
         if !self.filterable(fence) {
             tracing::info!(%fence, why, "filter: this fence shows no icons of its own to filter");
             return;
@@ -204,6 +203,9 @@ impl App {
         let Some(w) = self.fences.get(&host) else {
             return;
         };
+        if quick && w.active_fence() != fence {
+            return;
+        }
         tracing::info!(%fence, why, filtered = self.fence_filter(fence).is_some(), "filter opened");
         let title = self
             .state
@@ -211,16 +213,53 @@ impl App {
             .map(|f| self.state.display_title(f))
             .unwrap_or_default();
         let cue = pecofence_core::i18n::format("筛选“{0}”", &[title]);
-        let current = self.fence_filters.get(&fence).cloned().unwrap_or_default();
+        let current = if quick {
+            None
+        } else {
+            Some(self.fence_filters.get(&fence).map_or("", String::as_str))
+        };
         filter_box::open(
             w.hwnd(),
             fence,
-            &current,
+            current,
             &cue,
             self.queue.clone(),
             w.label_ink(self.theme_mode),
         );
         self.sync_filter_view(fence);
+    }
+
+    pub(super) fn type_fence_filter(&mut self, fence: FenceId, text: &str) {
+        if !filter_box::has_focus(fence) {
+            self.open_fence_filter(fence, "typing", true);
+            if text.is_empty() && filter_box::has_focus(fence) {
+                self.set_fence_filter(fence, String::new(), "input method");
+            }
+        }
+        filter_box::insert(fence, text);
+    }
+
+    pub(super) fn step_fence_filter(&self, fence: FenceId, step: isize) {
+        if filter_box::quick_for(fence)
+            && self.fence_filter(fence).is_some()
+            && let Some(w) = self.fences.get(&self.state.host_of(fence))
+            && w.active_fence() == fence
+        {
+            w.select_filter_match(step);
+        }
+    }
+
+    pub(super) fn accept_fence_filter(&mut self, fence: FenceId) {
+        if !filter_box::quick_for(fence) || self.fence_filter(fence).is_none() {
+            return;
+        }
+        if let Some(w) = self.fences.get(&self.state.host_of(fence))
+            && w.active_fence() == fence
+            && w.open_filter_match(&self.queue)
+        {
+            filter_box::close();
+            self.set_fence_filter(fence, String::new(), "result opened");
+        }
     }
 
     /// 筛选: how many items fence `f` shows now and has without its filter.
@@ -296,6 +335,7 @@ impl App {
             self.fence_filters.insert(fence, text);
         }
         if self.fence_filter(fence) == before {
+            self.step_fence_filter(fence, 0);
             return;
         }
         // A filter that replaces most of what the fence shows (the first letter, clearing it)
@@ -307,6 +347,7 @@ impl App {
             w.fade_next_refill();
         }
         self.refresh_fence(fence);
+        self.step_fence_filter(fence, 0);
         // The count the box shows, or every item of a fence whose filter is gone. It used to
         // be counted for this line alone, by listing, sorting and matching the whole folder a
         // third time at every letter typed.

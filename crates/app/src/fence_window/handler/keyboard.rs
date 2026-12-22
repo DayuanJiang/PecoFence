@@ -1,7 +1,18 @@
 //! Keyboard, char, context-menu key and activation / focus messages.
 
 use super::*;
-use pecofence_platform::{quicklook, seer};
+use pecofence_platform::{ime, quicklook, seer};
+
+// Keep Explorer-style type-to-select on the bare desktop and Peek's global search.
+fn quick_search(v: &FenceViewState) -> bool {
+    !v.bare()
+        && !v.shows_tool()
+        && !v.roll_target()
+        && !v.behavior.floating.get()
+        && v.renaming.is_none()
+        && v.drag.is_none()
+        && v.marquee.is_none()
+}
 
 // Selection colour follows activation (Explorer: accent only in the active
 // view). Our own rename popup and a context menu keep the fence "active".
@@ -90,6 +101,27 @@ pub(super) fn on_keydown(
     let mut release = false;
     let shift = window::key_down(msg::VK_SHIFT);
     let ctrl = window::key_down(msg::VK_CONTROL);
+    // Like Peek, move the first composition to the native edit. Replay only when
+    // it actually has focus, so a failed popup cannot send a key to another app.
+    if vk == ime::VK_PROCESSKEY
+        && !ctrl
+        && !window::key_down(msg::VK_MENU)
+        && !ime::typed_again()
+        && quick_search(v)
+    {
+        let key = ime::key_taken(hwnd, lparam);
+        if !crate::peek::typing_key(key) {
+            return None;
+        }
+        let fence = v.active;
+        drop(guard);
+        ime::cancel_composition(hwnd);
+        queue.push_now(Command::TypeFenceFilter(fence, String::new()));
+        if crate::filter_box::has_focus(fence) {
+            ime::type_again(key, lparam);
+        }
+        return Some(0);
+    }
     // Any other key ends the wait of an earlier Delete for its icons to go (`UserDelete`);
     // Shift, Ctrl and Alt alone may be the start of the next Delete, whose repeats count too.
     let deletes = vk == msg::VK_DELETE || (vk == VK_D && ctrl && !shift);
@@ -410,7 +442,12 @@ pub(super) fn on_char(h: &HandlerCtx, _hwnd: HWND, wparam: usize, lparam: isize)
     if code == 0x20 && window::key_down(msg::VK_CONTROL) {
         return Some(0);
     }
-    let Some(ch) = char::from_u32(code) else {
+    if (0xD800..0xDC00).contains(&code) {
+        h.high_surrogate.set(Some(code as u16));
+        return Some(0);
+    }
+    let units = h.high_surrogate.take().into_iter().chain([code as u16]);
+    let Some(Ok(ch)) = char::decode_utf16(units).last() else {
         return Some(0);
     };
     let mut guard = view.borrow_mut();
@@ -434,6 +471,18 @@ pub(super) fn on_char(h: &HandlerCtx, _hwnd: HWND, wparam: usize, lparam: isize)
         {
             quicklook::toggle(path);
         }
+        return Some(0);
+    }
+    if quick_search(v)
+        && !ch.is_control()
+        && !ch.is_whitespace()
+        && !window::key_down(msg::VK_CONTROL)
+        && !window::key_down(msg::VK_MENU)
+    {
+        let fence = v.active;
+        drop(guard);
+        h.queue
+            .push_now(Command::TypeFenceFilter(fence, ch.to_string()));
         return Some(0);
     }
     if v.type_ahead_char(ch) {

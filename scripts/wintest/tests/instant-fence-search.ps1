@@ -1,8 +1,8 @@
 # PR #333 (GitHub #332): Ctrl+F and the menu row 筛选… filter an ordinary fence, as they filter a
 # folder fence and a smart fence: pinyin initials, a part of a name, no filter in other fences,
-# Enter keeps the filter, Esc clears it, nothing moves. Typing without Ctrl+F selects by the start
-# of the name as before (no box, no filter). An icon dragged among the matches of a fence in
-# manual order goes where it is let go. Needs the smart.ps1 helpers (lib.ps1 loads them).
+# Enter keeps the filter, Esc clears it, nothing moves. Typing without Ctrl+F filters the fence
+# from the first letter. An icon dragged among the matches of a fence in manual order goes where
+# it is let go. Needs the smart.ps1 helpers (lib.ps1 loads them).
 Case 'Ctrl+F in an ordinary fence'
 $one = DeskFile 'qa 会议记录 A.txt'
 $two = DeskFile 'qa 会议记录 B.txt'
@@ -41,16 +41,18 @@ Check 'no matches' (WaitFilterShown LocalSearch 0) (FilterOf LocalSearch)
 [G]::Press(0x1B)
 Check 'Esc in the box clears the filter' (WaitFilterGone LocalSearch) (FilterOf LocalSearch)
 
-Case 'typing without Ctrl+F selects by the start of the name, as before'
+Case 'typing without Ctrl+F filters the fence'
 FocusFence LocalSearch
-[Windows.Forms.Clipboard]::Clear()
-[G]::Type('qa s')
-Start-Sleep -Milliseconds 600
-Check 'no filter box and no filter' (-not (FilterBoxOpen) -and $null -eq (FilterOf LocalSearch)) "box=$(FilterBoxOpen) $(FilterOf LocalSearch) $(Fg)"
-Chord 0x11 0x43
-Start-Sleep -Milliseconds 600
-$clip = (@(ClipFiles) | ForEach-Object { Split-Path $_ -Leaf }) -join ', '
-Check 'the typed start of a name selects that icon' ($clip -eq 'qa summary.txt') "clipboard: '$clip'"
+[G]::Type('hyjl')
+Check 'initials find both names' (WaitFilterShown LocalSearch 2) (FilterOf LocalSearch)
+Check 'the edit kept the first letter' ((FilterOf LocalSearch).text -eq 'hyjl') (FilterOf LocalSearch)
+[G]::Type('zz999')
+Check 'no matches' (WaitFilterShown LocalSearch 0) (FilterOf LocalSearch)
+[G]::Press(0x0D)
+Start-Sleep -Milliseconds 300
+Check 'no result to open, the box stays up' (FilterBoxOpen) (Fg)
+[G]::Press(0x1B)
+Check 'Esc clears the filter' (WaitFilterGone LocalSearch) (FilterOf LocalSearch)
 
 Case 'icons dragged among the matches go where they are let go'
 # 报告 A, another file, 报告 B in this order: the filter leaves the two reports. The first one
