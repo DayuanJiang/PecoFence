@@ -196,6 +196,51 @@ pub const UNUSED_SETTINGS: &[&str] = &[
     "rollUp.closeGraceMs",
 ];
 
+/// 新栅栏也用这些设置 (feedback #286, #293, #279): the 外观 and 布局 of one fence, kept for the
+/// fences made later. A fence that exists is not touched by it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct NewFences {
+    /// The name of the fence they were taken from, as it was then.
+    pub from: String,
+    /// Icon size, spacing, view, sort order, name lines and alignment. A new fence takes its
+    /// icon size from `iconSize` (默认图标大小), which the button sets too.
+    pub view: FenceView,
+    /// Opacity, tint, title colour, title size and 显示标题栏.
+    #[serde(default)]
+    pub appearance: AppearanceOverride,
+    /// `iconSize` before the button set it: 恢复默认 puts it back.
+    #[serde(deserialize_with = "icon_size_in_range")]
+    pub icon_size_before: u32,
+}
+
+impl NewFences {
+    /// The 外观 and 布局 of `fence` in the window of `window` (its tab host or itself), as
+    /// 应用到所有栅栏 takes them: what belongs to a window comes from the window's fence.
+    fn of(fence: &Fence, window: &Fence, icon_size_before: u32) -> Self {
+        let own = fence.appearance.clone().unwrap_or_default();
+        Self {
+            from: fence.title.clone(),
+            view: FenceView {
+                auto_height: false,
+                column_widths: None,
+                columns_visible: None,
+                group_by_date: false,
+                ..fence.view.clone()
+            },
+            appearance: AppearanceOverride {
+                title_rgb: own.title_rgb,
+                title_size: own.title_size,
+                text_size: None,
+                tab_rgb: None,
+                ..window.appearance.clone().unwrap_or_default()
+            },
+            icon_size_before,
+        }
+    }
+}
+
 /// 双击空白放大 (`fence_window/zoom.rs`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -262,6 +307,10 @@ pub struct Settings {
     /// Icon size of new fences, in DIPs: 24 to 128 in steps of 4.
     #[serde(deserialize_with = "icon_size_in_range")]
     pub icon_size: u32,
+    /// 新栅栏也用这些设置: the look and layout every new fence starts with, taken from one
+    /// fence by the button on the 「栅栏」 page. null = the built-in ones.
+    #[serde(default)]
+    pub new_fences: Option<NewFences>,
     pub quick_hide: QuickHideSettings,
     pub roll_up: RollUpSettings,
     pub show_desktop: ShowDesktopSetting,
@@ -551,6 +600,49 @@ impl Settings {
             .as_deref()
             .and_then(|t| crate::hotkey::Hotkey::parse(t).and_then(|h| h.check()).ok())
     }
+
+    /// 新栅栏也用这些设置: new fences look like `fence`, shown in the window of `window` (its
+    /// tab host or itself), from now on.
+    pub fn take_new_fences(&mut self, fence: &Fence, window: &Fence) {
+        let before = match &self.new_fences {
+            // Another fence's settings in place of the ones taken before.
+            Some(n) if n.view.icon_size == self.icon_size => n.icon_size_before,
+            _ => self.icon_size,
+        };
+        let taken = NewFences::of(fence, window, before);
+        self.icon_size = taken.view.icon_size;
+        self.new_fences = Some(taken);
+    }
+
+    /// 恢复默认: new fences start with the built-in settings again. 默认图标大小 goes back to
+    /// what it was, unless it was changed since.
+    pub fn drop_new_fences(&mut self) {
+        if let Some(n) = self.new_fences.take()
+            && n.view.icon_size == self.icon_size
+        {
+            self.icon_size = n.icon_size_before;
+        }
+    }
+
+    /// Whether `fence` in the window of `window` looks as new fences do now
+    /// (`take_new_fences`).
+    pub fn is_like_new_fences(&self, fence: &Fence, window: &Fence) -> bool {
+        self.new_fences.as_ref().is_some_and(|n| {
+            let now = NewFences::of(fence, window, n.icon_size_before);
+            now.view == self.new_fence_view() && now.appearance == n.appearance
+        })
+    }
+
+    /// The view a new fence starts with.
+    pub fn new_fence_view(&self) -> FenceView {
+        FenceView {
+            icon_size: self.icon_size,
+            ..self
+                .new_fences
+                .as_ref()
+                .map_or_else(FenceView::default, |n| n.view.clone())
+        }
+    }
 }
 
 /// The shortcuts versions up to 0.2.0 offered. Fences uses Win+Space, but Windows 10 and 11
@@ -606,6 +698,7 @@ impl Default for Settings {
             title_align: TitleAlign::Left,
             tab_bar: TabBar::Top,
             icon_size: 48,
+            new_fences: None,
             quick_hide: QuickHideSettings::default(),
             roll_up: RollUpSettings::default(),
             show_desktop: ShowDesktopSetting::KeepVisible,
@@ -3900,6 +3993,71 @@ mod tests {
             work_h: 1040.0,
             anchor: Anchor::LeftTop,
         }
+    }
+
+    /// 新栅栏也用这些设置: a new fence starts with the 外观 and 布局 of the fence they were taken
+    /// from and nothing else of it; the file keeps them, 恢复默认 takes them back with the icon
+    /// size, and an icon size chosen meanwhile stays.
+    #[test]
+    fn new_fences_take_the_look_and_layout_of_one_fence() {
+        let mut window = Fence::new("工作", FenceKind::Virtual, geo());
+        window.appearance = Some(AppearanceOverride {
+            opacity: Some(0.55),
+            tint_rgb: Some([1, 2, 3]),
+            title_rgb: Some([9, 9, 9]),
+            tab_rgb: Some([4, 5, 6]),
+            ..Default::default()
+        });
+        let mut tab = Fence::new("学习", FenceKind::Virtual, geo());
+        tab.view.icon_size = 64;
+        tab.view.spacing = 16;
+        tab.view.sort = SortMode::Name;
+        tab.view.auto_height = true;
+        tab.view.column_widths = Some([90.0, 90.0, 90.0]);
+        tab.appearance = Some(AppearanceOverride {
+            title_size: Some(TitleSize::Large),
+            opacity: Some(1.6),
+            ..Default::default()
+        });
+
+        let mut settings = Settings::default();
+        assert!(!settings.is_like_new_fences(&tab, &window));
+        settings.take_new_fences(&tab, &window);
+        assert!(settings.is_like_new_fences(&tab, &window));
+        assert!(!settings.is_like_new_fences(&window, &window));
+        let kept = settings.new_fences.clone().unwrap();
+        // The window's plate, the tab's own title; nothing that is not in the two groups.
+        assert_eq!(kept.from, "学习");
+        assert_eq!(
+            (kept.appearance.opacity, kept.appearance.tint_rgb),
+            (Some(0.55), Some([1, 2, 3]))
+        );
+        assert_eq!(
+            (kept.appearance.title_rgb, kept.appearance.title_size),
+            (None, Some(TitleSize::Large))
+        );
+        assert_eq!(kept.appearance.tab_rgb, None);
+        let view = settings.new_fence_view();
+        assert_eq!(
+            (view.icon_size, view.spacing, view.sort),
+            (64, 16, SortMode::Name)
+        );
+        assert!(!view.auto_height && view.column_widths.is_none());
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
+
+        // Another fence's in place of them: 恢复默认 still knows the size before the first.
+        window.view.icon_size = 96;
+        settings.take_new_fences(&window, &window);
+        assert_eq!(settings.new_fence_view().icon_size, 96);
+        let mut back = settings.clone();
+        back.drop_new_fences();
+        assert_eq!(back, Settings::default());
+        // 默认图标大小 moved since: new fences take it, and it stays.
+        settings.icon_size = 32;
+        assert_eq!(settings.new_fence_view().icon_size, 32);
+        settings.drop_new_fences();
+        assert_eq!((settings.icon_size, settings.new_fences), (32, None));
     }
 
     #[test]

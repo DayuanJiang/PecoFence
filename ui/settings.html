@@ -1055,6 +1055,7 @@
       <div class="card"><div class="l"><span class="ic">&#xE8E3;</span><div><div class="t">图标对齐</div><div class="s">一行排不满时，居中把空出的宽度平分到左右两边；右对齐让每一行从右边排起；只用于图标视图</div></div></div>
         <select id="fenceIconAlign" data-fence="iconAlign"><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select></div>
       <div class="card" id="fenceLayoutAll"><div class="l"><span class="ic">&#xE8C8;</span><div><div class="t">所有栅栏用同样的布局</div><div class="s">把上面的视图、排序、图标大小、间距、名称和对齐用到其他栅栏</div></div></div><button id="fenceLayoutAllBtn">应用到所有栅栏</button></div>
+      <div class="card" id="fenceNew"><div class="l"><span class="ic"></span><div><div class="t">新栅栏也用这些设置</div><div class="s keep">以后新建的栅栏会用这个栅栏现在的外观和布局，已有的栅栏不变</div></div></div><div class="actions"><button id="fenceNewUse">用于新栅栏</button><button id="fenceNewClear" hidden>恢复默认</button></div></div>
       </div>
       <h3>行为</h3>
       <div class="card"><div class="l"><span class="ic">&#xE72E;</span><div><div class="t">锁定位置和大小</div><div class="s">栅栏不能再拖动或缩放，标签页也不能拖着换位置或拖出去；标题仍可点击、右键、双击。鼠标移到栅栏上时，标题栏里会显示一个锁的图标</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="locked"></div></div>
@@ -3200,6 +3201,19 @@
       document.getElementById(card).hidden = deskLike || !applyTargets(f, props).length;
       document.getElementById(card + 'Btn').onclick = () => applyToAll(f, props);
     }
+    // 新栅栏也用这些设置: the 外观 and 布局 of this fence are kept for the fences made later. The
+    // row says whether they are kept, and from which fence.
+    const kept = state.settings.newFences, like = !!f.likeNewFences;
+    document.getElementById('fenceNew').hidden = deskLike;
+    document.querySelector('#fenceNew .ic').textContent = kept ? '\uE73E' : '\uE710';
+    document.querySelector('#fenceNew .s').textContent = !kept ? t("以后新建的栅栏会用这个栅栏现在的外观和布局，已有的栅栏不变")
+      : like ? t("以后新建的栅栏和这个栅栏的外观、布局一样") : tf("以后新建的栅栏用的是从“{0}”保存的外观和布局", kept.from);
+    const use = document.getElementById('fenceNewUse'), clear = document.getElementById('fenceNewClear');
+    use.hidden = !!kept && like;
+    use.textContent = kept ? t("改用这些设置") : t("用于新栅栏");
+    use.onclick = () => { send({ type: 'setNewFences', id: f.id }); toast(t("以后新建的栅栏会用这些设置")); };
+    clear.hidden = !kept;
+    clear.onclick = () => { send({ type: 'setNewFences', id: null }); toast(t("以后新建的栅栏恢复为默认的外观和布局")); };
     document.getElementById('fenceDock').onclick = () => { setFence(f.id, 'dockTop', null); toast(t("已停靠到屏幕顶部")); };
     // 在哪个虚拟桌面显示: once there is more than one desktop; 「桌面」 shows on every one.
     const desktops = state.virtualDesktops || [];

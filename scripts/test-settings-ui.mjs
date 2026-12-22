@@ -16,7 +16,7 @@ const fixture = {
   type: 'state',
   locale: 'zh-CN', translations: {},
   settings: {
-    language: 'zh-CN', idleOpacity: 1,
+    language: 'zh-CN', idleOpacity: 1, newFences: null,
     autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
     showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 'followTheme', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
@@ -199,6 +199,16 @@ function bridge() {
             }
           }
         }
+        // 新栅栏也用这些设置: the host keeps the 外观 and 布局 of one fence, and says of every
+        // fence whether it is like them.
+        const keptProps = ['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleColor', 'titleSize', 'titleOnHover', 'layout', 'sort', 'sortOrder', 'foldersFirst', 'iconSize', 'spacingPx', 'labelLines', 'iconAlign'];
+        const lookOf = fence => JSON.stringify(keptProps.map(p => fence[p] ?? null));
+        if (message.type === 'setNewFences') {
+          const fence = state.fences.find(f => f.id === message.id);
+          state.settings.newFences = fence ? { from: fence.title } : null;
+          window.testKept = fence && lookOf(fence);
+        }
+        for (const f of state.fences) f.likeNewFences = !!state.settings.newFences && lookOf(f) === window.testKept;
         window.testShowFence = (id) => receive({ data: { type: 'showFence', id } });
         window.testShowFeedback = (crash) => receive({ data: { type: 'showFeedback', crash } });
         if (message.name === 'feedbackInfo') {
@@ -227,7 +237,7 @@ function bridge() {
           state.snapshots.splice(window.testDeletedSnapshot.at, 0, window.testDeletedSnapshot.gone);
           window.testDeletedSnapshot = null;
         }
-        if (['ready', 'patchSettings', 'setRules', 'setFence', 'setFences'].includes(message.type) || message.type === 'action') {
+        if (['ready', 'patchSettings', 'setRules', 'setFence', 'setFences', 'setNewFences'].includes(message.type) || message.type === 'action') {
           setTimeout(window.testRefresh, 0);
         }
       },
@@ -1335,6 +1345,30 @@ async function runTests() {
     assert(doc.getElementById('toastText').textContent === '其他栅栏已经和它一样' && doc.getElementById('toastUndo').hidden, 'Nothing left to change, notice: ' + doc.getElementById('toastText').textContent);
     pickFence(doc, 'inbox'); await settle();
     assert(doc.getElementById('fenceLooksAll').hidden && doc.getElementById('fenceLayoutAll').hidden, 'Offered for 「桌面」 arranged like the desktop');
+  });
+  await test('新栅栏也用这些设置 keeps one fence\'s look and layout for new fences, says which, and 恢复默认 takes it back', async () => {
+    doc = await reset();
+    doc.querySelector('[data-page=fences]').click();
+    const row = doc.getElementById('fenceNew'), use = doc.getElementById('fenceNewUse'), clear = doc.getElementById('fenceNewClear');
+    const says = () => row.querySelector('.s').textContent;
+    const sent = () => frame.contentWindow.testMessages.filter(m => m.type === 'setNewFences' || m.type === 'setFences');
+    pickFence(doc, 'fence-a'); await settle();
+    const name = current().fences.find(f => f.id === 'fence-a').title;
+    assert(!row.hidden && !use.hidden && use.textContent === '用于新栅栏' && clear.hidden && says().includes('已有的栅栏不变'), 'Nothing kept yet: ' + row.textContent);
+    use.click(); await settle();
+    assert(sent().length === 1 && sent()[0].id === 'fence-a', 'Posted: ' + JSON.stringify(sent()));
+    assert(use.hidden && !clear.hidden && says() === '以后新建的栅栏和这个栅栏的外观、布局一样', 'Kept from this fence: ' + row.textContent);
+    // Another fence says whose settings they are and can take their place.
+    pickFence(doc, 'portal'); await settle();
+    assert(!use.hidden && use.textContent === '改用这些设置' && !clear.hidden && says() === `以后新建的栅栏用的是从“${name}”保存的外观和布局`, 'On another fence: ' + row.textContent);
+    // The fence they came from, changed since: what is kept does not follow it.
+    pickFence(doc, 'fence-a'); await settle();
+    change(doc, 'fenceOpacity', 'clear'); await settle();
+    assert(!use.hidden && says().includes(name), 'Changed since: ' + row.textContent);
+    clear.click(); await settle();
+    assert(sent().length === 2 && sent()[1].id === null && clear.hidden && use.textContent === '用于新栅栏', '恢复默认: ' + JSON.stringify(sent()) + row.textContent);
+    pickFence(doc, 'inbox'); await settle();
+    assert(row.hidden, 'Offered for 「桌面」 arranged like the desktop');
   });
   await test('菜单颜色 offers 跟随颜色模式, 浅色 and 深色 and posts the choice', async () => {
     doc = await reset();

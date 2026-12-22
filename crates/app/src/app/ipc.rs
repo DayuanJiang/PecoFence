@@ -400,6 +400,11 @@ pub(super) fn patch_settings_path(
         // Written the way the settings page writes it.
         settings.windows_desktop_hotkey = Some(h.to_string());
     }
+    if pointer == "/newFences" && settings.new_fences.is_none() {
+        // As 恢复默认 on the settings page: 默认图标大小 goes back with it.
+        settings.new_fences = current.new_fences.clone();
+        settings.drop_new_fences();
+    }
     // The ranges the app clamps these to; a value already stored outside them does not block
     // other paths.
     let gap = settings.snapping.gap_px;

@@ -290,6 +290,7 @@ const REPORTED_SETTINGS: &[&str] = &[
 /// `"unset"` (and for `customTheme` the name of a ready-made theme, `"builtin:warm"`).
 const SET_OR_UNSET: &[&str] = &[
     "customTheme",
+    "newFences",
     "font",
     "peek.customHotkey",
     "windowsDesktopHotkey",
@@ -465,6 +466,13 @@ mod tests {
             desktop_path: Some(text.into()),
             ..Settings::default()
         };
+        // 新栅栏也用这些设置 keeps the name of the fence they came from.
+        settings.new_fences = Some(crate::NewFences {
+            from: text.into(),
+            view: Default::default(),
+            appearance: Default::default(),
+            icon_size_before: 48,
+        });
         settings.quick_hide.wallpaper_engine_class_whitelist = vec![text.into()];
         settings.peek.custom_hotkey = Some(text.into());
         settings.icons.tint_rgb = Some([1, 2, 3]);

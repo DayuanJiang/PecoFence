@@ -542,6 +542,25 @@ mod ipc {
         }
         let patched = patch_settings_path(&Settings::default(), "snapping.gapPx", json!(64));
         assert_eq!(patched.unwrap().snapping.gap_px, 64);
+        // null as 恢复默认 on the page: 默认图标大小 is what it was before 用于新栅栏.
+        let mut kept = Settings::default();
+        let geometry = pecofence_core::NormGeometry {
+            monitor: "m".into(),
+            x: 0.0,
+            y: 0.0,
+            w: 300.0,
+            h: 200.0,
+            work_w: 1920.0,
+            work_h: 1040.0,
+            anchor: pecofence_core::Anchor::LeftTop,
+        };
+        let mut tuned =
+            pecofence_core::Fence::new("Tuned", pecofence_core::FenceKind::Virtual, geometry);
+        tuned.view.icon_size = 96;
+        kept.take_new_fences(&tuned, &tuned);
+        assert_eq!(kept.icon_size, 96);
+        let back = patch_settings_path(&kept, "newFences", json!(null)).unwrap();
+        assert_eq!(back, Settings::default());
         // One already stored outside them does not block other paths.
         let mut stored = Settings::default();
         stored.snapping.gap_px = 1000;

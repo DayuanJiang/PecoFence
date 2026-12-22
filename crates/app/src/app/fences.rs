@@ -834,6 +834,14 @@ impl App {
         let Some(id) = self.state.new_fence(&title, rect) else {
             return Some(inbox);
         };
+        // Its icons stand loose like 「桌面」's: the look kept for new fences (新栅栏也用这些设置)
+        // is not for them.
+        if self.state.config.settings.new_fences.is_some() {
+            let view = self.state.fence(inbox).map(|f| f.view.clone());
+            if let (Some(view), Some(f)) = (view, self.state.fence_mut(id)) {
+                (f.view, f.appearance) = (view, None);
+            }
+        }
         self.state.set_desktop_layout(id, true);
         self.state.set_free_placement(id, free);
         self.state.set_hide_when_empty(id, true);
@@ -1920,12 +1928,10 @@ impl App {
         y: i32,
         near: Option<FenceId>,
     ) -> RECT {
-        let view = pecofence_core::FenceView::default();
-        let w_dip = crate::layout::GridMetrics::for_icon_size(
-            self.state.config.settings.icon_size,
-            view.label_lines,
-        )
-        .width_for_columns(cols);
+        let view = self.state.config.settings.new_fence_view();
+        let w_dip = crate::layout::GridMetrics::for_icon_size(view.icon_size, view.label_lines)
+            .with_spacing(view.spacing)
+            .width_for_columns(cols);
         self.place_new_fence_dip(w_dip, h_dip, x, y, near)
     }
 
