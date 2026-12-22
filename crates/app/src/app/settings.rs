@@ -1862,6 +1862,7 @@ impl App {
             .click_to_expand
             .set(new.roll_up.click_to_expand);
         self.ctx.behavior.hover_speed.set(new.roll_up.hover_speed);
+        self.ctx.behavior.roll_speed.set(new.roll_up.roll_speed);
         self.ctx
             .behavior
             .title_on_hover
@@ -1948,7 +1949,7 @@ impl App {
             || new.fence_corners != old.fence_corners
             || new.backdrop != old.backdrop;
         let icons_changed = new.icons != old.icons;
-        let font_changed = new.font != old.font;
+        let font_changed = new.font != old.font || new.label_size != old.label_size;
         let overlap_changed = new.snapping.allow_overlap != old.snapping.allow_overlap;
         // 允许栅栏重叠 changes which fences push: the pass runs for it as for 推开 itself.
         let push_changed =

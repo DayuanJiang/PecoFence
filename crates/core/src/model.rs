@@ -295,6 +295,11 @@ pub struct Settings {
     /// icon font for names). A family that is not installed is ignored.
     #[serde(default)]
     pub font: Option<String>,
+    /// 图标名称字号 (feedback #239, #391): the size of the item names in every fence and view,
+    /// in steps from the size they have by themselves (the theme file's, else that of the names
+    /// on Windows' desktop, which Windows' text size enlarges).
+    #[serde(default)]
+    pub label_size: TitleSize,
     /// Colour of the item names in every fence; fence titles have their own `titleColor`.
     #[serde(default)]
     pub label_color: LabelColor,
@@ -561,6 +566,10 @@ pub struct PeekSettings {
     /// shortcut turns this off.
     #[serde(default)]
     pub double_ctrl: bool,
+    /// 打开速览时显示搜索框 (linux.do 3135080): every Peek opens with the empty search box, as
+    /// one by `doubleCtrl` does. Off: the box comes with the first letter typed.
+    #[serde(default)]
+    pub show_search: bool,
 }
 
 impl Default for PeekSettings {
@@ -571,6 +580,7 @@ impl Default for PeekSettings {
             hotkey: PeekHotkey::CtrlAltSpace,
             custom_hotkey: None,
             double_ctrl: false,
+            show_search: false,
         }
     }
 }
@@ -694,6 +704,7 @@ impl Default for Settings {
             custom_theme: None,
             fence_corners: FenceCorners::FollowTheme,
             font: None,
+            label_size: TitleSize::Normal,
             label_color: LabelColor::Auto,
             title_align: TitleAlign::Left,
             tab_bar: TabBar::Top,
@@ -889,7 +900,7 @@ pub enum QuickHideScope {
     FencesOnly,
 }
 
-/// 「展开快慢」 beside 「收起的栅栏怎么展开」: the hover delay before a rolled fence expands and,
+/// 「悬停等待时间」 (「展开快慢」 up to 0.5.6) under 「收起的栅栏怎么展开」: the hover delay before a rolled fence expands and,
 /// with 「鼠标悬停时切换标签页」, before the tab under the pointer is switched to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -911,6 +922,32 @@ impl HoverSpeed {
             Self::Fast => 150,
             Self::Normal => system,
             Self::Slow => 1000,
+        }
+    }
+}
+
+/// 「展开动画快慢」 (feedback #280): how long a fence takes to open and to roll up on the screen,
+/// however it is opened. Apart from [`HoverSpeed`], the wait before a hover opens it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum RollSpeed {
+    /// Half the time of `normal`.
+    Fast,
+    /// Opens in 333 ms, rolls up in 167 ms.
+    #[default]
+    Normal,
+    /// Twice the time of `normal`.
+    Slow,
+}
+
+impl RollSpeed {
+    /// What takes `normal` at the default speed takes this long.
+    pub fn time(self, normal: std::time::Duration) -> std::time::Duration {
+        match self {
+            Self::Fast => normal / 2,
+            Self::Normal => normal,
+            Self::Slow => normal * 2,
         }
     }
 }
@@ -940,6 +977,9 @@ pub struct RollUpSettings {
     /// time (feedback #98).
     #[serde(default)]
     pub hover_speed: HoverSpeed,
+    /// How long the animation of a fence that opens or rolls up takes (feedback #280).
+    #[serde(default)]
+    pub roll_speed: RollSpeed,
     /// Draw the title (and tabs) only while the mouse is over the fence; a fence's
     /// `appearance.titleOnHover` overrides it.
     #[serde(default)]
@@ -975,6 +1015,7 @@ impl Default for RollUpSettings {
             close_grace_ms: 400,
             click_to_expand: false,
             hover_speed: HoverSpeed::Normal,
+            roll_speed: RollSpeed::Normal,
             title_on_hover: false,
             hide_inactive_scrollbar: false,
             push_neighbors: true,
@@ -1416,6 +1457,19 @@ pub enum TitleSize {
     Normal,
     Large,
     ExtraLarge,
+}
+
+impl TitleSize {
+    /// 图标名称字号: the item names' size over the one they have at `normal`, the default: 10,
+    /// 12, 14 and 16 DIPs where that is Windows' 12.
+    pub fn label_scale(self) -> f32 {
+        match self {
+            Self::Small => 10.0 / 12.0,
+            Self::Normal => 1.0,
+            Self::Large => 14.0 / 12.0,
+            Self::ExtraLarge => 16.0 / 12.0,
+        }
+    }
 }
 
 /// Distance between icons in the grid (Fences "icon spacing").
@@ -3819,9 +3873,13 @@ mod tests {
         json.as_object_mut().unwrap().remove("menuColor");
         json.as_object_mut().unwrap().remove("menuStyle");
         json.as_object_mut().unwrap().remove("fenceCorners");
+        json.as_object_mut().unwrap().remove("labelSize");
         let legacy: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(legacy.theme_style, ThemeStyle::Fluent);
         assert_eq!(legacy.fence_corners, FenceCorners::FollowTheme);
+        // The names keep their size to the last bit: nothing is laid out again.
+        assert_eq!(legacy.label_size, TitleSize::Normal);
+        assert_eq!(12.3_f32 * legacy.label_size.label_scale(), 12.3);
         assert_eq!(legacy.menu_color, MenuColor::FollowMode);
         assert_eq!(legacy.menu_style, MenuStyle::Compact);
         assert_eq!(legacy.custom_theme, None);
@@ -3841,11 +3899,13 @@ mod tests {
                 menu_color: MenuColor::Light,
                 menu_style: MenuStyle::Windows11,
                 fence_corners: FenceCorners::Square,
+                label_size: TitleSize::ExtraLarge,
                 ..legacy.clone()
             };
             let json = serde_json::to_value(&settings).unwrap();
             assert_eq!(json["themeStyle"], "liquidGlass");
             assert_eq!(json["fenceCorners"], "square");
+            assert_eq!(json["labelSize"], "extraLarge");
             assert_eq!(json["menuColor"], "light");
             assert_eq!(json["menuStyle"], "windows11");
             assert_eq!(json["labelColor"], "white");
@@ -3886,6 +3946,24 @@ mod tests {
         v.as_object_mut().unwrap().remove("iconAlign");
         let old: FenceView = serde_json::from_value(v).unwrap();
         assert_eq!(old.icon_align, IconAlign::Left);
+    }
+
+    /// 展开动画快慢 (feedback #280): settings from before it run at `normal`, which leaves every
+    /// time as it was; the other two halve and double it.
+    #[test]
+    fn roll_speed_defaults_to_the_times_there_were() {
+        use std::time::Duration;
+        let mut json = serde_json::to_value(Settings::default()).unwrap();
+        json["rollUp"].as_object_mut().unwrap().remove("rollSpeed");
+        let mut settings: Settings = serde_json::from_value(json).unwrap();
+        let open = Duration::from_millis(333);
+        assert_eq!(settings.roll_up.roll_speed.time(open), open);
+        settings.roll_up.roll_speed = RollSpeed::Slow;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["rollUp"]["rollSpeed"], "slow");
+        let back: Settings = serde_json::from_value(json).unwrap();
+        assert_eq!(back.roll_up.roll_speed.time(open), 2 * open);
+        assert_eq!(RollSpeed::Fast.time(2 * open), open);
     }
 
     /// Settings from before `rollUp.hideCountAndChevron` keep the count and chevron; the switch

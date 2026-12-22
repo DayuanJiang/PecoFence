@@ -113,9 +113,9 @@ from a few central places of the program:
   `search_row` or `right_drag`.
 - **`settings.page`** with `general`, `layout`, `fences`, `rules`, `peek`, `tools` or `about`.
 - **`settings.set`**, when the settings window changed a setting, with the setting's name
-  (never its value): `rules` for the rules, or one of `language`, `theme`, `menu_color`, `menu_style`, `theme_style`, `fence_corners`,
+  (never its value): `rules` for the rules, or one of `language`, `theme`, `menu_color`, `menu_style`, `theme_style`, `fence_corners`, `label_size`,
   `custom_theme`, `label_color`, `title_align`, `tab_bar`, `icon_size`, `new_fences`, `quick_hide.enabled`,
-  `roll_up.hover_peek`, `roll_up.click_to_expand`, `roll_up.hover_speed`,
+  `roll_up.hover_peek`, `roll_up.click_to_expand`, `roll_up.hover_speed`, `roll_up.roll_speed`,
   `roll_up.title_on_hover`, `roll_up.hide_inactive_scrollbar`, `roll_up.push_neighbors`,
   `roll_up.switch_tab_on_hover`, `roll_up.hide_count_and_chevron`, `roll_up.compact_rolled`,
   `zoom.enabled`, `show_desktop`,
@@ -123,7 +123,7 @@ from a few central places of the program:
   `per_desktop_fences`, `feature_tips`, `undo_notices`, `idle_opacity`, `auto_check_updates`,
   `show_tray_icon`,
   `snapping.enabled`, `snapping.gap_px`, `snapping.one_pixel_gap`, `snapping.size_to_cells`, `snapping.guide_lines`, `snapping.allow_overlap`,
-  `zorder`, `autostart`, `peek.enabled`, `peek.dim`, `peek.double_ctrl`, `peek.custom_hotkey`,
+  `zorder`, `autostart`, `peek.enabled`, `peek.dim`, `peek.double_ctrl`, `peek.show_search`, `peek.custom_hotkey`,
   `windows_desktop_hotkey`, `icons.tint_rgb`, `icons.tint_strength`, `icons.chameleon`,
   `icons.shortcut_arrows`, `tools.enabled`, `tools.clock_seconds`, `tools.dialog_jump`,
   `tools.allow_system`,

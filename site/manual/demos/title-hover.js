@@ -32,12 +32,12 @@
         { ic: '\uE82F', t: '功能提示', s: '用得上某个功能时提示一次，例如栅栏多了可以收起、常开的文件夹可以放到桌面上。每条只出现一次', on: true },
     ];
     // 隐藏栅栏: 临时显示 Windows 桌面 is one card with its shortcut box (none set) and 包含 Win 键.
-    // 收起与展开: 展开快慢 shows under 收起的栅栏怎么展开 while that is 鼠标停在上面时 (hoverSpeedCard)
+    // 收起与展开: 悬停等待时间 shows under 收起的栅栏怎么展开 while that is 鼠标停在上面时 (hoverSpeedCard)
     const QUICK_HIDE = { ic: '\uE890', t: '双击桌面空白处隐藏或显示栅栏', on: true };
     const WINDOWS_DESKTOP = { ic: '\uE7F4', t: '临时显示 Windows 桌面', s: '按快捷键隐藏所有栅栏、显示 Windows 桌面图标，再按一次恢复；托盘菜单里也有这一项' };
     const ROLL = [
         { ic: '\uE70D', t: '收起的栅栏怎么展开', s: '停在上面展开的栅栏，鼠标移开后自动收起；单击标题展开的，再单击标题收起；不管选哪种，双击标题或点折叠箭头都能展开和收起', v: '鼠标停在上面时', o: { gap: 1 } },
-        { t: '展开快慢', s: '鼠标停多久才展开栅栏，悬停切换标签页也等这么久。刚展开或切换过一个后，接着移到的下一个不用等。“默认”跟随 Windows 的鼠标悬停时间', v: '默认', o: { indent: 22 } },
+        { t: '悬停等待时间', s: '鼠标停多久才展开栅栏，悬停切换标签页也等这么久。刚展开或切换过一个后，接着移到的下一个不用等。“默认”跟随 Windows 的鼠标悬停时间', v: '默认', o: { indent: 22 } },
         { ic: '\uE74B', t: '展开时把下面的栅栏推开', s: '收起后它们会回到原位', on: true },
     ];
     const TITLE_BAR = [

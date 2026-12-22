@@ -18,11 +18,11 @@ const fixture = {
   settings: {
     language: 'zh-CN', idleOpacity: 1, newFences: null,
     autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
-    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 'followTheme', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
+    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 'followTheme', labelSize: 'normal', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
-    rollUp: { hoverPeek: true, clickToExpand: false, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
-    snapping: { enabled: true, gapPx: 8, onePixelGap: false, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false },
+    rollUp: { hoverPeek: true, clickToExpand: false, hoverSpeed: 'normal', rollSpeed: 'normal', pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
+    snapping: { enabled: true, gapPx: 8, onePixelGap: false, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false, showSearch: false },
     tools: { enabled: false, clockSeconds: false, dialogJump: false, everything: false, allowSystem: false },
   },
   rules: {
@@ -1439,6 +1439,18 @@ async function runTests() {
     current().settings.fenceCorners = 'followTheme'; frame.contentWindow.testRefresh(); await settle();
     assert(radii() === round, 'Not round again: ' + radii());
   });
+  await test('图标名称字号 has the four steps of 标题字号 right under 字体, posts the choice, and 字号 finds it (feedback #239, #391)', async () => {
+    doc = await reset();
+    const sel = doc.querySelector('[data-bind=labelSize]'), card = sel.closest('.card');
+    assert([...sel.options].map(o => o.value + '=' + o.textContent).join() === 'small=小,normal=标准,large=大,extraLarge=特大', 'Options: ' + [...sel.options].map(o => o.value + '=' + o.textContent).join());
+    assert(sel.value === 'normal' && card.previousElementSibling.querySelector('#fontFamily'), 'Default not shown, or not right under 字体: ' + sel.value);
+    sel.value = 'large'; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle();
+    const patch = frame.contentWindow.testMessages.filter(m => m.type === 'patchSettings').at(-1);
+    assert(patch && patch.settings.labelSize === 'large', 'Not posted: ' + JSON.stringify(patch && patch.settings.labelSize));
+    const box = doc.getElementById('settingsSearch');
+    box.value = '字体大小'; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
+    assert(doc.getElementById('settingsSearchList').textContent.includes('图标名称字号'), 'Not found by 字体大小: ' + doc.getElementById('settingsSearchList').textContent);
+  });
   await test('字体 lists 默认 and the installed families, each in its face, and posts the choice (feedback #208)', async () => {
     doc = await reset();
     const sel = doc.getElementById('fontFamily');
@@ -2364,7 +2376,42 @@ async function runTests() {
     assert(list.value === 'click', 'Both on not shown as click');
     change(doc, 'rollExpand', 'hover'); await settle();
   });
-  await test('展开快慢 shows while a rolled fence expands on hover or tabs switch on hover', async () => {
+  await test('打开速览时显示搜索框 is the first row of 搜索, off by default, posts the switch, and 输入框 finds it (linux.do 3135080)', async () => {
+    doc.querySelector('[data-page=peek]').click(); await settle();
+    const toggle = doc.querySelector('[data-bind="peek.showSearch"]'), card = toggle.closest('.card');
+    assert(card.previousElementSibling.tagName === 'H3' && card.previousElementSibling.textContent === '搜索', 'Not the first row of 搜索');
+    assert(toggle.getAttribute('aria-checked') === 'false', 'Not off by default');
+    toggle.click(); await settle();
+    assert(current().settings.peek.showSearch === true, 'Not posted');
+    toggle.click(); await settle();
+    assert(current().settings.peek.showSearch === false, 'Not switched off again');
+    const box = doc.getElementById('settingsSearch');
+    box.value = '输入框'; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
+    const found = [...doc.querySelectorAll('#settingsSearchList [role=option] b')].map(b => b.textContent);
+    assert(found.includes('打开速览时显示搜索框'), 'Found by 输入框: ' + found.join());
+    box.value = ''; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
+    doc.querySelector('[data-page=general]').click(); await settle();
+  });
+  await test('展开动画快慢 stands under 悬停等待时间 (展开快慢 up to 0.5.6), shows with every way of opening, posts the choice, and the old name finds the wait (feedback #280)', async () => {
+    const sel = doc.querySelector('[data-bind="rollUp.rollSpeed"]'), card = sel.closest('.card');
+    const wait = doc.getElementById('hoverSpeedCard'), options = s => [...s.options].map(o => o.value + '=' + o.textContent).join();
+    assert(options(sel) === 'fast=快,normal=默认,slow=慢' && sel.value === 'normal', 'Options: ' + options(sel) + ', shown ' + sel.value);
+    assert(wait.querySelector('.t').textContent === '悬停等待时间' && options(wait.querySelector('select')) === 'fast=短,normal=默认,slow=长', 'The wait: ' + wait.querySelector('.t').textContent + ' ' + options(wait.querySelector('select')));
+    assert(wait.closest('.group').nextElementSibling === card, 'Not right under the wait');
+    change(doc, 'rollExpand', 'double'); await settle();
+    assert(card.offsetHeight > 0 && !sel.disabled, 'Hidden or off with 只在双击标题或点箭头时');
+    change(doc, 'rollExpand', 'hover'); await settle();
+    const pick = async v => { sel.value = v; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle(); };
+    await pick('fast');
+    assert(current().settings.rollUp.rollSpeed === 'fast' && current().settings.rollUp.hoverSpeed === 'normal', 'Posted: ' + JSON.stringify(current().settings.rollUp));
+    await pick('normal');
+    const box = doc.getElementById('settingsSearch');
+    box.value = '展开快慢'; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
+    const found = [...doc.querySelectorAll('#settingsSearchList [role=option] b')].map(b => b.textContent);
+    assert(found.includes('悬停等待时间'), 'Found by the old name: ' + found.join());
+    box.value = ''; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
+  });
+  await test('悬停等待时间 shows while a rolled fence expands on hover or tabs switch on hover', async () => {
     const card = doc.getElementById('hoverSpeedCard'), tabs = doc.querySelector('[data-bind="rollUp.switchTabOnHover"]');
     assert(!card.hidden, 'Hidden with hover expand');
     change(doc, 'rollExpand', 'click'); await settle();
