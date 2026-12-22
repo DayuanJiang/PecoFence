@@ -1191,6 +1191,26 @@ impl FenceViewState {
             || self.title_renaming
     }
 
+    /// The window's width changes at its left edge: a rolled row as wide as its title at the right
+    /// of the screen, and its way to and from the open fence.
+    pub(super) fn keeps_right_edge(&self) -> bool {
+        let side = match self.roll_anim.as_ref().and_then(|a| a.width) {
+            Some(width) => width.align,
+            None if self.compact_collapsed => self.compact_align,
+            None => HorizontalAnchor::Left,
+        };
+        side == HorizontalAnchor::Right
+    }
+
+    /// A width animation begins: what is drawn now stands on the edge the animation keeps before
+    /// its first step (`update_shape_clip`).
+    fn anchor_for_width_anim(&self) {
+        let (w, h) = self.chrome_panel.size_px();
+        if let Err(error) = self.update_shape_clip(w, h) {
+            tracing::warn!(%error, "the picture was not put on the edge its fence keeps");
+        }
+    }
+
     /// End width (device px) and horizontal anchor of a width roll animation in flight.
     pub(super) fn width_target_px(&self) -> Option<(i32, HorizontalAnchor)> {
         self.roll_anim
@@ -1347,6 +1367,7 @@ impl FenceViewState {
             }),
             rolled_at_end: true,
         });
+        self.anchor_for_width_anim();
         tracing::debug!(
             fence = %self.fence_id,
             from_w,
@@ -1538,6 +1559,9 @@ impl FenceViewState {
             }),
             rolled_at_end: rolled,
         });
+        if to_w.is_some() {
+            self.anchor_for_width_anim();
+        }
         // A fence that gets smaller: its shadow sets out a frame before the plate does
         // (`shadow_step_rect`), so the first step finds no shadow standing below the plate.
         // Where the animation sizes its windows once (`height_once`) the first step does it:

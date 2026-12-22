@@ -1644,15 +1644,22 @@ impl FenceViewState {
             }
         }
         // A fence that keeps its bottom edge: what is drawn for `h` stands on the window's
-        // lower edge (`Motion::anchor_bottom`). In step with the window that is where it is
+        // lower edge (`Motion::anchor_far`). In step with the window that is where it is
         // anyway; where the window's size of a step reaches the screen before the step's
         // picture (a PC with a graphics card after a rest: up to 0.14 s), the last picture
         // stays where it was on the screen, with the title row at the bottom, as it stays at
-        // the top edge of a fence that keeps that one.
-        let anchor = (self.row_bottom || self.anim_upward).then_some(h);
+        // the top edge of a fence that keeps that one. In the same way a row that keeps its right
+        // edge stands on that one: the picture of the next, narrower step was on the screen a
+        // frame before the window's left edge had moved, and the row's right end drew back
+        // from the screen edge by up to 62 px in each roll-up.
+        let anchor = (
+            self.keeps_right_edge().then_some(w),
+            (self.row_bottom || self.anim_upward).then_some(h),
+        );
         if self.root_anchor.replace(anchor) != anchor {
+            let px = |v: Option<i32>| v.map(|v| v as f32);
             self.motion
-                .anchor_bottom(&self.root, anchor.map(|h| h as f32))?;
+                .anchor_far(&self.root, px(anchor.0), px(anchor.1))?;
         }
         Ok(())
     }

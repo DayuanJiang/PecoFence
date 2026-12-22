@@ -790,11 +790,12 @@ pub struct FenceViewState {
     /// The `row_bottom` the running height animation started with: it keeps moving that edge.
     pub(super) anim_upward: bool,
     /// What `update_shape_clip` last gave the compositor for a title row at the bottom
-    /// (`title_below`): the size the content layer is cut to (above the row), and the height
-    /// the root visual stands above the window's lower edge. None: no cut, at the top edge.
-    /// Kept so that a step which changes neither makes no call.
+    /// (`title_below`): the size the content layer is cut to (above the row), and how far the
+    /// root visual stands left of the window's right edge (`keeps_right_edge`) and above its
+    /// lower edge. None: no cut, at the left edge, at the top edge. Kept so that a step which
+    /// changes nothing makes no call.
     pub(super) content_cut: Cell<Option<(i32, i32)>>,
-    pub(super) root_anchor: Cell<Option<i32>>,
+    pub(super) root_anchor: Cell<(Option<i32>, Option<i32>)>,
     /// How many steps of the running height animation made no picture (`holds_step`, tests).
     pub(super) steps_held: Cell<u32>,
     /// How the height animation that runs sizes its windows, decided once for the whole

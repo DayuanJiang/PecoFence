@@ -385,7 +385,7 @@ impl FenceWindow {
             row_bottom,
             anim_upward: row_bottom,
             content_cut: std::cell::Cell::new(None),
-            root_anchor: std::cell::Cell::new(None),
+            root_anchor: std::cell::Cell::new((None, None)),
             steps_held: std::cell::Cell::new(0),
             once: std::cell::Cell::new(None),
             backdrop_override: None,
