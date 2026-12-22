@@ -36,6 +36,7 @@ mod state;
 mod web_plugin;
 
 use pecofence_core::log_file::{self, EXIT_WAIT};
+use pecofence_core::second_start::{SecondStart, second_start};
 use pecofence_platform::com::OleGuard;
 use pecofence_platform::window;
 use windows_core::Result;
@@ -135,6 +136,7 @@ fn parse_args() -> app::Args {
         exit_after_ms: value("--exit-after").and_then(|v| v.parse().ok()),
         dump_stats: has("--dump-stats"),
         open_settings: has(pecofence_core::second_start::OPEN_SETTINGS_ARG),
+        new_fence: has(pecofence_core::second_start::NEW_FENCE_ARG),
         portal: value("--portal"),
         test_script: value("--test-script"),
         instance: None,
@@ -315,18 +317,35 @@ fn install_panic_hook() {
     }));
 }
 
-/// Asks the running instance to open its settings window. Fire and forget: it answers late
-/// while one of its menus is open, and this process has nothing else to do. A start that did
-/// not name the window (`asked` false) does not ask an instance that has only just started:
-/// two autostart entries (say the Store and the ZIP edition) race at logon, and the loser
-/// must not open Settings.
-fn show_running_settings(instance: Option<&str>, asked: bool) {
+/// Asks the running instance to open its settings window, or for the new fence of Windows'
+/// desktop menu. Fire and forget: it answers late while one of its menus is open, and this
+/// process has nothing else to do. A start that did not name the window (`asked` false) does
+/// not ask an instance that has only just started: two autostart entries (say the Store and
+/// the ZIP edition) race at logon, and the loser must not open Settings.
+fn ask_running_copy(instance: Option<&str>, what: SecondStart) {
     use std::io::Write;
     use std::os::windows::fs::OpenOptionsExt;
     const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
     const STARTUP: std::time::Duration = std::time::Duration::from_secs(30);
     pecofence_platform::process::allow_foreground_handoff();
-    let mut request = pecofence_ipc::Request::new(pecofence_ipc::Method::SettingsOpenUi);
+    let new_fence = what == SecondStart::NewFence;
+    // A running copy that does not know the entry makes a plain new fence.
+    let method = match new_fence {
+        true => pecofence_ipc::Method::FencesCreate {
+            title: None,
+            rect: None,
+            monitor: None,
+            portal: None,
+            tool: None,
+            text: None,
+            script: None,
+            smart: None,
+            smart_spec: None,
+            smart_match: None,
+        },
+        false => pecofence_ipc::Method::SettingsOpenUi,
+    };
+    let mut request = pecofence_ipc::Request::new(method);
     let Ok(name) = pecofence_platform::pipe::ipc_pipe_name(instance) else {
         return;
     };
@@ -337,7 +356,7 @@ fn show_running_settings(instance: Option<&str>, asked: bool) {
     let Ok(mut pipe) = pipe else {
         return;
     };
-    if !asked
+    if what == (SecondStart::Settings { asked: false })
         && pecofence_platform::process::pipe_server_age(&pipe).is_some_and(|age| age < STARTUP)
     {
         return;
@@ -349,6 +368,7 @@ fn show_running_settings(instance: Option<&str>, asked: bool) {
         same_exe: running
             .zip(std::env::current_exe().ok())
             .map(|(running, this)| running.as_os_str().eq_ignore_ascii_case(this.as_os_str())),
+        desktop_menu: new_fence,
     });
     if let Ok(line) = serde_json::to_string(&request) {
         let _ = writeln!(pipe, "{line}");
@@ -396,12 +416,12 @@ fn main() -> Result<()> {
         // its files, and the Store edition's sign-in task starts it with `--autostart`. So
         // does the Store package's own startup task, which comes 27 to 46 s after the sign-in
         // task on a PC with many startup programs, however long this instance has run by then.
-        use pecofence_core::second_start::{SecondStart, second_start};
         let args: Vec<String> = std::env::args().skip(1).collect();
         let by_startup_task =
             args.is_empty() && pecofence_platform::store::started_by_startup_task();
-        if let SecondStart::Settings { asked } = second_start(&args, by_startup_task) {
-            show_running_settings(instance.as_deref(), asked);
+        match second_start(&args, by_startup_task) {
+            SecondStart::Quiet => {}
+            what => ask_running_copy(instance.as_deref(), what),
         }
         return Ok(());
     };

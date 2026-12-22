@@ -302,6 +302,9 @@ struct QuickHide {
     /// When the right button last came up while its clicks were followed
     /// (`on_desktop_menu_button_up`): the menu that opens right after it is that click's.
     menu_click: Option<Instant>,
+    /// When Windows 11's desktop menu came up since: its 「显示更多选项」 opens the classic menu
+    /// for the same click (`on_menu_started`).
+    windows11_menu: Option<Instant>,
 }
 
 /// Raw input while the desktop is in front, counted for the log line written when it leaves
@@ -736,6 +739,10 @@ fn is_desktop_menu_host(hwnd: HWND) -> bool {
 
 /// A menu that opens this soon after a right-click that was seen is that click's menu.
 const MENU_OF_CLICK: Duration = Duration::from_millis(500);
+
+/// How long after Windows 11's desktop menu came up a classic menu on the desktop is the one
+/// behind its 「显示更多选项」.
+const MENU_STAYS: Duration = Duration::from_secs(30);
 
 /// The band of ordinary windows (`desktop::window_band`).
 const ORDINARY_BAND: u32 = 1;
@@ -2220,6 +2227,7 @@ impl DesktopAnchor {
         // with no other menu (the taskbar's and a folder window's leave their window in front).
         if is_desktop_menu_host(root) {
             self.on_desktop_menu_up("the window of Windows 11's desktop menu came to the front");
+            self.quick.windows11_menu = Some(Instant::now());
         }
         // A window of the shell helper or of a 属性 process is a dialog of ours, as it was when
         // it opened inside PecoFence: no window of another program came to the front. One
@@ -3042,6 +3050,7 @@ impl DesktopAnchor {
     /// for the next new icons of 「桌面」 when it places them freely.
     fn on_desktop_menu_button_up(&mut self) {
         self.quick.menu_click = Some(Instant::now());
+        self.quick.windows11_menu = None;
         // With Windows' own icons shown 「桌面」 does not arrange like the desktop, and asking
         // Explorer which icon is under the pointer (up to 200 ms) would come just as it builds
         // its menu.
@@ -3106,9 +3115,18 @@ impl DesktopAnchor {
 
     /// A menu started in the window `owner` of another program (`dnd::watch_desktop_drops`):
     /// in the desktop's own window it is Windows' desktop menu in its classic form (Windows
-    /// 10's, and Windows 11's where the old menu is switched back on).
+    /// 10's, and Windows 11's where the old menu is switched back on). Behind 「显示更多选项」
+    /// of Windows 11's menu it belongs to that menu's right-click, whose place stands: the
+    /// pointer is on that row by now, some 300 px away, and what 新建 made went there.
     pub fn on_menu_started(&mut self, owner: HWND) {
         if self.is_desktop_window(owner) {
+            let first = self.quick.windows11_menu.take();
+            if first.is_some_and(|at| at.elapsed() < MENU_STAYS) {
+                tracing::debug!(
+                    "the classic desktop menu opened from Windows 11's: the place stays"
+                );
+                return;
+            }
             self.on_desktop_menu_up("a menu started in the desktop's window");
         }
     }

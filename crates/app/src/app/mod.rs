@@ -59,6 +59,7 @@ use windows_core::Result;
 mod arrange;
 mod busy;
 mod desktop_import;
+mod desktop_menu;
 mod dnd;
 mod everything_setup;
 mod ext_rule;
@@ -69,6 +70,7 @@ mod fileops;
 mod filter;
 mod found_layout;
 mod group;
+mod group_rename;
 mod helper_drop;
 mod helper_files;
 mod ipc;
@@ -526,6 +528,8 @@ pub struct Args {
     pub exit_after_ms: Option<u32>,
     pub dump_stats: bool,
     pub open_settings: bool,
+    /// Started by 「新建栅栏」 of Windows' desktop menu (`second_start::NEW_FENCE_ARG`).
+    pub new_fence: bool,
     /// `--portal <folder>`: create (or reveal) a folder-portal fence for this folder at start.
     pub portal: Option<String>,
     /// `--test-script <file>`: drive the app from a script (see `testscript.rs`).
@@ -575,6 +579,9 @@ pub struct App {
     /// `dnd::DROP_PLACE_FOR` after a drop that was only heard); taken by the first icons
     /// placed.
     desktop_menu_at: Option<(Instant, POINT)>,
+    /// The caption of the entry PecoFence has in Windows' desktop menu now
+    /// (`sync_desktop_menu_entry`).
+    desktop_menu_entry: Option<&'static str>,
     /// Until when the wait for what the desktop menu's 新建 makes stands, whose name box is
     /// due: from a right-click on the bare desktop until the first new desktop items or
     /// another program's window in front (`name_what_the_desktop_menu_made`, GitHub #314).
@@ -1129,6 +1136,7 @@ fn log_start_state(state: &AppState) {
         hover_peek = s.roll_up.hover_peek,
         snapping = s.snapping.enabled,
         offer_new_fence = s.offer_new_fence,
+        desktop_menu_new_fence = s.desktop_menu_new_fence,
         per_desktop_fences = s.per_desktop_fences,
         feature_tips = s.feature_tips,
         undo_notices = s.undo_notices,
@@ -3091,6 +3099,7 @@ impl App {
             usage: None,
             marquee_base: None,
             desktop_menu_at: None,
+            desktop_menu_entry: None,
             name_after_menu: None,
             name_box_due: None,
             desktop_had_cells: HashSet::new(),
@@ -3818,6 +3827,7 @@ impl App {
             feedback::log_autostart(on, false);
         }
         app.query_store_startup();
+        app.sync_desktop_menu_entry(true);
         // What startup changed is derived again on the next start: write it once the fences
         // are up instead of before the message loop runs.
         if app.state.is_dirty() {
@@ -3863,6 +3873,9 @@ impl App {
         app.offer_icons_twice("start");
         if args.open_settings {
             app.queue.push(Command::OpenSettings);
+        }
+        if args.new_fence {
+            app.new_fence_from_desktop_menu();
         }
         if let Some(path) = args.test_script.as_deref() {
             app.test = testscript::TestScript::load(path);
@@ -5086,9 +5099,18 @@ impl App {
             }
             Command::BeginFenceRename(fence) => self.begin_rename_after_fade(fence),
             Command::EditFenceName(fence) => self.begin_rename(fence),
-            Command::RenameItem { fence, item } => self.begin_item_rename(fence, item),
+            Command::RenameItem {
+                fence,
+                item,
+                selection: true,
+            } => {
+                let items = self.window_for(fence).map(|w| w.selected_items());
+                self.rename_items(fence, item, items.unwrap_or_default());
+            }
+            Command::RenameItem { fence, item, .. } => self.begin_item_rename(fence, item),
             Command::RenameItemCommit {
                 item,
+                rest,
                 name,
                 restore_focus,
             } => {
@@ -5100,7 +5122,10 @@ impl App {
                 // the name is not taken and a notice says why.
                 let confirmed = (self.ext_change_confirmed.take())
                     .is_some_and(|(i, n)| i == item && n == name.trim());
-                let unconfirmed = !confirmed && self.extension_change(item, &name).is_some();
+                // Several icons keep their own extensions, whatever was typed.
+                let single = rest.is_empty();
+                let unconfirmed =
+                    single && !confirmed && self.extension_change(item, &name).is_some();
                 if restore_focus.is_some() {
                     // Enter took a name: "once per name" (`reopen_refused_name`) ended with
                     // this box.
@@ -5113,7 +5138,7 @@ impl App {
                 // Closed by a click elsewhere over a name that cannot be taken: the box
                 // comes back with the name instead of dropping it.
                 let reopened = (restore_focus.is_none() || unconfirmed)
-                    && self.reopen_refused_name(item, &name);
+                    && self.reopen_refused_name(item, &rest, &name);
                 if !reopened {
                     if unconfirmed {
                         tracing::info!(%item, "name box closed over a changed extension without the Enter that confirms it: the name is not taken");
@@ -5123,8 +5148,10 @@ impl App {
                             )
                             .to_string(),
                         );
-                    } else {
+                    } else if single {
                         self.rename_item_file(item, &name);
+                    } else {
+                        self.rename_group(item, rest, &name);
                     }
                     self.after_item_name_box(keyboard, "item name box committed");
                 }
@@ -5452,6 +5479,7 @@ impl App {
 
     pub fn shutdown(&mut self) {
         self.quit_light();
+        self.drop_desktop_menu_entry();
         self.end_peek_now();
         self.commit_open_note();
         self.go_on_after_saves(true);

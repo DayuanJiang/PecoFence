@@ -533,19 +533,13 @@ pub(super) fn parse_fence_prop(
             },
         })),
         "smartConditions" => {
-            const ALLOWED: &[&str] =
-                &[r#"[{"cond":"ext","value":["pdf"]}, ...] (rule conditions but origin)"#];
+            const ALLOWED: &[&str] = &[
+                r#"[{"cond":"ext","value":["pdf"]}, ...] (rule conditions but origin and fromWeb)"#,
+            ];
             let conds: Vec<pecofence_core::Cond> = serde_json::from_value(value.clone())
                 .map_err(|e| IpcError::invalid_value(format!("smartConditions: {e}"), ALLOWED))?;
-            // 来源 says which desktop an icon came from: nothing a found file has.
-            if conds
-                .iter()
-                .any(|c| matches!(c, pecofence_core::Cond::Origin(_)))
-            {
-                return Err(IpcError::invalid_value(
-                    "origin is not a smart fence condition",
-                    ALLOWED,
-                ));
+            if let Some(why) = pecofence_core::smart::rule_only(&conds) {
+                return Err(IpcError::invalid_value(why, ALLOWED));
             }
             FenceProp::Smart(SmartChange::Conditions(conds))
         }

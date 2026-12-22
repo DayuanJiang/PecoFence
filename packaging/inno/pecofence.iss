@@ -92,6 +92,14 @@ Source: "{#PayloadDir}\SKILL.md"; DestDir: "{app}"; Flags: ignoreversion
 ; Last: an update aborted halfway (a file in use) keeps the old app, which offers it again.
 Source: "{#PayloadDir}\pecofence.exe"; DestDir: "{app}"; Flags: ignoreversion
 
+[Registry]
+; 「新建栅栏」 in Windows' desktop menu, which PecoFence writes while its setting is on and takes
+; away as it ends: one that a crash left goes with the uninstall. The uninstall takes these
+; lines from the last to the first, so the keys above come after it.
+Root: HKCU; Subkey: "Software\Classes\DesktopBackground"; Flags: dontcreatekey uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell"; Flags: dontcreatekey uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\DesktopBackground\Shell\PecoFence.NewFence"; Flags: dontcreatekey uninsdeletekey
+
 [Icons]
 Name: "{group}\{#ProductName}"; Filename: "{app}\pecofence.exe"; WorkingDir: "{app}"
 Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\pecofence.exe"; WorkingDir: "{app}"; Tasks: desktopicon

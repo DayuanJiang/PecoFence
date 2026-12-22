@@ -263,8 +263,8 @@ pub(super) fn on_keydown(
         // pane in Explorer; nothing without a card.
         VK_F6 => queue.push(Command::CardKeys { from: hwnd }),
         k if k == msg::VK_F2 => {
-            // Several selected: the focused one is renamed, as in Explorer (the first of them
-            // when the focus is on none).
+            // Several selected: all of them are renamed, as in Explorer. The box opens on the
+            // focused one (the first of them when the focus is on none).
             let focused = v
                 .anchor_index
                 .filter(|i| v.selected.contains(i))
@@ -279,6 +279,7 @@ pub(super) fn on_keydown(
                 queue.push(Command::RenameItem {
                     fence: v.active,
                     item,
+                    selection: true,
                 });
             }
         }

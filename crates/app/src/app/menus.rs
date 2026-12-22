@@ -834,9 +834,8 @@ impl App {
                 }
             }
             CMD_ITEM_RENAME => {
-                if let [item] = items[..] {
-                    self.begin_item_rename(fence, item);
-                }
+                // The box opens on the icon under the pointer.
+                self.rename_items(fence, lead.unwrap_or(items[0]), items);
             }
             CMD_ITEM_DELETE => self.delete_items(fence, &items, window::key_down(msg::VK_SHIFT)),
             CMD_ITEM_EMPTY_BIN => self.start_empty_recycle_bin(owner),
@@ -1130,8 +1129,8 @@ impl App {
         // target selected, as on Explorer's desktop. Ours, under the same name, would select
         // the shortcut itself, so Windows' entry stays alone.
         // What can never apply to this selection stays out, as in Explorer's menus, rather than
-        // stand there greyed: 打开文件所在位置 and 重命名 for several icons or a special icon
-        // (回收站, 此电脑), 删除 for a special icon.
+        // stand there greyed: 打开文件所在位置 for several icons or a special icon (回收站,
+        // 此电脑), 重命名 and 删除 for a special icon.
         let one_file = items.len() == 1 && !single_namespace;
         if !target_location && one_file {
             menu.item(
@@ -1142,7 +1141,8 @@ impl App {
             )
             .icon(glyph::FOLDER_OPEN);
         }
-        if one_file {
+        let some_file = |id: &ItemId| self.state.item(*id).is_some_and(|it| !it.is_namespace());
+        if items.iter().any(some_file) {
             menu.item(
                 CMD_ITEM_RENAME,
                 pecofence_core::i18n::text("重命名\tF2"),

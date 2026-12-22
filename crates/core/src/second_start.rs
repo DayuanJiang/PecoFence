@@ -4,6 +4,10 @@
 /// the running copy. The Store package's second Start menu entry starts PecoFence with it.
 pub const OPEN_SETTINGS_ARG: &str = "--open-settings";
 
+/// Makes a fence where the desktop was right-clicked: 「新建栅栏」 in Windows' desktop menu
+/// (`platform::desktop_verb`) starts PecoFence with it.
+pub const NEW_FENCE_ARG: &str = "--new-fence";
+
 /// What the second process does before it ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecondStart {
@@ -15,6 +19,8 @@ pub enum SecondStart {
     /// ([`OPEN_SETTINGS_ARG`]), so the running copy's age does not matter; a plain second
     /// start within the running copy's first seconds is one of two autostart entries.
     Settings { asked: bool },
+    /// It asks the running copy for a new fence ([`NEW_FENCE_ARG`]).
+    NewFence,
 }
 
 /// `args` are the arguments after the program's name.
@@ -23,6 +29,8 @@ pub fn second_start(args: &[String], by_startup_task: bool) -> SecondStart {
         [] if by_startup_task => SecondStart::Quiet,
         [] => SecondStart::Settings { asked: false },
         [only] if only == OPEN_SETTINGS_ARG => SecondStart::Settings { asked: true },
+        // A portable copy's entry names its mode too.
+        [.., last] if last == NEW_FENCE_ARG => SecondStart::NewFence,
         _ => SecondStart::Quiet,
     }
 }
@@ -50,6 +58,13 @@ mod tests {
             second_start(&args(&["--open-settings"]), false),
             SecondStart::Settings { asked: true }
         );
+    }
+
+    #[test]
+    fn the_desktop_menus_entry_asks_for_a_new_fence() {
+        for list in [&["--new-fence"][..], &["--portable", "--new-fence"]] {
+            assert_eq!(second_start(&args(list), false), SecondStart::NewFence);
+        }
     }
 
     #[test]
