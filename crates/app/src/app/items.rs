@@ -277,7 +277,11 @@ const RENAME_SLOW_MS: u64 = 500;
 
 /// Renames the file `old` to `new` (`same`: the same name in another case) unless a file of
 /// that name is there. On any thread: every call asks the disk, or a share's server.
-fn rename_on_disk(old: &Path, new: &Path, same: bool) -> std::result::Result<(), RenameError> {
+pub(super) fn rename_on_disk(
+    old: &Path,
+    new: &Path,
+    same: bool,
+) -> std::result::Result<(), RenameError> {
     if !same && new.exists() {
         return Err(RenameError::Exists);
     }
@@ -467,7 +471,11 @@ impl App {
                             .map(|it| it.id)
                     });
                     if let Some(item) = item {
-                        self.queue.push(Command::RenameItem { fence, item });
+                        self.queue.push(Command::RenameItem {
+                            fence,
+                            item,
+                            selection: false,
+                        });
                     }
                     return;
                 }
@@ -1130,7 +1138,7 @@ impl App {
                 // One step of Ctrl+Z in the fences, unless the name on disk stayed the same
                 // ("note" to "note.").
                 if let Some(old) = old.filter(|old| *old != new) {
-                    self.note_rename_for_undo(old, new);
+                    self.note_rename_for_undo(vec![(old, new)]);
                 }
                 None
             }
@@ -1139,19 +1147,12 @@ impl App {
                 // Explorer asks for administrator permission here, or says which program has
                 // the file open with 重试; the shell's own rename does the same.
                 Some(old) => {
-                    let owner = self
-                        .state
-                        .portal_of_item(item)
-                        .or_else(|| {
-                            let f = self.state.fences().iter().find(|f| f.contains_item(item));
-                            f.map(|f| f.id)
-                        })
-                        .and_then(|f| self.window_for(f))
-                        .map_or_else(|| self.control.hwnd(), |w| w.hwnd());
+                    let owner = self.owner_of_item(item);
                     // The watcher reports the prompt's rename; it must not be refused for a
                     // deleted file's record at the new name (as in `rename_item_to`).
-                    self.state.forget_orphan_at(&old.with_file_name(new_name));
-                    self.start_shell_rename(old, new_name.to_string(), owner);
+                    let new = old.with_file_name(new_name);
+                    self.state.forget_orphan_at(&new);
+                    self.start_shell_rename(vec![(old, new)], owner, true);
                     None
                 }
                 None => Some(pecofence_core::i18n::format("重命名失败：{0}", &[e])),
@@ -1168,6 +1169,18 @@ impl App {
         if let (Some(text), Some(t)) = (toast, &self.tray) {
             t.show_info("PecoFence", &text, true);
         }
+    }
+
+    /// The fence window `item` is in, which owns Windows' boxes about it.
+    pub(super) fn owner_of_item(&self, item: ItemId) -> HWND {
+        self.state
+            .portal_of_item(item)
+            .or_else(|| {
+                let f = self.state.fences().iter().find(|f| f.contains_item(item));
+                f.map(|f| f.id)
+            })
+            .and_then(|f| self.window_for(f))
+            .map_or_else(|| self.control.hwnd(), |w| w.hwnd())
     }
 
     /// Why `name` can never be the name of `item`, in the user's words: it holds a character
@@ -1194,7 +1207,7 @@ impl App {
         (ask_disk && !same && !crate::state::on_share(&new) && new.exists()).then(Self::name_taken)
     }
 
-    fn name_taken() -> String {
+    pub(super) fn name_taken() -> String {
         pecofence_core::i18n::text("此文件夹中已有同名项目。").to_string()
     }
 
@@ -1221,9 +1234,15 @@ impl App {
     /// server may not answer, and Windows may keep a question to a local disk waiting too,
     /// feedback #351): the box stays open with the name until then.
     pub(super) fn name_box_enter(&mut self, item: ItemId, name: &str) {
-        let other =
-            (self.typed_path(item, name)).filter(|(_, same)| !same && !name.trim().is_empty());
-        if let Some(why) = self.name_box_problem(item, name) {
+        // Several icons get numbers where a name is taken, and keep their extensions.
+        let group = crate::rename::active_is_group();
+        let other = (self.typed_path(item, name))
+            .filter(|(_, same)| !group && !same && !name.trim().is_empty());
+        let problem = match group {
+            true => self.name_refused(item, name, false),
+            false => self.name_box_problem(item, name),
+        };
+        if let Some(why) = problem {
             tracing::info!(%item, "name box stays open after Enter: the name cannot be taken");
             if !crate::rename::show_hint(&why) {
                 self.toast(why);
@@ -1287,13 +1306,24 @@ impl App {
     /// under it, as after Enter. The name was dropped and a notification in the corner said
     /// why. Once for the same name (a second click elsewhere lets it go), and only while one
     /// of PecoFence's own windows is in front: the box needs the keyboard. True when it opened.
-    pub(super) fn reopen_refused_name(&mut self, item: ItemId, name: &str) -> bool {
-        let refused = self.name_refused(item, name, true);
-        let extension = refused.is_none() && self.extension_change(item, name).is_some();
+    /// `rest`: the other icons the box names.
+    pub(super) fn reopen_refused_name(
+        &mut self,
+        item: ItemId,
+        rest: &[ItemId],
+        name: &str,
+    ) -> bool {
+        let single = rest.is_empty();
+        let refused = self.name_refused(item, name, single);
+        let extension = single && refused.is_none() && self.extension_change(item, name).is_some();
         let Some(why) = refused.or_else(|| extension.then(Self::extension_hint)) else {
             return false;
         };
-        self.reopen_name_box(item, name, &why, extension)
+        let opened = self.reopen_name_box(item, name, &why, extension);
+        if opened {
+            crate::rename::set_active_rest(rest.to_vec());
+        }
+        opened
     }
 
     /// The name box of `item` opens again over `name` with `why` under it
@@ -1427,13 +1457,12 @@ impl App {
         // Else only trailing dots or spaces differed ("note" to "note."): nothing to rename.
         if new != old {
             rename_on_disk(&old, &new, same)?;
-            self.renamed(item, &old, &new, same);
+            self.renamed(&[(item, old, new.clone())]);
         }
         Ok(new)
     }
 
-    /// `rename_item_to` with the disk asked on a thread of its own, for the name box and
-    /// Ctrl+Z: the check for the name and the rename wait for the disk, or for a share's
+    /// `rename_item_to` with the disk asked on a thread of its own, for the name box: the check for the name and the rename wait for the disk, or for a share's
     /// server, as long as Windows keeps them waiting (a share 72 s without an answer in a test;
     /// a file on a local disk over 40 s inside MoveFileExW in feedback #351, and every fence
     /// stood still behind it). `done` gets the outcome on the UI thread, after the item table
@@ -1471,7 +1500,7 @@ impl App {
         type Shown = Option<Box<dyn FnOnce(&mut App)>>;
         let then = move |app: &mut App, out: std::result::Result<(), RenameError>, shown: Shown| {
             if out.is_ok() {
-                app.renamed(item, &from, &to, same);
+                app.renamed(&[(item, from, to.clone())]);
             }
             if let Some(shown) = shown {
                 shown(app);
@@ -1517,57 +1546,64 @@ impl App {
         Ok((old, new, same))
     }
 
-    /// The file is renamed (`rename_on_disk`): the item table, the views and a folder fence's
-    /// ids follow.
-    fn renamed(&mut self, item: ItemId, old: &Path, new: &Path, same: bool) {
+    /// The files are renamed (`rename_on_disk`), each from and to: the item table, the views
+    /// and a folder fence's ids follow.
+    pub(super) fn renamed(&mut self, files: &[super::group_rename::Renaming]) {
         // The item table is ahead of every listing of the desktop that was read before this
         // rename: one that is on its way (`DesktopListing::syncs`) is thrown away and the
         // folders are listed again. Taken up, it had the file under its old name: the renamed
         // icon left its fence and the old name came into 「桌面」 as a new file, until the next
         // batch of changes put it right.
         self.desktop_syncs += 1;
-        if same {
-            // Same name, another case: the item keeps its key, its path and name take the new
-            // spelling. (Callers already skipped unchanged names.)
-            if self.state.rename_item(old, new) {
-                self.schedule_save();
+        let (mut dirs, mut shown, mut save) = (Vec::new(), Vec::new(), false);
+        for (item, old, new) in files {
+            if super::group_rename::same_name(old, new) {
+                // Same name, another case: the item keeps its key, its path and name take the
+                // new spelling. (Callers already skipped unchanged names.)
+                save |= self.state.rename_item(old, new);
+                shown.push(*item);
+                continue;
             }
-            self.refresh_fences_with(item);
-            return;
+            tracing::info!(from = %old.display(), to = %new.display(), "item renamed");
+            let mut touched: Vec<_> = old.parent().map(Path::to_path_buf).into_iter().collect();
+            let folder_changed = self.track_folder_rename(old, new, false, &mut touched);
+            save |= folder_changed;
+            let portal = self.state.is_portal_item(*item);
+            if portal {
+                // Portal ids are path hashes. Update the old view's identity before the folder
+                // refresh so rename does not clear selection and focus.
+                let new_id = crate::state::portal_item_id(&new.to_string_lossy());
+                for w in self.fences.values() {
+                    w.rekey_item(*item, new_id);
+                }
+            } else {
+                self.state.forget_orphan_at(new);
+                if self.state.rename_item(old, new) {
+                    shown.push(*item);
+                    save = true;
+                }
+            }
+            if portal || folder_changed {
+                touched.retain(|d| !dirs.contains(d));
+                dirs.extend(touched);
+            }
         }
-        tracing::info!(from = %old.display(), to = %new.display(), "item renamed");
-        let mut dirs: Vec<_> = old.parent().map(Path::to_path_buf).into_iter().collect();
-        let folder_changed = self.track_folder_rename(old, new, false, &mut dirs);
-        if folder_changed {
+        if save {
             self.schedule_save();
         }
-        if self.state.is_portal_item(item) {
-            // Portal ids are path hashes. Update the old view's identity before the folder
-            // refresh so rename does not clear selection and focus.
-            let new_id = crate::state::portal_item_id(&new.to_string_lossy());
-            for w in self.fences.values() {
-                w.rekey_item(item, new_id);
-            }
+        self.refresh_fences_with(&shown);
+        if !dirs.is_empty() {
             self.refresh_portals_in(&dirs);
-        } else {
-            self.state.forget_orphan_at(new);
-            if self.state.rename_item(old, new) {
-                self.refresh_fences_with(item);
-                self.schedule_save();
-            }
-            if folder_changed {
-                self.refresh_portals_in(&dirs);
-            }
         }
     }
 
-    /// Re-renders every fence that lists `item`.
-    fn refresh_fences_with(&mut self, item: ItemId) {
+    /// Re-renders every fence that lists one of `items`.
+    fn refresh_fences_with(&mut self, items: &[ItemId]) {
         let fences: Vec<FenceId> = self
             .state
             .fences()
             .iter()
-            .filter(|f| f.items.iter().any(|r| r.item_id == item))
+            .filter(|f| f.items.iter().any(|r| items.contains(&r.item_id)))
             .map(|f| f.id)
             .collect();
         for f in fences {

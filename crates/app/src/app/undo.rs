@@ -9,7 +9,6 @@
 
 use super::*;
 use crate::state::{DeletedFence, FolderRename};
-use items::RenameError;
 
 /// Steps kept; the oldest go first.
 const UNDO_KEPT: usize = 20;
@@ -62,8 +61,9 @@ pub(super) enum UndoStep {
         id: u64,
         places: Vec<(FenceId, Vec<(FenceId, pecofence_core::ItemRef)>)>,
     },
-    /// A file renamed in a fence (renamed directly, so Windows' undo list does not hold it).
-    Renamed { from: PathBuf, to: PathBuf },
+    /// Files renamed in a fence with one name box, each from and to (renamed directly, so
+    /// Windows' undo list does not hold them).
+    Renamed(Vec<(PathBuf, PathBuf)>),
     /// A to-do dragged to another line of a note, or ticked by a click on its check box,
     /// while the note is not being edited (`what` for the log): the note's text before and
     /// after. Ctrl+Z puts the text back while the note still reads as the step left it; once
@@ -145,7 +145,7 @@ impl UndoStep {
             Self::NewFence(_) => "new fence",
             Self::SpillFence { .. } => "fence for icons without a cell",
             Self::Refiled { .. } => "rules applied",
-            Self::Renamed { .. } => "rename",
+            Self::Renamed(_) => "rename",
             Self::NoteLine { what, .. } => what,
             Self::Created { .. } => "new item",
             Self::Shell { what, .. } | Self::Permanent { what } => what,
@@ -429,9 +429,9 @@ impl App {
         self.push_undo(UndoStep::SpillFence { fence, items });
     }
 
-    /// The user renamed a file in a fence, `from` to `to`.
-    pub(super) fn note_rename_for_undo(&mut self, from: PathBuf, to: PathBuf) {
-        self.push_undo(UndoStep::Renamed { from, to });
+    /// The user renamed files in a fence, each from and to.
+    pub(super) fn note_rename_for_undo(&mut self, files: Vec<(PathBuf, PathBuf)>) {
+        self.push_undo(UndoStep::Renamed(files));
     }
 
     /// The user made the folders or files `paths` from a fence.
@@ -789,31 +789,21 @@ impl App {
                 }
                 n
             }
-            UndoStep::Renamed { from, to } => {
-                let name = from.file_name().map(|n| n.to_string_lossy().into_owned());
-                match (self.item_at(&to), name) {
-                    // On a thread of its own, as the name box's rename (the disk may keep it
-                    // waiting): 1 says that the rename back was asked for.
-                    (Some(item), Some(name)) => {
-                        self.rename_item_on_thread(item, &name, move |app, result| {
-                            let Err(error) = result else {
-                                return;
-                            };
-                            tracing::warn!(?error, to = %to.display(), "rename not undone");
-                            if error == RenameError::Exists {
-                                app.toast(
-                                    pecofence_core::i18n::text("此文件夹中已有同名项目。")
-                                        .to_string(),
-                                );
-                            }
-                        });
-                        1
-                    }
-                    _ => {
-                        tracing::info!(to = %to.display(), "rename not undone: no such item any more");
-                        0
-                    }
+            UndoStep::Renamed(files) => {
+                let asked = files.len();
+                let back: Vec<_> = (files.into_iter())
+                    .filter_map(|(from, to)| Some((self.item_at(&to)?, to, from)))
+                    .collect();
+                let found = back.len();
+                if found < asked {
+                    tracing::info!(asked, found, "rename not undone: no such item any more");
                 }
+                // On a thread of its own, as the name box's rename (the disk may keep it
+                // waiting): the count says that the renames back were asked for.
+                if let Some(&(first, ..)) = back.first() {
+                    self.rename_files(first, move || back, false);
+                }
+                found
             }
             UndoStep::NoteLine {
                 fence,

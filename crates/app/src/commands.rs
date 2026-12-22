@@ -421,16 +421,20 @@ pub enum Command {
     /// F2 while the pointer is on a fence's title row: its name box opens, as 「重命名」 in
     /// its menu does.
     EditFenceName(FenceId),
-    /// F2 / menu on a single selected item: open the inline rename popup.
+    /// F2, a second click on an item's name, or a new item: open the inline rename popup.
+    /// `selection` (F2): it names the other selected items too (`App::rename_items`).
     RenameItem {
         fence: FenceId,
         item: ItemId,
+        selection: bool,
     },
-    /// The rename popup committed a new display name for an item (file gets renamed).
+    /// The rename popup committed a new display name for an item (file gets renamed), and for
+    /// `rest`, the others of the selection it was opened for.
     /// `restore_focus` holds the fence of the item when the popup had the keyboard as it
     /// closed (Enter, or the view scrolling under it), else None (a click elsewhere).
     RenameItemCommit {
         item: ItemId,
+        rest: Vec<ItemId>,
         name: String,
         restore_focus: Option<FenceId>,
     },

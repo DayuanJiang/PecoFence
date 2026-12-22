@@ -69,6 +69,7 @@ mod fileops;
 mod filter;
 mod found_layout;
 mod group;
+mod group_rename;
 mod helper_drop;
 mod helper_files;
 mod ipc;
@@ -5083,9 +5084,18 @@ impl App {
             }
             Command::BeginFenceRename(fence) => self.begin_rename_after_fade(fence),
             Command::EditFenceName(fence) => self.begin_rename(fence),
-            Command::RenameItem { fence, item } => self.begin_item_rename(fence, item),
+            Command::RenameItem {
+                fence,
+                item,
+                selection: true,
+            } => {
+                let items = self.window_for(fence).map(|w| w.selected_items());
+                self.rename_items(fence, item, items.unwrap_or_default());
+            }
+            Command::RenameItem { fence, item, .. } => self.begin_item_rename(fence, item),
             Command::RenameItemCommit {
                 item,
+                rest,
                 name,
                 restore_focus,
             } => {
@@ -5097,7 +5107,10 @@ impl App {
                 // the name is not taken and a notice says why.
                 let confirmed = (self.ext_change_confirmed.take())
                     .is_some_and(|(i, n)| i == item && n == name.trim());
-                let unconfirmed = !confirmed && self.extension_change(item, &name).is_some();
+                // Several icons keep their own extensions, whatever was typed.
+                let single = rest.is_empty();
+                let unconfirmed =
+                    single && !confirmed && self.extension_change(item, &name).is_some();
                 if restore_focus.is_some() {
                     // Enter took a name: "once per name" (`reopen_refused_name`) ended with
                     // this box.
@@ -5110,7 +5123,7 @@ impl App {
                 // Closed by a click elsewhere over a name that cannot be taken: the box
                 // comes back with the name instead of dropping it.
                 let reopened = (restore_focus.is_none() || unconfirmed)
-                    && self.reopen_refused_name(item, &name);
+                    && self.reopen_refused_name(item, &rest, &name);
                 if !reopened {
                     if unconfirmed {
                         tracing::info!(%item, "name box closed over a changed extension without the Enter that confirms it: the name is not taken");
@@ -5120,8 +5133,10 @@ impl App {
                             )
                             .to_string(),
                         );
-                    } else {
+                    } else if single {
                         self.rename_item_file(item, &name);
+                    } else {
+                        self.rename_group(item, rest, &name);
                     }
                     self.after_item_name_box(keyboard, "item name box committed");
                 }

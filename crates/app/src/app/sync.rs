@@ -1065,6 +1065,12 @@ impl App {
                     if let Some(old) = pending_old.take() {
                         folder_order_changed |=
                             self.track_folder_rename(&old, new, true, &mut dirs);
+                        // A folder fence's item has another id now: it stays selected (a
+                        // rename that went through the shell comes back here).
+                        let id = |p: &Path| crate::state::portal_item_id(&p.to_string_lossy());
+                        for w in self.fences.values() {
+                            w.rekey_item(id(&old), id(new));
+                        }
                         if self.state.rename_item(&old, new) {
                             renamed += 1;
                             tracing::info!(from = %old.display(), to = %new.display(), "item renamed in place");

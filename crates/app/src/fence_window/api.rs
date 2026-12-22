@@ -1520,8 +1520,14 @@ impl FenceWindow {
                     && let Some(index) = v.items.iter().position(|it| it.id == item)
                 {
                     // New items enter rename without a preceding click. Keep keyboard
-                    // actions on the edited item after the popup closes.
-                    v.select_only(index);
+                    // actions on the edited item after the popup closes. An item among
+                    // several selected ones gets the focus and leaves the others selected:
+                    // the box names all of them.
+                    if v.selected.len() > 1 && v.selected.contains(&index) {
+                        v.anchor_index = Some(index);
+                    } else {
+                        v.select_only(index);
+                    }
                 }
                 if !v.rolled_up {
                     let _ = v.redraw_content();

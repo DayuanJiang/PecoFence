@@ -46,6 +46,9 @@ struct RenameSession {
     committed: bool,
     /// An item's box: the frame around its edit (the fence title's edit fills its popup).
     item_box: Option<ItemBox>,
+    /// An icon's box opened for several selected icons: the others, in the order they are
+    /// numbered (`App::rename_items`).
+    rest: Vec<ItemId>,
     /// A plugin's box of several lines was left with Ctrl+Enter: the plugin also gets `submit`.
     submit: bool,
     /// A plugin's box whose plugin listens to `input`: it hears the text as it is typed.
@@ -1122,6 +1125,7 @@ fn begin_rename_at(
             queue,
             committed: false,
             item_box,
+            rest: Vec::new(),
             submit: false,
             live: false,
             number: None,
@@ -1300,6 +1304,20 @@ pub fn set_active_text(text: &str) {
     }
 }
 
+/// The open name box names `rest` too, in this order after its own icon.
+pub fn set_active_rest(rest: Vec<ItemId>) {
+    ACTIVE.with(|a| {
+        if let Some(s) = a.borrow_mut().as_mut() {
+            s.rest = rest;
+        }
+    });
+}
+
+/// The open name box names several icons.
+pub fn active_is_group() -> bool {
+    ACTIVE.with(|a| a.borrow().as_ref().is_some_and(|s| !s.rest.is_empty()))
+}
+
 /// The open name box takes at most `units` UTF-16 units from here on (typing and pasting).
 pub fn limit_active(units: usize) {
     ACTIVE.with(|a| {
@@ -1362,6 +1380,7 @@ pub fn end_active(commit: bool) {
                     let name = text.replace(['\r', '\n'], "");
                     s.queue.push(Command::RenameItemCommit {
                         item,
+                        rest: s.rest,
                         name,
                         restore_focus: had_keyboard.then_some(s.fence),
                     })

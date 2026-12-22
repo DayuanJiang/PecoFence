@@ -572,6 +572,7 @@ impl App {
                         self.queue.push(Command::EndItemRename { commit: false });
                         self.queue.push(Command::RenameItemCommit {
                             item,
+                            rest: Vec::new(),
                             name: (*name).to_string(),
                             restore_focus: None,
                         });
@@ -587,7 +588,11 @@ impl App {
                                 .map(|it| it.id)
                         })
                     {
-                        self.queue.push(Command::RenameItem { fence, item });
+                        self.queue.push(Command::RenameItem {
+                            fence,
+                            item,
+                            selection: false,
+                        });
                     }
                 }
                 ["crash", module @ ..] if module.len() <= 1 => {
