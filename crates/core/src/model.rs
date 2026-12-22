@@ -279,6 +279,10 @@ pub struct Settings {
     /// 「在此显示文件夹…」 buttons at its corner.
     #[serde(default = "default_true")]
     pub offer_new_fence: bool,
+    /// 「新建栅栏」 stands in the menu of Windows' bare desktop while PecoFence runs (not in the
+    /// Store edition).
+    #[serde(default)]
+    pub desktop_menu_new_fence: bool,
     /// 每个虚拟桌面各用一套栅栏: a new fence shows only on the Windows virtual desktop it is made
     /// on (its `virtualDesktops`); off, new fences show on every desktop. Fences that exist keep
     /// their own choice either way.
@@ -613,6 +617,7 @@ impl Default for Settings {
             keep_icons_hidden: false,
             hide_inbox_when_icons_shown: false,
             offer_new_fence: true,
+            desktop_menu_new_fence: false,
             per_desktop_fences: false,
             feature_tips: true,
             undo_notices: true,

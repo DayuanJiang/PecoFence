@@ -1996,6 +1996,7 @@ impl App {
                     exit_after_ms: None,
                     dump_stats: false,
                     open_settings: false,
+                    new_fence: false,
                     portal: None,
                     test_script: None,
                     instance: None,

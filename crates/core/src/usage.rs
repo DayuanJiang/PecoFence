@@ -256,6 +256,7 @@ const REPORTED_SETTINGS: &[&str] = &[
     "keepIconsHidden",
     "hideInboxWhenIconsShown",
     "offerNewFence",
+    "desktopMenuNewFence",
     "perDesktopFences",
     "featureTips",
     "undoNotices",

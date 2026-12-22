@@ -707,6 +707,16 @@ impl App {
                     self.ipc_subscribe(fence.as_deref(), events.as_deref(), reply.clone())
                         .into()
                 }
+                // The new fence of Windows' desktop menu.
+                Method::FencesCreate { .. }
+                    if request
+                        .second_start
+                        .as_ref()
+                        .is_some_and(|n| n.desktop_menu) =>
+                {
+                    self.new_fence_from_desktop_menu();
+                    Ok(json!({})).into()
+                }
                 other => self.handle_ipc(other),
             };
             let mut disk = self.ipc_disk.take().filter(|_| response.ok);

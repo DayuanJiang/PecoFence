@@ -344,6 +344,8 @@
   "退出 PecoFence 时保持 Windows 桌面图标隐藏": "Manter os ícones da área de trabalho do Windows ocultos ao fechar o PecoFence",
   "打开后，下次登录时桌面图标不会闪现。PecoFence 没有运行时桌面上没有图标；要恢复，右键桌面选“查看”→“显示桌面图标”": "Com esta opção ativada, os ícones não piscam na próxima vez que você entrar. Enquanto o PecoFence não estiver em execução, a área de trabalho não mostra ícones. Para mostrá-los de novo, clique com o botão direito na área de trabalho e escolha “Exibir” → “Mostrar ícones da área de trabalho”",
   "在桌面空白处拖出矩形时显示“新建栅栏”按钮": "Mostrar o botão “Novo grupo” ao desenhar um retângulo na área de trabalho",
+  "在桌面右键菜单里显示“新建栅栏”": "Mostrar “Novo grupo” no menu de contexto da área de trabalho",
+  "在桌面空白处点右键就能新建栅栏。Windows 11 上它在“显示更多选项”里面": "Clique com o botão direito em uma parte vazia da área de trabalho para criar um grupo. No Windows 11, fica em “Mostrar mais opções”.",
   "松开鼠标后在矩形旁边显示“新建栅栏”和“在此显示文件夹…”，几秒后消失。关闭后拖出矩形只用来框选": "Mostra “Novo grupo” e “Mostrar uma pasta aqui…” ao lado do retângulo quando você solta; eles somem depois de alguns segundos. Desativado, o retângulo só seleciona",
   "功能提示": "Dicas de recursos",
   "用得上某个功能时提示一次，例如栅栏多了可以收起、常开的文件夹可以放到桌面上。每条只出现一次": "Quando um recurso puder ajudar, você recebe um aviso uma vez, por exemplo que dá para recolher os grupos quando são muitos ou colocar na área de trabalho uma pasta que você abre com frequência. Cada dica aparece só uma vez",

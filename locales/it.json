@@ -350,6 +350,8 @@
   "退出 PecoFence 时保持 Windows 桌面图标隐藏": "Mantieni nascoste le icone del desktop di Windows alla chiusura di PecoFence",
   "打开后，下次登录时桌面图标不会闪现。PecoFence 没有运行时桌面上没有图标；要恢复，右键桌面选“查看”→“显示桌面图标”": "Con questa opzione attiva le icone non compaiono per un attimo all’accesso successivo. Finché PecoFence non è in esecuzione, il desktop non mostra icone. Per mostrarle di nuovo, fai clic destro sul desktop e scegli «Visualizza» → «Mostra icone del desktop»",
   "在桌面空白处拖出矩形时显示“新建栅栏”按钮": "Mostra il pulsante «Nuovo riquadro» quando si disegna un rettangolo in un’area vuota del desktop",
+  "在桌面右键菜单里显示“新建栅栏”": "Mostra «Nuovo riquadro» nel menu di scelta rapida del desktop",
+  "在桌面空白处点右键就能新建栅栏。Windows 11 上它在“显示更多选项”里面": "Fai clic con il pulsante destro su un punto vuoto del desktop per creare un riquadro. In Windows 11 è sotto «Mostra altre opzioni».",
   "松开鼠标后在矩形旁边显示“新建栅栏”和“在此显示文件夹…”，几秒后消失。关闭后拖出矩形只用来框选": "Al rilascio mostra «Nuovo riquadro» e «Mostra una cartella qui…» accanto al rettangolo; spariscono dopo qualche secondo. Se disattivata, il rettangolo serve solo a selezionare",
   "功能提示": "Suggerimenti sulle funzioni",
   "用得上某个功能时提示一次，例如栅栏多了可以收起、常开的文件夹可以放到桌面上。每条只出现一次": "Quando una funzione potrebbe servirti, te la segnala una volta, per esempio che puoi comprimere i riquadri quando sono tanti o mettere sul desktop una cartella che apri spesso. Ogni suggerimento compare una sola volta",

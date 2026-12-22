@@ -17,7 +17,7 @@ const fixture = {
   locale: 'zh-CN', translations: {},
   settings: {
     language: 'zh-CN', idleOpacity: 1,
-    autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
+    autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, desktopMenuNewFence: false, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
     showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 'followTheme', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
@@ -2248,6 +2248,11 @@ async function runTests() {
     offer.click(); await settle();
     assert(current().settings.offerNewFence === false, 'New fence offer switch did not post');
     offer.click(); await settle();
+    const menu = doc.querySelector('[data-bind=desktopMenuNewFence]');
+    assert(menu.getAttribute('aria-checked') === 'false' && !doc.getElementById('desktopMenuCard').hidden, 'The desktop menu switch is not there, off');
+    menu.click(); await settle();
+    assert(current().settings.desktopMenuNewFence === true, 'The desktop menu switch did not post');
+    menu.click(); await settle();
     const tips = doc.querySelector('[data-bind=featureTips]');
     assert(tips.getAttribute('aria-checked') === 'true', 'Feature tips not shown on');
     tips.click(); await settle();
@@ -2938,6 +2943,7 @@ async function runTests() {
     current().storeEdition = true;
     frame.contentWindow.testRefresh(); await settle();
     assert(!rate.hidden && rate.offsetWidth > 0, 'Rating button missing in the Store edition');
+    assert(doc.getElementById('desktopMenuCard').hidden, 'The desktop menu switch shows in the Store edition, which cannot have the entry');
     const actions = () => frame.contentWindow.testMessages.filter(m => m.type === 'action').map(m => m.name);
     manual.click(); rate.click(); star.click(); await settle();
     assert(actions().slice(-3).join() === 'openManual,rateInStore,openRepository', 'About buttons did not post their actions');

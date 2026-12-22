@@ -61,6 +61,10 @@ pub struct SecondStartNote {
     pub version: String,
     /// Whether it is the running copy's own program file; `None` when that could not be read.
     pub same_exe: Option<bool>,
+    /// 「新建栅栏」 of Windows' desktop menu started it: the fence goes where the desktop was
+    /// right-clicked, and its name box opens.
+    #[serde(default)]
+    pub desktop_menu: bool,
 }
 
 fn default_timeout() -> u32 {
@@ -871,10 +875,11 @@ mod tests {
         request.second_start = Some(SecondStartNote {
             version: "0.5.7".into(),
             same_exe: Some(false),
+            desktop_menu: true,
         });
         let text = serde_json::to_string(&request).unwrap();
         assert!(
-            text.contains(r#""secondStart":{"version":"0.5.7","sameExe":false}"#),
+            text.contains(r#""secondStart":{"version":"0.5.7","sameExe":false,"desktopMenu":true}"#),
             "{text}"
         );
         assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
