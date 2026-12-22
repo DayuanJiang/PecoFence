@@ -182,7 +182,7 @@ impl App {
     /// Fence `fence` shows its content now (the native clock asks the same before it draws), or
     /// rolled up its title row shows the plugin's caption (a clock's time goes on there); the
     /// content size, and whether the content itself shows (only then a size is news).
-    fn light_shown(&self, fence: FenceId) -> (bool, (f32, f32), bool) {
+    pub(super) fn light_shown(&self, fence: FenceId) -> (bool, (f32, f32), bool) {
         let w = self.fences.get(&self.state.host_of(fence));
         let w = w.filter(|w| w.active_fence() == fence);
         w.map_or((false, (0.0, 0.0), false), |w| {
@@ -451,6 +451,7 @@ impl App {
                 self.light_send(host::Command::Event(fence, "resize", size));
             }
         }
+        self.sync_script_sizes();
         self.sync_media();
     }
 

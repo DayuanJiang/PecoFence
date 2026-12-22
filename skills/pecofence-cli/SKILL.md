@@ -161,6 +161,9 @@ Each printed line is a row (at most 40 lines, 300 characters each); keep them sh
   red|green|orange|yellow|blue|purple|gray|#rrggbb, `icon=` (an emoji before the text), `tooltip=`.
   `---` is a separator; `[ ]` / `[x]` at the start makes a to-do (with `action=` its box ticks at
   once, then the script's output decides). Lines without parameters are plain text.
+- `input=<value>` with `action=<name>` makes the row, or a cell of a `::` row, a one-line text box: a
+  new text reaches the script as `name:"text"` (a JSON string) in `PECOFENCE_ACTION`. Percent-encode
+  the value (`[uri]::EscapeDataString`), give each box its own action, and print the new value back.
 - Rows start programs only when the script has `<pecofence.allow>run</pecofence.allow>` in a comment
   in its first 8 KB. Without it `run=` / `bash=` do nothing, `href=` opens http(s) addresses only and
   `open=` opens folders, documents (no programs, scripts, shortcuts or network places) and http(s)
@@ -173,12 +176,16 @@ Each printed line is a row (at most 40 lines, 300 characters each); keep them sh
   and build links from trusted parts (`href=https://github.com/$repo/issues/$([int]$i.number)`).
   Never print such text in a script that has the allow line unless it is cleaned.
 - Every run gets `PECOFENCE=1`, `PECOFENCE_ACTION` (empty on a timed run), `PECOFENCE_DATA` (a folder
-  of this fence's own: keep state there), `PECOFENCE_THEME` (light|dark), `PECOFENCE_FENCE` (its id).
+  of this fence's own: keep state there), `PECOFENCE_THEME` (light|dark), `PECOFENCE_FENCE` (its id),
+  `PECOFENCE_WIDTH` and `PECOFENCE_HEIGHT` (its content, in DIPs). `<pecofence.footer>hidden</pecofence.footer>`
+  in the header leaves out the line at the bottom.
 - Streaming: a comment `<pecofence.type>streamable</pecofence.type>` in the first 8 KB keeps the script
   running with no time limit until its fence is deleted or gets another script, `tools.enabled` goes
   off or PecoFence exits; a script that ends by itself starts again after `scriptInterval` minutes.
   Lines show as they are printed; a `~~~` line makes the next line start a new screen, so print `~~~`
-  before each refresh of the block. `action=` clicks arrive as lines on standard input. In Windows
+  before each refresh of the block. `action=` clicks arrive as lines on standard input, and with
+  `<pecofence.theme>notify</pecofence.theme>` or `<pecofence.size>notify</pecofence.size>` in the header also
+  `{"type":"theme","value":"dark"}` and `{"type":"size","width":320,"height":180}`. In Windows
   PowerShell read them without blocking:
   `$in = New-Object IO.StreamReader([Console]::OpenStandardInput()); $pending = $in.ReadLineAsync()`,
   then in the loop `if ($pending.IsCompleted) { $a = $pending.Result; $pending = $in.ReadLineAsync() }`

@@ -2436,6 +2436,7 @@ impl FenceViewState {
                         under: c.under,
                         blur: c.blur,
                         image: picture(&self.script_images, key, c.image_height),
+                        field: c.field,
                     })
                     .collect()
             })

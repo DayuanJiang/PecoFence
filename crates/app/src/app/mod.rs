@@ -4838,6 +4838,7 @@ impl App {
             }
             Command::ScriptPicturesReady { fence, serial } => self.rows_ready(fence, serial),
             Command::FenceInkChanged { fence, light_text } => {
+                self.script_ink_changed(fence, light_text);
                 self.plugin_ink_changed(fence, light_text)
             }
             Command::PluginLineClosed {
