@@ -185,8 +185,8 @@ keyboard focus, and puts it back under them when it rolls up; a tab uses its hos
 setting; until 0.5.6 it worked only for a fence docked at the top of its screen), `excludeFromQuickHide`, `opacity`
 default/clear/solid/transparent (transparent: no glass, rim or shadow until the pointer is over the
 fence), `tint` `"#RRGGBB"` or `null`, `tintTitleOnly` (the tint washes only the title row),
-`tabColor` `"#RRGGBB"` or `null` (the bar under the fence's tab in a tab strip; `null` follows its
-tint), `titleColor` theme/tint/white/black/`"#RRGGBB"`, `titleSize` small/normal/large/extraLarge,
+`tabColor` `"#RRGGBB"` or `null` (the bar under the fence's tab in a tab strip; `null` follows the
+tint of its window), `titleColor` theme/tint/white/black/`"#RRGGBB"`, `titleSize` small/normal/large/extraLarge,
 `textSize` small/normal/large/extraLarge (note and script fences: the size of their text, check
 boxes and clickable rows, 12/14/18/24 DIPs; normal by default; other fences refuse it, and a
 clock's text follows the size of its fence instead),

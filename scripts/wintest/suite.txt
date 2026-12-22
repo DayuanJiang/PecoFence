@@ -371,6 +371,9 @@ polish-push-room   2   ec2    release polish-fence-motion.ps1        --var Part=
 polish-drop-glide  1   ec2    release polish-fence-motion.ps1        --var Part=C
 stack-expand-207   2   ec2    release 207-stack-expand.ps1
 tab-fit-208        1   ec2    release 208-tab-fit.ps1
+# Feedback #385: 标签页颜色 on 「跟随色调」 is the window's 色调 for every tab, also when it is chosen on another tab's page; a tab's own colour and the tint a fence brings into the window stay. Tabs along the top, and in a left column.
+tab-colour         1   ec2    release fb385-tab-colour.ps1
+tab-colour-left    1   ec2    release fb385-tab-colour.ps1           --var Bar=left
 polish-lock-edges  2   ec2    release polish-lock-edges.ps1
 polish-metrics     2   ec2    release polish-metrics.ps1
 polish-quit-name   1   ec2    release polish-quit-namebox.ps1
@@ -465,6 +468,8 @@ shell-files-K      2   ec2    release shell-files.ps1                --var Part=
 shell-files-P      2   ec2    release shell-files.ps1                --var Part=P
 shell-files-F      3   ec2    release shell-files.ps1                --extra @shellext --var Part=F
 shell-files-T      3   ec2    release shell-files.ps1                --var Part=T
+# GitHub #355: 清空回收站 with 30,000 entries in the bin: Windows reads them all for more than 10 s without a window after its question, and the helper goes on until the bin is empty (0.5.6 ended it after 10 s: 4 of 8 checks fail there); the full bin is known without Windows counting it; a folder of 20,000 files deleted for good.
+big-bin            5   ec2    release gh355-big-bin.ps1
 shell-drop-A       2   ec2    release shell-drop.ps1                 --var Part=A
 shell-drop-F       1   ec2    release shell-drop.ps1                 --var Part=F
 shell-drop-Z       2   ec2    release shell-drop.ps1                 --var Part=Z
@@ -1005,5 +1010,7 @@ tool-tabs-056      3   manual release tool-tabs.ps1                  --var Run=D
 tool-tabs-store    6   manual release tool-tabs.ps1                  --var Run=S
 # Settings › 栅栏: the fences as a list beside the settings, and several fences edited together (built on the batch editing of pull request #334): a click edits one fence, a check box adds a fence (a tab with its window), the bar, 不同设置, one change for every edited fence and its 撤销 (sizes and places too, a rolled fence with 向上展开), 所有栅栏, fences deleted meanwhile, the keyboard, the drop-down of a narrow window, 30 fences with the filter. On a build before the list the checks from A3 on fail.
 fence-page-batch   6   ec2    debug   fence-page-batch.ps1
+# GitHub #350: the lists of Settings opened with the mouse at their arrow: short and long presses, a hand that moves a little, the window behind another one, the processor busy, the program sending its state meanwhile. Every press leaves the list open (the report's fault was not seen here).
+settings-lists     4   ec2    debug   gh350-drop-down.ps1
 # The same at 150 %.
 fence-page-batch-150 7 resize debug   free-placement.ps1             --part C --steps fence-page-batch.ps1 --var Scale=150

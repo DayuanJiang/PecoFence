@@ -827,11 +827,20 @@ impl App {
         if follow {
             title_rgb = tint;
         }
-        // The other tabs whose title follows the window's tint follow the new one.
+        // The other tabs whose title follows the window's tint follow the new one, and so does
+        // the tint a tab keeps for itself (its colour bar has it) when it was the window's. One
+        // that came into the window with another tint keeps that until a tint is chosen on its
+        // own page.
         for tab in self.state.tabs_of(host) {
             let (tab_tint, tab_title, tab_size) = self.style_of(tab);
-            if tab != host && tab_title.is_some() && tab_title == old_tint {
-                self.state.set_style(tab, tab_tint, tint, tab_size);
+            let follows = |own: Option<[u8; 3]>| own.is_some() && own == old_tint;
+            let title = if follows(tab_title) { tint } else { tab_title };
+            let own = match tab == fence || follows(tab_tint) {
+                true => tint,
+                false => tab_tint,
+            };
+            if tab != host && (own, title) != (tab_tint, tab_title) {
+                self.state.set_style(tab, own, title, tab_size);
                 self.refresh_fence(tab);
             }
         }

@@ -6,10 +6,13 @@ impl App {
     /// Tab strip of a host window: the host first, then its hosted fences.
     pub(super) fn tab_views(&self, host: FenceId) -> Vec<TabView> {
         // Every tab of a window bound to virtual desktops carries the Task View glyph.
-        let bound = self
-            .state
-            .fence(self.state.host_of(host))
-            .is_some_and(|h| !h.virtual_desktops.is_empty());
+        let window = self.state.fence(self.state.host_of(host));
+        let bound = window.is_some_and(|h| !h.virtual_desktops.is_empty());
+        // 标签页颜色 on 「跟随色调」 is the tint the settings show for the tab: its window's
+        // (feedback #385). A tab that was a tinted fence brings that colour with it.
+        let window_tint = window
+            .and_then(|h| h.appearance.as_ref())
+            .and_then(|a| a.tint_rgb);
         self.state
             .tabs_of(host)
             .into_iter()
@@ -19,7 +22,9 @@ impl App {
                 folder: self.state.portal_path(f.id),
                 // A navigated portal's tab names the subfolder actually shown / dropped into.
                 title: self.state.display_title(f),
-                color: f.appearance.as_ref().and_then(|a| a.tab_rgb.or(a.tint_rgb)),
+                color: (f.appearance.as_ref())
+                    .and_then(|a| a.tab_rgb.or(a.tint_rgb))
+                    .or(window_tint),
                 title_size: fence_style_for(f).title_size,
                 title_color: fence_style_for(f).title_color,
                 // A regular fence showing a folder opened in it gets the folder icon too, so its

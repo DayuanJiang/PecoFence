@@ -675,6 +675,9 @@ impl App {
                         tracing::info!(
                             monitor = ?m.rect,
                             class = %class,
+                            // Where the player stands: under a window that covers it nobody
+                            // sees it, although it is there (feedback #393).
+                            layers = %desktop::describe_desktop_windows(),
                             "live wallpaper found; backdrops follow it"
                         );
                         LiveWallpaper {
