@@ -379,7 +379,7 @@ tab-row-handle-150 3   resize release free-placement.ps1             --part C --
 tab-colour         1   ec2    release fb385-tab-colour.ps1
 tab-colour-left    1   ec2    release fb385-tab-colour.ps1           --var Bar=left
 polish-lock-edges  2   ec2    release polish-lock-edges.ps1
-# Feedback #143 point 1: 「锁定位置和大小」 also holds the tabs. Not locked, a drag along the row moves a tab and a drag down tears it off, as before; locked, both leave the tabs where they are and the pressed tab is the one shown, and the tab menu's entry still splits a tab out. Five checks fail on a build without the change (the drags reorder and tear off in a locked fence too).
+# Feedback #143 point 1: 「锁定位置和大小」 also holds the tabs. Not locked, a drag along the row moves a tab and a drag down tears it off, as before; locked, both leave the tabs where they are and the pressed tab is the one shown, and the tab menu's entry still splits a tab out. The tab of a tool, the fence rolled up, the tabs in a column on the left and another fence dropped on the locked fence's title too. Eight checks fail on a build without the change (the drags reorder and tear off in a locked fence too).
 locked-tabs        2   ec2    release fb143-locked-tabs.ps1
 # The same at 150 % (a session of 2400x1350).
 locked-tabs-150    3   resize release free-placement.ps1             --part C --steps fb143-locked-tabs.ps1 --var Scale=150

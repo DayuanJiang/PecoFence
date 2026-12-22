@@ -7,7 +7,11 @@
 #   C  locked: a drag 80 DIPs down off the row tears nothing off
 #   D  locked: the tab menu's "Detach into its own fence" still splits the tab out
 #   E  not locked again: the drag down tears the tab off (as before)
-# B and C fail on a build without the change. Works at 100 % and 150 %.
+#   F  locked: a tool's tab (a note) stays too, a click on it shows it
+#   G  locked and rolled up: a refused drag let go off the row opens nothing, a click on a tab opens the fence
+#   H  another fence dropped on the locked fence's title still becomes a tab, and Ctrl+Z takes it out again
+#   I  the tabs in a column on the left: a drag down the column and one out of it leave the order
+# B, C, F, G and I fail on a build without the change. Works at 100 % and 150 %.
 #   run.sh tests/fb143-locked-tabs.ps1                     the checks, about 2 minutes
 #   run.sh --var Part=R [--var Look=dark] ...              the recording for a before / after clip
 trap { PfTrap $_; continue }
@@ -150,6 +154,65 @@ $last = LastOther
 DragPill $last 10 80
 Park
 Check 'E the tab is a fence of its own' ((VisFences) -eq $wins + 1 -and @((DumpOf $H).tabs).Count -eq 2) "fence windows: $(VisFences), before: $wins; tabs: $(Order)"
+Pf fence merge $last --into $H | Out-Null; Start-Sleep -Seconds 1
+
+Case 'F locked: the tab of a tool stays too'
+Pf fence create --tool note --title Note --text 'hold on' --rect "$(D 80),$(D 560),$(D 300),$(D 180)" | Out-Null; Start-Sleep -Seconds 1
+Pf fence merge Note --into $H | Out-Null; Start-Sleep -Seconds 2
+Pf fence set $H locked true | Out-Null; Start-Sleep -Milliseconds 700
+Pf fence move $H --rect "$(D 420),$(D 160),$(D 560),$(D 240)" | Out-Null; Start-Sleep -Seconds 1
+FenceIds; Park
+$start = Order; $wins = VisFences
+DragPill 'Note' (-150) 0
+Park
+Check 'F a drag along the row leaves the order' ((Order) -eq $start) "order: $(Order), before: $start"
+DragPill 'Note' 10 90
+Park
+Check 'F a drag down tears the note off nothing' ((VisFences) -eq $wins -and (Order) -eq $start) "fence windows: $(VisFences), before: $wins; order: $(Order)"
+$p = Pill $Others[0]; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 900
+$one = Shown
+$p = Pill 'Note'; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 900
+Check 'F a click still switches, to the note and away from it' ($one -eq $Others[0] -and (Shown) -eq 'Note') "$one, then $(Shown)"
+
+Case 'G locked and rolled up'
+Pf settings set rollUp.hoverPeek false | Out-Null
+Pf fence roll $H | Out-Null; Start-Sleep -Seconds 1
+Park
+$h0 = (DumpOf $H).b - (DumpOf $H).t
+DragPill $Others[0] 10 90
+$h1 = (DumpOf $H).b - (DumpOf $H).t
+Check 'G a drag of a tab let go under the row opens nothing' ($h1 -eq $h0) "height $h0 -> $h1"
+Park
+$p = Pill $H; [G]::Click($p[0], $p[1]); Start-Sleep -Seconds 1
+$h2 = (DumpOf $H).b - (DumpOf $H).t
+Check 'G a click on a tab opens the fence' ($h2 -gt $h0 + (D 40)) "height $h0 -> $h2"
+
+Case 'H another fence dropped on the title of the locked fence'
+Pf fence create --title Late --rect "$(D 60),$(D 160),$(D 260),$(D 200)" | Out-Null; Start-Sleep -Seconds 1
+FenceIds; Park
+$wins = VisFences; $start = Order
+$a = DumpOf 'Late'; $q = Pill $H
+$x = $a.l + (D 60); $y = $a.t + (D 18)
+[G]::MoveTo($x, $y); Start-Sleep -Milliseconds 300; MDown; Nap 200
+Glide $x $y $q[0] $q[1] 24 30; Start-Sleep -Milliseconds 800; Shot 'h-over-the-locked-title'; MUp; Start-Sleep -Milliseconds 1500
+Park
+Check 'H it is a tab of the locked fence' ((VisFences) -eq $wins - 1 -and @((DumpOf $H).tabs) -contains 'Late') "fence windows: $(VisFences), before: $wins; order: $(Order)"
+Chord 0x11 0x5A; Start-Sleep -Seconds 2
+Check 'H Ctrl+Z takes it out again' ((VisFences) -eq $wins -and (Order) -eq $start) "fence windows: $(VisFences); order: $(Order), before: $start"
+
+Case 'I the tabs in a column on the left'
+Pf fence delete Late | Out-Null
+Pf settings set tabBar left | Out-Null; Start-Sleep -Seconds 2
+Park
+$start = Order; $wins = VisFences
+$d = DumpOf $H; $first = @($d.tabs)[0]
+$x = [int]($d.l + $d.ox + 50 * $K); $y = [int]($d.t + $d.oy + ($d.rects[0][0] + $d.rects[0][1] / 2) * $K)
+foreach ($to in @(@($x, ($y + (D 80))), @(($x + (D 200)), $y))) {
+  [G]::MoveTo($x, $y); Start-Sleep -Milliseconds 300; MDown; Nap 250
+  Glide $x $y $to[0] $to[1] 16 30; Nap 500; MUp; Start-Sleep -Milliseconds 900
+}
+Park
+Check 'I the column keeps its order and its tabs' ((Order) -eq $start -and (VisFences) -eq $wins) "order: $(Order), before: $start; fence windows: $(VisFences), before: $wins"
 }
 
 if ($Part -eq 'R') {
