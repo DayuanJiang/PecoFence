@@ -122,7 +122,7 @@ from a few central places of the program:
   `hide_real_icons`, `keep_icons_hidden`, `hide_inbox_when_icons_shown`, `offer_new_fence`,
   `per_desktop_fences`, `feature_tips`, `undo_notices`, `idle_opacity`, `auto_check_updates`,
   `show_tray_icon`,
-  `snapping.enabled`, `snapping.gap_px`, `snapping.size_to_cells`, `snapping.guide_lines`, `snapping.allow_overlap`,
+  `snapping.enabled`, `snapping.gap_px`, `snapping.one_pixel_gap`, `snapping.size_to_cells`, `snapping.guide_lines`, `snapping.allow_overlap`,
   `zorder`, `autostart`, `peek.enabled`, `peek.dim`, `peek.double_ctrl`, `peek.custom_hotkey`,
   `windows_desktop_hotkey`, `icons.tint_rgb`, `icons.tint_strength`, `icons.chameleon`,
   `icons.shortcut_arrows`, `tools.enabled`, `tools.clock_seconds`, `tools.dialog_jump`,

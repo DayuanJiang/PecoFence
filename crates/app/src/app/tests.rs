@@ -561,6 +561,21 @@ mod ipc {
         assert_eq!(kept.icon_size, 96);
         let back = patch_settings_path(&kept, "newFences", json!(null)).unwrap();
         assert_eq!(back, Settings::default());
+        // 0.5 is one screen pixel: a switch beside a gap of 1, which any other gap ends.
+        let patch = |from: &Settings, path: &str, value| patch_settings_path(from, path, value);
+        let half = patch(&Settings::default(), "snapping.gapPx", json!(0.5)).unwrap();
+        assert_eq!(
+            (half.snapping.gap_px, half.snapping.one_pixel_gap),
+            (1, true)
+        );
+        let on = patch(&Settings::default(), "snapping.onePixelGap", json!(true)).unwrap();
+        assert_eq!(on, half);
+        let one = patch(&half, "snapping.gapPx", json!(1)).unwrap();
+        assert_eq!(
+            (one.snapping.gap_px, one.snapping.one_pixel_gap),
+            (1, false)
+        );
+        assert!(patch(&half, "snapping.gapPx", json!(1.5)).is_err());
         // One already stored outside them does not block other paths.
         let mut stored = Settings::default();
         stored.snapping.gap_px = 1000;

@@ -11,8 +11,11 @@ pub(super) const MAX_SNAP_GAP_DIP: i32 = 64;
 
 /// `snapping.gapPx` as the gap (DIPs) fence windows keep to each other and the work-area edges
 /// while snapping.
-pub(super) fn snap_gap_dip(snapping: &pecofence_core::SnappingSettings) -> i32 {
-    snapping.gap_px.clamp(0, MAX_SNAP_GAP_DIP)
+pub(super) fn snap_gap_dip(snapping: &pecofence_core::SnappingSettings) -> f32 {
+    if snapping.one_pixel_gap {
+        return 0.5;
+    }
+    snapping.gap_px.clamp(0, MAX_SNAP_GAP_DIP) as f32
 }
 
 /// A script error on the settings page (`pageError`): its JavaScript error type and position
@@ -1841,7 +1844,7 @@ impl App {
             .behavior
             .snap_gap_dip
             .set(snap_gap_dip(&new.snapping));
-        pecofence_core::geometry::set_edge_gap_max(snap_gap_dip(&new.snapping));
+        pecofence_core::geometry::set_edge_gap_max(new.snapping.gap_px);
         self.ctx
             .behavior
             .size_to_cells

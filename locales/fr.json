@@ -211,6 +211,7 @@
   "显示对齐参考线": "Afficher les repères d’alignement",
   "栅栏间距": "Espace entre les groupes",
   "移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离": "Distance conservée entre les groupes et avec les bords de l’écran lors du déplacement ou du redimensionnement",
+  "栅栏之间、栅栏与屏幕边缘只留一个屏幕像素；缩放低于 150% 的屏幕上和 1 px 一样": "Un pixel d’écran entre les groupes et jusqu’aux bords. Sur les écrans dont l’échelle est inférieure à 150 %, c’est identique à 1 px",
   "栅栏间距，0 到 64 像素": "Espace entre les groupes, de 0 à 64 pixels",
   "允许栅栏重叠": "Autoriser le chevauchement des groupes",
   "松手后栅栏留在原地，可以叠在别的栅栏上，最后点过的在最上面。关闭后，叠在一起的栅栏会分开": "Un groupe reste là où vous le lâchez, même sur un autre groupe ; celui sur lequel vous avez cliqué en dernier est au premier plan. Quand vous désactivez cette option, les groupes superposés s’écartent",

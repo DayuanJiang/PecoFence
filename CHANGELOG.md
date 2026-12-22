@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- 栅栏间距 has 0.5 px: one screen pixel between fences and to the screen edges (GitHub #269, #310, pull request #334 by @LunaticGhoulPiano). On a screen scaled to 150 % or more a gap of 1 px is two screen pixels, the finest there was. At 100 % and 125 % 0.5 px is the same as 1 px, and the row says so while it is chosen. `pecofence-cli settings set snapping.gapPx 0.5` sets it too.
+  - config.json keeps it as `gapPx` 1 with `onePixelGap` true: 0.5.6 and earlier refuse a file with a fraction in `gapPx`, and read this one as 1 px.
+  - For the desktop tests: the new steps file `gh269-one-pixel-gap.ps1` (the lines `one-pixel-gap` and `one-pixel-gap-150`).
 - New fences can take the look and layout of a fence that is tuned already (feedback #286: 「能不能直接出个全局通用开关，这样就不用每次新建栅栏都要点应用全局/微调了」, #293, #279; up to 0.5.6 only 默认图标大小 was kept for them). 设置 › 栅栏 has the row 「新栅栏也用这些设置」 after 应用到所有栅栏: 「用于新栅栏」 keeps the 外观 and 布局 of the fence for every fence made from then on, by the mouse, the menus, the command line, 快速添加, a folder, a smart fence, a new tab or a tool. Fences that exist do not change. The row says whether new fences look like this fence or which fence the settings were kept from, and 「恢复默认」 takes them back.
   - 默认图标大小 moves with it and can still be changed on its own. A folder fence shows by name when the kept order is by hand; a smart fence stays newest first.
   - `settings.newFences` in config.json (`pecofence-cli settings set newFences null` clears it). 0.5.6 and earlier do not know it and drop it when they save.

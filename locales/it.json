@@ -210,6 +210,7 @@
   "显示对齐参考线": "Mostra le guide di allineamento",
   "栅栏间距": "Distanza tra i riquadri",
   "移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离": "Distanza da mantenere tra i riquadri e dai bordi dello schermo quando li sposti o ne modifichi le dimensioni",
+  "栅栏之间、栅栏与屏幕边缘只留一个屏幕像素；缩放低于 150% 的屏幕上和 1 px 一样": "Un pixel dello schermo tra i riquadri e dai bordi. Sugli schermi con scala inferiore al 150% equivale a 1 px",
   "栅栏间距，0 到 64 像素": "Distanza tra i riquadri, da 0 a 64 pixel",
   "允许栅栏重叠": "Consenti la sovrapposizione dei riquadri",
   "松手后栅栏留在原地，可以叠在别的栅栏上，最后点过的在最上面。关闭后，叠在一起的栅栏会分开": "Un riquadro resta dove lo rilasci, anche sopra un altro; quello su cui hai fatto clic per ultimo sta in primo piano. Quando disattivi l’opzione, i riquadri sovrapposti si separano",

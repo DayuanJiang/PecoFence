@@ -994,6 +994,11 @@ pub struct SnappingSettings {
     pub enabled: bool,
     /// Gap, in DIPs, fences keep to each other and the screen edges while snapping.
     pub gap_px: i32,
+    /// 「0.5 px」 in 栅栏间距 (GitHub #269, #310): the gap is one screen pixel on every screen,
+    /// whatever its scale; `gapPx` then holds 1. A key of its own because a fraction in
+    /// `gapPx` makes versions up to 0.5.6 refuse the whole file.
+    #[serde(default)]
+    pub one_pixel_gap: bool,
     /// Resizing keeps whole icon columns and rows.
     pub size_to_cells: bool,
     /// Guide lines along the edges a dragged or resized fence is level with and the screen
@@ -1012,6 +1017,7 @@ impl Default for SnappingSettings {
         Self {
             enabled: true,
             gap_px: 8,
+            one_pixel_gap: false,
             size_to_cells: false,
             guide_lines: true,
             allow_overlap: false,

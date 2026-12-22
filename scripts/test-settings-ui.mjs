@@ -22,7 +22,7 @@ const fixture = {
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
-    snapping: { enabled: true, gapPx: 8, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false },
+    snapping: { enabled: true, gapPx: 8, onePixelGap: false, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false },
     tools: { enabled: false, clockSeconds: false, dialogJump: false, everything: false, allowSystem: false },
   },
   rules: {
@@ -425,6 +425,28 @@ async function runTests() {
     assert(!push.closest('.card').classList.contains('disabled') && push.getAttribute('aria-checked') === 'true', 'The push card changed with the switch');
     win.testRefresh(); await settle();
     assert(toggle.classList.contains('on'), 'A refresh lost the switch');
+    doc = await reset();
+  });
+  await test('Fence gap 0.5 px is one screen pixel: a gap of 1 with its own switch, which every other gap ends', async () => {
+    doc = await reset();
+    const win = frame.contentWindow;
+    const select = doc.querySelector('[data-bind="snapping.gapPx"]'), box = doc.getElementById('gapCustom'), help = select.closest('.card').querySelector('.s');
+    const last = () => win.testMessages.filter(m => m.type === 'patchSettings').at(-1)?.settings.snapping;
+    const pick = async v => { select.value = v; select.dispatchEvent(new win.Event('change', { bubbles: true })); await settle(); };
+    const usual = help.textContent;
+    await pick('0.5');
+    assert(last().gapPx === 1 && last().onePixelGap === true, 'Posted ' + JSON.stringify(last()));
+    win.testRefresh(); await settle();
+    assert(select.value === '0.5' && select.selectedOptions[0].textContent === '0.5 px' && !select.querySelector('[data-custom]'), 'The list shows ' + select.value);
+    assert(help.textContent.includes('一个屏幕像素') && help.textContent.includes('150%'), 'The row does not say what 0.5 px is: ' + help.textContent);
+    await pick('1');
+    assert(last().gapPx === 1 && last().onePixelGap === false && help.textContent === usual, 'Back at 1 px: ' + JSON.stringify(last()));
+    await pick('custom');
+    box.value = '0.5'; box.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await settle();
+    assert(last().onePixelGap === true && select.value === '0.5' && box.hidden, 'A typed 0.5: ' + JSON.stringify(last()));
+    await pick('custom');
+    box.value = '20'; box.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await settle();
+    assert(last().gapPx === 20 && last().onePixelGap === false && select.value === '20', 'A typed 20: ' + JSON.stringify(last()));
     doc = await reset();
   });
   await test('Fence gap takes a typed number through the custom entry', async () => {

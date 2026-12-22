@@ -2349,12 +2349,17 @@ fn corners_of_a_narrow_window_leave_the_edge_between_them() {
 /// is 5 px (4.5 rounded), where a move used to cut it to 4 and a resize used 5.
 #[test]
 fn snap_gap_is_rounded_at_fractional_scales() {
-    assert_eq!(snap_gap_px(8, 1.0), 8);
-    assert_eq!(snap_gap_px(8, 1.25), 10);
-    assert_eq!(snap_gap_px(3, 1.5), 5);
-    assert_eq!(snap_gap_px(2, 1.25), 3);
-    assert_eq!(snap_gap_px(6, 1.75), 11);
-    assert_eq!(snap_gap_px(0, 1.5), 0);
+    assert_eq!(snap_gap_px(8.0, 1.0), 8);
+    assert_eq!(snap_gap_px(8.0, 1.25), 10);
+    assert_eq!(snap_gap_px(3.0, 1.5), 5);
+    assert_eq!(snap_gap_px(2.0, 1.25), 3);
+    assert_eq!(snap_gap_px(6.0, 1.75), 11);
+    assert_eq!(snap_gap_px(0.0, 1.5), 0);
+    // 「0.5 px」: one screen pixel, where a gap of 1 is two from 150 % on.
+    for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+        assert_eq!(snap_gap_px(0.5, scale), 1);
+    }
+    assert_eq!(snap_gap_px(1.0, 1.5), 2);
 }
 
 /// The lock glyph follows its hover fade, except while the lock has just refused a drag: then

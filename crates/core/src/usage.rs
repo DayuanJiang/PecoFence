@@ -266,6 +266,7 @@ const REPORTED_SETTINGS: &[&str] = &[
     "liveWallpaper.fps",
     "snapping.enabled",
     "snapping.gapPx",
+    "snapping.onePixelGap",
     "snapping.sizeToCells",
     "snapping.guideLines",
     "snapping.allowOverlap",
