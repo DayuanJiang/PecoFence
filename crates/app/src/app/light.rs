@@ -151,10 +151,7 @@ impl App {
     ) -> Option<u32> {
         let running = self.light.running.get(&fence)?;
         let manifest = self.light.host.as_ref()?.manifest(fence)?;
-        (manifest.id == id
-            && manifest.version == version
-            && (running.1 || manifest.permissions.background))
-            .then_some(running.3)
+        (manifest.id == id && manifest.version == version).then_some(running.3)
     }
 
     /// The app's side of the `pf` calls (made with the first plugin or web page call).

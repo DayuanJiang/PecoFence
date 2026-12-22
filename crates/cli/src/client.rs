@@ -174,7 +174,7 @@ fn exchange(name: &str, line: &str, deadline: Option<u64>) -> Result<Response, I
     exchange_connected(pipe, name, line).map_err(|e| {
         if deadline.is_some() {
             e.details(serde_json::json!({"outcome":"unknown"}))
-                .hint("Check the plugin state before retrying a write.")
+                .hint("The plugin may have done it: read its state before you repeat a call that changes something")
         } else {
             e
         }

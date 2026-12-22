@@ -856,8 +856,22 @@ impl WebFence {
         }
     }
 
+    /// A method call is on its way to a hidden page: it goes on if it was suspended, and is
+    /// suspended again 30 s after the call's time.
+    pub fn wake_for(&self, call: Duration) {
+        if self.runs() {
+            return;
+        }
+        if let Some(live) = self.live.borrow().as_ref() {
+            let _ = live.webview.resume();
+        }
+        let ms = call.as_millis().min(u128::from(u32::MAX / 2)) as u32;
+        window::set_timer(self.hwnd, TIMER_WEB_SUSPEND, SUSPEND_AFTER_MS + ms);
+        tracing::debug!(plugin = %self.plugin.id, fence = %self.fence, "web plugin: a hidden page goes on for a method call");
+    }
+
     pub fn post_method(&self, msg: serde_json::Value) -> bool {
-        if !self.methods_ready.get() || !self.runs() {
+        if !self.methods_ready.get() {
             return false;
         }
         self.live.borrow().as_ref().is_some_and(|live| {

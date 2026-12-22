@@ -10,7 +10,7 @@ use pecofence_core::plugins::Permissions;
 use rquickjs::{CaughtError, Context, Ctx, Exception, Function, Object, Persistent, Runtime};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -328,13 +328,24 @@ impl Shared {
     }
 }
 
+/// A call of one of the plugin's methods, until the plugin has time for it.
+struct MethodCall {
+    id: String,
+    name: String,
+    args: Value,
+    deadline: Instant,
+    live: std::sync::Weak<()>,
+}
+
 struct Plugin {
     fence: FenceId,
     number: u32,
     id: String,
     /// The run going on or made last (`call`'s `what`): the log of a stop names it.
     last_run: String,
-    // The context is dropped before its runtime.
+    /// The calls of its methods that wait for its time, in their order.
+    methods: VecDeque<MethodCall>,
+    // The context is dropped before its runtime, and what is kept of it before both.
     method_dispatch: Option<Persistent<Function<'static>>>,
     ctx: Context,
     rt: Runtime,
@@ -450,6 +461,7 @@ impl Plugin {
             number: s.number,
             id: s.id.clone(),
             last_run: MAIN.to_string(),
+            methods: VecDeque::new(),
             method_dispatch: None,
             ctx,
             rt,
@@ -871,7 +883,54 @@ impl Plugin {
         let s = self.shared.borrow();
         let timers = s.timers.iter().filter(|_| self.runs()).map(|t| t.next);
         let view = s.view.as_ref().and(self.sent).map(|at| at + SHOW_GAP);
-        timers.chain(view).chain(self.paced.next_due()).min()
+        // A call waits for the rest of this second when the plugin's time is used up.
+        let call = (self.methods.front()).map(|_| {
+            if self.has_time(Instant::now()) {
+                Instant::now()
+            } else {
+                self.second.0 + Duration::from_secs(1)
+            }
+        });
+        let paced = self.paced.next_due();
+        timers.chain(view).chain(paced).chain(call).min()
+    }
+
+    /// Whether a method call may start now: a whole run's time is left in this second, and
+    /// another one for the plugin's own timers.
+    fn has_time(&self, now: Instant) -> bool {
+        now >= self.second.0 + Duration::from_secs(1)
+            || BUDGET.saturating_sub(self.second.1) >= CALL_LIMIT * 2
+    }
+
+    /// Hands the method calls that wait to the plugin, one run each, while it has time: many
+    /// calls one after another do not stop it for being busy, as its user's own events do not.
+    /// A hidden plugin gets them too.
+    fn run_methods(&mut self) -> Result<(), Stopped> {
+        while self.has_time(Instant::now())
+            && let Some(call) = self.methods.pop_front()
+        {
+            let MethodCall {
+                id,
+                name,
+                args,
+                deadline,
+                live,
+            } = call;
+            let waits = move || live.strong_count() > 0 && Instant::now() < deadline;
+            if !waits() {
+                let expired = Some(json!({ "status": "expired" }).to_string());
+                self.shared.borrow_mut().method_replies.push((id, expired));
+                continue;
+            }
+            let Some(dispatch) = self.method_dispatch.clone() else {
+                continue;
+            };
+            self.call("plugin method", move |ctx| {
+                let waits = Function::new(ctx.clone(), waits)?;
+                (dispatch.restore(ctx)?).call((id, name, args.to_string(), waits))
+            })?;
+        }
+        Ok(())
     }
 
     /// The pointer's row and the wheel's steps that may go to the plugin now.
@@ -985,36 +1044,19 @@ pub fn run(rx: Receiver<Command>, host: Arc<dyn Host>, format: Format, out: impl
                 deadline,
                 live,
             })) => {
-                if let Some(p) = plugins
-                    .iter_mut()
-                    .find(|p| p.fence == fence && p.number == generation)
-                {
-                    if Instant::now() >= deadline || live.strong_count() == 0 {
-                        out(Output::MethodReply(
-                            fence,
-                            generation,
-                            id,
-                            json!({"status":"expired"}),
-                        ));
-                    } else if !p.runs() {
-                        out(Output::MethodReply(
-                            fence,
-                            generation,
-                            id,
-                            json!({"status":"not_ready"}),
-                        ));
-                    } else if let Some(dispatch) = p.method_dispatch.clone()
-                        && let Err(why) = p.call("plugin method", move |ctx| {
-                            let still_waiting = Function::new(ctx.clone(), move || {
-                                live.strong_count() > 0 && Instant::now() < deadline
-                            })?;
-                            dispatch
-                                .restore(ctx)?
-                                .call((id, name, args.to_string(), still_waiting))
-                        })
-                    {
-                        failed.push((fence, generation, why));
-                    }
+                let mut plugins = plugins.iter_mut();
+                if let Some(p) = plugins.find(|p| p.fence == fence && p.number == generation) {
+                    p.methods.push_back(MethodCall {
+                        id,
+                        name,
+                        args,
+                        deadline,
+                        live,
+                    });
+                } else {
+                    // Not there (any more): the caller does not wait for its time to run out.
+                    let gone = json!({ "status": "gone" });
+                    out(Output::MethodReply(fence, generation, id, gone));
                 }
             }
             Ok(Msg::Cmd(Command::Event(fence, name, data)))
@@ -1068,7 +1110,10 @@ pub fn run(rx: Receiver<Command>, host: Arc<dyn Host>, format: Format, out: impl
         }
         let now = Instant::now();
         for p in &mut plugins {
-            if let Err(why) = p.tick(now).and_then(|_| p.pace(now)) {
+            if let Err(why) = (p.tick(now))
+                .and_then(|_| p.pace(now))
+                .and_then(|_| p.run_methods())
+            {
                 failed.push((p.fence, p.number, why));
             }
         }
@@ -1302,11 +1347,63 @@ mod tests {
         assert_eq!(
             replies,
             vec![
+                ("previous", json!({"status":"gone"})),
                 ("late", json!({"status":"expired"})),
                 ("valid", json!({"status":"ok","result":1})),
-                ("hidden", json!({"status":"not_ready"}))
+                ("hidden", json!({"status":"ok","result":2}))
             ]
         );
+    }
+
+    /// Ten calls of 30 ms each, sent at once: more than a plugin may use in a second. They wait
+    /// for their turn and the plugin is not stopped, its own timer goes on.
+    #[test]
+    fn many_method_calls_wait_for_the_plugins_time() {
+        let (tx, rx) = channel();
+        let (out_tx, out_rx) = channel();
+        let host: Arc<dyn Host> = Arc::new(Fake::default());
+        let thread =
+            std::thread::spawn(move || run(rx, host, format, move |o| out_tx.send(o).unwrap()));
+        let fence = FenceId::new_v4();
+        let code = "pf.methods.handle('work', () => { const end = Date.now() + 30; while (Date.now() < end); return 1; });
+            let n = 0; pf.every(1, () => pf.show({ rows: [{ text: 'tick ' + ++n }] }));";
+        let start = Start {
+            fence,
+            code: code.into(),
+            shown: true,
+            number: 7,
+            ..Start::default()
+        };
+        tx.send(Command::Start(Box::new(start))).unwrap();
+        let live = Arc::new(());
+        for i in 0..10 {
+            tx.send(Command::Method {
+                fence,
+                generation: 7,
+                id: i.to_string(),
+                name: "work".into(),
+                args: json!({}),
+                deadline: Instant::now() + Duration::from_secs(30),
+                live: Arc::downgrade(&live),
+            })
+            .unwrap();
+        }
+        let (mut answers, mut ticks) = (Vec::new(), 0);
+        while answers.len() < 10 || ticks == 0 {
+            match out_rx.recv_timeout(Duration::from_secs(20)).unwrap() {
+                Output::MethodReply(_, _, id, answer) => {
+                    assert_eq!(answer["status"], "ok");
+                    answers.push(id);
+                }
+                Output::Show(..) => ticks += 1,
+                Output::Stopped(_, _, why) => panic!("stopped: {why:?}"),
+                _ => {}
+            }
+        }
+        let sent: Vec<String> = (0..10).map(|i| i.to_string()).collect();
+        assert_eq!(answers, sent);
+        tx.send(Command::Quit).unwrap();
+        thread.join().unwrap();
     }
 
     /// Interface 3: main.js may have 512 KB. Dense code of that size (11,000 small functions with

@@ -11,7 +11,6 @@ uuid = { workspace = true }
 pinyin = { workspace = true }
 ed25519-dalek = { workspace = true }
 schemars = { workspace = true, optional = true }
-jsonschema = { version = "0.33", default-features = false }
 
 [features]
 schema = ["dep:schemars"]

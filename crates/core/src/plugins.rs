@@ -3,6 +3,7 @@
 //! addresses of a plugin's files (from the reviewed commit, never from the index) and says what
 //! an update may do. It touches neither the network nor the disk.
 
+use crate::method_schema::MethodSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -465,45 +466,16 @@ pub struct Manifest {
     pub methods: Vec<PluginMethod>,
 }
 
+/// What the plugin offers other programs through `pecofence-cli plugin call`: main.js (or the
+/// page of a web plugin) handles it with `pf.methods.handle(name, fn)`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct PluginMethod {
     pub name: String,
     pub description: String,
     pub input_schema: MethodSchema,
     pub output_schema: MethodSchema,
     pub mutates: bool,
-}
-
-pub type MethodValidator = std::sync::Arc<jsonschema::Validator>;
-
-/// The signed index and installed manifest compare by their JSON. Compile once when
-/// the manifest is validated; method calls can reuse the same validator.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(transparent)]
-pub struct MethodSchema {
-    definition: serde_json::Value,
-    #[serde(skip)]
-    compiled: std::sync::OnceLock<Result<MethodValidator, String>>,
-}
-
-impl PartialEq for MethodSchema {
-    fn eq(&self, other: &Self) -> bool {
-        self.definition == other.definition
-    }
-}
-impl Eq for MethodSchema {}
-
-impl MethodSchema {
-    pub fn validator(&self) -> Result<MethodValidator, String> {
-        self.compiled
-            .get_or_init(|| {
-                jsonschema::draft202012::new(&self.definition)
-                    .map(std::sync::Arc::new)
-                    .map_err(|e| e.to_string())
-            })
-            .clone()
-    }
 }
 
 fn first_api() -> u32 {
@@ -918,14 +890,20 @@ pub fn check_manifest(m: &Manifest) -> Result<(), String> {
             || method.description.trim().is_empty()
         {
             return Err(format!(
-                "invalid or duplicate plugin method {name:?}, or missing description"
+                "{}: method {name:?}: a name is up to 64 letters, digits, _ or - (a letter first), each once, with a description",
+                m.id
             ));
         }
-        method
-            .input_schema
-            .validator()
-            .and_then(|_| method.output_schema.validator())
-            .map_err(|e| format!("method {name}: {e}"))?;
+        // A later interface may check more of JSON Schema than this one.
+        let sides = [
+            ("inputSchema", &method.input_schema),
+            ("outputSchema", &method.output_schema),
+        ];
+        for (side, schema) in sides.iter().filter(|_| m.api <= API) {
+            schema
+                .check()
+                .map_err(|e| format!("{}: method {name}: {side} {e}", m.id))?;
+        }
     }
     let short = |texts: &BTreeMap<String, String>, max: usize| {
         texts.values().all(|t| t.chars().count() <= max)
@@ -1399,33 +1377,32 @@ mod tests {
     }
 
     #[test]
-    fn method_schemas_are_local_validated_and_optional() {
-        let make = |input, duplicate| {
+    fn methods_are_checked_and_optional() {
+        let make = |change: fn(&mut serde_json::Value)| {
             manifest(|m| {
-                let method = json!({"name":"readNote", "description":"Read a note", "mutates":false,
-                "inputSchema":input,"outputSchema":{"type":"string"}});
-                m["methods"] = if duplicate {
-                    json!([method, method])
-                } else {
-                    json!([method])
-                };
+                m["methods"] = json!([{ "name": "readNote", "description": "Read a note", "mutates": false,
+                    "inputSchema": { "type": "object" }, "outputSchema": { "type": "string" } }]);
+                change(m);
             })
         };
         assert!(manifest(|_| {}).methods.is_empty());
-        let schema = json!({"$defs":{"id":{"type":"integer"}},"$ref":"#/$defs/id"});
-        let m = make(schema.clone(), false);
-        check_manifest(&m).unwrap();
-        let validator = m.methods[0].input_schema.validator().unwrap();
-        assert!(validator.is_valid(&json!(1)));
-        assert!(!validator.is_valid(&json!("1")));
-        assert!(check_manifest(&make(schema, true)).is_err());
-        for invalid in [
-            json!({"type":"unknown"}),
-            json!({"$ref":"file:///unavailable.json"}),
-            json!({"$ref":"https://example.invalid/unavailable.json"}),
-        ] {
-            assert!(check_manifest(&make(invalid, false)).is_err());
+        check_manifest(&make(|_| {})).unwrap();
+        let bad: [fn(&mut serde_json::Value); 5] = [
+            |m| m["methods"][0]["name"] = json!("read note"),
+            |m| m["methods"][0]["name"] = json!("1st"),
+            |m| m["methods"][0]["description"] = json!(" "),
+            |m| m["methods"] = json!([m["methods"][0], m["methods"][0]]),
+            |m| m["methods"][0]["outputSchema"] = json!({ "pattern": "a" }),
+        ];
+        for change in bad {
+            assert!(check_manifest(&make(change)).is_err());
         }
+        // What a later interface knows passes: its row says that it needs a newer PecoFence.
+        let later = make(|m| {
+            m["api"] = json!(API + 1);
+            m["methods"][0]["outputSchema"] = json!({ "pattern": "a" });
+        });
+        check_manifest(&later).unwrap();
     }
 
     /// A PNG's first 24 bytes (signature, IHDR's length and name, width, height) and `rest`.

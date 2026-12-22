@@ -689,8 +689,9 @@ impl App {
                         args,
                     } = request.method
                     && let Err(e) =
-                        self.start_method(&plugin_id, method, &fence, args, call.clone())
+                        self.start_method(&plugin_id, method.clone(), &fence, args, call.clone())
                 {
+                    super::plugin_methods::log_call(&plugin_id, &method, &fence, Some(&e));
                     call.respond(Err(e));
                 }
                 continue;
@@ -1475,7 +1476,7 @@ impl App {
 
     /// Fence selector; the alias `inbox` (any case) names the inbox fence whatever its
     /// localized title.
-    fn resolve_fence(&self, sel: &str) -> std::result::Result<FenceId, IpcError> {
+    pub(super) fn resolve_fence(&self, sel: &str) -> std::result::Result<FenceId, IpcError> {
         if is_inbox_alias(sel)
             && let Some(id) = self.state.inbox_id()
         {

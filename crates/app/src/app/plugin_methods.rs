@@ -2,7 +2,7 @@
 use super::{App, FenceId, TIMER_PLUGIN_METHODS};
 use crate::ipc_server::MethodConnection;
 use crate::web_plugin::WebFence;
-use pecofence_core::plugins::MethodValidator;
+use pecofence_core::method_schema::{MethodSchema, Mismatch};
 use pecofence_ipc::{ErrorCode, IpcError, Response};
 use pecofence_platform::window;
 use serde_json::{Value, json};
@@ -25,19 +25,57 @@ impl PartialEq for Runtime {
 }
 
 pub(super) struct PendingMethod {
+    plugin: String,
+    method: String,
     fence: FenceId,
     runtime: Runtime,
-    output: MethodValidator,
+    output: MethodSchema,
     client: MethodConnection,
     live: std::sync::Arc<()>,
     web_args: Option<(String, Value)>,
 }
 
-fn not_ready() -> IpcError {
-    IpcError::new(
-        ErrorCode::PluginNotReady,
-        "Plugin runtime or handler is unavailable on this fence",
-    )
+impl PendingMethod {
+    /// Answers the caller without the plugin, with the line for the log.
+    fn end(self, error: IpcError) {
+        log_call(&self.plugin, &self.method, &self.fence, Some(&error));
+        self.client.respond(Err(error));
+    }
+}
+
+/// One line for each call that failed (one that went well only at debug: a script may ask every
+/// second for weeks).
+pub(super) fn log_call(
+    plugin: &str,
+    method: &str,
+    fence: &dyn std::fmt::Display,
+    error: Option<&IpcError>,
+) {
+    match error {
+        None => tracing::debug!(plugin, method, %fence, "plugin method: answered"),
+        Some(e) => {
+            tracing::info!(plugin, method, %fence, outcome = ?e.code, error = %e.message, "plugin method: failed")
+        }
+    }
+}
+
+fn not_ready(why: &str) -> IpcError {
+    IpcError::new(ErrorCode::PluginNotReady, why)
+}
+
+const NO_HANDLER: &str =
+    "The plugin declares this method and has no handler for it (pf.methods.handle)";
+const NOT_STARTED: &str = "The plugin is not running on this fence yet, or it stopped: look at the fence and try again in a moment";
+
+/// The arguments or the result do not fit the schema in plugin.json.
+fn mismatch(what: &str, schema: &str, at: Mismatch) -> IpcError {
+    let place = if at.path.is_empty() { "/" } else { &at.path };
+    let message = format!(
+        "{what} not fit {schema} at {place}: expected {}",
+        at.expected
+    );
+    IpcError::new(ErrorCode::ValidationFailed, message)
+        .details(json!({ "path": at.path, "expected": at.expected }))
 }
 
 /// The wire and schemas preserve 64-bit integers. JavaScript handlers receive IEEE doubles.
@@ -78,25 +116,32 @@ impl App {
         Ok(json!({"pluginId":m.id,"version":m.version,"methods":m.methods}))
     }
 
-    fn current_method_runtime(&self, fence: FenceId) -> Option<Runtime> {
-        let spec = self.state.config.scripts.get(&fence)?;
-        if spec.held || !self.state.config.settings.tools.enabled {
-            return None;
+    /// The run of the plugin on `fence` that a call goes to, or why there is none. A fence that
+    /// is rolled up or hidden has one: its light plugin waits, its page is woken for the call.
+    fn method_runtime(&self, fence: FenceId) -> Result<Runtime, &'static str> {
+        let spec = self.state.config.scripts.get(&fence).ok_or(NOT_STARTED)?;
+        if !self.state.config.settings.tools.enabled {
+            return Err("Tools are switched off (settings set tools.enabled true)");
         }
-        let id = super::plugins::plugin_id(&spec.path)?;
-        let installed = self.plugin(id).filter(|p| p.usable())?;
-        if installed.manifest.layer == "web" {
-            let page = self.window_for(fence)?.web()?;
-            (page.fence == fence
-                && page.plugin.id == id
-                && page.plugin.dir == installed.dir
-                && page.runs()
-                && page.methods_ready.get())
-            .then(|| Runtime::Web(Rc::downgrade(&page)))
+        if spec.held {
+            return Err("The fence waits for the user's yes before its plugin runs");
+        }
+        let id = super::plugins::plugin_id(&spec.path).ok_or(NOT_STARTED)?;
+        let installed = self.plugin(id).filter(|p| p.usable()).ok_or(NOT_STARTED)?;
+        let runtime = if installed.manifest.layer == "web" {
+            let page = self.window_for(fence).and_then(|w| w.web());
+            page.filter(|page| {
+                page.fence == fence
+                    && page.plugin.id == id
+                    && page.plugin.dir == installed.dir
+                    && page.methods_ready.get()
+            })
+            .map(|page| Runtime::Web(Rc::downgrade(&page)))
         } else {
             self.light_method_generation(fence, id, &installed.manifest.version)
                 .map(Runtime::Light)
-        }
+        };
+        runtime.ok_or(NOT_STARTED)
     }
 
     pub(super) fn start_method(
@@ -119,14 +164,7 @@ impl App {
                     format!("Unknown method {name:?}"),
                 )
             })?;
-        let fence = FenceId::parse_str(fence)
-            .map_err(|_| IpcError::usage("--fence requires a full fence UUID"))?;
-        if self.state.fence(fence).is_none() {
-            return Err(IpcError::new(
-                ErrorCode::FenceNotFound,
-                format!("Fence {fence} does not exist"),
-            ));
-        }
+        let fence = self.resolve_fence(fence)?;
         let id = self
             .state
             .config
@@ -136,18 +174,14 @@ impl App {
         if id != Some(plugin) {
             return Err(IpcError::new(
                 ErrorCode::PluginFenceMismatch,
-                "Fence does not run the requested plugin",
-            ));
+                format!("Fence {fence} does not run plugin {plugin:?}"),
+            )
+            .hint("Run `pecofence-cli fence list --fields 'id,title,script.path'` to find one that does"));
         }
-        let runtime = self.current_method_runtime(fence).ok_or_else(not_ready)?;
-        let input = method
-            .input_schema
-            .validator()
-            .map_err(IpcError::internal)?;
-        let output = method
-            .output_schema
-            .validator()
-            .map_err(IpcError::internal)?;
+        let runtime = self.method_runtime(fence).map_err(not_ready)?;
+        let (input, output) = (method.input_schema.clone(), method.output_schema.clone());
+        let (plugin, method) = (plugin.to_string(), name.clone());
+        let says = (plugin.clone(), method.clone());
         let id = uuid::Uuid::new_v4().to_string();
         let jobs = self.light.jobs.clone();
         let control = self.control.hwnd().0 as isize;
@@ -155,15 +189,12 @@ impl App {
         client.check(Box::new(move || {
             if !integers_round_trip(&args) {
                 return Some(Response::err(IpcError::new(ErrorCode::ValidationFailed,
-                    "Plugin arguments contain an integer that JavaScript cannot represent exactly; use a string for large identifiers")));
+                    "The arguments hold an integer that JavaScript cannot keep exactly (over 2^53): give it as a string")));
             }
             if let Err(e) = input.validate(&args) {
-                let location = json!({
-                    "path": e.instance_path.to_string(),
-                    "schemaPath": e.schema_path.to_string()
-                });
-                let err = IpcError::new(ErrorCode::ValidationFailed, "Plugin arguments do not match inputSchema").details(location);
-                return Some(Response::err(err));
+                let error = mismatch("The arguments do", "inputSchema", e);
+                log_call(&says.0, &says.1, &fence, Some(&error));
+                return Some(Response::err(error));
             }
             Self::post_job(&jobs, control, Box::new(move |app| app.dispatch_method(&key, name, args)));
             None
@@ -174,6 +205,8 @@ impl App {
         self.plugin_calls.insert(
             id,
             PendingMethod {
+                plugin,
+                method,
                 fence,
                 runtime,
                 output,
@@ -186,11 +219,18 @@ impl App {
     }
 
     pub(super) fn expire_methods(&mut self) {
-        self.plugin_calls.retain(|_, p| p.client.active());
+        self.plugin_calls.retain(|_, p| {
+            let active = p.client.active();
+            if !active {
+                let late = IpcError::plugin_timeout(true);
+                log_call(&p.plugin, &p.method, &p.fence, Some(&late));
+            }
+            active
+        });
         let ended: Vec<_> = self
             .plugin_calls
             .iter()
-            .filter(|(_, p)| self.current_method_runtime(p.fence).as_ref() != Some(&p.runtime))
+            .filter(|(_, p)| self.method_runtime(p.fence).as_ref() != Ok(&p.runtime))
             .map(|(id, _)| id.clone())
             .collect();
         for id in ended {
@@ -203,10 +243,10 @@ impl App {
 
     fn method_runtime_gone(&mut self, id: &str) {
         if let Some(p) = self.plugin_calls.remove(id) {
-            p.client.respond(Err(IpcError::new(
+            p.end(IpcError::new(
                 ErrorCode::PluginRuntimeGone,
-                "The plugin runtime was paused, stopped or replaced",
-            )));
+                "The plugin stopped or started again during the call",
+            ));
         }
     }
 
@@ -218,7 +258,7 @@ impl App {
         {
             return false;
         }
-        if self.current_method_runtime(fence).as_ref() == Some(runtime) {
+        if self.method_runtime(fence).as_ref() == Ok(runtime) {
             return true;
         }
         self.method_runtime_gone(id);
@@ -232,7 +272,7 @@ impl App {
         if !p.client.active() {
             return;
         }
-        if self.current_method_runtime(p.fence).as_ref() != Some(&p.runtime) {
+        if self.method_runtime(p.fence).as_ref() != Ok(&p.runtime) {
             self.method_runtime_gone(id);
             return;
         }
@@ -250,9 +290,11 @@ impl App {
                     })
             }
             Runtime::Web(page) => {
-                let sent = page
-                    .upgrade()
-                    .is_some_and(|web| web.post_method(json!({"methodOffer":id})));
+                let waits = p.client.deadline.saturating_duration_since(Instant::now());
+                let sent = page.upgrade().is_some_and(|web| {
+                    web.wake_for(waits);
+                    web.post_method(json!({"methodOffer":id}))
+                });
                 if sent && let Some(p) = self.plugin_calls.get_mut(id) {
                     p.web_args = Some((name, args));
                 }
@@ -260,7 +302,7 @@ impl App {
             }
         };
         if !sent && let Some(p) = self.plugin_calls.remove(id) {
-            p.client.respond(Err(not_ready()));
+            p.end(not_ready(NOT_STARTED));
         }
     }
 
@@ -289,7 +331,7 @@ impl App {
         if !web.post_method(delivery)
             && let Some(p) = self.plugin_calls.remove(id)
         {
-            p.client.respond(Err(not_ready()));
+            p.end(not_ready(NOT_STARTED));
         }
     }
 
@@ -318,20 +360,23 @@ impl App {
             }
             let response = match answer["status"].as_str() {
                 Some("expired") => Err(IpcError::plugin_timeout(from_page)),
-                Some("not_ready") => Err(not_ready()),
+                Some("not_ready") => Err(not_ready(NO_HANDLER)),
+                Some("gone") => Err(not_ready(NOT_STARTED)),
                 Some("error") => Err(IpcError::new(
                     ErrorCode::PluginError,
                     answer["message"].as_str().unwrap_or("Plugin method failed"),
                 )
                 .details(json!({"pluginCode":answer["code"]}))),
-                Some("ok") if answer.get("result").is_some_and(|v| p.output.is_valid(v)) => {
-                    Ok(answer["result"].take())
-                }
+                Some("ok") => (p.output.validate(&answer["result"]))
+                    .map_err(|e| mismatch("The plugin's result does", "outputSchema", e))
+                    .map(|()| answer["result"].take()),
                 _ => Err(IpcError::new(
                     ErrorCode::ValidationFailed,
-                    "Plugin result is too large or does not match outputSchema",
+                    "The plugin's result is no JSON value, or it is larger than 1 MB",
                 )),
             };
+            let error = response.as_ref().err();
+            log_call(&p.plugin, &p.method, &fence, error);
             Some(Response::from(response))
         }));
     }

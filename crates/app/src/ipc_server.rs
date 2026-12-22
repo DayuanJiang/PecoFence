@@ -26,6 +26,12 @@ use std::time::{Duration, Instant};
 
 /// Connections served at the same time; anything beyond is told `busy` at once.
 const MAX_CONNECTIONS: usize = 8;
+/// Plugin calls that may wait for their handlers at the same time: the other connections stay
+/// free for every other command.
+const MAX_PLUGIN_CALLS: usize = 4;
+/// The longest a plugin call waits, whatever `--timeout` says.
+const MAX_PLUGIN_WAIT_MS: u32 = 5 * 60 * 1000;
+static PLUGIN_CALLS: AtomicUsize = AtomicUsize::new(0);
 /// `busy` replies in flight at the same time; further connections are dropped unanswered so a
 /// flood cannot grow the thread count without bound.
 const MAX_BUSY_REPLIES: usize = 8;
@@ -81,13 +87,32 @@ pub struct MethodConnection {
     state: Arc<AtomicU8>,
 }
 
+/// One of the [`MAX_PLUGIN_CALLS`], given back when the call's connection has its answer.
+struct PluginSlot;
+
+impl PluginSlot {
+    fn take() -> Option<Self> {
+        let more = |n| (n < MAX_PLUGIN_CALLS).then_some(n + 1);
+        (PLUGIN_CALLS
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, more)
+            .ok())
+        .map(|_| Self)
+    }
+}
+
+impl Drop for PluginSlot {
+    fn drop(&mut self) {
+        PLUGIN_CALLS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 const QUEUED: u8 = 0;
 const DISPATCHED: u8 = 1;
 const CLOSED: u8 = 2;
 
 impl MethodConnection {
     fn new(request: &Request) -> (Self, mpsc::Receiver<MethodWork>) {
-        let timeout = u64::from(request.timeout_ms.max(100));
+        let timeout = u64::from(request.timeout_ms.clamp(100, MAX_PLUGIN_WAIT_MS));
         let remaining = request.deadline_uptime_ms.map_or(timeout, |end| {
             timeout.min(end.saturating_sub(window::uptime_ms()))
         });
@@ -374,23 +399,30 @@ fn serve(connection: File, control: isize, pending: &PendingQueue, active: &Atom
             let is_stream = request.method.is_stream();
             let plugin = matches!(request.method, pecofence_ipc::Method::PluginsCall { .. })
                 .then(|| MethodConnection::new(&request));
+            let slot = plugin.is_some().then(PluginSlot::take);
             let timeout = Duration::from_millis(u64::from(request.timeout_ms)) + REPLY_GRACE;
             let (tx, rx) = mpsc::channel();
-            if let Ok(mut q) = pending.lock() {
-                q.push_back(Pending {
-                    request,
-                    reply: tx,
-                    arrived: Instant::now(),
-                    plugin: plugin.as_ref().map(|(call, _)| call.clone()),
-                });
+            if !matches!(slot, Some(None)) {
+                if let Ok(mut q) = pending.lock() {
+                    q.push_back(Pending {
+                        request,
+                        reply: tx,
+                        arrived: Instant::now(),
+                        plugin: plugin.as_ref().map(|(call, _)| call.clone()),
+                    });
+                }
+                window::post_message(
+                    HWND(control as *mut core::ffi::c_void),
+                    WM_APP_COMMAND,
+                    0,
+                    0,
+                );
             }
-            window::post_message(
-                HWND(control as *mut core::ffi::c_void),
-                WM_APP_COMMAND,
-                0,
-                0,
-            );
-            let response = if let Some((call, work)) = plugin {
+            let response = if let Some(None) = slot {
+                let many =
+                    format!("{MAX_PLUGIN_CALLS} plugin calls wait for their answers already");
+                Response::err(IpcError::new(ErrorCode::Busy, many).hint("Retry in a moment"))
+            } else if let Some((call, work)) = plugin {
                 call.wait(&connection, work)
             } else {
                 match rx.recv_timeout(timeout) {

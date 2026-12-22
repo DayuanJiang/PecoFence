@@ -585,10 +585,10 @@ impl IpcError {
         } else {
             "not_dispatched"
         };
-        let mut error = Self::new(ErrorCode::Timeout, "Plugin method deadline expired")
+        let mut error = Self::new(ErrorCode::Timeout, "the plugin did not answer in time")
             .details(serde_json::json!({ "outcome": outcome }));
         if may_have_run {
-            error = error.hint("Check the plugin state before retrying a write.");
+            error = error.hint("The plugin may have done it: read its state before you repeat a call that changes something");
         }
         error
     }

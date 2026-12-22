@@ -28,24 +28,6 @@ macro_rules! entry {
 
 pub const COMMANDS: &[Entry] = &[
     entry!(
-        "plugin list",
-        Some("plugins.list"),
-        "Installed plugins in this instance",
-        "pecofence-cli plugin list"
-    ),
-    entry!(
-        "plugin describe",
-        Some("plugins.describe"),
-        "Public methods, JSON Schemas and mutation flags",
-        "pecofence-cli plugin describe webdemo"
-    ),
-    entry!(
-        "plugin call",
-        Some("plugins.call"),
-        "Call a method on a full fence ID using --json or UTF-8 --stdin",
-        "pecofence-cli plugin call method-light state --fence 4389c413-9512-4350-8887-b96e22d96a66 --json '{}'"
-    ),
-    entry!(
         "status",
         Some("status.get"),
         "App version, pid, config path, counters; the is-it-running probe",
@@ -284,6 +266,24 @@ pub const COMMANDS: &[Entry] = &[
         Some("rules.apply"),
         "Re-file every desktop item through the rules now (auto snapshot when something moves); --dry-run lists the moves without making them",
         "pecofence-cli rule apply --dry-run"
+    ),
+    entry!(
+        "plugin list",
+        Some("plugins.list"),
+        "Installed plugins: id, name, version, hasMethods",
+        "pecofence-cli plugin list"
+    ),
+    entry!(
+        "plugin describe",
+        Some("plugins.describe"),
+        "A plugin's methods: description, inputSchema, outputSchema, mutates",
+        "pecofence-cli plugin describe todo"
+    ),
+    entry!(
+        "plugin call",
+        Some("plugins.call"),
+        "Call a method on a fence of the plugin; the arguments with --json or --stdin (UTF-8), the plugin's result on stdout",
+        "'{\"text\":\"Pay the rent\"}' | pecofence-cli plugin call todo add --fence Work --stdin"
     ),
     entry!(
         "snapshot list",

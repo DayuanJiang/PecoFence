@@ -103,8 +103,11 @@ pub fn run(ctx: &Ctx, command: Command) -> Result<Reply, IpcError> {
                         ));
                     }
                     let text = decode_utf8_text(&bytes, "plugin arguments")?;
-                    let args = serde_json::from_str(&text)
-                        .map_err(|e| IpcError::usage(format!("expected JSON: {e}")))?;
+                    let args = serde_json::from_str(&text).map_err(|e| {
+                        IpcError::usage(format!("the arguments are no JSON: {e}")).hint(
+                            "Windows PowerShell 5.1 takes the double quotes out of --json: pipe the JSON to --stdin",
+                        )
+                    })?;
                     Method::PluginsCall {
                         plugin_id,
                         method,

@@ -41,11 +41,6 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Discover installed plugins and call methods on a particular fence.
-    Plugin {
-        #[command(subcommand)]
-        cmd: PluginCmd,
-    },
     /// App version, pid, config path and counters (also the "is it running?" probe)
     #[command(after_help = "Example: pecofence-cli status")]
     Status,
@@ -89,6 +84,12 @@ pub enum Command {
     Rule {
         #[command(subcommand)]
         cmd: RuleCmd,
+    },
+    /// Installed plugins and the methods they offer (what a plugin's fence can be asked to do)
+    #[command(after_help = "Example: pecofence-cli plugin describe todo")]
+    Plugin {
+        #[command(subcommand)]
+        cmd: PluginCmd,
     },
     /// Layout snapshots
     Snapshot {
@@ -153,19 +154,27 @@ pub enum Command {
 
 #[derive(Subcommand, Debug)]
 pub enum PluginCmd {
-    /// List the plugins installed in this instance.
+    /// Installed plugins: id, name, version, whether they have methods
+    #[command(after_help = "Example: pecofence-cli plugin list")]
     List,
-    /// Describe the installed version's public methods and their JSON Schemas.
+    /// A plugin's methods: what each does, its arguments and result (JSON Schema), whether it
+    /// changes something
+    #[command(after_help = "Example: pecofence-cli plugin describe todo")]
     Describe { plugin_id: String },
-    /// Call one method on the fence with this full ID and wait for its JSON result.
+    /// Call a method on a fence of the plugin and wait for its result
+    #[command(
+        after_help = "Example: '{\"text\":\"Pay the rent\"}' | pecofence-cli plugin call todo add --fence Work --stdin"
+    )]
     Call {
         plugin_id: String,
         method: String,
+        /// Fence id, id prefix or title
         #[arg(long)]
         fence: String,
+        /// The arguments
         #[arg(long, required_unless_present = "stdin", conflicts_with = "stdin")]
         json: Option<String>,
-        /// Read one UTF-8 JSON value from standard input.
+        /// Read the arguments from stdin (UTF-8 JSON)
         #[arg(long)]
         stdin: bool,
     },
