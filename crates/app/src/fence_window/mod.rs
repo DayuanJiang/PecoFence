@@ -16,8 +16,8 @@ use crate::layout::{
 };
 use crate::shadow::{ShadowStyle, ShadowWindow};
 use pecofence_core::{
-    CivilDate, DateBucket, FenceId, IconAlign, IconKey, ItemId, ItemKey, SortMode, ViewLayout,
-    date_bucket,
+    CivilDate, DateBucket, FenceId, HorizontalAnchor, IconAlign, IconKey, ItemId, ItemKey,
+    SortMode, ViewLayout, date_bucket,
 };
 use pecofence_platform::dragdrop::{
     self as dragdrop, DragImage, DragPoint, DropEffect, DropHandler, DropImage,
@@ -141,6 +141,7 @@ mod zoom;
 pub use api::FenceWindow;
 pub use dnd::{filter_folder_paths, shell_drop_landed};
 pub use frame::FrameHandle;
+pub(crate) use roll::{compact_left_for_width, expanded_span_for_width};
 pub use state::{DesktopArea, PluginDrops, WindowsIconPlaces};
 
 use self::consts::*;

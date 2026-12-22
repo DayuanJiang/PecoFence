@@ -214,8 +214,9 @@ impl App {
         // Off the screen means outside every work area: a fence dropped across two monitors
         // is left where it is.
         let foot = RECT {
-            right: r.right + hang.0,
-            bottom: r.bottom + hang.1,
+            left: r.left - hang.left,
+            right: r.right + hang.right,
+            bottom: r.bottom + hang.below,
             ..r
         };
         let on_screen = |x: i32, y: i32| {

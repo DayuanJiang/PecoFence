@@ -907,8 +907,29 @@ impl App {
         // off: placed at once, as before.
         let now = w.rect();
         let upward = self.state.fence(fence).is_some_and(|f| f.expand_upward);
+        let align = self
+            .work_area_at((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2)
+            .map_or(w.compact_align(), |wa| {
+                pecofence_core::geometry::horizontal_anchor(
+                    pecofence_core::geometry::PxRect {
+                        left: rect.left,
+                        top: rect.top,
+                        right: rect.right,
+                        bottom: rect.bottom,
+                    },
+                    &wa,
+                )
+            });
+        w.set_compact_align(align);
+        let now_w = now.right - now.left;
+        let to_left = if rolled && w.is_compact_collapsed() {
+            crate::fence_window::compact_left_for_width(align, &rect, now_w)
+        } else {
+            rect.left
+        };
         let to = RECT {
-            right: rect.left + (now.right - now.left),
+            left: to_left,
+            right: to_left + now_w,
             bottom: rect.top + (now.bottom - now.top),
             ..rect
         };
