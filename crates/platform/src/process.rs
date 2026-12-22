@@ -9,7 +9,16 @@ const SYNCHRONIZE: u32 = 0x0010_0000;
 windows_core::link!("kernel32.dll" "system" fn GetProcessTimes(process: HANDLE, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> windows_core::BOOL);
 windows_core::link!("kernel32.dll" "system" fn QueryThreadCycleTime(thread: HANDLE, cycles: *mut u64) -> windows_core::BOOL);
 windows_core::link!("kernel32.dll" "system" fn TerminateProcess(process: HANDLE, code: u32) -> windows_core::BOOL);
+windows_core::link!("kernel32.dll" "system" fn GetProcessIoCounters(process: HANDLE, counters: *mut IoCounters) -> windows_core::BOOL);
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+/// Windows' IO_COUNTERS: reads, writes and other operations, then the bytes of each.
+#[repr(C)]
+#[derive(Default)]
+struct IoCounters {
+    operations: [u64; 3],
+    bytes: [u64; 3],
+}
 
 /// Attends the process with `pid` until it has ended: returns its exit code, how long it ran,
 /// whether it was ended here and when it ended (milliseconds of the Unix clock). `None` at
@@ -199,6 +208,23 @@ pub fn end_other(pid: u32, code: u32, wait_ms: u32) -> Ended {
             gone,
             code,
         }
+    }
+}
+
+/// How many file and device operations (reads, writes, deletes, folder listings) process `pid`
+/// has made so far, as Task Manager counts them. A number that grows says that the process
+/// works, also when it shows no window. `None`: no such process, or Windows did not open it.
+pub fn io_operations(pid: u32) -> Option<u64> {
+    // SAFETY: plain FFI calls; `io` is a live struct and the handle is closed here.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if h.0.is_null() {
+            return None;
+        }
+        let mut io = IoCounters::default();
+        let ok = GetProcessIoCounters(h, &mut io).as_bool();
+        let _ = CloseHandle(h);
+        ok.then_some(io.operations.iter().sum())
     }
 }
 
@@ -770,6 +796,23 @@ pub fn running_programs() -> Vec<String> {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// The count grows with each file the process deletes, and stands while it does nothing
+    /// with files; a process id that is not there has none.
+    #[test]
+    fn io_operations_count_the_files_a_process_deletes() {
+        let dir = std::env::temp_dir().join(format!("pf-io-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: Vec<_> = (0..50).map(|i| dir.join(format!("{i}.txt"))).collect();
+        files.iter().for_each(|f| std::fs::write(f, "x").unwrap());
+        let me = std::process::id();
+        let before = io_operations(me).unwrap();
+        files.iter().for_each(|f| std::fs::remove_file(f).unwrap());
+        let after = io_operations(me).unwrap();
+        assert!(after >= before + 50, "{before} then {after}");
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(io_operations(0), None);
+    }
 
     /// The thread's own time goes on while it works and stands while it waits, and it does
     /// not run ahead of the clock (the frequency it is counted with is the processor's).
