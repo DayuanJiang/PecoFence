@@ -201,6 +201,45 @@ if ($script:Works) {
   [G]::SystemParametersInfoW(0x47, 0, [NullString]::Value, 2) | Out-Null
 } else { Log 'the box''s input method does not compose: the checks are left out' }
 
+Case 'the box of a script fence'
+if ($script:Works) {
+  # A script that keeps running and prints a new screen every 0.7 s; what it reads goes to a file.
+  Set-Content "$PfRun\typed.ps1" -Encoding UTF8 -Value @'
+# <pecofence.type>streamable</pecofence.type>
+# <pecofence.title>Typed</pecofence.title>
+$in = New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
+$read = $in.ReadLineAsync(); $n = 0; $v = ''; $log = Join-Path $env:PECOFENCE_DATA 'got.txt'
+while ($true) {
+  if ($read.IsCompleted) {
+    if ($null -eq $read.Result) { break }
+    Add-Content $log -Encoding UTF8 -Value $read.Result
+    if ($read.Result -match '^name:(.*)$') { $v = "$(ConvertFrom-Json $Matches[1])" }
+    $read = $in.ReadLineAsync()
+  }
+  $n++; '~~~'; "n=$n"; ":: Name | action=name input=$([uri]::EscapeDataString($v)) fill=true :: Go | action=go"
+  Start-Sleep -Milliseconds 700
+}
+'@
+  Pf fence create --script "$PfRun\typed.ps1" --rect '500,20,320,160' | Out-Null
+  Start-Sleep -Seconds 4; FenceIds; $sid = $script:Id['Typed']
+  $w = DumpOf 'Typed' 5; $box = @(CellRects $w | Sort-Object l)[0]
+  $at = @([int]($w.l + [double](DumpVal $w 'content_x') + ($box.l + $box.r) / 2), [int]($w.t + [double](DumpVal $w 'content_y') + ($box.t + $box.b) / 2))
+  [G]::Click($at[0], $at[1]); $open = [bool](OwnBox 'Typed' 5); $layout = ChineseLayout
+  $composed = $false; $n0 = 0; $n1 = 0
+  foreach ($try in 1..3) {
+    if ((FenceOut $sid) -match 'n=(\d+)') { $n0 = [int]$Matches[1] }
+    Keys 'nihao'; Start-Sleep -Milliseconds 1600
+    if ((FenceOut $sid) -match 'n=(\d+)') { $n1 = [int]$Matches[1] }
+    if ((OwnBoxComp 'Typed') -match '^\d') { $composed = $true; break }
+    Chord 0x11 0x41; [G]::Press(0x08); Start-Sleep -Milliseconds 400; [G]::Press(0x10); Start-Sleep -Milliseconds 900
+  }
+  Shot 'script-composing'
+  Check 'a script''s box: a syllable is composed in it while the script prints new screens' ($open -and $composed -and $n1 -ge $n0 + 2) "open=$open layout=$layout composed=$composed n=$n0,$n1"
+  [G]::Press(0x20); Start-Sleep -Milliseconds 500; $held = OwnBoxText 'Typed'; [G]::Press(0x0D); Start-Sleep -Milliseconds 1500
+  $got = "$(Get-Content (Join-Path "$PfApp\config\scripts-data" "$sid\got.txt") -Encoding UTF8 -ErrorAction SilentlyContinue)"
+  Check 'a script''s box: Space puts the word in, Enter sends it to the script' ($held -eq '4f60,597d' -and $got -eq 'name:"你好"') "held=$held got=$(Hex $got)"
+} else { Log 'the box''s input method does not compose: the checks are left out' }
+
 Case 'the end'
 EnglishLayout
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) ((PfLogErrors) -join ' | ')
