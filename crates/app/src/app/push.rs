@@ -721,7 +721,7 @@ impl App {
             self.arrange_desktop_fence();
             return;
         }
-        let (rect, row_bottom, choose) = match self.fences.get(&id) {
+        let (rect, row_bottom, choose, compact_align) = match self.fences.get(&id) {
             Some(w) => {
                 let mut rect = self.ctx.behavior.resting_rect(w.hwnd(), rect);
                 // Open, but a roll or height animation is still in flight (a move, a snap or a
@@ -741,22 +741,61 @@ impl App {
                 {
                     rect.bottom = rect.top + full;
                 }
-                // Collapsed to its left tab column: the fence keeps the width it expands to.
-                if rolled && let Some(ew) = w.collapsed_expanded_width_px() {
-                    rect.right = rect.left + ew;
+                // Collapsed to its left tab column or compacted to its title row: reconstruct the
+                // expanded horizontal span on its anchored side (a no-op if `rect` is already the
+                // expanded rect, as from the CLI or undo).
+                let mut compact_align = None;
+                if rolled && let Some((ew, cur_align)) = w.collapsed_expanded_span_px() {
+                    if rect.right - rect.left < ew {
+                        let align = if w.is_compact_collapsed() {
+                            let chosen = self
+                                .work_area_at(
+                                    (rect.left + rect.right) / 2,
+                                    (rect.top + rect.bottom) / 2,
+                                )
+                                .map_or(cur_align, |wa| {
+                                    pecofence_core::geometry::horizontal_anchor(
+                                        pecofence_core::geometry::PxRect {
+                                            left: rect.left,
+                                            top: rect.top,
+                                            right: rect.right,
+                                            bottom: rect.bottom,
+                                        },
+                                        &wa,
+                                    )
+                                });
+                            compact_align = Some(chosen);
+                            chosen
+                        } else {
+                            cur_align
+                        };
+                        let (left, right) =
+                            crate::fence_window::expanded_span_for_width(align, &rect, ew);
+                        rect.left = left;
+                        rect.right = right;
+                    }
                 }
                 let choose = rolled
                     && w.rolled_at_rest()
                     && self.state.fence(id).is_some_and(|f| f.expand_upward);
-                (rect, w.row_at_bottom(), choose)
+                (rect, w.row_at_bottom(), choose, compact_align)
             }
-            None => (rect, false, false),
+            None => (rect, false, false, None),
         };
         let row_bottom = self
             .state
             .set_fence_bounds(id, rect, rolled, expanded, row_bottom, choose);
-        if choose && let Some(w) = self.fences.get(&id) {
-            w.set_row_at_bottom(row_bottom);
+        if let Some(w) = self.fences.get(&id) {
+            if choose {
+                w.set_row_at_bottom(row_bottom);
+            }
+            if let Some(align) = compact_align {
+                w.set_compact_align(align);
+            } else if !rolled
+                && let Some(align) = self.state.fence(id).map(|f| f.geometry.anchor.horizontal())
+            {
+                w.set_compact_align(align);
+            }
         }
         // Wherever a fence now rests (a drag, the CLI, a snap, a push, auto height), the loose
         // icons flow around it.

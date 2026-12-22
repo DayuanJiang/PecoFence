@@ -218,12 +218,12 @@ impl FrameHandle {
                 return false;
             };
             let upward = v.anim_upward;
-            // A collapse to a left tab column (or an expand from it) also moves the width.
+            // A collapse to a left tab column or `rollUp.compactRolled` also moves the width.
             let width = v
                 .roll_anim
                 .as_ref()
                 .and_then(|a| a.width)
-                .map(|t| t.value_at(now).round() as i32);
+                .map(|wa| (wa.width.value_at(now).round() as i32, wa.align, wa.ref_w));
             let height = v
                 .roll_anim
                 .as_ref()
@@ -235,7 +235,7 @@ impl FrameHandle {
             let draw_chrome = !moved
                 && height.is_none_or(|(h, _, _)| {
                     let (cur_w, cur_h) = window::window_rect_size(hwnd);
-                    h == cur_h && width.is_none_or(|w| w == cur_w)
+                    h == cur_h && width.is_none_or(|(w, _, _)| w == cur_w)
                 });
             let more = v.tick(now, draw_chrome) || gliding;
             (
@@ -251,7 +251,10 @@ impl FrameHandle {
             return more;
         };
         let r = window::window_rect(hwnd);
-        let w = w.unwrap_or(r.right - r.left);
+        let (left, w) = match w {
+            Some((w, align, ref_w)) => (left_for_width_step(align, &r, ref_w, w), w),
+            None => (r.left, r.right - r.left),
+        };
         let top = top_for_height(upward, &r, h);
         // Inside the app's frame a size that makes the window smaller waits for the push pass:
         // the window, its shadow and the fences it pushes then move in one batch, and the
@@ -286,6 +289,7 @@ impl FrameHandle {
             if let Some(target) = target
                 && once
                 && top == r.top
+                && left == r.left
                 && w == cur_w
                 && !pushes
             {
@@ -350,7 +354,7 @@ impl FrameHandle {
         }
         let pos = window::WindowPos {
             hwnd,
-            x: r.left,
+            x: left,
             y: top,
             size: Some((w, h)),
         };
@@ -367,7 +371,7 @@ impl FrameHandle {
             }
             return more || !done;
         }
-        let _ = window::set_window_bounds(hwnd, r.left, top, w, h);
+        let _ = window::set_window_bounds(hwnd, left, top, w, h);
         if !done {
             return true;
         }

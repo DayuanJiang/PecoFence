@@ -1031,6 +1031,15 @@ pub enum ItemSourceSpec {
     },
 }
 
+/// Horizontal edge (or centre) an [`Anchor`] holds onto.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HorizontalAnchor {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -1044,6 +1053,16 @@ pub enum Anchor {
     HCenterTop,
     HCenterBottom,
     Center,
+}
+
+impl Anchor {
+    pub const fn horizontal(self) -> HorizontalAnchor {
+        match self {
+            Self::LeftTop | Self::LeftBottom | Self::LeftVCenter => HorizontalAnchor::Left,
+            Self::RightTop | Self::RightBottom | Self::RightVCenter => HorizontalAnchor::Right,
+            Self::HCenterTop | Self::HCenterBottom | Self::Center => HorizontalAnchor::Center,
+        }
+    }
 }
 
 /// Fence geometry relative to a monitor's work area, in DIPs (plan §7.4).

@@ -1481,8 +1481,11 @@ impl FenceViewState {
             if let Some(target) = self.height_target_px() {
                 h = h.max(target);
             }
-            // Collapsing to a left tab column (or expanding from it) moves the width too.
-            if let Some(target) = self.width_target_px() {
+            // Collapsing to a left tab column (or expanding from it) moves the width too;
+            // only a left-anchored width animation keeps `r.left` still so a wider crop is reused.
+            if let Some((target, align)) = self.width_target_px()
+                && align == HorizontalAnchor::Left
+            {
                 w = w.max(target);
             }
         }
@@ -1498,7 +1501,7 @@ impl FenceViewState {
             return false;
         }
         let want = (r.left, r.top, w, h);
-        let cx = r.left + w / 2;
+        let cx = r.left + w.min(r.right - r.left) / 2;
         let cy = r.top + h.min(r.bottom - r.top) / 2;
         // The set for this fence's *effective* material, so an override crops the right tint.
         let set = self.backdrops.for_mode(self.backdrop_mode());
