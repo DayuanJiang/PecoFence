@@ -3827,7 +3827,6 @@ impl App {
             feedback::log_autostart(on, false);
         }
         app.query_store_startup();
-        app.sync_desktop_menu_entry(true);
         // What startup changed is derived again on the next start: write it once the fences
         // are up instead of before the message loop runs.
         if app.state.is_dirty() {
@@ -3904,6 +3903,8 @@ impl App {
             );
             log_layered_covers();
         }
+        // After the fences show: it writes the registry.
+        app.sync_desktop_menu_entry(true);
         app.begin_usage(&args, after_explorer_s);
         crate::read_own_file_ahead();
         // The first item menu would load every installed program's menu extensions while the

@@ -6,11 +6,13 @@ use pecofence_platform::desktop_verb;
 
 impl App {
     /// The entry follows the setting and the interface language. At the start a copy that was
-    /// ended without its exit may have left one.
+    /// ended without its exit may have left one. A named instance (developer testing) has none:
+    /// Explorer would start the copy without its name.
     pub(super) fn sync_desktop_menu_entry(&mut self, start: bool) {
-        if pecofence_platform::process::is_packaged() {
+        if pecofence_platform::process::is_packaged() || self.instance.is_some() {
             return;
         }
+        let began = Instant::now();
         let on = self.state.config.settings.desktop_menu_new_fence;
         let wanted = on.then(|| pecofence_core::i18n::text("新建栅栏"));
         if !start && wanted == self.desktop_menu_entry {
@@ -20,7 +22,16 @@ impl App {
             Some(text) => {
                 let written = desktop_verb::write(text, self.portable);
                 let error = written.err().map(|e| e.to_string());
-                tracing::info!(?error, "「新建栅栏」 written into Windows' desktop menu");
+                if error.is_some() {
+                    desktop_verb::remove();
+                }
+                let ms = began.elapsed().as_secs_f32() * 1000.0;
+                tracing::info!(
+                    start,
+                    ms,
+                    ?error,
+                    "「新建栅栏」 written into Windows' desktop menu"
+                );
             }
             None => desktop_verb::remove(),
         }
