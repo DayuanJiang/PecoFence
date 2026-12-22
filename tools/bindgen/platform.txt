@@ -431,6 +431,7 @@
     // ---- CLI named pipe (pecofence-cli IPC)
     CreateNamedPipeW
     ConnectNamedPipe
+    PeekNamedPipe
     DisconnectNamedPipe
     FlushFileBuffers
     PIPE_ACCESS_DUPLEX

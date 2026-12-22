@@ -87,6 +87,7 @@ mod menus;
 mod migrate;
 mod motion;
 mod peek;
+mod plugin_methods;
 mod plugins;
 mod portals;
 mod push;
@@ -167,6 +168,7 @@ const TIMER_PEEK_SEARCH_READY: usize = 132;
 const TIMER_WALLPAPER_POLL: usize = 50;
 /// `events.subscribe` diff tick while at least one CLI stream is open (see `ipc.rs`).
 const TIMER_IPC_EVENTS: usize = 53;
+const TIMER_PLUGIN_METHODS: usize = 140;
 /// Read only the 16-byte desktop identity, never images/COM, while otherwise idle.
 const TIMER_DESKTOP_ID: usize = 51;
 /// Pushed back by every panel draw (`GPU_TRIM`): due once drawing has been quiet this long,
@@ -661,6 +663,7 @@ pub struct App {
     ipc_disk: Option<ipc::DiskPart>,
     /// Open `events.subscribe` streams and the last tick's state they are diffed against.
     ipc_subscribers: Vec<ipc::IpcSubscriber>,
+    plugin_calls: HashMap<String, plugin_methods::PendingMethod>,
     ipc_event_state: Option<ipc::EventState>,
     /// `PECOFENCE_INSTANCE` of this process (reported by `status.get`).
     instance: Option<String>,
@@ -2035,6 +2038,7 @@ impl App {
                                 | plugins::TIMER_PLUGINS_CHECK
                                 | light::TIMER_PLUGIN_APPS
                                 | light::TIMER_PLUGIN_POINTER
+                                | live_wallpaper::TIMER_WEB_COVER
                                 | rating::TIMER_RATING_WATCH
                                 | TIMER_PORTAL_BACK
                                 | TIMER_CONFIG_LOCKED
@@ -2048,6 +2052,9 @@ impl App {
                                             TIMER_PREWARM_FINISH => app.finish_prewarm(),
                                             TIMER_LIVE_CAPTURED => app.finish_live_capture(),
                                             TIMER_LIVE_FRAME => app.tick_live_streams(),
+                                            live_wallpaper::TIMER_WEB_COVER => {
+                                                app.sync_web_occlusion()
+                                            }
                                             TIMER_SHELL_WATCH_RETRY => app.renew_shell_watch(),
                                             TIMER_ICON_SOURCES => app.recheck_icon_sources(),
                                             TIMER_STARTUP_TASK => app.finish_store_startup(),
@@ -2110,6 +2117,13 @@ impl App {
                                         && let Some(app) = guard.as_mut()
                                     {
                                         app.housekeeping();
+                                    }
+                                }
+                                TIMER_PLUGIN_METHODS => {
+                                    if let Ok(mut guard) = cell.try_borrow_mut()
+                                        && let Some(app) = guard.as_mut()
+                                    {
+                                        app.expire_methods();
                                     }
                                 }
                                 TIMER_IPC_EVENTS => {
@@ -2362,6 +2376,10 @@ impl App {
                                     "registry"
                                 });
                                 if wparam == 1 {
+                                    // A window came to the front: a web plugin's page may now be
+                                    // covered by a maximised window. Its clock keeps ticking, but
+                                    // visual effects pause until the fence is visible again.
+                                    app.sync_web_occlusion();
                                     app.name_wait_front(HWND(lparam as *mut core::ffi::c_void));
                                     app.notices_below(HWND(lparam as *mut core::ffi::c_void));
                                     app.follow_desktop_paste(HWND(
@@ -2569,6 +2587,7 @@ impl App {
                                     wparam == 7,
                                 );
                                 window::set_timer(hwnd, TIMER_LIVE_FRAME, 1);
+                                window::set_timer(hwnd, live_wallpaper::TIMER_WEB_COVER, 1);
                             }
                             None
                         }
@@ -2580,6 +2599,7 @@ impl App {
                                     if let Some(on) = sysparams::display_on(lparam) {
                                         live_wallpaper::screen_away(live_wallpaper::AWAY_DARK, !on);
                                         window::set_timer(hwnd, TIMER_LIVE_FRAME, 1);
+                                        window::set_timer(hwnd, live_wallpaper::TIMER_WEB_COVER, 1);
                                     }
                                 }
                                 PBT_APMRESUMEAUTOMATIC => {
@@ -2872,6 +2892,7 @@ impl App {
             ipc_warnings: Vec::new(),
             ipc_disk: None,
             ipc_subscribers: Vec::new(),
+            plugin_calls: HashMap::new(),
             ipc_event_state: None,
             instance: args.instance.clone(),
             settings: None,
@@ -4213,7 +4234,11 @@ impl App {
                 self.arrange_desktop_fence();
                 self.sync_light();
             }
-            Command::ToolShownChanged => self.sync_light(),
+            Command::ToolShownChanged => {
+                self.sync_light();
+                // A page coming back from hidden may now sit under a maximised window again.
+                self.sync_web_occlusion();
+            }
             Command::FenceDropped(fence) => self.move_out_of_overlap(fence),
             Command::GlideEnded(fence) => {
                 tracing::debug!(%fence, "glide ended: auto height fits the fence where it stands");
