@@ -60,6 +60,7 @@
   "新栅栏的标题会自己变成输入框，直接输入名字，再按 <kbd>Enter</kbd>。": "Il titolo del nuovo riquadro diventa da solo una casella di testo. Digita un nome e premi <kbd>Enter</kbd>.",
   "把图标拖进新栅栏。": "Trascina le icone nel nuovo riquadro.",
   "也可以右键某个栅栏的标题栏，在「添加到桌面」里选「新建栅栏」，新栅栏会放在它旁边的空位上。托盘菜单里也有「新建栅栏」。": "Puoi anche fare clic destro sulla barra del titolo di un riquadro e selezionare «Nuovo riquadro» in «Aggiungi al desktop». Il nuovo riquadro verrà collocato in uno spazio libero accanto a quello esistente. Anche il menu dell’area di notifica ha «Nuovo riquadro».",
+  "在桌面空白处点右键，菜单里也有「新建栅栏」；Windows 11 上要先点「显示更多选项」。微软商店版没有这一项。": "«Nuovo riquadro» si trova anche nel menu che si apre facendo clic destro su un punto vuoto del desktop. In Windows 11 scegli prima «Mostra altre opzioni». L’edizione del Microsoft Store non ha questa voce.",
   "以后想改名，就右键栅栏的标题栏，选「重命名」；或者点一下标题，鼠标留在标题上按 <kbd>F2</kbd>。": "Per rinominare un riquadro in seguito, fai clic destro sulla sua barra del titolo e seleziona «Rinomina». Oppure fai clic sul titolo, lascia il puntatore lì sopra e premi <kbd>F2</kbd>.",
   "刚建的栅栏不想要了，趁它还空着按 <kbd>Ctrl</kbd>+<kbd>Z</kbd>，它就没了。": "Se il nuovo riquadro non ti serve più, premi <kbd>Ctrl</kbd>+<kbd>Z</kbd> finché è ancora vuoto e sparisce.",
   "1.3 · 上手": "1.3 · Per iniziare",
