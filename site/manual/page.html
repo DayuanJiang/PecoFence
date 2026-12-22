@@ -262,7 +262,7 @@
           <aside class="tip">
             <h3>小提示</h3>
             <p>不想鼠标一停就展开，可以在「设置」→「常规」→「收起与展开」里把「收起的栅栏怎么展开」改成「单击标题时」，以后点一下标题栏才展开，再点一下就收起。选「鼠标停在上面时」（默认）或「单击标题时」，拖着文件停在收起的标题栏上，它都会展开，方便把文件放进去；选「只在双击标题或点箭头时」，就只能双击标题栏或点箭头展开。</p>
-            <p>展开得太快或太慢，可以在它下面的「悬停等待时间」里选「短」或「长」。这里选的是第一个栅栏要等多久：一个收起的栅栏在鼠标下展开以后，接着移到的下一个收起的栅栏几乎马上展开，一排收起的栅栏可以一路看过去。</p>
+            <p>展开得太快或太慢，可以在它下面的「悬停等待时间」里选「短」或「长」。这里选的是第一个栅栏要等多久：一个收起的栅栏在鼠标下展开以后，接着移到的下一个收起的栅栏几乎马上展开，一排收起的栅栏可以一路看过去。动画放得快一些还是慢一些，在「展开动画快慢」里选。</p>
             <p>从栅栏菜单里用键盘选「收起」以后，键盘还留在这个栅栏上，标题栏上会有一圈焦点框：按 <kbd>Enter</kbd> 就展开，按 <kbd>Tab</kbd> 去下一个栅栏。</p>
           </aside>
         </div>
@@ -521,7 +521,7 @@
       </header>
       <div class="lesson-body">
         <figure class="demo">
-          <div class="stage" role="img" aria-label="动画：浏览器窗口盖住了桌面上的栅栏；按 Ctrl+Alt+空格，所有栅栏浮到窗口上面，其他地方变暗；点一下栅栏外面，栅栏回到窗口下面；再按一次快捷键，双击「周报.docx」，文档打开，速览自动结束"></div>
+          <div class="stage" role="img" aria-label="动画：浏览器窗口盖住了桌面上的栅栏；按 Ctrl+Alt+空格，所有栅栏和搜索框浮到窗口上面，其他地方变暗；点一下栅栏外面，栅栏回到窗口下面；再按一次快捷键，双击「周报.docx」，文档打开，速览自动结束"></div>
           <div class="controls">
             <button class="btn play" type="button" data-play aria-label="暂停">
               <svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" rx="1"/><rect x="9.5" y="2.5" width="3" height="11" rx="1"/></svg>
@@ -533,7 +533,7 @@
         </figure>
         <div class="side">
           <ol class="steps">
-            <li data-at="0.3"><span class="n">1</span><p>按 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>空格</kbd>，所有栅栏会浮到窗口上面，其他地方变暗。</p></li>
+            <li data-at="0.3"><span class="n">1</span><p>按 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>空格</kbd>，所有栅栏和搜索框会浮到窗口上面，其他地方变暗。</p></li>
             <li data-at="3.4"><span class="n">2</span><p>看完了，再按一次快捷键、按 <kbd>Esc</kbd>，或者点一下栅栏外面的地方，栅栏就回到窗口下面。</p></li>
             <li data-at="5.0"><span class="n">3</span><p>速览时可以直接双击图标打开文件。文件打开后，速览会自动结束，切到别的窗口也一样。</p></li>
           </ol>
@@ -566,13 +566,14 @@
         </figure>
         <div class="side">
           <ol class="steps">
-            <li data-at="0.3"><span class="n">1</span><p>速览时直接打字，搜索框就会出现。在「设置」→「速览与搜索」把<b>「快捷键」</b>选成<b>「双击 Ctrl」</b>以后，随时快速按两下 <kbd>Ctrl</kbd> 就能打开速览和搜索框，再按两下就关上。</p></li>
+            <li data-at="0.3"><span class="n">1</span><p>速览一打开就有搜索框，直接打字就行。在「设置」→「速览与搜索」把<b>「快捷键」</b>选成<b>「双击 Ctrl」</b>以后，随时快速按两下 <kbd>Ctrl</kbd> 就能打开速览和搜索框，再按两下就关上。</p></li>
             <li data-at="1.4"><span class="n">2</span><p>输入名字里的几个字，框下面就列出找到的图标和它所在的栅栏，栅栏里的这个图标也会亮起来。中文名可以用拼音找，全拼和首字母都行，比如输入 <code>hyjl</code> 就能找到「会议记录」。</p></li>
             <li data-at="2.3"><span class="n">3</span><p>在「设置」→「速览与搜索」里打开<b>「速览搜索也找整台电脑（Everything）」</b>以后，下面还会列出整台电脑上找到的文件。Everything 是一个免费的文件搜索工具，开关下面的<b>「安装 Everything」</b>会帮你装好。</p></li>
             <li data-at="3.5"><span class="n">4</span><p>按 <kbd>↓</kbd> 或 <kbd>↑</kbd> 选一行，按 <kbd>Enter</kbd> 打开，速览随之结束。按 <kbd>Ctrl</kbd>+<kbd>1</kbd> 到 <kbd>Ctrl</kbd>+<kbd>9</kbd> 可以直接打开对应的那一行，选中的那一行右边写着它的按键。找到的超过九个时，列表可以滚动：在最后一行再按 <kbd>↓</kbd>，或者滚动滚轮，就能看到后面的。列表最下面一栏写着常用的按键和找到几个结果。</p></li>
           </ol>
           <aside class="tip">
             <h3>小提示</h3>
+            <p>不想一打开速览就看到搜索框，在「设置」→「速览与搜索」里关掉<b>「打开速览时显示搜索框」</b>，开始打字时它才出现。框里还没有字时，按方向键或 <kbd>Tab</kbd> 会进入栅栏，可以用键盘选图标。</p>
             <p>想只看一种文件，点搜索框下面的类型，比如「文件夹」或「图片」，也可以按 <kbd>Ctrl</kbd>+<kbd>Tab</kbd> 换到下一种。</p>
             <p>按 <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 打开所在的文件夹。在一行上点右键，或者光标在最后时按 <kbd>→</kbd>，可以选择打开、打开所在文件夹、复制路径，或者用 Windows 的右键菜单。</p>
             <p>从搜索里打开得越多的项目，下次排得越靠前。这份记录留在这台电脑上，导出的配置里没有它。想用拼音找整台电脑上的文件，需要 Everything 1.5，「安装 Everything」装的就是这个版本。</p>
@@ -721,7 +722,7 @@
           </ol>
           <aside class="tip">
             <h3>小提示</h3>
-            <p>「标题颜色」可以选白色、黑色或跟随色调。想用深色模式，在「常规」页改「颜色模式」。「主题风格」里除了 Fluent 和 Liquid Glass，还有纯色、磨砂玻璃、暖色、夜蓝四个现成主题，点一下卡片就换上。想自己调玻璃、颜色和字体，点卡片下面的「用主题文件自己做一个」，再点「写法说明」看怎么写主题文件。开着 Wallpaper Engine 这类动态壁纸时，Liquid Glass 可能读不到壁纸画面，栅栏会显示成一块半透明的玻璃，这时可以改用 Fluent。</p>
+            <p>「标题颜色」可以选白色、黑色或跟随色调。想用深色模式，在「常规」页改「颜色模式」。「主题风格」里除了 Fluent 和 Liquid Glass，还有纯色、磨砂玻璃、暖色、夜蓝四个现成主题，点一下卡片就换上。想自己调玻璃、颜色和字体，点卡片下面的「用主题文件自己做一个」，再点「写法说明」看怎么写主题文件。开着 Wallpaper Engine 这类动态壁纸时，Liquid Glass 可能读不到壁纸画面，栅栏会显示成一块半透明的玻璃，这时可以改用 Fluent。图标名称想大一些或小一些，在「常规」页的「图标名称字号」里选。</p>
           </aside>
         </div>
       </div>
@@ -1111,7 +1112,8 @@ while ($true) {
             <h3 id="keys-search">速览搜索框</h3>
             <table class="ap-table" aria-labelledby="keys-search">
               <tbody>
-                <tr><th scope="row">速览时打字</th><td>打开搜索框，按名字找图标</td></tr>
+                <tr><th scope="row">速览时打字</th><td>在搜索框里按名字找图标</td></tr>
+                <tr><th scope="row">框里没有字时按方向键或 <kbd>Tab</kbd></th><td>进入栅栏，用键盘选图标</td></tr>
                 <tr><th scope="row"><kbd>↓</kbd> / <kbd>↑</kbd>，或 <kbd>Ctrl</kbd>+<kbd>N</kbd> / <kbd>Ctrl</kbd>+<kbd>P</kbd></th><td>在列表里往下或往上选</td></tr>
                 <tr><th scope="row"><kbd>Enter</kbd>，或单击一行</th><td>打开，速览随之结束</td></tr>
                 <tr><th scope="row"><kbd>Ctrl</kbd>+<kbd>1</kbd> 到 <kbd>Ctrl</kbd>+<kbd>9</kbd></th><td>打开列表里对应的那一行</td></tr>
