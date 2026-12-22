@@ -1229,23 +1229,28 @@ impl FenceChrome {
         let one_line;
         // A box that is typed in shows its whole line, moved under the caret, not cut.
         let typed = row.edit.as_ref().filter(|_| !row.dropdown);
+        let gdi = !(row.dropdown || row.read_only);
         let text = if lines == 1 && typed.is_none() {
-            one_line = self.fit_width(text, &format, text_w);
+            one_line = match gdi {
+                true => self.fit_box_line(text, &format, text_w, p.px.scale)?,
+                false => self.fit_width(text, &format, text_w),
+            };
             one_line.as_str()
         } else {
             text
         };
         let text = if text.is_empty() { " " } else { text };
-        let layout = match (typed, row.dropdown || row.read_only) {
-            (Some(_), _) if lines == 1 => {
+        let layout = match (typed, gdi) {
+            // (One line never goes on under itself.)
+            (Some(_), _) | (_, true) if lines == 1 => {
                 self.layout_typed(text, &format, box_edit::ONE_LINE, p.px.scale)?
             }
-            (None, true) => self.layout_in(text, &format, text_w, f32::MAX)?,
+            (None, false) => self.layout_in(text, &format, text_w, f32::MAX)?,
             _ => self.layout_typed(text, &format, text_w, p.px.scale)?,
         };
-        let spot = match row.dropdown || row.read_only {
-            true => Vector2::new(content.left + box_l, content.top + box_y),
-            false => typed_origin(p.px, content.left + box_l, content.top + box_y),
+        let spot = match gdi {
+            true => typed_origin(p.px, content.left + box_l, content.top + box_y),
+            false => Vector2::new(content.left + box_l, content.top + box_y),
         };
         let _clip = if lines > 1 {
             Some(pecofence_platform::d2d::push_axis_aligned_clip(
