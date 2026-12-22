@@ -1,8 +1,9 @@
 # 栅栏间距 in Settings (GitHub #269 item 4, PR #289 by snowyukitty): the row has 1 px and 2 px, and a gap
 # that is no preset (set from the command line, 0 to 64) shows as itself where the row was empty.
-#   the list is 0, 1, 2, 4, 8, 12, 16, 24, 32 px and 自定义…; the default is 8 px
+#   the list is 0, 0.5, 1, 2, 4, 8, 12, 16, 24, 32 px and 自定义…; the default is 8 px
 #   a gap of 5 from the command line shows as 5 px, between 4 px and 8 px; 64 px takes its place,
 #   after 32 px and before 自定义…
+#   0.5 px chosen on the page is one screen pixel (onePixelGap beside a gapPx of 1) and the row says so
 #   1 px and 2 px chosen on the page are saved, and the entry that was no preset is gone
 #   the list ends with 「自定义…」 (GitHub #310): chosen, the list turns into a number box that holds
 #   the gap; 20 and Enter set 20 and the list shows 20 px by its size; Esc keeps the gap; a number
@@ -28,7 +29,7 @@ Start-Sleep -Seconds 5
 if ($PfDebugBuild) {
   Check 'settings open over CDP' (PfSettings)
   $g = SgSel
-  Check 'the default is 8 px, and the list is 0, 1, 2, 4, 8, 12, 16, 24, 32 px and 自定义…' ($g.value -eq '8' -and $g.options -eq '0 px,1 px,2 px,4 px,8 px,12 px,16 px,24 px,32 px,自定义…') "$($g | ConvertTo-Json -Compress)"
+  Check 'the default is 8 px, and the list is 0, 0.5, 1, 2, 4, 8, 12, 16, 24, 32 px and 自定义…' ($g.value -eq '8' -and $g.options -eq '0 px,0.5 px,1 px,2 px,4 px,8 px,12 px,16 px,24 px,32 px,自定义…') "$($g | ConvertTo-Json -Compress)"
   Pf settings set snapping.gapPx 5 | Out-Null
   Start-Sleep -Milliseconds 1500
   $g = SgSel
@@ -39,6 +40,11 @@ if ($PfDebugBuild) {
   Start-Sleep -Milliseconds 1500
   $g = SgSel
   Check 'a gap of 64 shows as 64 px after 32 px and before 自定义…, and 5 px is gone' ($g.value -eq '64' -and $g.options -match ',32 px,64 px,自定义…$' -and $g.options -notmatch ',5 px') "$($g | ConvertTo-Json -Compress)"
+  $picked = SgPick '0.5'
+  Start-Sleep -Milliseconds 1200
+  $g = SgSel; $one = "$(Pf settings get snapping.onePixelGap)".Trim()
+  $line = "$(Js "[...document.querySelectorAll('select')].find(x => x.dataset.bind === 'snapping.gapPx').closest('.card').querySelector('.s').textContent")"
+  Check '0.5 px chosen on the page is one screen pixel, and the row says when it is the same as 1 px' ((SgSetting) -eq '1' -and $one -eq 'true' -and $g.shown -eq '0.5 px' -and $line -match '150%') "picked '$picked', gapPx $(SgSetting), onePixelGap $one, row '$($g.shown)', line '$line'"
   foreach ($n in 1, 2) {
     $picked = SgPick $n
     Start-Sleep -Milliseconds 1200

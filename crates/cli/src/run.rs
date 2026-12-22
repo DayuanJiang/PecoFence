@@ -563,7 +563,8 @@ pub fn intersects(a: Rect, b: Rect) -> bool {
 }
 
 /// The rect for a placed `fence create`, and the titles of fences it would overlap. The gap is
-/// `snapping.gapPx` (DIPs) at the anchor monitor's DPI; the rect must fit that work area.
+/// `snapping.gapPx` (DIPs) at the anchor monitor's DPI, or one screen pixel
+/// (`snapping.onePixelGap`); the rect must fit that work area.
 fn placed_rect(
     ctx: &Ctx,
     side: Side,
@@ -585,15 +586,18 @@ fn placed_rect(
         .unwrap_or(Value::Null);
     let work: Option<Rect> = serde_json::from_value(monitor["workArea"].clone()).ok();
     let dpi = monitor["dpi"].as_u64().unwrap_or(96).max(96) as f32;
-    let gap_dip = ctx
+    let snapping = ctx
         .call(Method::SettingsGet {
-            path: Some("snapping.gapPx".into()),
+            path: Some("snapping".into()),
         })
-        .ok()
-        .and_then(|r| r.result.as_i64())
-        .unwrap_or(8)
-        .clamp(0, 64) as f32;
-    let gap = (gap_dip * dpi / 96.0).round() as i32;
+        .map(|r| r.result)
+        .unwrap_or_default();
+    let gap = if snapping["onePixelGap"] == true {
+        1
+    } else {
+        let gap_dip = snapping["gapPx"].as_i64().unwrap_or(8).clamp(0, 64) as f32;
+        (gap_dip * dpi / 96.0).round() as i32
+    };
     let (w, h) = size.unwrap_or((anchor_rect.w, anchor_rect.h));
     let rect = place(side, anchor_rect, w, h, gap);
     if let Some(work) = work

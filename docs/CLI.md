@@ -185,8 +185,8 @@ keyboard focus, and puts it back under them when it rolls up; a tab uses its hos
 setting; until 0.5.6 it worked only for a fence docked at the top of its screen), `excludeFromQuickHide`, `opacity`
 default/clear/solid/transparent (transparent: no glass, rim or shadow until the pointer is over the
 fence), `tint` `"#RRGGBB"` or `null`, `tintTitleOnly` (the tint washes only the title row),
-`tabColor` `"#RRGGBB"` or `null` (the bar under the fence's tab in a tab strip; `null` follows its
-tint), `titleColor` theme/tint/white/black/`"#RRGGBB"`, `titleSize` small/normal/large/extraLarge,
+`tabColor` `"#RRGGBB"` or `null` (the bar under the fence's tab in a tab strip; `null` follows the
+tint of its window), `titleColor` theme/tint/white/black/`"#RRGGBB"`, `titleSize` small/normal/large/extraLarge,
 `textSize` small/normal/large/extraLarge (note and script fences: the size of their text, check
 boxes and clickable rows, 12/14/18/24 DIPs; normal by default; other fences refuse it, and a
 clock's text follows the size of its fence instead),
@@ -400,8 +400,12 @@ pointer is over the fence; for every fence whose `titleOnHover` is `default`),
 `rollUp.hideCountAndChevron` (no item count on a rolled title and no roll-up chevron, so the title
 bar shows the name only; double-clicking the title and the fence menu still roll up; default off),
 `rollUp.compactRolled` (a rolled fence is only as wide as its name, or its tabs, with the count and
-chevron; it opens to its own width, which `rect` keeps; default off), `snapping.enabled`, `snapping.gapPx` (the gap, in DIPs,
-fences keep to each other and the screen edges while snapping; 0 to 64, default 8),
+chevron: at the right of the screen it keeps its right edge, elsewhere its left one; it opens to its
+own width, which `rect` keeps; default off), `snapping.enabled`, `snapping.gapPx` (the gap, in DIPs,
+fences keep to each other and the screen edges while snapping; 0 to 64, default 8; 0.5 is one screen pixel
+at every scale and is kept as `snapping.onePixelGap` true beside a `gapPx` of 1),
+`newFences` (the look and layout every new fence starts with, kept from one fence by 「用于新栅栏」 on
+the settings page: `from`, `view`, `appearance`, `iconSizeBefore`; `null`, the default = the built-in ones),
 `snapping.sizeToCells` (resizing keeps whole icon columns and rows), `snapping.guideLines`
 (alignment guides while dragging or resizing, with and without snapping, default on),
 `snapping.allowOverlap` (「允许栅栏重叠」: a fence stays where it is let go, also on another fence; a fence

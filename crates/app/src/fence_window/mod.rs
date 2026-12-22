@@ -16,8 +16,8 @@ use crate::layout::{
 };
 use crate::shadow::{ShadowStyle, ShadowWindow};
 use pecofence_core::{
-    CivilDate, DateBucket, FenceId, IconAlign, IconKey, ItemId, ItemKey, SortMode, ViewLayout,
-    date_bucket,
+    CivilDate, DateBucket, FenceId, HorizontalAnchor, IconAlign, IconKey, ItemId, ItemKey,
+    SortMode, ViewLayout, date_bucket,
 };
 use pecofence_platform::dragdrop::{
     self as dragdrop, DragImage, DragPoint, DropEffect, DropHandler, DropImage,
@@ -139,10 +139,14 @@ mod web;
 mod window_drag;
 mod zoom;
 
+pub(crate) use handler::found_file_drag_out;
+
 pub use api::FenceWindow;
 pub use box_edit::BoxDo;
 pub use dnd::{filter_folder_paths, shell_drop_landed};
 pub use frame::FrameHandle;
+pub use hit::view_after_click;
+pub(crate) use roll::left_for_width;
 pub use state::{DesktopArea, PluginDrops, WindowsIconPlaces};
 
 use self::consts::*;
@@ -195,7 +199,7 @@ pub struct Behavior {
     pub snapping: std::cell::Cell<bool>,
     /// Gap kept to other fences and the work-area edges while snapping, in DIPs
     /// (`snapping.gapPx`).
-    pub snap_gap_dip: std::cell::Cell<i32>,
+    pub snap_gap_dip: std::cell::Cell<f32>,
     /// Resizing keeps whole icon columns and rows (`snapping.sizeToCells`).
     pub size_to_cells: std::cell::Cell<bool>,
     /// Alignment guides while dragging / resizing with snapping on (`snapping.guideLines`).
@@ -529,9 +533,13 @@ impl Behavior {
 
 /// The snapping gap (`snapping.gapPx`, DIPs) in device px at `scale`, rounded. Every place
 /// that lines fences up takes it from here: cut off in some and rounded in others, a fence
-/// moved next to another sat 1 px closer than one sized to it (a gap of 3 at 150 %).
-pub fn snap_gap_px(gap_dip: i32, scale: f32) -> i32 {
-    (gap_dip as f32 * scale).round() as i32
+/// moved next to another sat 1 px closer than one sized to it (a gap of 3 at 150 %). A gap under
+/// 1 DIP (`snapping.onePixelGap`) is one device px at every scale.
+pub fn snap_gap_px(gap_dip: f32, scale: f32) -> i32 {
+    if gap_dip > 0.0 && gap_dip < 1.0 {
+        return 1;
+    }
+    (gap_dip * scale).round() as i32
 }
 
 /// A rectangle the user drew for a new fence, moved as a fence dragged there snaps: the
@@ -1331,6 +1339,8 @@ pub struct TabView {
     pub desktop_icon: bool,
     /// Items and files can be dropped on its pill (not on a smart fence's).
     pub takes_drops: bool,
+    /// A tool (小工具): it holds no icons.
+    pub tool: bool,
 }
 
 type ViewCell = Rc<RefCell<Option<FenceViewState>>>;

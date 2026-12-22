@@ -9,7 +9,16 @@ const SYNCHRONIZE: u32 = 0x0010_0000;
 windows_core::link!("kernel32.dll" "system" fn GetProcessTimes(process: HANDLE, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> windows_core::BOOL);
 windows_core::link!("kernel32.dll" "system" fn QueryThreadCycleTime(thread: HANDLE, cycles: *mut u64) -> windows_core::BOOL);
 windows_core::link!("kernel32.dll" "system" fn TerminateProcess(process: HANDLE, code: u32) -> windows_core::BOOL);
+windows_core::link!("kernel32.dll" "system" fn GetProcessIoCounters(process: HANDLE, counters: *mut IoCounters) -> windows_core::BOOL);
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+/// Windows' IO_COUNTERS: reads, writes and other operations, then the bytes of each.
+#[repr(C)]
+#[derive(Default)]
+struct IoCounters {
+    operations: [u64; 3],
+    bytes: [u64; 3],
+}
 
 /// Attends the process with `pid` until it has ended: returns its exit code, how long it ran,
 /// whether it was ended here and when it ended (milliseconds of the Unix clock). `None` at
@@ -199,6 +208,23 @@ pub fn end_other(pid: u32, code: u32, wait_ms: u32) -> Ended {
             gone,
             code,
         }
+    }
+}
+
+/// How many file and device operations (reads, writes, deletes, folder listings) process `pid`
+/// has made so far, as Task Manager counts them. A number that grows says that the process
+/// works, also when it shows no window. `None`: no such process, or Windows did not open it.
+pub fn io_operations(pid: u32) -> Option<u64> {
+    // SAFETY: plain FFI calls; `io` is a live struct and the handle is closed here.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if h.0.is_null() {
+            return None;
+        }
+        let mut io = IoCounters::default();
+        let ok = GetProcessIoCounters(h, &mut io).as_bool();
+        let _ = CloseHandle(h);
+        ok.then_some(io.operations.iter().sum())
     }
 }
 
@@ -507,6 +533,38 @@ pub fn pipe_server_age(pipe: &std::fs::File) -> Option<std::time::Duration> {
     ))
 }
 
+/// The signed-in user as Windows names folders after them ("S-1-5-21-…"), such as the user's
+/// own part of a drive's Recycle Bin.
+pub fn user_sid() -> Option<String> {
+    windows_core::link!("advapi32.dll" "system" fn ConvertSidToStringSidW(sid: *mut core::ffi::c_void, text: *mut PWSTR) -> windows_core::BOOL);
+    // A TOKEN_USER and the SID it points to, which has at most 68 bytes.
+    let mut user = [0u64; 16];
+    let mut len = 0u32;
+    let mut text = PWSTR::null();
+    // SAFETY: plain FFI calls; `user` is as large as said, aligned for the TOKEN_USER at its
+    // start, and lives while its SID is read. The token and the string are freed here.
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY as u32, &mut token)
+            .ok()
+            .ok()?;
+        let read = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(user.as_mut_ptr().cast()),
+            size_of_val(&user) as u32,
+            &mut len,
+        );
+        let _ = CloseHandle(token);
+        read.ok().ok()?;
+        let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        ConvertSidToStringSidW(sid.0, &mut text).ok().ok()?;
+        let sid = text.to_string().ok();
+        LocalFree(HANDLE(text.0.cast()));
+        sid
+    }
+}
+
 /// Whether process `pid` runs elevated (as administrator). `None` when its token cannot be
 /// read, which for another user's or an elevated process is the usual answer.
 pub fn is_elevated(pid: u32) -> Option<bool> {
@@ -770,6 +828,23 @@ pub fn running_programs() -> Vec<String> {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// The count grows with each file the process deletes, and stands while it does nothing
+    /// with files; a process id that is not there has none.
+    #[test]
+    fn io_operations_count_the_files_a_process_deletes() {
+        let dir = std::env::temp_dir().join(format!("pf-io-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: Vec<_> = (0..50).map(|i| dir.join(format!("{i}.txt"))).collect();
+        files.iter().for_each(|f| std::fs::write(f, "x").unwrap());
+        let me = std::process::id();
+        let before = io_operations(me).unwrap();
+        files.iter().for_each(|f| std::fs::remove_file(f).unwrap());
+        let after = io_operations(me).unwrap();
+        assert!(after >= before + 50, "{before} then {after}");
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(io_operations(0), None);
+    }
 
     /// The thread's own time goes on while it works and stands while it waits, and it does
     /// not run ahead of the clock (the frequency it is counted with is the processor's).

@@ -322,6 +322,15 @@ pub(super) fn patch_settings_path(
         };
         *slot = value;
     }
+    // The gap on its own: 0.5 is one screen pixel (`onePixelGap`, beside a `gapPx` of 1), and
+    // any other number ends that.
+    if pointer == "/snapping/gapPx" {
+        let half = root.pointer(&pointer).and_then(Value::as_f64) == Some(0.5);
+        if half {
+            root["snapping"]["gapPx"] = json!(1);
+        }
+        root["snapping"]["onePixelGap"] = json!(half);
+    }
     // Checked before loading, which rounds a size into the range, and only when it changes,
     // like the ranges below: a size stored outside the range does not block other paths.
     if let Some(size) = root.get("iconSize").and_then(Value::as_u64)
@@ -399,6 +408,15 @@ pub(super) fn patch_settings_path(
             })?;
         // Written the way the settings page writes it.
         settings.windows_desktop_hotkey = Some(h.to_string());
+    }
+    if pointer == "/newFences" && settings.new_fences.is_none() {
+        // As 恢复默认 on the settings page: 默认图标大小 goes back with it.
+        settings.new_fences = current.new_fences.clone();
+        settings.drop_new_fences();
+    }
+    if settings.snapping.one_pixel_gap && !current.snapping.one_pixel_gap {
+        // What a version without the option reads.
+        settings.snapping.gap_px = 1;
     }
     // The ranges the app clamps these to; a value already stored outside them does not block
     // other paths.
@@ -2526,6 +2544,7 @@ impl App {
             && full.left == cur.left
             && full.right == cur.right
             && full.top == top;
+        w.set_compact_align(self.state.fence_side(id, crate::state::px_rect(&full)));
         if glide_height && height_only {
             // The window snaps by itself when it cannot animate (hidden, animations off).
             tracing::debug!(

@@ -173,6 +173,7 @@ pub(super) fn on_mouseleave(
         v.note_tab_strip_pointer(false);
         let chrome_changed = std::mem::take(&mut v.up_hovered)
             | std::mem::take(&mut v.chevron_hovered)
+            | std::mem::take(&mut v.view_hovered)
             | v.tab_hover.take().is_some();
         // Leaving the bar starts the 0.5 s contract delay, not an
         // instant collapse.
@@ -334,7 +335,7 @@ pub(super) fn on_lbuttondown(
         // strip the up button is the shown tab's folder glyph, pressed as part of its tab below.
         let up = v.up_button_at(x, y);
         let tab_up = up && v.title_row_strip();
-        if (up && !tab_up) || v.chevron_at(x, y) {
+        if (up && !tab_up) || v.chevron_at(x, y) || v.view_button_at(x, y) {
             // A press on the chevron is about to toggle the roll-up: a
             // pending hover-peek must not fire under it.
             window::kill_timer(hwnd, TIMER_PEEK_OPEN);
@@ -372,6 +373,15 @@ pub(super) fn on_lbuttondown(
                 pointer_x,
             });
             v.tab_settle = None;
+            // A locked fence keeps its tabs where they are: the drag this press may become is
+            // one the lock refuses (`note_lock_drag`, `on_mousemove`).
+            if v.locked {
+                let pt = window::client_to_screen(hwnd, pecofence_platform::POINT { x, y });
+                v.lock_press = Some(LockPress {
+                    at: (pt.x, pt.y),
+                    leave_only: false,
+                });
+            }
             // On the up button the press is the button's (up on a release); a drag from it
             // still moves the tab (`on_mousemove`).
             v.pressed = Some(if tab_up {
@@ -798,7 +808,10 @@ pub(super) fn on_lbuttonup(
         )) => {
             need_content = true;
         }
-        Some((PressTarget::Tab(_) | PressTarget::Up | PressTarget::Chevron, _)) => {
+        Some((
+            PressTarget::Tab(_) | PressTarget::Up | PressTarget::Chevron | PressTarget::View,
+            _,
+        )) => {
             need_chrome = true;
         }
         None => {}
@@ -864,6 +877,23 @@ pub(super) fn on_lbuttonup(
                 dragging: false,
                 double: false,
             }),
+            // The view button, if it is still there under the release (a tab switched by a
+            // hover, a roll or a rename begun meanwhile takes it away): the tab that shows
+            // goes to the other view.
+            PressTarget::View => {
+                let there = v.view_button_at(x as i32, y as i32);
+                tracing::info!(
+                    fence = %v.active,
+                    there,
+                    list = v.layout != pecofence_core::ViewLayout::Icons,
+                    "view button clicked (there: still under the release; list: the view it leaves is a list or details)"
+                );
+                if there {
+                    let p = window::cursor_pos();
+                    v.view_click = Some(((p.x, p.y), Instant::now()));
+                    queue.push(Command::ToggleView(v.active));
+                }
+            }
             // Also while a roll is still in flight: the toggle goes against the state it is
             // rolling to (`is_rolled`), so the roll turns round.
             PressTarget::Chevron => {
@@ -1074,7 +1104,7 @@ pub(super) fn on_lbuttondblclk(
         // click of a double-click is swallowed, whether or not the roll
         // animation from the first is still running (with animations off it
         // would otherwise toggle straight back).
-        if v.chevron_at(x, y) {
+        if v.chevron_at(x, y) || v.view_button_at(x, y) || v.view_click_again(x, y) {
             return Some(0);
         }
         // A script row or cell with a `dblaction=` sends it on the second click; a slider of a

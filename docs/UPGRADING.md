@@ -342,6 +342,12 @@ first save writes the rule that way, so back in 0.5.7 the condition has to be pi
 copy in the `backups` folder restored, see below). (Run on a test PC with a build that has no such
 condition: the steps file web-downloads.ps1, Part=O.)
 
+新栅栏也用这些设置 (Settings › 栅栏) and a 栅栏间距 of 0.5 px come with 0.5.7. 0.5.6 reads the file: every fence
+keeps the look it has, new fences are plain ones again (with 默认图标大小 as the button set it), and
+the gap is 1 px. The first save of 0.5.6 drops both, so they are to be set again in the later
+version. (Run on a test PC with the released 0.5.6: fb286-new-fences.ps1 and
+gh269-one-pixel-gap.ps1, Part=O.)
+
 ## Going back to an earlier version from a later one
 
 Versions after 0.3.1 record at every save which version made it (`savedBy` in

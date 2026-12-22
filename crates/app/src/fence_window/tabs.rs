@@ -245,6 +245,21 @@ pub(super) fn strip_leaves_count_room(span: f32, width: f32, lock_w: f32, count_
     TAB_LEFT + span + TAB_RIGHT_RESERVE + lock_w + count_w <= width + 0.5
 }
 
+/// Where a title-row strip whose pills take `span` DIPs ends when its room ends at `end`: a
+/// strip that would leave less than `TAB_HANDLE_W` free ends that much sooner (and scrolls), so
+/// a fence whose tabs fill the title row can still be moved by it. The tabs took every press
+/// there, and the 8 DIPs before the chevron were all that moved the fence (feedback #286 point
+/// 7). A strip that leaves the handle by itself, and a row too narrow for one tab beside the
+/// handle, end where they did.
+pub(super) fn strip_end_with_handle(end: f32, span: f32) -> f32 {
+    let room = end - TAB_LEFT - TAB_HANDLE_W;
+    if span > room + 0.5 && room >= TAB_MIN_W {
+        end - TAB_HANDLE_W
+    } else {
+        end
+    }
+}
+
 /// Length (DIPs) of a strip of pills at their `natural` widths, `TAB_GAP` apart, with the
 /// phantom gap (slot, length) of a merge included.
 pub(super) fn tab_strip_span(natural: &[f32], gap: Option<(usize, f32)>) -> f32 {
@@ -632,8 +647,9 @@ impl FenceViewState {
         // end its clip uses; otherwise the next tab lands whole under a resting pointer after
         // each hover switch, and the switches run on to the last tab.
         // A locked fence keeps the lock glyph's slot before the chevron's place clear, with
-        // the chevron hidden too.
-        let lock_w = self.deco.lock_w();
+        // the chevron hidden too, and a row with a tab of icons the view button's place, which
+        // the rolled count takes.
+        let (lock_w, view_w) = (self.deco.lock_w(), self.row_deco().view_w());
         let reserve = if self.behavior.hide_count_and_chevron.get() {
             if lock_w > 0.0 {
                 TAB_RIGHT_RESERVE + lock_w
@@ -649,10 +665,14 @@ impl FenceViewState {
                     self.deco.title_x(),
                     self.rolled_count_room(),
                 )
+                .max(view_w)
         } else {
-            TAB_RIGHT_RESERVE + lock_w
+            TAB_RIGHT_RESERVE + lock_w + view_w
         };
-        (TAB_LEFT, (width - reserve).max(TAB_LEFT))
+        let end = (width - reserve).max(TAB_LEFT);
+        // Without the merge gap, so that a fence dragged over the strip does not move its end.
+        let span = tab_strip_span(&self.tab_natural_widths(), None);
+        (TAB_LEFT, strip_end_with_handle(end, span))
     }
 
     /// Where a title-row strip that scrolls is cut (DIPs) and how far its pills reach; None
@@ -687,21 +707,19 @@ impl FenceViewState {
         }
         let scroll = self.tab_scroll.get();
         let width = self.chrome_panel.size_px().0 as f32 / self.scale();
-        // The lock glyph shows whenever the pointer is over the fence, not only on the title
-        // row: a locked fence's strip never runs on under its slot.
-        let rest_right = if self.locked {
+        // A strip without a chevron ends at `end` at rest too: the right padding or, in a full
+        // row, the handle before it (`strip_end_with_handle`). A locked fence's strip never
+        // runs on under the lock glyph's slot.
+        let rest_right = if self.behavior.hide_count_and_chevron.get() {
             end
+        } else if self.locked {
+            (width - TAB_RIGHT_RESERVE - self.deco.lock_w()).max(end)
         } else {
             (width - TAB_LEFT).max(end)
         };
         Some(StripClip {
             left: start,
-            // Without a chevron (the user hid it) the strip always runs on to its place.
-            right: if self.behavior.hide_count_and_chevron.get() {
-                rest_right
-            } else {
-                end
-            },
+            right: end,
             rest_right,
             content_right: end + max - scroll,
             fade_left: scroll > 0.5,
@@ -729,7 +747,7 @@ impl FenceViewState {
             return true;
         }
         strip_leaves_count_room(
-            tab_strip_span(&self.tab_natural_widths(), None),
+            tab_strip_span(&self.tab_natural_widths(), None) + TAB_HANDLE_W,
             self.expanded_w_px as f32 / self.scale(),
             self.deco.lock_w(),
             self.rolled_count_room(),
@@ -990,8 +1008,9 @@ impl FenceViewState {
     }
 
     /// Width (device px) of a rolled title row that shows all of it: the name (or the time of a
-    /// clock) with its glyphs, or every tab at its natural width, then the item count, the lock
-    /// glyph and the chevron where they show; never wider than the fence opens to.
+    /// clock) with its glyphs, or every tab at its natural width and the handle after them
+    /// (`strip_end_with_handle`), then the item count, the lock glyph and the chevron where they
+    /// show; never wider than the fence opens to.
     pub(super) fn compact_w_px(&self) -> i32 {
         let hide = self.behavior.hide_count_and_chevron.get();
         let count = if hide || !self.shows_rolled_count() {
@@ -1000,14 +1019,16 @@ impl FenceViewState {
             self.rolled_count_room()
         };
         let lock = self.deco.lock_w();
+        // The count stands in the view button's place, which is kept without one too.
+        let count_or_view = count.max(self.row_deco().view_w());
         let dip = if self.tabs.len() > 1 {
             let span = tab_strip_span(&self.tab_natural_widths(), None);
             let end = if hide && lock == 0.0 {
                 TAB_LEFT
             } else {
-                TAB_RIGHT_RESERVE + lock + count
+                TAB_RIGHT_RESERVE + lock + count_or_view
             };
-            TAB_LEFT + span + end
+            TAB_LEFT + span + TAB_HANDLE_W + end
         } else {
             // A clock's rolled row shows the time, a plugin's its caption: measured here before
             // a roll-up has started too, so the width does not jump when it lands.
@@ -1023,9 +1044,9 @@ impl FenceViewState {
             // The count shows only where the row keeps 64 DIPs for the name and 44 for the
             // chevron beside it (`header_count_width`).
             if count > 0.0 {
-                row.max(self.deco.title_x() + 64.0 + 44.0 + lock) + count
+                row.max(self.deco.title_x() + 64.0 + 44.0 + lock) + count_or_view
             } else {
-                row
+                row + count_or_view
             }
         };
         ((dip * self.scale()).ceil() as i32).clamp(1, self.expanded_w_px.max(1))

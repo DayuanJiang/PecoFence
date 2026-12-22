@@ -14,9 +14,24 @@ fn a_scrolling_fence_keeps_the_scrollbar_strip_clear() {
     assert_eq!(render::label_inset(true), 3.0);
 }
 
+/// The view button shows and makes the other view: icons and a list take turns, and 详细信息
+/// goes to icons (the button never selects it).
+#[test]
+fn the_view_button_goes_between_icons_and_a_list() {
+    use pecofence_core::ViewLayout::{Details, Icons, List};
+    assert_eq!(view_after_click(Icons), List);
+    assert_eq!(view_after_click(List), Icons);
+    assert_eq!(view_after_click(Details), Icons);
+    // Two clicks from icons or a list are back where they began.
+    for start in [Icons, List] {
+        assert_eq!(view_after_click(view_after_click(start)), start);
+    }
+}
+
 /// The details header's chevron points where File Explorer's does: up for the order that has
 /// the smallest value on top. 修改日期 and 大小 start with the newest and the largest, so their
-/// first order shows it pointing down and 倒序 pointing up (feedback #217).
+/// first order shows it pointing down and the other one pointing up (feedback #217). The menu's
+/// 升序 and 降序 say the same.
 #[test]
 fn the_sort_chevron_points_as_in_explorer() {
     use pecofence_core::model::SortMode;
@@ -25,9 +40,11 @@ fn the_sort_chevron_points_as_in_explorer() {
         (SortMode::Type, false),
         (SortMode::Date, true),
         (SortMode::Size, true),
+        (SortMode::OpenCount, true),
+        (SortMode::Manual, false),
     ] {
-        assert_eq!(render::sort_descending(sort, false), first_points_down);
-        assert_eq!(render::sort_descending(sort, true), !first_points_down);
+        assert_eq!(sort.descending(false), first_points_down);
+        assert_eq!(sort.descending(true), !first_points_down);
     }
 }
 
@@ -386,6 +403,39 @@ fn rolled_count_gives_way_to_a_strip_that_scrolls() {
     assert!(strip_leaves_count_room(two, exact, 0.0, count));
     assert!(!strip_leaves_count_room(two, exact, 16.0, count));
     assert!(!strip_leaves_count_room(two, exact - 1.0, 0.0, count));
+}
+
+/// Feedback #286 point 7: a title row filled by its tabs keeps 24 DIPs free before the chevron's
+/// room. A strip that leaves that much by itself ends where it did, and so does a row too narrow
+/// for one tab beside the handle.
+#[test]
+fn a_full_tab_row_keeps_a_handle() {
+    let six = tab_strip_span(&[56.0; 6], None);
+    // A 240 DIP fence: the strip's room ends at 240 - 44.
+    assert_eq!(strip_end_with_handle(196.0, six), 196.0 - TAB_HANDLE_W);
+    // The tabs fit with the handle to spare: nothing moves.
+    let two = tab_strip_span(&[56.0; 2], None);
+    assert_eq!(strip_end_with_handle(196.0, two), 196.0);
+    assert_eq!(
+        strip_end_with_handle(TAB_LEFT + two + TAB_HANDLE_W, two),
+        TAB_LEFT + two + TAB_HANDLE_W
+    );
+    // They fit, but with less than the handle free: the strip ends sooner and scrolls.
+    let end = TAB_LEFT + two + TAB_HANDLE_W - 1.0;
+    assert_eq!(strip_end_with_handle(end, two), end - TAB_HANDLE_W);
+    // No room for one tab beside the handle: no handle.
+    let narrow = TAB_LEFT + TAB_HANDLE_W + TAB_MIN_W - 1.0;
+    assert_eq!(strip_end_with_handle(narrow, six), narrow);
+}
+
+/// The view button's place in a row of tabs (GitHub #310): kept where one tab fits beside it,
+/// from 128 DIPs on, or 144 with a lock glyph. A narrower fence keeps the tab.
+#[test]
+fn a_narrow_row_of_tabs_keeps_a_tab_before_the_view_button() {
+    let keeps =
+        |width, lock_w| strip_leaves_count_room(TAB_MIN_W, width, lock_w, TitleDeco::VIEW_W);
+    assert!(keeps(128.0, 0.0) && !keeps(127.0, 0.0));
+    assert!(keeps(144.0, 16.0) && !keeps(143.0, 16.0));
 }
 
 /// A scrolled title-row strip keeps every pill at its natural width, `TAB_GAP` apart, and the
@@ -974,6 +1024,38 @@ fn one_wheel_notch_glides_as_before() {
     }
     assert_eq!(glide.target(), 136.0);
     assert_eq!(wheel_frames(1, 35, true), wheel_frames(1, 35, false));
+}
+
+/// The row of a rolled fence as wide as its title keeps the edge at its side (GitHub #344), and
+/// the open rect comes back from the row, whatever steps lie between; a window that is dragged
+/// meanwhile takes the drag along.
+#[test]
+fn a_compact_row_and_its_open_rect_keep_the_same_side() {
+    use pecofence_core::HorizontalAnchor::{Left, Right};
+
+    let rect = |left: i32, w: i32| RECT {
+        left,
+        top: 12,
+        right: left + w,
+        bottom: 66,
+    };
+    // The two fences of the issue: 548 and 1096 px wide at the right of a 3840 px screen.
+    assert_eq!(left_for_width(Right, &rect(3280, 548), 282), 3828 - 282);
+    assert_eq!(left_for_width(Right, &rect(2744, 1096), 342), 3840 - 342);
+
+    for (side, row_left) in [(Left, 1420), (Right, 2420 - 281)] {
+        let mut r = rect(1420, 1000);
+        for w in [951, 803, 612, 419, 281] {
+            r = rect(left_for_width(side, &r, w), w);
+        }
+        assert_eq!((r.left, r.right), (row_left, row_left + 281), "{side:?}");
+        assert_eq!(left_for_width(side, &r, 1000), 1420, "{side:?}");
+        r = rect(r.left + 50, 281);
+        for w in [390, 555, 777, 1000] {
+            r = rect(left_for_width(side, &r, w), w);
+        }
+        assert_eq!((r.left, r.right), (1470, 2470), "{side:?}");
+    }
 }
 
 /// A wheel kept turning scrolls at an even speed: once the second notch has taken over, no
@@ -2309,12 +2391,17 @@ fn corners_of_a_narrow_window_leave_the_edge_between_them() {
 /// is 5 px (4.5 rounded), where a move used to cut it to 4 and a resize used 5.
 #[test]
 fn snap_gap_is_rounded_at_fractional_scales() {
-    assert_eq!(snap_gap_px(8, 1.0), 8);
-    assert_eq!(snap_gap_px(8, 1.25), 10);
-    assert_eq!(snap_gap_px(3, 1.5), 5);
-    assert_eq!(snap_gap_px(2, 1.25), 3);
-    assert_eq!(snap_gap_px(6, 1.75), 11);
-    assert_eq!(snap_gap_px(0, 1.5), 0);
+    assert_eq!(snap_gap_px(8.0, 1.0), 8);
+    assert_eq!(snap_gap_px(8.0, 1.25), 10);
+    assert_eq!(snap_gap_px(3.0, 1.5), 5);
+    assert_eq!(snap_gap_px(2.0, 1.25), 3);
+    assert_eq!(snap_gap_px(6.0, 1.75), 11);
+    assert_eq!(snap_gap_px(0.0, 1.5), 0);
+    // 「0.5 px」: one screen pixel, where a gap of 1 is two from 150 % on.
+    for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+        assert_eq!(snap_gap_px(0.5, scale), 1);
+    }
+    assert_eq!(snap_gap_px(1.0, 1.5), 2);
 }
 
 /// The lock glyph follows its hover fade, except while the lock has just refused a drag: then

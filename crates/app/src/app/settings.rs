@@ -11,8 +11,11 @@ pub(super) const MAX_SNAP_GAP_DIP: i32 = 64;
 
 /// `snapping.gapPx` as the gap (DIPs) fence windows keep to each other and the work-area edges
 /// while snapping.
-pub(super) fn snap_gap_dip(snapping: &pecofence_core::SnappingSettings) -> i32 {
-    snapping.gap_px.clamp(0, MAX_SNAP_GAP_DIP)
+pub(super) fn snap_gap_dip(snapping: &pecofence_core::SnappingSettings) -> f32 {
+    if snapping.one_pixel_gap {
+        return 0.5;
+    }
+    snapping.gap_px.clamp(0, MAX_SNAP_GAP_DIP) as f32
 }
 
 /// A script error on the settings page (`pageError`): its JavaScript error type and position
@@ -1136,7 +1139,9 @@ impl App {
                     .as_ref()
                     .filter(|h| !h.ready)
                     .map(|h| h.opened.elapsed().as_millis() as u64);
-                tracing::info!(ms, "settings: page ready");
+                // (Its version decides how the page's lists and boxes behave: GitHub #350.)
+                let webview2 = (self.web_env.as_ref()).map(|e| e.env.browser_version());
+                tracing::info!(ms, webview2, "settings: page ready");
                 if let Some(h) = self.settings.as_mut() {
                     h.ready = true;
                 }
@@ -1210,6 +1215,7 @@ impl App {
             }
             Some("setFence") => self.on_set_fence(&v),
             Some("setFences") => self.on_set_fences(&v),
+            Some("setNewFences") => self.on_set_new_fences(&v),
             // Usage statistics: a page of the navigation was shown.
             Some("page") => {
                 let name = v.get("name").and_then(|n| n.as_str());
@@ -1838,7 +1844,7 @@ impl App {
             .behavior
             .snap_gap_dip
             .set(snap_gap_dip(&new.snapping));
-        pecofence_core::geometry::set_edge_gap_max(snap_gap_dip(&new.snapping));
+        pecofence_core::geometry::set_edge_gap_max(new.snapping.gap_px);
         self.ctx
             .behavior
             .size_to_cells

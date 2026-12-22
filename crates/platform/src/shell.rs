@@ -851,11 +851,29 @@ fn ask_recycle_bin() {
     }
 }
 
+/// Whether the user's own folder in the Recycle Bin of the drive `root` ("C:\") holds a deleted
+/// file: the record of one (`$I…`, first by name) with the file itself (`$R…`) beside it.
+/// False says nothing (no such folder, a drive without folders per user): Windows is asked.
+fn bin_folder_holds_a_file(root: &str, sid: &str) -> bool {
+    let bin = Path::new(root).join("$Recycle.Bin").join(sid);
+    let Ok(entries) = std::fs::read_dir(&bin) else {
+        return false;
+    };
+    let file_of = |record: std::fs::DirEntry| {
+        let name = record.file_name();
+        Some(bin.join(format!("$R{}", name.to_str()?.strip_prefix("$I")?)))
+    };
+    (entries.flatten().take(32).filter_map(file_of)).any(|file| file.symlink_metadata().is_ok())
+}
+
 /// Whether any fixed drive's Recycle Bin holds anything; `None` when no drive answered (the
 /// last answer then stays rather than flipping to "empty"). Each fixed drive is asked on its
 /// own: the all-drives form fails as a whole when one volume (card reader without media,
-/// offline mapped drive) cannot answer.
+/// offline mapped drive) cannot answer. Windows counts every item for its answer (8 to 13 s
+/// with 100,000 files, GitHub #355), so a look into the bin's folder comes first: one deleted
+/// file in it is enough.
 fn query_recycle_bin() -> Option<bool> {
+    let sid = crate::process::user_sid();
     // SAFETY: no arguments; returns a bitmask.
     let drives = unsafe { GetLogicalDrives() };
     let mut answered = false;
@@ -864,10 +882,14 @@ fn query_recycle_bin() -> Option<bool> {
         if drives & (1 << i) == 0 {
             continue;
         }
-        let root = to_wide(&format!("{}:\\", (b'A' + i as u8) as char));
+        let drive = format!("{}:\\", (b'A' + i as u8) as char);
+        let root = to_wide(&drive);
         // SAFETY: the string is NUL-terminated and outlives the call.
         if unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } != DRIVE_FIXED as u32 {
             continue;
+        }
+        if (sid.as_deref()).is_some_and(|sid| bin_folder_holds_a_file(&drive, sid)) {
+            return Some(true);
         }
         let mut info = SHQUERYRBINFO {
             cbSize: size_of::<SHQUERYRBINFO>() as u32,
@@ -4702,6 +4724,26 @@ mod namespace_tests {
             Some(false),
             "the shell names the bin's type"
         );
+    }
+
+    /// A deleted file is a record and the file itself: a record alone, which Windows leaves
+    /// behind now and then and does not count, and `desktop.ini` are none.
+    #[test]
+    fn a_bin_folder_with_one_deleted_file_is_full() {
+        let root = std::env::temp_dir().join(format!("pf-bin-{}", std::process::id()));
+        let sid = crate::process::user_sid().expect("the user's SID");
+        assert!(sid.starts_with("S-1-"), "{sid}");
+        let bin = root.join("$Recycle.Bin").join(&sid);
+        let drive = root.to_string_lossy().into_owned();
+        assert!(!bin_folder_holds_a_file(&drive, &sid));
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["desktop.ini", "$IAAAAAA.txt", "$RBBBBBB.txt"] {
+            std::fs::write(bin.join(name), "x").unwrap();
+            assert!(!bin_folder_holds_a_file(&drive, &sid), "{name}");
+        }
+        std::fs::write(bin.join("$IBBBBBB.txt"), "x").unwrap();
+        assert!(bin_folder_holds_a_file(&drive, &sid));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

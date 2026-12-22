@@ -51,6 +51,7 @@ pub(super) fn on_mousemove(
     // A press on a locked fence that turns into a drag: the lock glyph pulses.
     v.note_lock_drag((pt.x, pt.y));
     v.forget_arrow_click((pt.x, pt.y));
+    v.forget_view_rest((pt.x, pt.y));
     if v.marquee.is_some() {
         // Pointer outside the item area: auto-scroll per frame while the
         // button is down (`marquee_autoscroll` in `tick`).
@@ -131,6 +132,21 @@ pub(super) fn on_mousemove(
             behavior.defer_backdrop.set(true);
             flush_window_drag(view, hwnd, Instant::now(), None);
             behavior.defer_backdrop.set(false);
+        }
+        return Some(0);
+    }
+    if v.locked && v.tab_drag.is_some() {
+        // 「锁定位置和大小」 holds the tabs too (feedback #143): the pressed tab of a locked fence
+        // stays in its slot and in its fence. The lock glyph's pulse and the pointer's sign came
+        // from `note_lock_drag` above; the tab's menu still splits a tab out. Let go over the
+        // tab it is a click, anywhere else nothing (a rolled-up fence opened after a refused
+        // drag).
+        if let Some(p) = v.pressed {
+            let inside = v.press_hit(p, x, y);
+            if inside != v.press_inside {
+                v.press_inside = inside;
+                v.redraw_for_press(p);
+            }
         }
         return Some(0);
     }
@@ -708,15 +724,16 @@ pub(super) fn on_mousemove(
             p,
             PressTarget::Up
                 | PressTarget::Chevron
+                | PressTarget::View
                 | PressTarget::Header(_)
                 | PressTarget::NoteBox(_)
                 | PressTarget::NoteLink(..)
                 | PressTarget::ScriptRow(..)
         )
     {
-        if p == PressTarget::Chevron {
-            // The chevron box sits where the title row used to be grabbed:
-            // a press that turns into a drag still moves the fence (the
+        if p == PressTarget::Chevron || p == PressTarget::View {
+            // The chevron box (and the view button beside it) sits where the title row used
+            // to be grabbed: a press that turns into a drag still moves the fence (the
             // click-to-expand press does the same in WM_NCMOUSEMOVE).
             let (tx, ty) = window::drag_threshold();
             let (sx, sy) = v.press_origin;
@@ -724,6 +741,7 @@ pub(super) fn on_mousemove(
                 v.pressed = None;
                 v.press_inside = false;
                 v.chevron_hovered = false;
+                v.view_hovered = false;
                 let _ = v.redraw_chrome_only();
                 drop(guard);
                 // ReleaseCapture sends WM_CAPTURECHANGED synchronously.
@@ -744,6 +762,7 @@ pub(super) fn on_mousemove(
             match p {
                 PressTarget::Up => v.up_hovered = inside,
                 PressTarget::Chevron => v.chevron_hovered = inside,
+                PressTarget::View => v.view_hovered = inside,
                 PressTarget::Header(c) => v.header_hover = inside.then_some(c),
                 PressTarget::NoteBox(l) => v.note_box_hover = inside.then_some(l),
                 PressTarget::NoteLink(l, s) => v.note_link_hover = inside.then_some((l, s)),
@@ -763,11 +782,13 @@ pub(super) fn on_mousemove(
     // once, and only when its own state changed.
     let up = v.up_button_at(x, y);
     let chev = v.chevron_at(x, y);
+    let view_button = v.view_button_at(x, y);
     let tab = v.tab_at(x, y);
     let chrome_changed = (std::mem::replace(&mut v.up_hovered, up) != up)
         | (std::mem::replace(&mut v.chevron_hovered, chev) != chev)
+        | (std::mem::replace(&mut v.view_hovered, view_button) != view_button)
         | (std::mem::replace(&mut v.tab_hover, tab) != tab);
-    let on_control = up || chev || tab.is_some();
+    let on_control = up || chev || view_button || tab.is_some();
     // With 「鼠标悬停时切换标签页」 on, resting on another tab switches to it after the hover
     // delay of 「展开快慢」 (the one a rolled fence waits); moving onto a different tab restarts
     // the wait. Once a hover has switched a tab, the next ones follow the pointer after
@@ -840,6 +861,8 @@ pub(super) fn on_mousemove(
     // The arrow says what a click on it does, as the buttons of a window's title bar do.
     let tip = if chev {
         Some(TipTarget::Chevron)
+    } else if view_button {
+        Some(TipTarget::ViewButton)
     } else if v.spill_hover {
         Some(TipTarget::Spill)
     } else {
@@ -1162,4 +1185,114 @@ fn row_drag_out(hwnd: HWND, drag: &RowDrag) -> bool {
     let (_, class, on_desktop) = window_under_cursor();
     tracing::info!(kind, dropped = outcome.dropped, effect = ?outcome.effect, %class, on_desktop, "a drag out of a plugin row ended");
     outcome.dropped && outcome.effect != DropEffect::None
+}
+
+/// Drags the file of a row of the Peek's search list out. A file from the whole computer goes
+/// as one dragged out of a File Explorer window; the icon of a fence's row as that icon
+/// dragged out of its fence, so another fence takes it over and the bare desktop puts it back
+/// into 「桌面」. Runs Windows' drag loop: no borrow is held and the capture is released.
+pub(crate) fn found_file_drag_out(
+    hwnd: HWND,
+    queue: &CommandQueue,
+    file: &crate::peek_search::FoundFile,
+) {
+    let data = match dragdrop::data_object_for_paths(&[&file.path]) {
+        Ok(data) => dragdrop::background_capable(data),
+        Err(e) => {
+            tracing::warn!(error = %e, "search row drag: no data object");
+            return;
+        }
+    };
+    let icon = file.icon;
+    INTERNAL_DRAG.with(|s| {
+        *s.borrow_mut() = icon.map(|(from, item)| InternalDrag {
+            from,
+            items: vec![item],
+            paths: vec![file.path.clone()],
+            offsets: vec![(item, (0, 0))],
+            in_place: false,
+        })
+    });
+    crate::peek::set_drag_click_through(true);
+    queue.push(Command::PeekDragStarted);
+    crate::shadow::set_drag(crate::shadow::DRAG_OURS, true);
+    // As for a drag out of a fence (`on_mousemove`): a fence's icon let go on the bare desktop
+    // is PecoFence's to place, and a release over another program's window ends the Peek before
+    // that window can ask a question.
+    let released: std::rc::Rc<std::cell::RefCell<Option<(String, bool)>>> = Default::default();
+    let asked = std::rc::Rc::new(std::cell::Cell::new(DropEffect::Move));
+    let skip_drop: dragdrop::SkipDrop = {
+        let (released, asked, queue) = (released.clone(), asked.clone(), queue.clone());
+        Box::new(move |keys| {
+            let (hit, class, on_desktop) = window_under_cursor();
+            asked.set(dragdrop::modifier_effect(keys, true));
+            *released.borrow_mut() = Some((class.clone(), on_desktop));
+            if !on_desktop && !class.starts_with("PecoFence.") {
+                queue.push_now(Command::PeekDropElsewhere);
+            }
+            icon.is_some()
+                && on_desktop
+                && asked.get() == DropEffect::Move
+                && !pecofence_platform::shell_icons::desktop_icon_drop_target(hit)
+        })
+    };
+    // A program's entry of the Start menu stays there: the drop gets a copy of the shortcut.
+    let of_start_menu =
+        (file.path.to_string_lossy().to_lowercase()).contains(r"\microsoft\windows\start menu\");
+    const COPY_OR_LINK: u32 = 1 | 4;
+    let allowed = if of_start_menu {
+        COPY_OR_LINK
+    } else {
+        dragdrop::ALL_EFFECTS
+    };
+    let outcome = dragdrop::do_drag_drop(hwnd, &data, allowed, Some(skip_drop), None);
+    crate::shadow::set_drag(crate::shadow::DRAG_OURS, false);
+    INTERNAL_DRAG.with(|s| *s.borrow_mut() = None);
+    let released = released.borrow_mut().take();
+    let (class, on_desktop) = released.unwrap_or_else(|| {
+        let (_, class, on_desktop) = window_under_cursor();
+        (class, on_desktop)
+    });
+    crate::peek::set_drag_click_through(false);
+    let elsewhere = outcome.dropped && !on_desktop && !class.starts_with("PecoFence.");
+    // A target that works on in the background tells no effect: what the keys asked for.
+    let mut effect = outcome.effect;
+    if outcome.dropped && effect == DropEffect::None && dragdrop::background_started(&data) {
+        effect = asked.get();
+    }
+    tracing::info!(
+        dropped = outcome.dropped,
+        ?effect,
+        on_desktop,
+        %class,
+        from_fence = icon.is_some(),
+        "a drag out of the search list ended"
+    );
+    queue.push(Command::PeekDragEnded { elsewhere });
+    if !outcome.dropped {
+        return;
+    }
+    let pt = window::cursor_pos();
+    match icon {
+        Some((_, item)) if on_desktop && matches!(effect, DropEffect::None | DropEffect::Move) => {
+            queue.push(Command::MoveItemsToInbox {
+                items: vec![item],
+                at: Some(DesktopDrop {
+                    cursor: (pt.x, pt.y),
+                    centres: vec![(item, (pt.x, pt.y))],
+                    bare: true,
+                }),
+            });
+        }
+        _ if on_desktop && effect != DropEffect::None => {
+            queue.push(Command::NewDesktopIconsAt { pt, guessed: false });
+            queue.push(Command::DragOutFinished);
+        }
+        _ if class != anchor::FENCE_CLASS => queue.push(Command::DragOutFinished),
+        _ => {}
+    }
+    // The list names the fence each icon is in now.
+    if !elsewhere && crate::peek_search::is_open() {
+        queue.push(Command::PeekSearchChanged);
+    }
 }

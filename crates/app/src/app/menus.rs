@@ -67,7 +67,7 @@ const CMD_FENCE_OPEN_FOLDER: u32 = 332;
 /// `CMD_ITEM_MOVE_BASE`, whose rows go on for a thousand fences.
 const CMD_ITEM_SORT_FIRST: u32 = 130;
 const CMD_ITEM_SORT_LAST: u32 =
-    CMD_ITEM_SORT_FIRST + (CMD_FENCE_SORT_FOLDERS_FIRST - CMD_FENCE_SORT_MANUAL);
+    CMD_ITEM_SORT_FIRST + (CMD_FENCE_SORT_DESCENDING - CMD_FENCE_SORT_MANUAL);
 const CMD_ITEM_MOVE_BASE: u32 = 200;
 
 /// Windows' part of an icon menu or of Peek's, built by the shell helper: its name there, the
@@ -296,10 +296,12 @@ const CMD_FENCE_SORT_NAME: u32 = 321;
 const CMD_FENCE_SORT_TYPE: u32 = 322;
 const CMD_FENCE_SORT_DATE: u32 = 323;
 const CMD_FENCE_SORT_SIZE: u32 = 324;
-const CMD_FENCE_SORT_REVERSE: u32 = 325;
+const CMD_FENCE_SORT_ASCENDING: u32 = 325;
 const CMD_FENCE_SORT_OPENED: u32 = 326;
 const CMD_FENCE_SORT_GROUP: u32 = 327;
 const CMD_FENCE_SORT_FOLDERS_FIRST: u32 = 328;
+/// The last of the rows of 排序方式 (`CMD_ITEM_SORT_LAST` counts on it).
+const CMD_FENCE_SORT_DESCENDING: u32 = 329;
 const CMD_FENCE_LOCK: u32 = 333;
 /// 适应内容大小: the height that shows every icon, as a double-click on the bottom edge does.
 const CMD_FENCE_FIT: u32 = 334;
@@ -1355,6 +1357,7 @@ impl App {
         let id = |cmd: u32| first + (cmd - CMD_FENCE_SORT_MANUAL);
         // The tick follows the displayed order. Smart search results cannot be reordered.
         let sort = self.state.shown_sort(f);
+        let descending = sort.descending(f.view.reverse);
         let sort_menu = PopupMenu::new();
         sort_menu
             .item(
@@ -1401,11 +1404,20 @@ impl App {
             .radio()
             .separator()
             .item(
-                id(CMD_FENCE_SORT_REVERSE),
-                pecofence_core::i18n::text("倒序"),
-                f.view.reverse,
+                id(CMD_FENCE_SORT_ASCENDING),
+                pecofence_core::i18n::text("升序"),
+                !descending,
                 false,
             )
+            .radio()
+            .item(
+                id(CMD_FENCE_SORT_DESCENDING),
+                pecofence_core::i18n::text("降序"),
+                descending,
+                false,
+            )
+            .radio()
+            .separator()
             .item(
                 id(CMD_FENCE_SORT_FOLDERS_FIRST),
                 pecofence_core::i18n::text("文件夹优先"),
@@ -1436,13 +1448,21 @@ impl App {
             Vec::new()
         };
         match cmd {
-            CMD_FENCE_SORT_REVERSE => self.state.set_reverse(fence, !f.view.reverse),
+            CMD_FENCE_SORT_ASCENDING | CMD_FENCE_SORT_DESCENDING => {
+                self.set_sort_direction(fence, cmd == CMD_FENCE_SORT_DESCENDING);
+                self.state.line_up_free_cells(fence);
+            }
             CMD_FENCE_SORT_FOLDERS_FIRST => {
                 self.state.set_folders_first(fence, !f.view.folders_first)
             }
             // Also switches to date order; `refresh_fence` pushes the flag, the re-sorted
             // items, the header indicator and the auto height.
-            CMD_FENCE_SORT_GROUP => self.state.set_group_by_date(fence, !f.view.group_by_date),
+            CMD_FENCE_SORT_GROUP => {
+                if !f.view.group_by_date {
+                    self.start_sort_direction(fence, SortMode::Date);
+                }
+                self.state.set_group_by_date(fence, !f.view.group_by_date)
+            }
             _ => {
                 let sort = match cmd {
                     CMD_FENCE_SORT_NAME => SortMode::Name,
@@ -1452,6 +1472,7 @@ impl App {
                     CMD_FENCE_SORT_OPENED => SortMode::OpenCount,
                     _ => SortMode::Manual,
                 };
+                self.start_sort_direction(fence, sort);
                 self.state.set_sort(fence, sort);
                 // The ticked order chosen again changes nothing above: the icons line up all
                 // the same.
@@ -1466,6 +1487,25 @@ impl App {
         }
         self.refresh_fence(fence);
         self.schedule_save();
+    }
+
+    /// 升序 or 降序 of the order the fence shows.
+    pub(super) fn set_sort_direction(&mut self, fence: FenceId, descending: bool) {
+        if let Some(f) = self.state.fence(fence) {
+            let reverse = self.state.shown_sort(f).descending(false) != descending;
+            self.state.set_reverse(fence, reverse);
+        }
+    }
+
+    /// Before the user's choice of another order: it starts in its own first direction, as in
+    /// File Explorer (按修改日期 with the newest on top, whatever 按名称 was in). 手动 starts from
+    /// the icons as they stand and keeps the direction.
+    pub(super) fn start_sort_direction(&mut self, fence: FenceId, sort: SortMode) {
+        if sort != SortMode::Manual
+            && (self.state.fence(fence)).is_some_and(|f| self.state.shown_sort(f) != sort)
+        {
+            self.state.set_reverse(fence, false);
+        }
     }
 
     /// Fence background / title menu. Frequent actions only; per-fence properties (appearance,
@@ -2236,7 +2276,7 @@ impl App {
                 self.apply_auto_height(fence);
                 self.schedule_save();
             }
-            CMD_FENCE_SORT_MANUAL..=CMD_FENCE_SORT_FOLDERS_FIRST => {
+            CMD_FENCE_SORT_MANUAL..=CMD_FENCE_SORT_DESCENDING => {
                 self.fence_sort_command(fence, cmd, "fence menu")
             }
             CMD_FENCE_LOCK => self.set_fence_locked(host, !h.locked),

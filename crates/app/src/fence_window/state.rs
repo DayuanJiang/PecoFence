@@ -279,6 +279,17 @@ pub struct FenceViewState {
     pub(super) desktop_tip: Option<String>,
     pub(super) up_hovered: bool,
     pub(super) chevron_hovered: bool,
+    /// The pointer is on the view button (`view_button_box`).
+    pub(super) view_hovered: bool,
+    /// Where (screen px) and when the last click on the view button changed the view: the
+    /// second press of a double-click there does nothing (`view_click_again`).
+    pub(super) view_click: Option<((i32, i32), Instant)>,
+    /// The fence opened, or a hover expansion was kept open, with the pointer over it: where
+    /// the pointer was (screen px). The view button keeps away until the pointer has moved
+    /// from there (`hold_view_button`): the click or double-click on the title that opened
+    /// the fence is often followed by one more at the same place, and that one is the
+    /// title's, as it was before the button came up under it.
+    pub(super) view_rest_at: Option<(i32, i32)>,
     /// Control the mouse button is held on, and whether the pointer is still over it (Win32
     /// button semantics: the pressed fill hides when you drag off and returns when you come
     /// back; release outside cancels).
@@ -655,6 +666,9 @@ pub struct FenceViewState {
     /// Rolled (or rolling) to the width its title row needs (`rollUp.compactRolled`):
     /// `expanded_w_px` keeps its width.
     pub(super) compact_collapsed: bool,
+    /// The side edge that stays where it is when `rollUp.compactRolled` narrows or widens this
+    /// fence, as in `Fence::geometry.anchor` (a left tab column always stays on the left).
+    pub(super) compact_align: pecofence_core::HorizontalAnchor,
     pub(super) _target: DesktopWindowTarget,
     /// Root of the window's visual tree: whole-window fades / scales animate this.
     pub(super) root: ContainerVisual,
@@ -787,11 +801,12 @@ pub struct FenceViewState {
     /// The `row_bottom` the running height animation started with: it keeps moving that edge.
     pub(super) anim_upward: bool,
     /// What `update_shape_clip` last gave the compositor for a title row at the bottom
-    /// (`title_below`): the size the content layer is cut to (above the row), and the height
-    /// the root visual stands above the window's lower edge. None: no cut, at the top edge.
-    /// Kept so that a step which changes neither makes no call.
+    /// (`title_below`): the size the content layer is cut to (above the row), and how far the
+    /// root visual stands left of the window's right edge (`keeps_right_edge`) and above its
+    /// lower edge. None: no cut, at the left edge, at the top edge. Kept so that a step which
+    /// changes nothing makes no call.
     pub(super) content_cut: Cell<Option<(i32, i32)>>,
-    pub(super) root_anchor: Cell<Option<i32>>,
+    pub(super) root_anchor: Cell<(Option<i32>, Option<i32>)>,
     /// How many steps of the running height animation made no picture (`holds_step`, tests).
     pub(super) steps_held: Cell<u32>,
     /// How the height animation that runs sizes its windows, decided once for the whole

@@ -33,6 +33,13 @@ tools-030          2   ec2    debug   030-tools.ps1
 everything-15      2   manual debug   030-everything15.ps1
 tabs               4   ec2    release holdout-tabs.ps1
 tabs-compact       2   ec2    release tabs-column-compact.ps1
+# GitHub #344 (pull request #351): with 收起时缩到标题的宽度 on, a rolled-up fence at the right of the screen keeps its right edge, one at the left or in the middle its left edge. A: every step of the roll-up, the opening under the pointer, 向上展开 on the taskbar, a column of names of different lengths, the arrow and a double click, in both styles; B: the row dragged to nine places from the left to the right, opened and rolled up, and a restart; C: a longer name, the switch, the command line, Ctrl+Z (also while the fence opens under the pointer), two rows dragged together, a fence dragged while the pointer holds it open, tabs in a column on the left.
+compact-side-A     3   ec2    release gh344-compact-side.ps1         --var Part=A
+compact-side-B     3   ec2    release gh344-compact-side.ps1         --var Part=B
+compact-side-C     2   ec2    release gh344-compact-side.ps1         --var Part=C
+# D: the right end of such a fence in every frame on the screen while it rolls up and opens, also with the first six pictures left out (the picture stands on the window's right edge).
+compact-side-D     2   ec2    release gh344-compact-side.ps1         --var Part=D
+compact-side-150   4   resize release free-placement.ps1             --part A --steps gh344-compact-side.ps1 --var Scale=150
 # Feedback #221: a rolled strip that scrolls takes the item count's room; tabs that fit keep it.
 fb221-rolled-tabs  1   ec2    release fb221-rolled-tabs.ps1
 users-day          4   signed release holdout-day.ps1                --extra @installers
@@ -82,6 +89,9 @@ slow-command-stack 1 ec2    release slow-command-stack.ps1         --var GuardMs
 # chosen for a folder (opened in a fence, a folder fence), a drag then puts the files in an order, an
 # outside rename keeps the place and Ctrl+Z puts the order back; a refused drag in another order says why.
 folder-sort-menu   1   ec2    release fb294-folder-sort-menu.ps1
+# Feedback #217, point 2: 升序 and 降序 in 排序方式 in place of 倒序: which one is ticked and how the icons stand,
+# the usual direction of a newly chosen order, the command line's reverse, a restart, a loose icon's menu.
+sort-direction     2   ec2    release sort-direction.ps1
 # GitHub #326: the order by hand inside a folder: 手动 chosen in a folder shown by size keeps the order on
 # screen, a drag, a new file after the others, a restart, a save by rename, a file that goes and comes back,
 # another order and 手动 again.
@@ -375,7 +385,18 @@ polish-push-room   2   ec2    release polish-fence-motion.ps1        --var Part=
 polish-drop-glide  1   ec2    release polish-fence-motion.ps1        --var Part=C
 stack-expand-207   2   ec2    release 207-stack-expand.ps1
 tab-fit-208        1   ec2    release 208-tab-fit.ps1
+# Feedback #286 point 7: six tabs in a fence 280 DIPs wide. The title row keeps 24 DIPs before the chevron that move the fence (a real drag from there moves it and tears no tab off), a click on a tab still shows it, the tab shown is whole before the handle, and two tabs that fit in a wide fence stand where they stood. Three checks fail on a build without the change (no caption before the chevron; the drag tears a tab off).
+tab-row-handle     2   ec2    release fb286-tab-row-handle.ps1
+# The same at 150 % (a session of 2400x1350).
+tab-row-handle-150 3   resize release free-placement.ps1             --part C --steps fb286-tab-row-handle.ps1 --var Scale=150
+# Feedback #385: 标签页颜色 on 「跟随色调」 is the window's 色调 for every tab, also when it is chosen on another tab's page; a tab's own colour and the tint a fence brings into the window stay. Tabs along the top, and in a left column.
+tab-colour         1   ec2    release fb385-tab-colour.ps1
+tab-colour-left    1   ec2    release fb385-tab-colour.ps1           --var Bar=left
 polish-lock-edges  2   ec2    release polish-lock-edges.ps1
+# Feedback #143 point 1: 「锁定位置和大小」 also holds the tabs. Not locked, a drag along the row moves a tab and a drag down tears it off, as before; locked, both leave the tabs where they are and the pressed tab is the one shown, and the tab menu's entry still splits a tab out. The tab of a tool, the fence rolled up, the tabs in a column on the left and another fence dropped on the locked fence's title too. Eight checks fail on a build without the change (the drags reorder and tear off in a locked fence too).
+locked-tabs        2   ec2    release fb143-locked-tabs.ps1
+# The same at 150 % (a session of 2400x1350).
+locked-tabs-150    3   resize release free-placement.ps1             --part C --steps fb143-locked-tabs.ps1 --var Scale=150
 polish-metrics     2   ec2    release polish-metrics.ps1
 polish-quit-name   1   ec2    release polish-quit-namebox.ps1
 # PecoFence is asked to close (what Windows sends at the end of the session, or when an installer or a package update wants it closed) while a box that takes typing is open: a fence title's name box, an icon's name box, a light plugin's one-line box, box of several lines and number box (typed in on the fence itself, and as the popup with tools.ownEditor off), date picker and colour dialog, a note's editor, a fence's filter box. It ends within 5 s with exit code 0 (with the filter box, 0.4.0 to 0.5.6 stayed for 90 s without a window, ended with 0xC0000409 and the watchdog started it again; the builds of 0.5.7 did the same with every name box and plugin box).
@@ -469,6 +490,8 @@ shell-files-K      2   ec2    release shell-files.ps1                --var Part=
 shell-files-P      2   ec2    release shell-files.ps1                --var Part=P
 shell-files-F      3   ec2    release shell-files.ps1                --extra @shellext --var Part=F
 shell-files-T      3   ec2    release shell-files.ps1                --var Part=T
+# GitHub #355: 清空回收站 with 30,000 entries in the bin: Windows reads them all for more than 10 s without a window after its question, and the helper goes on until the bin is empty (0.5.6 ended it after 10 s: 4 of 8 checks fail there); the full bin is known without Windows counting it; a folder of 20,000 files deleted for good.
+big-bin            5   ec2    release gh355-big-bin.ps1
 shell-drop-A       2   ec2    release shell-drop.ps1                 --var Part=A
 shell-drop-F       1   ec2    release shell-drop.ps1                 --var Part=F
 shell-drop-Z       2   ec2    release shell-drop.ps1                 --var Part=Z
@@ -982,6 +1005,11 @@ allow-overlap-150  4   resize release free-placement.ps1             --part A --
 allow-overlap-merge 1  ec2    release gh310-allow-overlap.ps1        --var Part=M
 # The fence picked in Settings › 栅栏 comes in front: the way to reach a fence that lies wholly under another.
 allow-overlap-page 1   ec2    debug   gh310-allow-overlap.ps1        --var Part=P
+# GitHub #310 item 5: the view button of a fence's title row (a small button beside the roll arrow, shown while the pointer is over the fence, that switches the fence between icons and a list; its place is kept in every fence of icons, so that nothing moves when it comes). The pointer brings it, a click makes the list and the next one icons, a double-click counts once, 详细信息 goes to icons; a long name, tabs that fill the row and a name aligned at the right or centred end before it; it changes the tab that shows; none in a fence one icon wide, in a rolled-up fence, in a note (also as a tab: no tab moves), with 隐藏数量和箭头; a locked fence has it before its lock and a press that becomes a drag moves the fence; tabs in a left column have it beside the column's arrow; a folder fence and a title row at the bottom have it; a rolled-up fence that a click or a double-click on its title opens with the pointer where the button stands has it once the pointer has moved, so the next click there is the title's and rolls the fence up.
+view-button        4   ec2    release view-button.ps1
+view-button-150    5   resize release free-placement.ps1             --part ABCDEFGHKLP --steps view-button.ps1 --var Scale=150
+# The same in the dark Liquid Glass look, with one more check: the button's lens goes once drawing has rested (a fence at rest kept it until its next frames).
+view-button-glass  4   ec2    release view-button.ps1                --var Style=liquidGlass --var Dark=1 --var Wall=dark
 # Feedback #378: three rolled fences with 向上展开 in a column on the taskbar. Each opens upward in full (the command line, the pointer resting on its row, a click on its arrow) and the fences above it go up out of its way, none past the work area; the middle one opens where the open lowest one holds it; a fence without the option opens downward over a rolled one with it; all are back at the roll-up and the saved places are the same. 10 of the 25 checks fail on 0.5.6 (the lowest opened 2 px).
 upward-column      2   ec2    release fb378-upward-column.ps1
 # The same at 125 % (a session of 2000x1125): every place and length of the steps times 1.25.
@@ -1007,5 +1035,22 @@ tool-tabs-056      3   manual release tool-tabs.ps1                  --var Run=D
 tool-tabs-store    6   manual release tool-tabs.ps1                  --var Run=S
 # Settings › 栅栏: the fences as a list beside the settings, and several fences edited together (built on the batch editing of pull request #334): a click edits one fence, a check box adds a fence (a tab with its window), the bar, 不同设置, one change for every edited fence and its 撤销 (sizes and places too, a rolled fence with 向上展开), 所有栅栏, fences deleted meanwhile, the keyboard, the drop-down of a narrow window, 30 fences with the filter. On a build before the list the checks from A3 on fail.
 fence-page-batch   6   ec2    debug   fence-page-batch.ps1
+# GitHub #350: the lists of Settings opened with the mouse at their arrow: short and long presses, a hand that moves a little, the window behind another one, the processor busy, the program sending its state meanwhile. Every press leaves the list open (the report's fault was not seen here).
+settings-lists     4   ec2    debug   gh350-drop-down.ps1
 # The same at 150 %.
 fence-page-batch-150 7 resize debug   free-placement.ps1             --part C --steps fence-page-batch.ps1 --var Scale=150
+# 新栅栏也用这些设置 (feedback #286 point 1, #293, #279 point 2): the look and layout of one fence are kept for the fences made later. The row on Settings › 栅栏 over CDP, every way a fence is made, a tab torn off, 默认图标大小, a restart, an export and an import, several fences edited together, 恢复默认. A build before it has no such row (A2 on fail).
+new-fences         4   ec2    debug   fb286-new-fences.ps1
+# The same at 150 % (a session of 2400x1350).
+new-fences-150     5   resize debug   free-placement.ps1             --part A --steps fb286-new-fences.ps1 --var Scale=150
+# The kept settings in the released 0.5.6 and back: run.sh --extra <the files of its portable zip>, debug build.
+new-fences-056     2   manual debug   fb286-new-fences.ps1           --var Part=O
+# GitHub #269 point 5, #310 point 3: 栅栏间距 0.5 px is one screen pixel at every scale: dragged beside, under and to the screen's edge, made with --right-of, after a restart, pushed; a gap of 1 is two pixels at 150 %.
+one-pixel-gap      2   ec2    release gh269-one-pixel-gap.ps1
+one-pixel-gap-150  3   resize release free-placement.ps1             --part A --steps gh269-one-pixel-gap.ps1 --var Scale=150
+# The setting in the released 0.5.6 (run.sh --extra <the files of its portable zip>): it reads the file as a gap of 1, and refuses one with gapPx 0.5.
+one-pixel-gap-056  1   manual release gh269-one-pixel-gap.ps1        --var Part=O
+# Feedback #306 point 1: a file is dragged straight out of the Peek's search list, onto a folder window under the box, another fence and the desktop, from a fence, a folder fence and the whole computer; Esc and a drop on the taskbar; a row opens at the release; the box is away during any drag of a Peek. Needs Everything. A build before it opens the row at the press (A1 on fail).
+search-drag        4   ec2    release fb306-search-drag.ps1
+search-drag-ctrl   4   ec2    release fb306-search-drag.ps1          --var Open=ctrl
+search-drag-150    5   resize release free-placement.ps1             --part A --steps fb306-search-drag.ps1 --var Scale=150

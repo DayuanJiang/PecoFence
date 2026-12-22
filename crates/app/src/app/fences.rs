@@ -214,6 +214,7 @@ impl App {
                 items,
             ) {
                 Ok(w) => {
+                    w.set_compact_align(fence.geometry.anchor.horizontal());
                     w.set_tabs(tabs, active);
                     // A fence of another virtual desktop is created hidden and stays so.
                     w.set_off_desktop(!self.on_current_desktop(fence.id));
@@ -834,6 +835,14 @@ impl App {
         let Some(id) = self.state.new_fence(&title, rect) else {
             return Some(inbox);
         };
+        // Its icons stand loose like 「桌面」's: the look kept for new fences (新栅栏也用这些设置)
+        // is not for them.
+        if self.state.config.settings.new_fences.is_some() {
+            let view = self.state.fence(inbox).map(|f| f.view.clone());
+            if let (Some(view), Some(f)) = (view, self.state.fence_mut(id)) {
+                (f.view, f.appearance) = (view, None);
+            }
+        }
         self.state.set_desktop_layout(id, true);
         self.state.set_free_placement(id, free);
         self.state.set_hide_when_empty(id, true);
@@ -1184,6 +1193,7 @@ impl App {
             bottom: px.bottom,
         };
         w.set_row_at_bottom(fence.bottom_anchored);
+        w.set_compact_align(fence.geometry.anchor.horizontal());
         w.restore_geometry(rect, fence.rolled_up, self.state.fence_expanded_px(fence));
     }
 
@@ -1207,6 +1217,7 @@ impl App {
             bottom: px.bottom,
         };
         w.set_row_at_bottom(fence.bottom_anchored);
+        w.set_compact_align(fence.geometry.anchor.horizontal());
         let glides = w.glide_to(to);
         if glides {
             tracing::debug!(fence = %fence.id, "restored fence glides to its saved place");
@@ -1267,6 +1278,19 @@ impl App {
                     && self.state.fence(*id).is_some_and(|f| f.raise_on_hover)
                     && window.hover_expanded_by_pointer()
             })
+    }
+
+    /// The view button of `fence`'s title row (GitHub #310): icons become a list, a list or
+    /// details become icons; the button never selects 详细信息. The same change as the fence
+    /// menu's 视图 rows and the settings page make.
+    pub(super) fn toggle_view(&mut self, fence: FenceId) {
+        let Some(f) = self.state.fence(fence) else {
+            return;
+        };
+        let to = crate::fence_window::view_after_click(f.view.layout);
+        let _ = self.apply_fence_prop(fence, super::fence_options::FenceProp::Layout(to));
+        // An open settings page shows the fence's view too.
+        self.push_settings_state();
     }
 
     /// Shows `fence`'s grid (icon size, label lines, spacing, alignment, layout) in its window,
@@ -1907,12 +1931,10 @@ impl App {
         y: i32,
         near: Option<FenceId>,
     ) -> RECT {
-        let view = pecofence_core::FenceView::default();
-        let w_dip = crate::layout::GridMetrics::for_icon_size(
-            self.state.config.settings.icon_size,
-            view.label_lines,
-        )
-        .width_for_columns(cols);
+        let view = self.state.config.settings.new_fence_view();
+        let w_dip = crate::layout::GridMetrics::for_icon_size(view.icon_size, view.label_lines)
+            .with_spacing(view.spacing)
+            .width_for_columns(cols);
         self.place_new_fence_dip(w_dip, h_dip, x, y, near)
     }
 

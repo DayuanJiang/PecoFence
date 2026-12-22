@@ -17,6 +17,16 @@ pub(super) fn bounded_auto_height(desired: i32, title_height: i32, top: i32, bot
     desired.min(bottom.saturating_sub(top).max(title_height + 1))
 }
 
+/// The view a click on the view button switches to (GitHub #310): icons become a list, a list
+/// becomes icons, and so does 详细信息, which the button never selects (the fence menu's 视图,
+/// the settings page and the command line do).
+pub fn view_after_click(now: ViewLayout) -> ViewLayout {
+    match now {
+        ViewLayout::Icons => ViewLayout::List,
+        ViewLayout::List | ViewLayout::Details => ViewLayout::Icons,
+    }
+}
+
 /// The resize hit code of a point `inside` (px from the window's left, top, right and bottom
 /// edges) of a window `size` px large, or None off the resize edges. An edge is `border` px
 /// deep (`right_border` on the right, thinner beside a scrollbar). A corner is the part of an
@@ -314,7 +324,7 @@ impl FenceViewState {
                 self.style.title_size,
                 self.behavior.title_align.get(),
                 width,
-                (self.deco.desktop_icon, self.laid_deco().locked),
+                self.laid_deco(),
                 reserve,
                 self.theme.title_height,
             )
@@ -480,8 +490,8 @@ impl FenceViewState {
         if self.title_row_strip() || self.tabs_on_rail() || self.bare() {
             return None;
         }
-        // As drawn: a locked fence keeps the lock glyph's slot before the chevron.
-        let width = self.chrome_panel.size_px().0 as f32 / self.scale() - self.laid_deco().lock_w();
+        // As drawn: before the view button's place and a locked fence's lock glyph's slot.
+        let width = self.chrome_panel.size_px().0 as f32 / self.scale() - self.laid_deco().end_w();
         self.chrome.filter_tag_fit(
             width,
             self.theme.title_height,
@@ -567,13 +577,127 @@ impl FenceViewState {
         x >= r.left && x < r.right && y >= r.top && y < r.bottom
     }
 
-    /// The title-row decorations as they are laid out and drawn now: the stored ones, except
-    /// that the lock glyph of a single title gives way when the row has no room for it beside
-    /// the start of the name (`FenceChrome::lone_deco_in`: a fence sized to its narrowest and
+    /// Can the view button be used now (GitHub #310: a button beside the roll arrow that
+    /// switches the fence between icons and a list)? The tab that shows holds icons, the
+    /// fence is open for good and at rest, the row is on screen, and nothing else is being
+    /// done with it: no rename, no fence dragged over it to merge, no tab dragged, no files
+    /// dragged over the fence. A fence open only by a hover still draws its rolled count in
+    /// the button's place. And the pointer has moved since the fence opened under it
+    /// (`hold_view_button`).
+    pub(super) fn view_button_possible(&self) -> bool {
+        self.view_rest_at.is_none()
+            && !self.shows_tool()
+            && !self.bare()
+            && !self.column_collapsed
+            && !self.behavior.hide_count_and_chevron.get()
+            && !self.title_row_unseen()
+            && !self.row_gone()
+            && !self.roll_target()
+            && self.roll_anim.is_none()
+            && !self.peeking
+            && !self.title_renaming
+            && !self.merge_hint
+            && !self.drop_hover
+            && self.drop_tab.is_none()
+            && self.tab_drag.is_none()
+            && self.merge_gap.is_none()
+    }
+
+    /// The title row keeps the view button's place free (`TitleDeco::view`), whether the
+    /// button shows or not: in every fence of icons, and in a row of tabs with one such tab,
+    /// so that no tab moves when a tool's tab comes to show. A fence too narrow for one tab
+    /// beside the place keeps the tab. A left tab column has room for the button beside its
+    /// chevron; with 「隐藏数量和箭头」 there is no button.
+    fn keeps_view_place(&self) -> bool {
+        !self.bare()
+            && !self.tabs_on_rail()
+            && !self.behavior.hide_count_and_chevron.get()
+            && if self.title_row_strip() {
+                // The width the fence opens to, as for the rolled count (`tabs_leave_count_room`).
+                let width = self.expanded_w_px as f32 / self.scale();
+                let (tab, lock_w) = (TAB_MIN_W, self.deco.lock_w());
+                self.tabs.iter().any(|t| !t.tool)
+                    && super::tabs::strip_leaves_count_room(tab, width, lock_w, TitleDeco::VIEW_W)
+            } else {
+                !self.shows_tool()
+            }
+    }
+
+    /// The title-row decorations with the view button's place, before a narrow row takes any
+    /// away (`laid_deco`).
+    pub(super) fn row_deco(&self) -> TitleDeco {
+        TitleDeco {
+            view: self.keeps_view_place(),
+            ..self.deco
+        }
+    }
+
+    /// The view button's box (DIPs), None when there is none now: in the place the title row
+    /// keeps for it (`TitleDeco::view_box`), or beside the chevron of a left tab column.
+    pub(super) fn view_button_box(&self) -> Option<Rect> {
+        if !self.view_button_possible() {
+            return None;
+        }
+        let (w_px, h_px) = self.chrome_panel.size_px();
+        let scale = self.scale();
+        if self.tabs_on_rail() {
+            return TitleDeco::rail_view_box(
+                self.rail_w(),
+                h_px as f32 / scale,
+                self.rail_rows_end(),
+                self.rail_rows_start(),
+            );
+        }
+        let deco = self.laid_deco();
+        (deco.view).then(|| deco.view_box(w_px as f32 / scale, self.theme.title_height))
+    }
+
+    /// Is the client-pixel point on the view button? Whether the pointer has been seen in
+    /// the fence yet is not asked: the first hit test of a pointer that comes straight onto
+    /// the button is before that. A fence that keeps clear under the pointer draws no row.
+    pub(super) fn view_button_at(&self, x_px: i32, y_px: i32) -> bool {
+        if self.stays_clear() && !self.behavior.floating.get() {
+            return false;
+        }
+        let scale = self.scale();
+        let (x, y) = (x_px as f32 / scale, self.row_y(y_px) as f32 / scale);
+        // Asked at every move of the pointer: the box needs the name measured, so a point far
+        // from the row's end is answered before that.
+        let width = self.chrome_panel.size_px().0 as f32 / scale;
+        let near = x >= width - 96.0 && y < self.theme.title_height;
+        if !near && !self.tabs_on_rail() {
+            return false;
+        }
+        self.view_button_box()
+            .is_some_and(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+    }
+
+    /// The press at client px (`x`, `y`) is the second of a double-click whose first click
+    /// was on the view button: it does nothing, as the roll arrow's does. Asked by time and
+    /// place, because the first click's view change can have moved the button (a fence that
+    /// sizes to whole cells) and the press would roll the fence up as a double-click on the
+    /// title.
+    pub(super) fn view_click_again(&self, x: i32, y: i32) -> bool {
+        let Some(((cx, cy), at)) = self.view_click else {
+            return false;
+        };
+        let pt = window::client_to_screen(self.hwnd, pecofence_platform::POINT { x, y });
+        let (dx, dy) = window::drag_threshold();
+        let within = Duration::from_millis(u64::from(
+            pecofence_platform::sysparams::double_click_time_ms(),
+        ));
+        at.elapsed() <= within && (pt.x - cx).abs() <= dx && (pt.y - cy).abs() <= dy
+    }
+
+    /// The title-row decorations as they are laid out and drawn now: the stored ones and the
+    /// view button's place, except that in a single title that place and the lock glyph give
+    /// way when the row has no room for them beside the start of the name
+    /// (`FenceChrome::lone_deco_in`: a fence one icon wide, or one sized to its narrowest and
     /// locked afterwards). Drawing, the hit tests and the infotip all go by this.
     pub(super) fn laid_deco(&self) -> TitleDeco {
-        if !self.deco.locked || self.title_row_strip() || self.tabs_on_rail() {
-            return self.deco;
+        let deco = self.row_deco();
+        if !(deco.locked || deco.view) || self.title_row_strip() || self.tabs_on_rail() {
+            return deco;
         }
         let width = self.chrome_panel.size_px().0 as f32 / self.scale();
         self.chrome.lone_deco_in(
@@ -581,7 +705,7 @@ impl FenceViewState {
             self.title_count.as_deref(),
             self.style.title_size,
             width,
-            self.deco,
+            deco,
         )
     }
 
@@ -590,11 +714,12 @@ impl FenceViewState {
     /// tab column shows none, and neither does one whose glyph the pointer does not bring
     /// (鼠标移入时保持透明).
     pub(super) fn lock_glyph_at(&self, x_px: i32, y_px: i32) -> bool {
-        if !self.laid_deco().locked
+        if !self.deco.locked
             || self.bare()
             || self.column_collapsed
             || !self.pointer_reveals()
             || self.row_gone()
+            || !self.laid_deco().locked
         {
             return false;
         }
@@ -618,24 +743,28 @@ impl FenceViewState {
     /// Is the client-pixel point on the count capsule of a smart fence's single title, as drawn
     /// (its infotip says of how many files the fence shows the newest)?
     pub(super) fn count_capsule_at(&self, x_px: i32, y_px: i32) -> bool {
-        let Some(count) = self.title_count.as_deref() else {
-            return false;
-        };
+        let scale = self.scale();
+        let (x, y) = (x_px as f32 / scale, self.row_y(y_px) as f32 / scale);
+        self.count_capsule_box()
+            .is_some_and(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+    }
+
+    /// The count capsule of a smart fence's single title, as drawn (DIPs).
+    fn count_capsule_box(&self) -> Option<Rect> {
+        let count = self.title_count.as_deref()?;
         if self.title_row_strip()
             || self.tabs_on_rail()
             || self.bare()
             || self.column_collapsed
             || self.row_gone()
         {
-            return false;
+            return None;
         }
-        let scale = self.scale();
-        let width = self.chrome_panel.size_px().0 as f32 / scale - self.laid_deco().lock_w();
-        let r = self
-            .chrome
-            .count_capsule_box(count, width, self.theme.title_height);
-        let (x, y) = (x_px as f32 / scale, self.row_y(y_px) as f32 / scale);
-        x >= r.left && x < r.right && y >= r.top && y < r.bottom
+        let width = self.chrome_panel.size_px().0 as f32 / self.scale() - self.laid_deco().end_w();
+        Some(
+            self.chrome
+                .count_capsule_box(count, width, self.theme.title_height),
+        )
     }
 
     /// Is the pointer (client px) over the pressed control?
@@ -643,6 +772,7 @@ impl FenceViewState {
         match p {
             PressTarget::Up => self.up_button_at(x_px, y_px),
             PressTarget::Chevron => self.chevron_at(x_px, y_px),
+            PressTarget::View => self.view_button_at(x_px, y_px),
             PressTarget::Header(c) => self.header_hit(x_px, y_px) == Some(c),
             PressTarget::Item(i) => self.hit_item(x_px, y_px) == Some(i),
             PressTarget::Tab(t) => self.tab_at(x_px, y_px) == Some(t),

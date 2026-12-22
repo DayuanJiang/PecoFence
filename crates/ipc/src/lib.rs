@@ -879,7 +879,9 @@ mod tests {
         });
         let text = serde_json::to_string(&request).unwrap();
         assert!(
-            text.contains(r#""secondStart":{"version":"0.5.7","sameExe":false,"desktopMenu":true}"#),
+            text.contains(
+                r#""secondStart":{"version":"0.5.7","sameExe":false,"desktopMenu":true}"#
+            ),
             "{text}"
         );
         assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
