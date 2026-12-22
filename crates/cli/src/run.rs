@@ -83,10 +83,11 @@ pub fn run(ctx: &Ctx, command: Command) -> Result<Reply, IpcError> {
                     method,
                     fence,
                     json,
-                    ..
+                    stdin,
                 } => {
                     let bytes = match json {
                         Some(text) => text.into_bytes(),
+                        None if !stdin => b"{}".to_vec(),
                         None => {
                             let mut bytes = Vec::new();
                             std::io::stdin()

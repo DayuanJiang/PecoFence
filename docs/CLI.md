@@ -140,7 +140,7 @@ unique id prefix, or a name (only while that name is unique).
 | `rule apply [--dry-run]` | `pecofence-cli rule apply --dry-run` |
 | `plugin list` | `pecofence-cli plugin list` |
 | `plugin describe <PLUGIN>` | `pecofence-cli plugin describe todo` (the methods the plugin offers) |
-| `plugin call <PLUGIN> <METHOD> --fence <FENCE> (--json <JSON> \| --stdin)` | `'{"text":"Pay the rent"}' \| pecofence-cli plugin call todo add --fence Work --stdin` |
+| `plugin call <PLUGIN> <METHOD> --fence <FENCE> [--json <JSON> \| --stdin]` | `'{"text":"Pay the rent"}' \| pecofence-cli plugin call todo add --fence Work --stdin` |
 | `snapshot list` | `pecofence-cli snapshot list` |
 | `snapshot save <NAME>` | `pecofence-cli snapshot save before-cleanup` |
 | `snapshot restore <ID> [--dry-run]` | `pecofence-cli snapshot restore 3f9c2a1e --dry-run` |
@@ -506,15 +506,15 @@ pecofence-cli plugin list                                   # pluginId, name, ve
 pecofence-cli plugin describe todo                          # each method, its arguments and its result
 pecofence-cli fence list --fields 'id,title,script.path'    # a fence with plugin:todo
 '{"text":"Pay the rent"}' | pecofence-cli plugin call todo add --fence Work --stdin
-pecofence-cli plugin call todo list --fence Work --json '{}'
+pecofence-cli plugin call todo list --fence Work
 ```
 
 - `plugin describe` prints for each method its `description`, `inputSchema` and `outputSchema` (JSON
   Schema) and `mutates`: whether it can change something. It works without a fence of the plugin.
 - A call goes to one fence, which must run that plugin; a rolled-up or hidden fence answers too.
-- The arguments are one JSON value, with `--json` or as UTF-8 on `--stdin`. Windows PowerShell 5.1
-  takes the double quotes out of `--json '{"a":1}'`: use `--stdin` there, and for text that is not
-  ASCII set `$OutputEncoding = [Text.UTF8Encoding]::new($false)` first.
+- The arguments are one JSON value, with `--json` or as UTF-8 on `--stdin`; without either they are
+  `{}`. Windows PowerShell 5.1 takes the double quotes out of `--json '{"a":1}'`: use `--stdin`
+  there, and for text that is not ASCII set `$OutputEncoding = [Text.UTF8Encoding]::new($false)` first.
 - PecoFence checks the arguments before the plugin gets them, and the result before it is printed.
 - The call waits for the plugin's answer up to `--timeout` (15 s by default, five minutes at most).
   At most four calls wait at the same time.

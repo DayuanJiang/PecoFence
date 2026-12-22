@@ -99,6 +99,7 @@ foreach ($layer in 'light', 'web') {
   $r = Call $id $fb 'conflict'; Check "$($layer): the plugin's own refusal comes with its words and its code" ($r.code -eq 'plugin_error' -and $r.error.message -eq 'Unsaved draft' -and $r.error.details.pluginCode -eq 'draft_conflict') "$($r.error.message)"
   $r = Call $id $fb 'opaqueError'; Check "$($layer): an error that is no text is one all the same" ($r.code -eq 'plugin_error' -and $r.error.details.pluginCode -eq 'handler_error') ''
   Check "$($layer): null is a result, and a result is written once" ((Call $id $fb 'empty').out -eq 'null' -and (Call $id $fb 'serializeOnce').out -eq '"1"') ''
+  $r = Me "plugin call $id state --fence $fb"; Check "$($layer): a call without --json and --stdin sends {}" ($r.exit -eq 0 -and $r.out -match '"calls"') "$($r.code) $($r.out)"
   $r = Call $id $fb 'gesture'; Check "$($layer): what needs a click stays refused" ($r.out -match 'click') $r.out
   $r = Call $id ([guid]::NewGuid()) 'state'; Check "$($layer): a fence that is not there" ($r.code -eq 'fence_not_found') $r.code
   $r = Call $(if ($layer -eq 'light') { 'me-web' } else { 'me-light' }) $fb 'state'; Check "$($layer): a fence of another plugin" ($r.code -eq 'plugin_fence_mismatch') $r.code

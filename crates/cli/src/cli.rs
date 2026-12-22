@@ -171,8 +171,8 @@ pub enum PluginCmd {
         /// Fence id, id prefix or title
         #[arg(long)]
         fence: String,
-        /// The arguments
-        #[arg(long, required_unless_present = "stdin", conflicts_with = "stdin")]
+        /// The arguments ({} without --json and --stdin)
+        #[arg(long, conflicts_with = "stdin")]
         json: Option<String>,
         /// Read the arguments from stdin (UTF-8 JSON)
         #[arg(long)]

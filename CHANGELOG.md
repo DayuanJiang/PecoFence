@@ -6,7 +6,7 @@
   - A call does what the plugin's own permissions allow and counts as no click. PecoFence checks the arguments before the plugin gets them and the answer before it is printed. A rolled-up or hidden fence answers too.
   - A handler that does not answer ends the call after `--timeout` with an error, and the fences go on meanwhile. At most four calls wait at a time, so every other command still gets through.
   - `pecofence-plugin-check` calls each method of a light plugin once and fails when it has no handler or its answer does not fit.
-  - For the desktop tests: `plugin-methods.ps1`, the line `plugin-methods` (81 checks). Unit tests: `a_call_is_checked_and_told_where_it_is_wrong`, `a_schema_that_would_not_be_checked_is_refused`, `many_method_calls_wait_for_the_plugins_time`.
+  - For the desktop tests: `plugin-methods.ps1`, the line `plugin-methods` (83 checks). Unit tests: `a_call_is_checked_and_told_where_it_is_wrong`, `a_schema_that_would_not_be_checked_is_refused`, `many_method_calls_wait_for_the_plugins_time`.
 
 ## 0.5.6
 
