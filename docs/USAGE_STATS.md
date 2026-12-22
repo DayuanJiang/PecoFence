@@ -114,7 +114,7 @@ from a few central places of the program:
 - **`settings.page`** with `general`, `layout`, `fences`, `rules`, `peek`, `tools` or `about`.
 - **`settings.set`**, when the settings window changed a setting, with the setting's name
   (never its value): `rules` for the rules, or one of `language`, `theme`, `menu_color`, `menu_style`, `theme_style`, `fence_corners`,
-  `custom_theme`, `label_color`, `title_align`, `tab_bar`, `icon_size`, `quick_hide.enabled`,
+  `custom_theme`, `label_color`, `title_align`, `tab_bar`, `icon_size`, `new_fences`, `quick_hide.enabled`,
   `roll_up.hover_peek`, `roll_up.click_to_expand`, `roll_up.hover_speed`,
   `roll_up.title_on_hover`, `roll_up.hide_inactive_scrollbar`, `roll_up.push_neighbors`,
   `roll_up.switch_tab_on_hover`, `roll_up.hide_count_and_chevron`, `roll_up.compact_rolled`,
@@ -122,7 +122,7 @@ from a few central places of the program:
   `hide_real_icons`, `keep_icons_hidden`, `hide_inbox_when_icons_shown`, `offer_new_fence`,
   `per_desktop_fences`, `feature_tips`, `undo_notices`, `idle_opacity`, `auto_check_updates`,
   `show_tray_icon`,
-  `snapping.enabled`, `snapping.gap_px`, `snapping.size_to_cells`, `snapping.guide_lines`, `snapping.allow_overlap`,
+  `snapping.enabled`, `snapping.gap_px`, `snapping.one_pixel_gap`, `snapping.size_to_cells`, `snapping.guide_lines`, `snapping.allow_overlap`,
   `zorder`, `autostart`, `peek.enabled`, `peek.dim`, `peek.double_ctrl`, `peek.custom_hotkey`,
   `windows_desktop_hotkey`, `icons.tint_rgb`, `icons.tint_strength`, `icons.chameleon`,
   `icons.shortcut_arrows`, `tools.enabled`, `tools.clock_seconds`, `tools.dialog_jump`,
@@ -137,7 +137,8 @@ from a few central places of the program:
   `hide_when_empty`, `desktop_layout`, `free_placement`, `note_text`, `script_path`,
   `script_interval`, `smart_folder`, `smart_match`, `smart_subfolders`, `smart_within_days`,
   `smart_conditions`, `smart_name`, `smart_everything`, `smart_limit`, `virtual_desktops`,
-  `dock_top`, `apply_to_all` or `apply_to_all_undo` when 「应用到所有栅栏」 or its 撤销 set
+  `dock_top`, `new_fences` or `new_fences_default` when 「用于新栅栏」 or its 恢复默认 was pressed,
+  `apply_to_all` or `apply_to_all_undo` when 「应用到所有栅栏」 or its 撤销 set
   options of several fences, and `batch` or `batch_undo` when one option was changed for
   several fences that are edited together, or that change was undone (a `batch` also counts
   the option's name, as a change of one fence does).

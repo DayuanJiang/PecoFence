@@ -373,6 +373,15 @@ pub(super) fn on_lbuttondown(
                 pointer_x,
             });
             v.tab_settle = None;
+            // A locked fence keeps its tabs where they are: the drag this press may become is
+            // one the lock refuses (`note_lock_drag`, `on_mousemove`).
+            if v.locked {
+                let pt = window::client_to_screen(hwnd, pecofence_platform::POINT { x, y });
+                v.lock_press = Some(LockPress {
+                    at: (pt.x, pt.y),
+                    leave_only: false,
+                });
+            }
             // On the up button the press is the button's (up on a release); a drag from it
             // still moves the tab (`on_mousemove`).
             v.pressed = Some(if tab_up {

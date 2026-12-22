@@ -962,7 +962,7 @@
         <div class="card child"><div class="l"><div><div class="t">显示对齐参考线</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="snapping.guideLines"></div></div>
       </div>
       <div class="card"><div class="l"><span class="ic">&#xECA5;</span><div><div class="t">栅栏间距</div><div class="s">移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离</div></div></div>
-        <select data-bind="snapping.gapPx"><option value="0">0 px</option><option value="1">1 px</option><option value="2">2 px</option><option value="4">4 px</option><option value="8">8 px</option><option value="12">12 px</option><option value="16">16 px</option><option value="24">24 px</option><option value="32">32 px</option><option value="custom">自定义…</option></select>
+        <select data-bind="snapping.gapPx"><option value="0">0 px</option><option value="0.5">0.5 px</option><option value="1">1 px</option><option value="2">2 px</option><option value="4">4 px</option><option value="8">8 px</option><option value="12">12 px</option><option value="16">16 px</option><option value="24">24 px</option><option value="32">32 px</option><option value="custom">自定义…</option></select>
         <input type="number" id="gapCustom" min="0" max="64" step="1" inputmode="numeric" style="min-width:96px;width:96px" title="栅栏间距，0 到 64 像素" aria-label="栅栏间距，0 到 64 像素" hidden></div>
       <div class="card"><div class="l"><span class="ic">&#xE81E;</span><div><div class="t">允许栅栏重叠</div><div class="s">松手后栅栏留在原地，可以叠在别的栅栏上，最后点过的在最上面。关闭后，叠在一起的栅栏会分开</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="snapping.allowOverlap"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE80A;</span><div><div class="t">调整大小时按整行整列对齐</div><div class="s">宽度按整列、高度按整行；关闭后可自由调整大小，图标自动铺满</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="snapping.sizeToCells"></div></div>
@@ -1055,9 +1055,10 @@
       <div class="card"><div class="l"><span class="ic">&#xE8E3;</span><div><div class="t">图标对齐</div><div class="s">一行排不满时，居中把空出的宽度平分到左右两边；右对齐让每一行从右边排起；只用于图标视图</div></div></div>
         <select id="fenceIconAlign" data-fence="iconAlign"><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select></div>
       <div class="card" id="fenceLayoutAll"><div class="l"><span class="ic">&#xE8C8;</span><div><div class="t">所有栅栏用同样的布局</div><div class="s">把上面的视图、排序、图标大小、间距、名称和对齐用到其他栅栏</div></div></div><button id="fenceLayoutAllBtn">应用到所有栅栏</button></div>
+      <div class="card" id="fenceNew"><div class="l"><span class="ic"></span><div><div class="t">新栅栏也用这些设置</div><div class="s keep">以后新建的栅栏会用这个栅栏现在的外观和布局，已有的栅栏不变</div></div></div><div class="actions"><button id="fenceNewUse">用于新栅栏</button><button id="fenceNewClear" hidden>恢复默认</button></div></div>
       </div>
       <h3>行为</h3>
-      <div class="card"><div class="l"><span class="ic">&#xE72E;</span><div><div class="t">锁定位置和大小</div><div class="s">边框不再可拖动缩放；标题仍可点击、右键、双击。鼠标移到栅栏上时，标题栏里会显示一个锁的图标</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="locked"></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE72E;</span><div><div class="t">锁定位置和大小</div><div class="s">栅栏不能再拖动或缩放，标签页也不能拖着换位置或拖出去；标题仍可点击、右键、双击。鼠标移到栅栏上时，标题栏里会显示一个锁的图标</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="locked"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE70E;</span><div><div class="t">向上展开</div><div class="s">上方放得下时向上展开，放不下就向下展开。向上展开时标题栏留在栅栏底部不动，图标显示在它上方。适合放在任务栏上方的栅栏</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="expandUpward"></div></div>
       <div class="card" id="fenceVdCard"><div class="l"><span class="ic">&#xE7C4;</span><div><div class="t">在哪个虚拟桌面显示</div><div class="s">按 Win+Ctrl+左右键切换虚拟桌面时，不属于那个桌面的栅栏会淡出</div></div></div>
         <select id="fenceVd" aria-label="在哪个虚拟桌面显示"></select></div>
@@ -2117,7 +2118,7 @@
       const path = el.dataset.bind;
       const root = path.startsWith('rules.') ? state.rules : state.settings;
       const p = path.startsWith('rules.') ? path.slice(6) : path;
-      const cur = get(root, p);
+      let cur = get(root, p);
       if (el.classList.contains('toggle')) {
         el.classList.toggle('on', !!cur); el.setAttribute('aria-checked', String(!!cur));
         el.onclick = () => {
@@ -2132,8 +2133,11 @@
           const v = String(Math.round(cur * 100) / 100);
           ensureOption(el, v, Math.round(cur * 100) + '%'); el.value = v;
         } else {
+          // 「0.5 px」 is stored as gapPx 1 together with onePixelGap true.
+          if (path === 'snapping.gapPx' && root.snapping.onePixelGap) cur = 0.5;
           const value = String(cur);
           if (path === 'snapping.gapPx') {
+            el.closest('.card').querySelector('.s').textContent = cur === 0.5 ? t("栅栏之间、栅栏与屏幕边缘只留一个屏幕像素；缩放低于 150% 的屏幕上和 1 px 一样") : t("移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离");
             ensureOption(el, value, tf("{0} px", cur));
             // A gap that is no preset stands among the presets by its size: 5 px after 4 px,
             // and 64 px before 「自定义…」, which stays last.
@@ -2143,7 +2147,11 @@
           el.value = value;
         }
         el.onchange = () => { const v = el.value; set(root, p, isNaN(v) || v === '' ? v : Number(v)); commit(path); };
-        if (path === 'snapping.gapPx') gapCustom(el, cur, v => { set(root, p, v); commit(path); bindAll(); });
+        if (path === 'snapping.gapPx') {
+          const pick = v => { root.snapping.onePixelGap = v === 0.5; set(root, p, v === 0.5 ? 1 : v); commit(path); bindAll(); };
+          el.onchange = () => pick(Number(el.value));
+          gapCustom(el, cur, pick);
+        }
       } else if (el === defaultIconSize.input) {
         defaultIconSize.set(cur);
         defaultIconSize.onInput = v => { set(root, p, v); renderAppearance(); };
@@ -2851,7 +2859,7 @@
     str.onchange = () => { state.settings.icons.tintStrength = Number(str.value); commit('icons'); };
     renderSwatches(document.getElementById('iconTintSwatches'), sel, 'iconTint');
   }
-  // 栅栏间距 › 「自定义…」: the list gives way to a number box (a whole number, 0 to 64). Enter or
+  // 栅栏间距 › 「自定义…」: the list gives way to a number box (a whole number, 0 to 64, or 0.5). Enter or
   // leaving the box sets the gap and Esc keeps the old one; the list comes back and shows the
   // number as an entry of its own, as it shows a gap set from the command line.
   function gapCustom(sel, cur, apply) {
@@ -2861,7 +2869,7 @@
       box.hidden = true; sel.hidden = false; sel.value = String(cur);
       // After Enter or Esc the keyboard stays on the card; a click elsewhere keeps its target.
       if (keys) sel.focus();
-      const n = Math.min(64, Math.max(0, Math.round(Number(typed))));
+      const n = Number(typed) === 0.5 ? 0.5 : Math.min(64, Math.max(0, Math.round(Number(typed))));
       if (typed !== null && String(typed).trim() !== '' && Number.isFinite(n) && n !== cur) apply(n);
     };
     sel.onchange = () => {
@@ -3200,6 +3208,19 @@
       document.getElementById(card).hidden = deskLike || !applyTargets(f, props).length;
       document.getElementById(card + 'Btn').onclick = () => applyToAll(f, props);
     }
+    // 新栅栏也用这些设置: the 外观 and 布局 of this fence are kept for the fences made later. The
+    // row says whether they are kept, and from which fence.
+    const kept = state.settings.newFences, like = !!f.likeNewFences;
+    document.getElementById('fenceNew').hidden = deskLike;
+    document.querySelector('#fenceNew .ic').textContent = kept ? '\uE73E' : '\uE710';
+    document.querySelector('#fenceNew .s').textContent = !kept ? t("以后新建的栅栏会用这个栅栏现在的外观和布局，已有的栅栏不变")
+      : like ? t("以后新建的栅栏和这个栅栏的外观、布局一样") : tf("以后新建的栅栏用的是从“{0}”保存的外观和布局", kept.from);
+    const use = document.getElementById('fenceNewUse'), clear = document.getElementById('fenceNewClear');
+    use.hidden = !!kept && like;
+    use.textContent = kept ? t("改用这些设置") : t("用于新栅栏");
+    use.onclick = () => { send({ type: 'setNewFences', id: f.id }); toast(t("以后新建的栅栏会用这些设置")); };
+    clear.hidden = !kept;
+    clear.onclick = () => { send({ type: 'setNewFences', id: null }); toast(t("以后新建的栅栏恢复为默认的外观和布局")); };
     document.getElementById('fenceDock').onclick = () => { setFence(f.id, 'dockTop', null); toast(t("已停靠到屏幕顶部")); };
     // 在哪个虚拟桌面显示: once there is more than one desktop; 「桌面」 shows on every one.
     const desktops = state.virtualDesktops || [];

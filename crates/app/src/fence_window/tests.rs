@@ -405,6 +405,29 @@ fn rolled_count_gives_way_to_a_strip_that_scrolls() {
     assert!(!strip_leaves_count_room(two, exact - 1.0, 0.0, count));
 }
 
+/// Feedback #286 point 7: a title row filled by its tabs keeps 24 DIPs free before the chevron's
+/// room. A strip that leaves that much by itself ends where it did, and so does a row too narrow
+/// for one tab beside the handle.
+#[test]
+fn a_full_tab_row_keeps_a_handle() {
+    let six = tab_strip_span(&[56.0; 6], None);
+    // A 240 DIP fence: the strip's room ends at 240 - 44.
+    assert_eq!(strip_end_with_handle(196.0, six), 196.0 - TAB_HANDLE_W);
+    // The tabs fit with the handle to spare: nothing moves.
+    let two = tab_strip_span(&[56.0; 2], None);
+    assert_eq!(strip_end_with_handle(196.0, two), 196.0);
+    assert_eq!(
+        strip_end_with_handle(TAB_LEFT + two + TAB_HANDLE_W, two),
+        TAB_LEFT + two + TAB_HANDLE_W
+    );
+    // They fit, but with less than the handle free: the strip ends sooner and scrolls.
+    let end = TAB_LEFT + two + TAB_HANDLE_W - 1.0;
+    assert_eq!(strip_end_with_handle(end, two), end - TAB_HANDLE_W);
+    // No room for one tab beside the handle: no handle.
+    let narrow = TAB_LEFT + TAB_HANDLE_W + TAB_MIN_W - 1.0;
+    assert_eq!(strip_end_with_handle(narrow, six), narrow);
+}
+
 /// A scrolled title-row strip keeps every pill at its natural width, `TAB_GAP` apart, and the
 /// merge gap opens a slot in it.
 #[test]
@@ -2326,12 +2349,17 @@ fn corners_of_a_narrow_window_leave_the_edge_between_them() {
 /// is 5 px (4.5 rounded), where a move used to cut it to 4 and a resize used 5.
 #[test]
 fn snap_gap_is_rounded_at_fractional_scales() {
-    assert_eq!(snap_gap_px(8, 1.0), 8);
-    assert_eq!(snap_gap_px(8, 1.25), 10);
-    assert_eq!(snap_gap_px(3, 1.5), 5);
-    assert_eq!(snap_gap_px(2, 1.25), 3);
-    assert_eq!(snap_gap_px(6, 1.75), 11);
-    assert_eq!(snap_gap_px(0, 1.5), 0);
+    assert_eq!(snap_gap_px(8.0, 1.0), 8);
+    assert_eq!(snap_gap_px(8.0, 1.25), 10);
+    assert_eq!(snap_gap_px(3.0, 1.5), 5);
+    assert_eq!(snap_gap_px(2.0, 1.25), 3);
+    assert_eq!(snap_gap_px(6.0, 1.75), 11);
+    assert_eq!(snap_gap_px(0.0, 1.5), 0);
+    // 「0.5 px」: one screen pixel, where a gap of 1 is two from 150 % on.
+    for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+        assert_eq!(snap_gap_px(0.5, scale), 1);
+    }
+    assert_eq!(snap_gap_px(1.0, 1.5), 2);
 }
 
 /// The lock glyph follows its hover fade, except while the lock has just refused a drag: then

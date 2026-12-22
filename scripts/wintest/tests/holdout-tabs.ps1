@@ -1,4 +1,4 @@
-﻿# Hold-out test of the kit: the tab strip of merged fences (scrolling strip, wheel, Ctrl+Tab,
+# Hold-out test of the kit: the tab strip of merged fences (scrolling strip, wheel, Ctrl+Tab,
 # Peek, tab drags to the ends, title-drag merges in Fluent and Liquid Glass, rolled count, folder
 # tabs, hidden count and chevron, the left tab column, three suspected bugs).
 # State comes from `dump` lines of the test script (tab_rects, active, rolled) and the CLI; the
@@ -17,7 +17,17 @@ function TitleY($d) { return [int]($d.t + $d.oy + 18) }
 function TabX($d, $i) { return (Sx $d ($d.rects[$i][0] + $d.rects[$i][1] / 2)) }
 # Rolled or open, a strip that scrolls ends before the view button's place (28 DIP, GitHub #310) and the
 # chevron: the rolled item count gives way to it (feedback #221).
-function StripEnd($d) { if ($HideChevron) { return $d.cw - 8 } else { return $d.cw - 72 } }
+# A strip that fills its row ends 24 DIPs sooner: the row keeps a handle to move the fence by
+# (feedback #286 point 7; a row too narrow for one tab of 48 DIPs beside the handle has none).
+# --var Handle=0 for a build without the handle.
+if (-not (Get-Variable Handle -ErrorAction SilentlyContinue)) { $Handle = 24 }
+$Handle = [int]$Handle
+function StripEnd($d) {
+  $end = if ($HideChevron) { $d.cw - 8 } else { $d.cw - 72 }
+  $span = 4 * (@($d.rects).Count - 1); foreach ($r in @($d.rects)) { $span += $r[1] }
+  if ($span -gt $end - 8 - $Handle + 0.5 -and $end - 8 - $Handle -ge 48) { return $end - $Handle }
+  return $end
+}
 $HideChevron = $false
 # The active tab shows whole with 28 DIP (16 of the next tab + the 12 DIP fade) beside it where
 # more tabs lie behind an end; at the strip's own ends it sits on the end.
@@ -363,7 +373,7 @@ ToLastTab 'Alpha'
 Pf fence roll Alpha | Out-Null; Start-Sleep -Seconds 1; ParkPointer
 $d = DumpOf 'Alpha'
 $last = $d.rects[$d.rects.Count - 1]
-Check 'rolled with many tabs: no count, the strip ends at the padding' ($d.rolled -and [math]::Abs($last[0] + $last[1] - ($d.cw - 8)) -lt 1.5) "last tab ends at $($last[0] + $last[1]), cw=$($d.cw)"
+Check 'rolled with many tabs: no count, the strip ends at the padding' ($d.rolled -and [math]::Abs($last[0] + $last[1] - (StripEnd $d)) -lt 1.5) "last tab ends at $($last[0] + $last[1]), the strip's room ends at $(StripEnd $d), cw=$($d.cw)"
 Crop 'c19-rolled-hidden-count' ($d.l + $d.ox) ($d.t + $d.oy) $d.cw 36 | Out-Null
 Pf fence unroll Alpha | Out-Null; Start-Sleep -Seconds 1
 # The chevron's place drags the fence and opens the menu.

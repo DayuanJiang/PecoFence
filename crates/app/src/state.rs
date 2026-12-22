@@ -2900,7 +2900,10 @@ impl AppState {
                 recursive: false,
                 filter: None,
             };
-            f.view.sort = SortMode::Name;
+            // A folder has no order of its own by hand.
+            if f.view.sort == SortMode::Manual {
+                f.view.sort = SortMode::Name;
+            }
         }
         self.show_folder(id);
         Some(id)
@@ -3031,7 +3034,9 @@ impl AppState {
         if let Some(f) = self.fence_mut(id) {
             tracing::info!(%id, template = ?spec.template, folders = ?spec.folders, matching = spec.matching.as_str(), subfolders = spec.subfolders, conditions = spec.all_of.len(), within_days = ?spec.within_days, everything = ?spec.everything, limit = spec.limit, "smart fence created");
             f.smart = Some(spec);
+            // Newest first is a part of the search, whatever order new fences take.
             f.view.sort = SortMode::Date;
+            f.view.reverse = false;
         }
         Some(id)
     }
@@ -4126,7 +4131,9 @@ impl AppState {
             .cloned()?;
         let geo = geometry::normalize(px, &work);
         let mut fence = Fence::new(title, FenceKind::Virtual, geo);
-        fence.view.icon_size = self.config.settings.icon_size;
+        // 新栅栏也用这些设置: the look and layout kept for new fences.
+        fence.view = self.config.settings.new_fence_view();
+        fence.appearance = (self.config.settings.new_fences.as_ref()).map(|n| n.appearance.clone());
         // 每个虚拟桌面各用一套栅栏: it shows on the desktop it is made on.
         if self.config.settings.per_desktop_fences
             && let Some(desktop) = &self.current_desktop
@@ -7232,6 +7239,60 @@ mod tests {
         state.config.settings.hide_real_icons = false;
         assert!(state.hidden_fences().contains(&inbox));
         assert!(marked(&state).is_empty());
+    }
+
+    /// 新栅栏也用这些设置: every way a fence is made takes the kept look and layout. A folder
+    /// fence shows by name where the kept order is by hand, a smart fence stays newest first,
+    /// and the fences that exist keep theirs.
+    #[test]
+    fn every_new_fence_takes_the_look_kept_for_new_fences() {
+        let mut state = test_state();
+        let make = |state: &mut AppState| {
+            let root = std::env::temp_dir();
+            let spec = pecofence_core::smart::SmartSpec::default();
+            let template = pecofence_core::rules::Template::parse("installers");
+            [
+                state.new_fence("Plain", RECT::default()).unwrap(),
+                state.new_portal_fence(&root, RECT::default()).unwrap(),
+                state
+                    .new_smart_fence("Smart", RECT::default(), spec)
+                    .unwrap(),
+                (state.new_tool_fence("Note", RECT::default(), FenceTool::Note)).unwrap(),
+                (state.add_template(template.unwrap(), RECT::default())).unwrap(),
+            ]
+        };
+        let source = state.new_fence("Tuned", RECT::default()).unwrap();
+        let before = state.new_fence("Before", RECT::default()).unwrap();
+        let tuned = state.fence_mut(source).unwrap();
+        tuned.view.icon_size = 64;
+        tuned.view.spacing = 16;
+        tuned.view.reverse = true;
+        tuned.appearance = Some(pecofence_core::AppearanceOverride {
+            opacity: Some(0.0),
+            ..Default::default()
+        });
+        let tuned = tuned.clone();
+        state.config.settings.take_new_fences(&tuned, &tuned);
+        for id in make(&mut state) {
+            let f = state.fence(id).unwrap();
+            assert_eq!((f.view.icon_size, f.view.spacing), (64, 16), "{}", f.title);
+            let opacity = f.appearance.as_ref().and_then(|a| a.opacity);
+            assert_eq!(opacity, Some(0.0), "{}", f.title);
+            assert_eq!(f.view.reverse, f.smart.is_none(), "{}", f.title);
+            let sort = match f.kind {
+                FenceKind::FolderPortal => SortMode::Name,
+                _ if f.smart.is_some() => SortMode::Date,
+                _ => SortMode::Manual,
+            };
+            assert_eq!(f.view.sort, sort, "{}", f.title);
+        }
+        let old = state.fence(before).unwrap();
+        assert_eq!((old.view.icon_size, &old.appearance), (48, &None));
+        state.config.settings.drop_new_fences();
+        let plain = state.new_fence("Default", RECT::default()).unwrap();
+        let plain = state.fence(plain).unwrap();
+        assert_eq!(plain.view, pecofence_core::FenceView::default());
+        assert_eq!(plain.appearance, None);
     }
 
     /// Feedback #331, #247: a tool fence (小工具) joins and hosts tabs like every other fence.

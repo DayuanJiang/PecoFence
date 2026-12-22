@@ -394,7 +394,10 @@ pointer is over the fence; for every fence whose `titleOnHover` is `default`),
 bar shows the name only; double-clicking the title and the fence menu still roll up; default off),
 `rollUp.compactRolled` (a rolled fence is only as wide as its name, or its tabs, with the count and
 chevron; it opens to its own width, which `rect` keeps; default off), `snapping.enabled`, `snapping.gapPx` (the gap, in DIPs,
-fences keep to each other and the screen edges while snapping; 0 to 64, default 8),
+fences keep to each other and the screen edges while snapping; 0 to 64, default 8; 0.5 is one screen pixel
+at every scale and is kept as `snapping.onePixelGap` true beside a `gapPx` of 1),
+`newFences` (the look and layout every new fence starts with, kept from one fence by 「用于新栅栏」 on
+the settings page: `from`, `view`, `appearance`, `iconSizeBefore`; `null`, the default = the built-in ones),
 `snapping.sizeToCells` (resizing keeps whole icon columns and rows), `snapping.guideLines`
 (alignment guides while dragging or resizing, with and without snapping, default on),
 `snapping.allowOverlap` (「允许栅栏重叠」: a fence stays where it is let go, also on another fence; a fence
