@@ -516,9 +516,8 @@ impl App {
         if self.peek.as_ref().is_none_or(|p| p.is_closing()) || crate::peek_search::is_open() {
             return;
         }
-        let fences = self.fence_plates(|_| true);
         let dark = self.theme_mode == ThemeMode::Dark;
-        crate::peek_search::prepare(self.queue.clone(), dark, &fences);
+        crate::peek_search::prepare(self.queue.clone(), dark, &self.in_sight());
     }
 
     /// The fences another program's window hides completely do not pop up over it: each is made
@@ -885,9 +884,19 @@ impl App {
     /// Opens the search box with `text`: in the upper middle of the screen, or beside the
     /// fences in sight when it would cover one there.
     pub(super) fn open_peek_search(&mut self, text: &str) {
-        let fences = self.fence_plates(|_| true);
         let dark = self.theme_mode == ThemeMode::Dark;
-        crate::peek_search::open(text, self.queue.clone(), dark, &fences);
+        crate::peek_search::open(text, self.queue.clone(), dark, &self.in_sight());
+    }
+
+    /// What the search box keeps clear of as it opens.
+    fn in_sight(&self) -> crate::peek_search::InSight {
+        crate::peek_search::InSight {
+            fences: self.fence_plates(|_| true),
+            icons: (self.fences.values())
+                .filter(|w| desktop::is_visible(w.hwnd()) && w.is_desktop_arranged())
+                .flat_map(|w| w.icon_rects())
+                .collect(),
+        }
     }
 
     /// Screen rectangles of the fences in sight that `pick` takes, for the search box to keep

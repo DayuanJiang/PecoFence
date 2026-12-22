@@ -931,23 +931,31 @@ impl FenceViewState {
     /// what a menu opened for it with the keyboard keeps clear of.
     pub(super) fn item_cell_rect(&self, item: ItemId) -> Option<RECT> {
         let index = self.items.iter().position(|i| i.id == item)?;
+        self.cell_rects(index..index + 1).pop()
+    }
+
+    /// Screen rectangles of the cells of the items `indices`.
+    pub(super) fn cell_rects(&self, indices: std::ops::Range<usize>) -> Vec<RECT> {
         let scale = self.scale();
         let (cw, _) = self.content_size_px();
         let layout = self.layout(cw as f32 / scale);
-        let cell = layout.cell(index);
         let header = match &layout {
             ItemLayout::Grid(_) => 0.0,
             ItemLayout::Rows { metrics, .. } => metrics.header_h,
         };
         let win = window::window_rect(self.hwnd);
         let (left, top) = (win.left + self.content_x, win.top + self.content_y);
-        let y = cell.y - self.scroll_y + header;
-        Some(RECT {
-            left: left + (cell.x * scale) as i32,
-            top: top + (y * scale) as i32,
-            right: left + ((cell.x + cell.w) * scale) as i32,
-            bottom: top + ((y + cell.h) * scale) as i32,
-        })
+        let rect = |index| {
+            let cell = layout.cell(index);
+            let y = cell.y - self.scroll_y + header;
+            RECT {
+                left: left + (cell.x * scale) as i32,
+                top: top + (y * scale) as i32,
+                right: left + ((cell.x + cell.w) * scale) as i32,
+                bottom: top + ((y + cell.h) * scale) as i32,
+            }
+        };
+        indices.map(rect).collect()
     }
 
     /// Screen rectangle of an item's label (for the inline rename popup).

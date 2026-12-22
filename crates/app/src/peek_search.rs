@@ -1,7 +1,8 @@
-//! The Peek search box: typing during a Peek (or pressing Ctrl twice, when that is on, or any
-//! Peek while 打开速览时显示搜索框 is on) opens it in the upper middle of the pointer's screen, or beside a fence it would cover there (it
-//! takes its place as it opens and once more when the first matches are in, see [`place`]).
-//! The fences dim every icon that does not
+//! The Peek search box: it opens empty with every Peek (打开速览时显示搜索框; switched off, with
+//! the first letter typed, or with the Peek when that is by pressing Ctrl twice), in the upper
+//! middle of the pointer's screen, or beside a fence it would cover there (it takes its place as
+//! it opens, see [`open_place`], and once more when the first matches are in, see
+//! [`keep_clear`]). The fences dim every icon that does not
 //! match and highlight the matches (`App::update_peek_search`); a list under the box shows the
 //! best matches, the fences' first and then what Everything finds on the whole computer, as
 //! Listary's launcher does. Up / Down (or Ctrl+N / Ctrl+P) move through the list, which scrolls
@@ -819,52 +820,94 @@ pub fn drop_faded() {
     drop(LEAVING.with(|l| l.borrow_mut().take_if(|s| s.alpha <= 0.0)));
 }
 
-/// Whether a box `w` x `h` at (`x`, `y`) covers any of `avoid`.
-fn covers(x: i32, y: i32, w: i32, h: i32, avoid: &[RECT]) -> bool {
-    avoid
-        .iter()
-        .any(|r| x < r.right && r.left < x + w && y < r.bottom && r.top < y + h)
+/// What is in sight for the box to keep clear of (screen pixels).
+pub struct InSight {
+    pub fences: Vec<RECT>,
+    /// The icons of a 「桌面」 arranged like the desktop.
+    pub icons: Vec<RECT>,
 }
 
-/// Where the box goes: `home`, its usual place, unless it would cover one of `avoid` there
-/// (fences, screen pixels). Then the nearest place beside, above or below one of them, `gap`
-/// away, where the box (`w` x `h`, its list included) covers none and lies in the work area
-/// `wa`; `home` after all when there is no such place.
-fn place(home: (i32, i32), w: i32, h: i32, wa: RECT, avoid: &[RECT], gap: i32) -> (i32, i32) {
-    if !covers(home.0, home.1, w, h, avoid) {
-        return home;
+/// Whether a box `w` wide at (`x`, `y`) covers any of `avoid` (see [`place`]).
+fn covers(x: i32, y: i32, w: i32, avoid: &[(RECT, i32)]) -> bool {
+    avoid
+        .iter()
+        .any(|(r, h)| x < r.right && r.left < x + w && y < r.bottom && r.top < y + h)
+}
+
+/// Where a box `w` wide goes that is to cover none of `avoid`: screen rectangles, each with how
+/// many px of the box, from its top, count for it. Its first `room` px lie in the work area
+/// `wa`. `home`, its usual place, or else the place nearest to it, `gap` away from what is
+/// beside, above or below it. None when there is no such place.
+fn place(
+    home: (i32, i32),
+    w: i32,
+    room: i32,
+    wa: RECT,
+    avoid: &[(RECT, i32)],
+    gap: i32,
+) -> Option<(i32, i32)> {
+    if !covers(home.0, home.1, w, avoid) {
+        return Some(home);
     }
-    let mut best: Option<((i32, i32), i64)> = None;
-    for r in avoid {
-        for (x, y) in [
-            (r.left - gap - w, home.1),
-            (r.right + gap, home.1),
-            (home.0, r.top - gap - h),
-            (home.0, r.bottom + gap),
-        ] {
-            let inside = x >= wa.left && x + w <= wa.right && y >= wa.top && y + h <= wa.bottom;
-            if !inside || covers(x, y, w, h, avoid) {
-                continue;
-            }
-            let (dx, dy) = ((x - home.0) as i64, (y - home.1) as i64);
-            let d = dx * dx + dy * dy;
-            if best.is_none_or(|(_, b)| d < b) {
-                best = Some(((x, y), d));
+    // The nearest place has each side where `home` has it, or against one of them.
+    let mut xs = vec![home.0];
+    let mut ys = vec![home.1];
+    for (r, h) in avoid {
+        xs.extend([r.left - gap - w, r.right + gap]);
+        ys.extend([r.top - gap - h, r.bottom + gap]);
+    }
+    xs.retain(|x| *x >= wa.left && x + w <= wa.right);
+    ys.retain(|y| *y >= wa.top && y + room <= wa.bottom);
+    // Loose icons stand in columns and rows: hundreds of them have few edges.
+    for v in [&mut xs, &mut ys] {
+        v.sort_unstable();
+        v.dedup();
+    }
+    let far = |&(x, y): &(i32, i32)| {
+        let (dx, dy) = ((x - home.0) as i64, (y - home.1) as i64);
+        dx * dx + dy * dy
+    };
+    (xs.iter().flat_map(|x| ys.iter().map(move |y| (*x, *y))))
+        .filter(|&(x, y)| !covers(x, y, w, avoid))
+        .min_by_key(far)
+}
+
+/// Where the box opens (`px`: DIPs to pixels). Clear of every fence with its full list if there
+/// is room for that, else without its list, which then opens over the fences below it while
+/// something is typed; closer to them than usual where only that fits. The box itself covers no
+/// loose icon either, unless there is no room but over them. On a screen full of fences it covers
+/// some, at its usual place.
+fn open_place(home: (i32, i32), wa: RECT, seen: &InSight, px: impl Fn(f32) -> i32) -> (i32, i32) {
+    let on_screen = |r: &&RECT| {
+        r.left < wa.right && wa.left < r.right && r.top < wa.bottom && wa.top < r.bottom
+    };
+    let full = px(FULL_H).min(wa.bottom - home.1);
+    let bare = px(HEIGHT) + px(TABS_H);
+    let room = px(FULL_H - 6.0 * ROW_H).min(full);
+    for icons in [&seen.icons[..], &[]] {
+        for (h, room) in [(full, full), (bare, room)] {
+            let fences = seen.fences.iter().filter(on_screen).map(|r| (*r, h));
+            let icons = icons.iter().filter(on_screen).map(|r| (*r, bare));
+            let avoid: Vec<_> = fences.chain(icons).collect();
+            for gap in [AVOID_GAP, AVOID_GAP / 4.0] {
+                if let Some(at) = place(home, px(WIDTH), room, wa, &avoid, px(gap)) {
+                    return at;
+                }
             }
         }
     }
-    best.map_or(home, |(to, _)| to)
+    home
 }
 
-/// Opens the box with `text` typed in and gives it the keyboard. `avoid`: the fences in
-/// sight (screen pixels); the box opens beside them when its usual place would cover one.
-pub fn open(text: &str, queue: CommandQueue, dark: bool, avoid: &[RECT]) {
+/// Opens the box with `text` typed in and gives it the keyboard. `seen`: what is in sight for
+/// the box to keep clear of, see [`open_place`].
+pub fn open(text: &str, queue: CommandQueue, dark: bool, seen: &InSight) {
     close();
     // A box still fading out, or hidden since its fade: gone before this one is made.
     drop(LEAVING.with(|l| l.borrow_mut().take()));
-    let ready = adopt_prepared(text, dark, avoid);
+    let ready = adopt_prepared(text, dark, seen);
     if !ready {
-        let Some(s) = build(text, queue, dark, avoid) else {
+        let Some(s) = build(text, queue, dark, seen) else {
             return;
         };
         ACTIVE.with(|a| *a.borrow_mut() = Some(s));
@@ -889,12 +932,12 @@ pub fn open(text: &str, queue: CommandQueue, dark: bool, avoid: &[RECT]) {
 }
 
 /// Makes the box's window before the first letter, hidden and without the keyboard, when the
-/// Peek has started: `open` then only shows it. `avoid` as for `open`.
-pub fn prepare(queue: CommandQueue, dark: bool, avoid: &[RECT]) {
+/// Peek has started: `open` then only shows it. `seen` as for `open`.
+pub fn prepare(queue: CommandQueue, dark: bool, seen: &InSight) {
     if is_open() {
         return;
     }
-    let made = build("", queue, dark, avoid);
+    let made = build("", queue, dark, seen);
     tracing::debug!(
         made = made.is_some(),
         "search box: made ahead of the first letter"
@@ -913,7 +956,7 @@ pub fn drop_prepared() {
 /// Takes the box made ahead for the search that opens now with `text`, if it was made for the
 /// screen the pointer is on and the colour mode of now. Its place is taken again by the rule
 /// of `open`, with the fences as they stand now.
-fn adopt_prepared(text: &str, dark: bool, avoid: &[RECT]) -> bool {
+fn adopt_prepared(text: &str, dark: bool, seen: &InSight) -> bool {
     let Some(mut s) = PREPARED.with(|p| p.borrow_mut().take()) else {
         return false;
     };
@@ -924,14 +967,14 @@ fn adopt_prepared(text: &str, dark: bool, avoid: &[RECT]) -> bool {
         tracing::debug!(same_screen, "search box: the one made ahead no longer fits");
         return false;
     }
-    let full = s.px(FULL_H).min(s.work.bottom - s.home.1);
-    let (x, y) = place(s.home, s.w, full, s.work, avoid, s.px(AVOID_GAP));
+    let (x, y) = open_place(s.home, s.work, seen, |dip| s.px(dip));
     let moved = (x, y) != s.home;
     tracing::debug!(
         home = ?s.home,
         x,
         y,
-        fences = avoid.len(),
+        fences = seen.fences.len(),
+        icons = seen.icons.len(),
         moved,
         ready = true,
         "search box: place taken as it opens"
@@ -949,7 +992,7 @@ fn adopt_prepared(text: &str, dark: bool, avoid: &[RECT]) -> bool {
 }
 
 /// The box's window, its text field and its session for `text`, not shown yet.
-fn build(text: &str, queue: CommandQueue, dark: bool, avoid: &[RECT]) -> Option<Session> {
+fn build(text: &str, queue: CommandQueue, dark: bool, seen: &InSight) -> Option<Session> {
     CLASS.with(|c| {
         if c.borrow().is_none() {
             *c.borrow_mut() = WindowClass::register(SEARCH_CLASS, ClassOptions::default()).ok();
@@ -966,13 +1009,13 @@ fn build(text: &str, queue: CommandQueue, dark: bool, avoid: &[RECT]) -> Option<
         (wa.left + wa.right) / 2 - w / 2,
         wa.top + ((wa.bottom - wa.top - h) as f32 * TOP_FRACTION) as i32,
     );
-    let full = px(FULL_H).min(wa.bottom - home.1);
-    let (x, y) = place(home, w, full, wa, avoid, px(AVOID_GAP));
+    let (x, y) = open_place(home, wa, seen, px);
     tracing::debug!(
         ?home,
         x,
         y,
-        fences = avoid.len(),
+        fences = seen.fences.len(),
+        icons = seen.icons.len(),
         moved = (x, y) != home,
         "search box: place taken as it opens"
     );
@@ -2160,14 +2203,16 @@ pub fn keep_clear(avoid: &[RECT]) -> bool {
             return false;
         };
         let full = s.px(FULL_H).min(s.work.bottom - s.home.1);
-        if !covers(s.x, s.y, s.w, full, avoid) {
+        let with_list: Vec<_> = avoid.iter().map(|r| (*r, full)).collect();
+        if !covers(s.x, s.y, s.w, &with_list) {
             tracing::debug!(
                 fences = avoid.len(),
                 "search box: first matches, none covered, it stays"
             );
             return false;
         }
-        let (x, y) = place(s.home, s.w, full, s.work, avoid, s.px(AVOID_GAP));
+        let gap = s.px(AVOID_GAP);
+        let (x, y) = place(s.home, s.w, full, s.work, &with_list, gap).unwrap_or((s.x, s.y));
         let moved = (x, y) != (s.x, s.y);
         tracing::debug!(
             from = ?(s.x, s.y),
@@ -2332,7 +2377,10 @@ mod tests {
         // 1600 x 852 work area, the box 640 x 562 at (480, 227).
         let wa = rect(0, 0, 1600, 852);
         let home = (480, 227);
-        let at = |avoid: &[RECT]| place(home, 640, 562, wa, avoid, 16);
+        let at = |avoid: &[RECT]| {
+            let avoid: Vec<_> = avoid.iter().map(|r| (*r, 562)).collect();
+            place(home, 640, 562, wa, &avoid, 16).unwrap_or(home)
+        };
         // No fence, and fences clear of it (the first run's right columns at 1920 wide).
         assert_eq!(at(&[]), home);
         assert_eq!(at(&[rect(1136, 16, 1376, 550)]), home);
@@ -2350,6 +2398,51 @@ mod tests {
         assert_eq!(at(&crowded[1..]), (384, 227));
         // A fence on another screen changes nothing.
         assert_eq!(at(&[rect(1700, 100, 2000, 400)]), home);
+        // Room only at the lower left: both sides move.
+        let l = [rect(700, 0, 1600, 852), rect(0, 0, 700, 260)];
+        assert_eq!(at(&l), (44, 276));
+    }
+
+    /// 打开速览时显示搜索框: the empty box of a Peek stands clear of the fences wherever it has
+    /// room, with its list or else without it, and keeps the upper middle on a full screen.
+    #[test]
+    fn the_empty_box_covers_no_fence_where_there_is_room() {
+        let wa = rect(0, 0, 1600, 852);
+        let home = (480, 227);
+        let px = |dip: f32| dip.round() as i32;
+        let both = |fences: &[RECT], icons: &[RECT]| {
+            let (fences, icons) = (fences.to_vec(), icons.to_vec());
+            open_place(home, wa, &InSight { fences, icons }, px)
+        };
+        let at = |fences: &[RECT]| both(fences, &[]);
+        assert_eq!(at(&[]), home);
+        // Fences beside the middle, too close for the box with its list: it goes above them.
+        let crowded = [rect(300, 240, 600, 540), rect(1040, 240, 1300, 570)];
+        assert_eq!(at(&crowded), (480, 130));
+        // Two rows of three fences with 120 px over them.
+        let rows: Vec<RECT> = (0..3)
+            .flat_map(|c| [120, 480].map(|y| rect(16 + c * 528, y, 528 + c * 528, y + 336)))
+            .collect();
+        assert_eq!(at(&rows), (480, 10));
+        // 650 px between two fences as tall as the screen: closer to them than usual.
+        let gap = [rect(0, 0, 466, 852), rect(1116, 0, 1600, 852)];
+        assert_eq!(at(&gap), (472, 227));
+        // Free room only at the bottom, too low for a list of a few rows: not there.
+        assert_eq!(at(&[rect(0, 0, 1600, 700)]), home);
+        // No room at all.
+        assert_eq!(at(&[rect(0, 0, 1600, 852)]), home);
+        // Seven columns of loose desktop icons, edge to edge, reach under it.
+        let icons: Vec<RECT> = (0..70)
+            .map(|i| (i / 10 * 76, i % 10 * 84))
+            .map(|(x, y)| rect(x, y, x + 76, y + 84))
+            .collect();
+        assert_eq!(both(&[], &icons), (548, 227));
+        // One the list would reach, below the box: it stays.
+        assert_eq!(both(&[], &[rect(700, 500, 776, 584)]), home);
+        // Icons in the only free room: better over them than over a fence.
+        assert_eq!(both(&rows, &[rect(300, 20, 1300, 104)]), (480, 10));
+        // A row's width beside them is free: there.
+        assert_eq!(both(&rows, &[rect(700, 20, 776, 104)]), (792, 10));
     }
 
     /// Each drive gets a thread of its own (a spin-up holds only its rows); the log names the

@@ -3830,6 +3830,13 @@ impl FenceWindow {
             .and_then(|v| v.item_cell_rect(item))
     }
 
+    /// Screen rectangles of the cells of all its icons.
+    pub fn icon_rects(&self) -> Vec<RECT> {
+        let view = self.view.borrow();
+        view.as_ref()
+            .map_or(vec![], |v| v.cell_rects(0..v.items.len()))
+    }
+
     /// Screen rectangle of an item's label, for the rename popup.
     pub fn item_label_rect(&self, item: ItemId) -> Option<RECT> {
         self.view
