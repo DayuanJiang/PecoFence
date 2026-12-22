@@ -123,7 +123,7 @@ from a few central places of the program:
   `per_desktop_fences`, `feature_tips`, `undo_notices`, `idle_opacity`, `auto_check_updates`,
   `show_tray_icon`,
   `snapping.enabled`, `snapping.gap_px`, `snapping.size_to_cells`, `snapping.guide_lines`, `snapping.allow_overlap`,
-  `zorder`, `autostart`, `peek.enabled`, `peek.dim`, `peek.double_ctrl`, `peek.custom_hotkey`,
+  `zorder`, `autostart`, `peek.enabled`, `peek.dim`, `peek.double_ctrl`, `peek.show_search`, `peek.custom_hotkey`,
   `windows_desktop_hotkey`, `icons.tint_rgb`, `icons.tint_strength`, `icons.chameleon`,
   `icons.shortcut_arrows`, `tools.enabled`, `tools.clock_seconds`, `tools.dialog_jump`,
   `tools.allow_system`,

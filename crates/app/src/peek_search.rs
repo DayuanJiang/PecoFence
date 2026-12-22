@@ -1,5 +1,5 @@
-//! The Peek search box: typing during a Peek (or pressing Ctrl twice, when that is on) opens
-//! it in the upper middle of the pointer's screen, or beside a fence it would cover there (it
+//! The Peek search box: typing during a Peek (or pressing Ctrl twice, when that is on, or any
+//! Peek while 打开速览时显示搜索框 is on) opens it in the upper middle of the pointer's screen, or beside a fence it would cover there (it
 //! takes its place as it opens and once more when the first matches are in, see [`place`]).
 //! The fences dim every icon that does not
 //! match and highlight the matches (`App::update_peek_search`); a list under the box shows the
@@ -100,7 +100,10 @@ const GLIDE_MS: f32 = 83.0;
 const WA_INACTIVE: usize = 0;
 const VK_UP: u32 = 0x26;
 const VK_DOWN: u32 = 0x28;
+const VK_LEFT: u32 = 0x25;
 const VK_RIGHT: u32 = 0x27;
+const VK_TAB: u32 = 0x09;
+const VK_F6: u32 = 0x75;
 const VK_PRIOR: u32 = 0x21;
 const VK_NEXT: u32 = 0x22;
 const VK_END: u32 = 0x23;
@@ -1700,7 +1703,7 @@ fn on_key(vk: u32) -> bool {
     // one, ó ń on the Polish one). Those are text for the box, not Ctrl+8 or Ctrl+O.
     let ctrl = window::key_down(msg::VK_CONTROL) && !window::key_down(msg::VK_MENU);
     // Ctrl+Tab / Ctrl+Shift+Tab: the next / previous type tab, wrapping around.
-    if vk == 0x09 && ctrl {
+    if vk == VK_TAB && ctrl {
         let back = window::key_down(0x10);
         let n = type_filter::TABS.len() + 1;
         let now = ACTIVE.with(|a| a.borrow().as_ref().map_or(0, |s| s.tab));
@@ -1710,6 +1713,30 @@ fn on_key(vk: u32) -> bool {
             (now + 1) % n
         };
         set_tab(next, if back { "Ctrl+Shift+Tab" } else { "Ctrl+Tab" });
+        return true;
+    }
+    // Nothing typed yet: the keys that go into a fence, or to a card, in a Peek without the box
+    // do so with it too (`peek::PeekOverlay::show`). The box stays, and a letter goes into it.
+    let empty = || {
+        ACTIVE.with(|a| {
+            (a.borrow().as_ref())
+                .filter(|s| s.edit.text().is_empty())
+                .map(|s| s.queue.clone())
+        })
+    };
+    if !ctrl
+        && matches!(vk, VK_TAB | VK_F6 | VK_LEFT..=VK_DOWN)
+        && let Some(queue) = empty()
+    {
+        let from = HWND(std::ptr::null_mut());
+        tracing::info!(key = vk, "search: a key in the empty box is for the fences");
+        if vk == VK_F6 {
+            queue.push(Command::CardKeys { from });
+        } else {
+            let back = vk == VK_TAB && window::key_down(msg::VK_SHIFT);
+            queue.push(Command::FocusNextFence { from, back });
+            queue.push(Command::PeekKeysToFence);
+        }
         return true;
     }
     let cmd = match vk {

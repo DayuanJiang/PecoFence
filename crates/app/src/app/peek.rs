@@ -439,6 +439,7 @@ impl App {
                 self.peek_raise_in = Some(0);
                 window::set_timer(self.control.hwnd(), TIMER_PEEK_RAISE, PEEK_RAISE_LIMIT_MS);
                 self.ctx.frames.request();
+                self.show_search_with_peek();
             } else {
                 self.end_peek("hotkey or tray menu");
             }
@@ -496,6 +497,9 @@ impl App {
         }
         if animating || !held.is_empty() {
             self.ctx.frames.request();
+        }
+        if self.show_search_with_peek() {
+            return;
         }
         // The search box's window is made once the Peek's own first frames are out.
         window::set_timer(
@@ -807,7 +811,8 @@ impl App {
     /// double Ctrl opens with the box; feedback #240: Delete on the file just clicked went to
     /// the empty box). The dimmer takes the keyboard and hands the keys on to that fence, as
     /// in a Peek without the box; the box stays open, and typing goes back into it
-    /// (`peek_search_type`).
+    /// (`peek_search_type`). The same when an arrow key or Tab in the empty box has gone into
+    /// a fence (`peek_search::on_key`).
     pub(super) fn peek_keys_to_fence(&mut self) {
         let peeking = self.peek.as_ref().filter(|p| !p.is_closing());
         // A note's editor or a name box the same press opened has the keyboard by now.
@@ -820,7 +825,7 @@ impl App {
             from_box,
             from_nobody,
             taken,
-            "peek: a fence was pressed while the search box or no window had the keyboard; the keys go to that fence"
+            "peek: a fence was pressed, or entered by a key, while the search box or no window had the keyboard; the keys go to that fence"
         );
     }
 
@@ -855,6 +860,25 @@ impl App {
             self.open_peek_search(text);
         }
         self.update_peek_search();
+    }
+
+    /// 打开速览时显示搜索框: the Peek that starts brings its empty search box. Not a Peek of one
+    /// plugin's window (its shortcut), whose keys are the plugin's. False when it brings none.
+    fn show_search_with_peek(&mut self) -> bool {
+        if !self.state.config.settings.peek.show_search || self.peek_only.is_some() {
+            return false;
+        }
+        tracing::info!("peek: the search box shows before anything is typed");
+        self.open_empty_search();
+        true
+    }
+
+    /// The search box with nothing typed yet.
+    pub(super) fn open_empty_search(&mut self) {
+        if !crate::peek_search::is_open() {
+            self.open_peek_search("");
+            self.update_peek_search();
+        }
     }
 
     /// Opens the search box with `text`: in the upper middle of the screen, or beside the

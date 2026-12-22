@@ -987,6 +987,7 @@
       </div>
       <div class="card"><div class="l"><span class="ic">&#xE708;</span><div><div class="t">速览时调暗背景</div><div class="s">栅栏之外的区域变暗，更容易看清</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="peek.dim"></div></div>
       <h3>搜索</h3>
+      <div class="card"><div class="l"><span class="ic">&#xE765;</span><div><div class="t">打开速览时显示搜索框</div><div class="s">按下快捷键，搜索框和栅栏一起出现。关闭后，开始打字时搜索框才出现；用“双击 Ctrl”打开的速览总是显示搜索框</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="peek.showSearch"></div></div>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE721;</span><div><div class="t">速览搜索也找整台电脑（Everything）</div><div class="s">速览时打字搜索，除了栅栏里的图标，也列出整台电脑上的文件和文件夹，由免费的 Everything 负责查找</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="tools.everything"></div></div>
         <div class="card child" id="everythingCard"><div class="l"><div><div class="t" id="everythingStatus"></div><div class="s" id="everythingHelp"></div></div></div><button class="accent" id="everythingAction"></button></div>
@@ -1723,6 +1724,7 @@
     ['[data-bind="snapping.gapPx"]', t("搜索别名\x04间隔|边距|缝隙")],
     ['[data-bind="peek.enabled"]', t("搜索别名\x04速览|预览|置顶|显示在最前")],
     ['#peekHotkeyChoice', t("搜索别名\x04热键|组合键|唤出")],
+    ['[data-bind="peek.showSearch"]', t("搜索别名\x04输入框|搜索栏|直接搜索")],
     ['[data-bind="tools.everything"]', t("搜索别名\x04全盘搜索|搜索文件|文件搜索")],
     ['[data-bind="tools.dialogJump"]', t("搜索别名\x04打开对话框|保存对话框|另存为|Quick Switch")],
     ['[data-bind="tools.enabled"]', t("搜索别名\x04挂件|部件|桌面小部件")],

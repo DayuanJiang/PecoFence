@@ -127,8 +127,7 @@ impl App {
             return;
         }
         tracing::info!("search box opened by double Ctrl");
-        self.open_peek_search("");
-        self.update_peek_search();
+        self.open_empty_search();
     }
 
     /// The empty box says what can be typed: the whole computer too when that search is on and

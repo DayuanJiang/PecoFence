@@ -22,7 +22,7 @@ const fixture = {
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, hoverSpeed: 'normal', rollSpeed: 'normal', pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
-    snapping: { enabled: true, gapPx: 8, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false },
+    snapping: { enabled: true, gapPx: 8, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false, showSearch: false },
     tools: { enabled: false, clockSeconds: false, dialogJump: false, everything: false, allowSystem: false },
   },
   rules: {
@@ -2310,6 +2310,22 @@ async function runTests() {
     frame.contentWindow.testRefresh(); await settle();
     assert(list.value === 'click', 'Both on not shown as click');
     change(doc, 'rollExpand', 'hover'); await settle();
+  });
+  await test('打开速览时显示搜索框 is the first row of 搜索, off by default, posts the switch, and 输入框 finds it (linux.do 3135080)', async () => {
+    doc.querySelector('[data-page=peek]').click(); await settle();
+    const toggle = doc.querySelector('[data-bind="peek.showSearch"]'), card = toggle.closest('.card');
+    assert(card.previousElementSibling.tagName === 'H3' && card.previousElementSibling.textContent === '搜索', 'Not the first row of 搜索');
+    assert(toggle.getAttribute('aria-checked') === 'false', 'Not off by default');
+    toggle.click(); await settle();
+    assert(current().settings.peek.showSearch === true, 'Not posted');
+    toggle.click(); await settle();
+    assert(current().settings.peek.showSearch === false, 'Not switched off again');
+    const box = doc.getElementById('settingsSearch');
+    box.value = '输入框'; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
+    const found = [...doc.querySelectorAll('#settingsSearchList [role=option] b')].map(b => b.textContent);
+    assert(found.includes('打开速览时显示搜索框'), 'Found by 输入框: ' + found.join());
+    box.value = ''; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
+    doc.querySelector('[data-page=general]').click(); await settle();
   });
   await test('展开动画快慢 stands under 悬停等待时间 (展开快慢 up to 0.5.6), shows with every way of opening, posts the choice, and the old name finds the wait (feedback #280)', async () => {
     const sel = doc.querySelector('[data-bind="rollUp.rollSpeed"]'), card = sel.closest('.card');

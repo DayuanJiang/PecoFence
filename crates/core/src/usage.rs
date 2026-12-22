@@ -276,6 +276,7 @@ const REPORTED_SETTINGS: &[&str] = &[
     "peek.enabled",
     "peek.dim",
     "peek.doubleCtrl",
+    "peek.showSearch",
     "icons.tintStrength",
     "icons.chameleon",
     "icons.shortcutArrows",
