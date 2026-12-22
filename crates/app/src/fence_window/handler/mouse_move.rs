@@ -1186,3 +1186,113 @@ fn row_drag_out(hwnd: HWND, drag: &RowDrag) -> bool {
     tracing::info!(kind, dropped = outcome.dropped, effect = ?outcome.effect, %class, on_desktop, "a drag out of a plugin row ended");
     outcome.dropped && outcome.effect != DropEffect::None
 }
+
+/// Drags the file of a row of the Peek's search list out. A file from the whole computer goes
+/// as one dragged out of a File Explorer window; the icon of a fence's row as that icon
+/// dragged out of its fence, so another fence takes it over and the bare desktop puts it back
+/// into 「桌面」. Runs Windows' drag loop: no borrow is held and the capture is released.
+pub(crate) fn found_file_drag_out(
+    hwnd: HWND,
+    queue: &CommandQueue,
+    file: &crate::peek_search::FoundFile,
+) {
+    let data = match dragdrop::data_object_for_paths(&[&file.path]) {
+        Ok(data) => dragdrop::background_capable(data),
+        Err(e) => {
+            tracing::warn!(error = %e, "search row drag: no data object");
+            return;
+        }
+    };
+    let icon = file.icon;
+    INTERNAL_DRAG.with(|s| {
+        *s.borrow_mut() = icon.map(|(from, item)| InternalDrag {
+            from,
+            items: vec![item],
+            paths: vec![file.path.clone()],
+            offsets: vec![(item, (0, 0))],
+            in_place: false,
+        })
+    });
+    crate::peek::set_drag_click_through(true);
+    queue.push(Command::PeekDragStarted);
+    crate::shadow::set_drag(crate::shadow::DRAG_OURS, true);
+    // As for a drag out of a fence (`on_mousemove`): a fence's icon let go on the bare desktop
+    // is PecoFence's to place, and a release over another program's window ends the Peek before
+    // that window can ask a question.
+    let released: std::rc::Rc<std::cell::RefCell<Option<(String, bool)>>> = Default::default();
+    let asked = std::rc::Rc::new(std::cell::Cell::new(DropEffect::Move));
+    let skip_drop: dragdrop::SkipDrop = {
+        let (released, asked, queue) = (released.clone(), asked.clone(), queue.clone());
+        Box::new(move |keys| {
+            let (hit, class, on_desktop) = window_under_cursor();
+            asked.set(dragdrop::modifier_effect(keys, true));
+            *released.borrow_mut() = Some((class.clone(), on_desktop));
+            if !on_desktop && !class.starts_with("PecoFence.") {
+                queue.push_now(Command::PeekDropElsewhere);
+            }
+            icon.is_some()
+                && on_desktop
+                && asked.get() == DropEffect::Move
+                && !pecofence_platform::shell_icons::desktop_icon_drop_target(hit)
+        })
+    };
+    // A program's entry of the Start menu stays there: the drop gets a copy of the shortcut.
+    let of_start_menu =
+        (file.path.to_string_lossy().to_lowercase()).contains(r"\microsoft\windows\start menu\");
+    const COPY_OR_LINK: u32 = 1 | 4;
+    let allowed = if of_start_menu {
+        COPY_OR_LINK
+    } else {
+        dragdrop::ALL_EFFECTS
+    };
+    let outcome = dragdrop::do_drag_drop(hwnd, &data, allowed, Some(skip_drop), None);
+    crate::shadow::set_drag(crate::shadow::DRAG_OURS, false);
+    INTERNAL_DRAG.with(|s| *s.borrow_mut() = None);
+    let released = released.borrow_mut().take();
+    let (class, on_desktop) = released.unwrap_or_else(|| {
+        let (_, class, on_desktop) = window_under_cursor();
+        (class, on_desktop)
+    });
+    crate::peek::set_drag_click_through(false);
+    let elsewhere = outcome.dropped && !on_desktop && !class.starts_with("PecoFence.");
+    // A target that works on in the background tells no effect: what the keys asked for.
+    let mut effect = outcome.effect;
+    if outcome.dropped && effect == DropEffect::None && dragdrop::background_started(&data) {
+        effect = asked.get();
+    }
+    tracing::info!(
+        dropped = outcome.dropped,
+        ?effect,
+        on_desktop,
+        %class,
+        from_fence = icon.is_some(),
+        "a drag out of the search list ended"
+    );
+    queue.push(Command::PeekDragEnded { elsewhere });
+    if !outcome.dropped {
+        return;
+    }
+    let pt = window::cursor_pos();
+    match icon {
+        Some((_, item)) if on_desktop && matches!(effect, DropEffect::None | DropEffect::Move) => {
+            queue.push(Command::MoveItemsToInbox {
+                items: vec![item],
+                at: Some(DesktopDrop {
+                    cursor: (pt.x, pt.y),
+                    centres: vec![(item, (pt.x, pt.y))],
+                    bare: true,
+                }),
+            });
+        }
+        _ if on_desktop && effect != DropEffect::None => {
+            queue.push(Command::NewDesktopIconsAt { pt, guessed: false });
+            queue.push(Command::DragOutFinished);
+        }
+        _ if class != anchor::FENCE_CLASS => queue.push(Command::DragOutFinished),
+        _ => {}
+    }
+    // The list names the fence each icon is in now.
+    if !elsewhere && crate::peek_search::is_open() {
+        queue.push(Command::PeekSearchChanged);
+    }
+}

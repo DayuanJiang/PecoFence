@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A file can be dragged straight out of the Peek's search list (feedback #306), as Listary allows: to another program, a File Explorer window, a fence or the desktop. A file from the whole computer goes as one dragged out of a File Explorer window (of a program in the Start menu a copy of its shortcut, so that the entry stays), an icon of a fence as that icon dragged out of its fence. The search box fades away during the drag, as the dimmer does, so the window behind it takes the drop; it comes back with its text when the drag is cancelled or ends on a fence or the desktop. It is out of the way of an icon dragged out of a fence as well.
+  - With it a row opens when the button is released on it; it opened when the button went down.
+  - For the desktop tests: the new steps file `fb306-search-drag.ps1` (the lines `search-drag`, `search-drag-ctrl` and `search-drag-150`).
 - 栅栏间距 has 0.5 px: one screen pixel between fences and to the screen edges (GitHub #269, #310, pull request #334 by @LunaticGhoulPiano). On a screen scaled to 150 % or more a gap of 1 px is two screen pixels, the finest there was. At 100 % and 125 % 0.5 px is the same as 1 px, and the row says so while it is chosen. `pecofence-cli settings set snapping.gapPx 0.5` sets it too.
   - config.json keeps it as `gapPx` 1 with `onePixelGap` true: 0.5.6 and earlier refuse a file with a fraction in `gapPx`, and read this one as 1 px.
   - For the desktop tests: the new steps file `gh269-one-pixel-gap.ps1` (the lines `one-pixel-gap` and `one-pixel-gap-150`).

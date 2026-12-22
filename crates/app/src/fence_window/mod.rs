@@ -139,6 +139,8 @@ mod web;
 mod window_drag;
 mod zoom;
 
+pub(crate) use handler::found_file_drag_out;
+
 pub use api::FenceWindow;
 pub use box_edit::BoxDo;
 pub use dnd::{filter_folder_paths, shell_drop_landed};

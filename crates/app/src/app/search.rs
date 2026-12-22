@@ -5,7 +5,7 @@
 
 use super::menus::ShellPart;
 use super::*;
-use crate::peek_search::Row;
+use crate::peek_search::{FoundFile, Row};
 use crate::shell_host::{Asked, BUILD_LIMIT, Built, Without};
 use pecofence_core::everything as ev;
 use pecofence_core::matcher;
@@ -479,6 +479,7 @@ impl App {
                             heading,
                             shortcut,
                             glyph: None,
+                            file: None,
                         });
                         continue;
                     };
@@ -513,6 +514,10 @@ impl App {
                         heading,
                         shortcut,
                         glyph: None,
+                        file: self.row_path(kind).map(|(path, _)| FoundFile {
+                            path,
+                            icon: Some((tab, item)),
+                        }),
                     }
                 }
                 RowKind::File { path, is_folder } => {
@@ -536,6 +541,10 @@ impl App {
                         heading,
                         shortcut,
                         glyph: None,
+                        file: Some(FoundFile {
+                            path: path.clone(),
+                            icon: None,
+                        }),
                     }
                 }
                 RowKind::ShowAll => Row {
@@ -552,6 +561,7 @@ impl App {
                     shortcut,
                     // Search (E721): more of the same search, in Everything.
                     glyph: Some("\u{E721}"),
+                    file: None,
                 },
                 RowKind::ToDesktop => Row {
                     name: pecofence_core::i18n::text("把这次搜索放到桌面").to_string(),
@@ -565,6 +575,7 @@ impl App {
                     shortcut,
                     // Pin (E718): the search stays on the desktop.
                     glyph: Some("\u{E718}"),
+                    file: None,
                 },
             };
             rows.push(row);
