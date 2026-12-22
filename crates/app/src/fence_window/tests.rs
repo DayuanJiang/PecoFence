@@ -16,7 +16,8 @@ fn a_scrolling_fence_keeps_the_scrollbar_strip_clear() {
 
 /// The details header's chevron points where File Explorer's does: up for the order that has
 /// the smallest value on top. 修改日期 and 大小 start with the newest and the largest, so their
-/// first order shows it pointing down and 倒序 pointing up (feedback #217).
+/// first order shows it pointing down and the other one pointing up (feedback #217). The menu's
+/// 升序 and 降序 say the same.
 #[test]
 fn the_sort_chevron_points_as_in_explorer() {
     use pecofence_core::model::SortMode;
@@ -25,9 +26,11 @@ fn the_sort_chevron_points_as_in_explorer() {
         (SortMode::Type, false),
         (SortMode::Date, true),
         (SortMode::Size, true),
+        (SortMode::OpenCount, true),
+        (SortMode::Manual, false),
     ] {
-        assert_eq!(render::sort_descending(sort, false), first_points_down);
-        assert_eq!(render::sort_descending(sort, true), !first_points_down);
+        assert_eq!(sort.descending(false), first_points_down);
+        assert_eq!(sort.descending(true), !first_points_down);
     }
 }
 

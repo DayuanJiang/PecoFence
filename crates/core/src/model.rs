@@ -1074,6 +1074,15 @@ pub enum SortMode {
     OpenCount,
 }
 
+impl SortMode {
+    /// Whether this order runs from the largest down (降序). 修改日期, 大小 and 打开次数 start
+    /// with the newest, the largest and the most opened, as in File Explorer, the others with
+    /// the smallest; `reverse` (`ViewSettings::reverse`) turns each round.
+    pub fn descending(self, reverse: bool) -> bool {
+        matches!(self, Self::Date | Self::Size | Self::OpenCount) != reverse
+    }
+}
+
 /// How a fence lays out its items (Fences 6 "view style").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
