@@ -560,6 +560,10 @@ pub struct RuleAddArgs {
     /// rule it takes every file the rules before it left)
     #[arg(long, group = "cond", conflicts_with = "folders_only")]
     pub plain_files: bool,
+    /// Only files a browser downloaded (Windows' mark of a file from the internet; no copies
+    /// and no files out of an archive)
+    #[arg(long, group = "cond", conflicts_with = "folders_only")]
+    pub from_web: bool,
     /// Extra conditions as a JSON array of Cond objects (see `describe --schema Cond`)
     #[arg(long, value_name = "COND-ARRAY-JSON", group = "cond")]
     pub json: Option<String>,
@@ -1057,6 +1061,9 @@ mod tests {
         ];
         assert!(parse(&plain).is_ok());
         assert!(parse(&[&plain[..], &["--folders-only"]].concat()).is_err());
+        let web = [&plain[..6], &["--from-web", "--ext", "pdf"]].concat();
+        assert!(parse(&web).is_ok());
+        assert!(parse(&[&web[..], &["--folders-only"]].concat()).is_err());
         let cli = parse(&[
             "rule",
             "add",

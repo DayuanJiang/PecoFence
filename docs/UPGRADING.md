@@ -336,6 +336,12 @@ whose tab is not the one shown when 0.5.6 starts shows its first view there and 
 (0.5.6 does not tell it that its tab shows). (Run on a test PC with the released 0.5.6: the
 steps file tool-tabs.ps1, Run=D. Web plugins as tabs were not tried in 0.5.6.)
 
+The rule condition 「从网上下载的文件」 comes with 0.5.7. 0.5.6 opens a configuration with such a rule
+and shows it as a rule for no extension, which takes no file: downloads go by the other rules. Its
+first save writes the rule that way, so back in 0.5.7 the condition has to be picked again (or the
+copy in the `backups` folder restored, see below). (Run on a test PC with a build that has no such
+condition: the steps file web-downloads.ps1, Part=O.)
+
 ## Going back to an earlier version from a later one
 
 Versions after 0.3.1 record at every save which version made it (`savedBy` in

@@ -435,6 +435,23 @@ pub fn open_facts(path: &Path, kind_of: &Path) -> OpenFacts {
     }
 }
 
+/// Whether `path` carries Windows' mark of a downloaded file (its `Zone.Identifier` stream,
+/// `folder_write::marked_as_download`). False without the stream and on a drive that has none
+/// (FAT). An online-only file of a cloud folder is not fetched for it.
+pub fn marked_as_download(path: &Path) -> bool {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_NO_RECALL: u32 = 0x0010_0000;
+    let mut text = Vec::new();
+    let read = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_NO_RECALL)
+        .open(format!("{}:Zone.Identifier", path.display()))
+        .and_then(|stream| stream.take(4096).read_to_end(&mut text));
+    read.is_ok()
+        && pecofence_core::folder_write::marked_as_download(&String::from_utf8_lossy(&text))
+}
+
 // Not in the generated bindings.
 const ASSOCSTR_COMMAND: ASSOCSTR = 1;
 const ASSOCSTR_EXECUTABLE: ASSOCSTR = 2;

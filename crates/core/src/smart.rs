@@ -177,8 +177,8 @@ impl SmartSpec {
     /// Everything text beside a row the app tests itself, see [`Self::any_text_clash`]). None
     /// when it can.
     pub fn problem(&self) -> Option<String> {
-        if self.all_of.iter().any(|c| matches!(c, Cond::Origin(_))) {
-            return Some("origin is not a smart fence condition".into());
+        if let Some(why) = rule_only(&self.all_of) {
+            return Some(why.into());
         }
         if self.any_text_clash() {
             return Some(
@@ -350,6 +350,17 @@ impl SmartSpec {
     }
 }
 
+/// Why a search cannot have one of `conds`, rule conditions that look at more than a found file
+/// shows: which desktop an icon came from, and Windows' mark of a download (a read of every
+/// file found).
+pub fn rule_only(conds: &[Cond]) -> Option<&'static str> {
+    conds.iter().find_map(|c| match c {
+        Cond::Origin(_) => Some("origin is not a smart fence condition"),
+        Cond::FromWeb => Some("fromWeb is not a smart fence condition"),
+        _ => None,
+    })
+}
+
 /// Whether the app tests a condition itself, or Everything's term for it takes in more files
 /// than the condition (a program or an installer is told by more than its extension).
 fn inexact(cond: &Cond) -> bool {
@@ -436,7 +447,8 @@ fn everything_term(cond: &Cond) -> Option<String> {
         | Cond::CreatedTime { .. }
         | Cond::CreatedWeekday(_)
         | Cond::Origin(_)
-        | Cond::IdleDays { .. } => return None,
+        | Cond::IdleDays { .. }
+        | Cond::FromWeb => return None,
     })
 }
 
@@ -938,6 +950,7 @@ mod tests {
         assert_eq!(spec.problem(), None);
         spec.all_of.push(Cond::Origin(crate::Origin::PublicDesktop));
         assert!(spec.problem().is_some());
+        assert!(rule_only(&[Cond::FilesOnly, Cond::FromWeb]).is_some());
     }
 
     #[test]
