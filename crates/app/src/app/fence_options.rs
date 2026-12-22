@@ -1257,7 +1257,7 @@ impl App {
         self.fits_at_once = false;
         let placed = put_back.len();
         for (id, rect) in put_back {
-            self.put_fence_at(id, rect);
+            self.put_fence_at(id, rect, None);
         }
         if placed > 0 {
             self.reflow_pushed();

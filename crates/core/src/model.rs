@@ -1130,6 +1130,16 @@ pub enum ItemSourceSpec {
     },
 }
 
+/// The side edge a rolled-up fence keeps when it is only as wide as its title
+/// (`rollUp.compactRolled`): the right one at the right of the screen. A fence in the middle
+/// keeps its left edge like one at the left, so the names of a column there stay in one line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HorizontalAnchor {
+    #[default]
+    Left,
+    Right,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -1143,6 +1153,30 @@ pub enum Anchor {
     HCenterTop,
     HCenterBottom,
     Center,
+}
+
+impl Anchor {
+    pub const fn horizontal(self) -> HorizontalAnchor {
+        match self {
+            Self::RightTop | Self::RightBottom | Self::RightVCenter => HorizontalAnchor::Right,
+            _ => HorizontalAnchor::Left,
+        }
+    }
+
+    /// The same edge up and down, held at `side` across.
+    pub fn held_at(self, side: HorizontalAnchor) -> Self {
+        if self.horizontal() == side {
+            return self;
+        }
+        match self {
+            Self::RightTop => Self::LeftTop,
+            Self::RightBottom => Self::LeftBottom,
+            Self::RightVCenter => Self::LeftVCenter,
+            Self::LeftTop | Self::HCenterTop => Self::RightTop,
+            Self::LeftBottom | Self::HCenterBottom => Self::RightBottom,
+            Self::LeftVCenter | Self::Center => Self::RightVCenter,
+        }
+    }
 }
 
 /// Fence geometry relative to a monitor's work area, in DIPs (plan §7.4).

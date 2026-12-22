@@ -1026,6 +1026,38 @@ fn one_wheel_notch_glides_as_before() {
     assert_eq!(wheel_frames(1, 35, true), wheel_frames(1, 35, false));
 }
 
+/// The row of a rolled fence as wide as its title keeps the edge at its side (GitHub #344), and
+/// the open rect comes back from the row, whatever steps lie between; a window that is dragged
+/// meanwhile takes the drag along.
+#[test]
+fn a_compact_row_and_its_open_rect_keep_the_same_side() {
+    use pecofence_core::HorizontalAnchor::{Left, Right};
+
+    let rect = |left: i32, w: i32| RECT {
+        left,
+        top: 12,
+        right: left + w,
+        bottom: 66,
+    };
+    // The two fences of the issue: 548 and 1096 px wide at the right of a 3840 px screen.
+    assert_eq!(left_for_width(Right, &rect(3280, 548), 282), 3828 - 282);
+    assert_eq!(left_for_width(Right, &rect(2744, 1096), 342), 3840 - 342);
+
+    for (side, row_left) in [(Left, 1420), (Right, 2420 - 281)] {
+        let mut r = rect(1420, 1000);
+        for w in [951, 803, 612, 419, 281] {
+            r = rect(left_for_width(side, &r, w), w);
+        }
+        assert_eq!((r.left, r.right), (row_left, row_left + 281), "{side:?}");
+        assert_eq!(left_for_width(side, &r, 1000), 1420, "{side:?}");
+        r = rect(r.left + 50, 281);
+        for w in [390, 555, 777, 1000] {
+            r = rect(left_for_width(side, &r, w), w);
+        }
+        assert_eq!((r.left, r.right), (1470, 2470), "{side:?}");
+    }
+}
+
 /// A wheel kept turning scrolls at an even speed: once the second notch has taken over, no
 /// frame moves a tenth less than the one before it until the last notch has arrived. The
 /// decelerate curve restarted at every notch swung by more than a third.

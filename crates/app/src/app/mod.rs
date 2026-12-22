@@ -4328,22 +4328,23 @@ impl App {
                 let saved = |s: &crate::state::AppState| {
                     s.fence(fence).map(|f| {
                         let r = s.fence_px_rect(f);
-                        RECT {
+                        let rect = RECT {
                             left: r.left,
                             top: r.top,
                             right: r.right,
                             bottom: r.bottom,
-                        }
+                        };
+                        (rect, f.geometry.anchor.horizontal())
                     })
                 };
                 let before = saved(&self.state);
                 self.record_bounds(fence, rect, rolled, expanded, "user");
                 // A move or resize (a roll keeps the expanded rect): Ctrl+Z puts it back.
-                if let Some(before) = before
-                    && let Some(after) = saved(&self.state)
+                if let Some((before, side)) = before
+                    && let Some((after, _)) = saved(&self.state)
                     && after != before
                 {
-                    self.note_bounds_for_undo(fence, before);
+                    self.note_bounds_for_undo(fence, before, side);
                     self.log_monitor_crossing(&before, &after);
                 }
                 self.schedule_save();

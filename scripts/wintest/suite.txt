@@ -33,6 +33,13 @@ tools-030          2   ec2    debug   030-tools.ps1
 everything-15      2   manual debug   030-everything15.ps1
 tabs               4   ec2    release holdout-tabs.ps1
 tabs-compact       2   ec2    release tabs-column-compact.ps1
+# GitHub #344 (pull request #351): with 收起时缩到标题的宽度 on, a rolled-up fence at the right of the screen keeps its right edge, one at the left or in the middle its left edge. A: every step of the roll-up, the opening under the pointer, 向上展开 on the taskbar, a column of names of different lengths, the arrow and a double click, in both styles; B: the row dragged to nine places from the left to the right, opened and rolled up, and a restart; C: a longer name, the switch, the command line, Ctrl+Z (also while the fence opens under the pointer), two rows dragged together, a fence dragged while the pointer holds it open, tabs in a column on the left.
+compact-side-A     3   ec2    release gh344-compact-side.ps1         --var Part=A
+compact-side-B     3   ec2    release gh344-compact-side.ps1         --var Part=B
+compact-side-C     2   ec2    release gh344-compact-side.ps1         --var Part=C
+# D: the right end of such a fence in every frame on the screen while it rolls up and opens, also with the first six pictures left out (the picture stands on the window's right edge).
+compact-side-D     2   ec2    release gh344-compact-side.ps1         --var Part=D
+compact-side-150   4   resize release free-placement.ps1             --part A --steps gh344-compact-side.ps1 --var Scale=150
 # Feedback #221: a rolled strip that scrolls takes the item count's room; tabs that fit keep it.
 fb221-rolled-tabs  1   ec2    release fb221-rolled-tabs.ps1
 users-day          4   signed release holdout-day.ps1                --extra @installers

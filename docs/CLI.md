@@ -393,7 +393,8 @@ pointer is over the fence; for every fence whose `titleOnHover` is `default`),
 `rollUp.hideCountAndChevron` (no item count on a rolled title and no roll-up chevron, so the title
 bar shows the name only; double-clicking the title and the fence menu still roll up; default off),
 `rollUp.compactRolled` (a rolled fence is only as wide as its name, or its tabs, with the count and
-chevron; it opens to its own width, which `rect` keeps; default off), `snapping.enabled`, `snapping.gapPx` (the gap, in DIPs,
+chevron: at the right of the screen it keeps its right edge, elsewhere its left one; it opens to its
+own width, which `rect` keeps; default off), `snapping.enabled`, `snapping.gapPx` (the gap, in DIPs,
 fences keep to each other and the screen edges while snapping; 0 to 64, default 8; 0.5 is one screen pixel
 at every scale and is kept as `snapping.onePixelGap` true beside a `gapPx` of 1),
 `newFences` (the look and layout every new fence starts with, kept from one fence by 「用于新栅栏」 on
