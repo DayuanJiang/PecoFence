@@ -1022,3 +1022,9 @@ fence-page-batch   6   ec2    debug   fence-page-batch.ps1
 settings-lists     4   ec2    debug   gh350-drop-down.ps1
 # The same at 150 %.
 fence-page-batch-150 7 resize debug   free-placement.ps1             --part C --steps fence-page-batch.ps1 --var Scale=150
+# 新栅栏也用这些设置 (feedback #286 point 1, #293, #279 point 2): the look and layout of one fence are kept for the fences made later. The row on Settings › 栅栏 over CDP, every way a fence is made, a tab torn off, 默认图标大小, a restart, an export and an import, several fences edited together, 恢复默认. A build before it has no such row (A2 on fail).
+new-fences         4   ec2    debug   fb286-new-fences.ps1
+# The same at 150 % (a session of 2400x1350).
+new-fences-150     5   resize debug   free-placement.ps1             --part A --steps fb286-new-fences.ps1 --var Scale=150
+# The kept settings in the released 0.5.6 and back: run.sh --extra <the files of its portable zip>, debug build.
+new-fences-056     2   manual debug   fb286-new-fences.ps1           --var Part=O
