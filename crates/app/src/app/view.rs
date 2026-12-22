@@ -39,6 +39,16 @@ pub(super) struct Held {
     /// fence, its input, the input's kind and, for a flyout, its id. It counts as the
     /// fence's open input.
     popup_open: Option<(FenceId, ScriptTarget, String, Option<String>)>,
+    /// The text box open in a script fence.
+    script_lines: HashMap<(FenceId, ScriptTarget), ScriptBox>,
+}
+
+/// A script's text box that is open: its action, the text it opened with, and the script that
+/// gets what is typed (the fence may have another one by the time the box closes).
+struct ScriptBox {
+    action: String,
+    was: String,
+    script: String,
 }
 
 /// A popup of a plugin's input: Windows' own message loop runs while it is open, so it runs
@@ -180,6 +190,19 @@ fn cell_shape(c: &host::view::Cell, row_clicks: bool, cells: usize) -> CellShape
 }
 
 impl App {
+    /// A script's text box closed: a new text (Enter, a click elsewhere) shows in the box and
+    /// goes to the script as `action:"text"`; the text it had already, or Esc, sends nothing.
+    fn script_line_closed(&mut self, fence: FenceId, open: ScriptBox, text: Option<String>) {
+        let same_script =
+            (self.state.config.scripts.get(&fence)).is_some_and(|s| s.path == open.script);
+        let sends = same_script && text.as_ref().is_some_and(|t| *t != open.was);
+        let chars = text.as_ref().map(|t| t.chars().count());
+        tracing::info!(%fence, ?chars, same_script, sends, "script fence: its text box closed (chars: none after Esc; sends: the script gets the new text)");
+        if let Some(text) = text.filter(|_| sends) {
+            self.script_text_typed(fence, open.action, text);
+        }
+    }
+
     /// The rows fence `fence`'s plugin `view` turns into. A picture is a file in the plugin's
     /// data folder; a note makes the fence a note.
     pub(super) fn plugin_rows(&mut self, fence: FenceId, view: host::View) -> Vec<ScriptRowView> {
@@ -1055,16 +1078,12 @@ impl App {
         );
     }
 
-    /// Opens the text box `target` of plugin fence `fence` over its row (the name box, which
-    /// takes the input method as a title's does).
-    fn open_plugin_line(&mut self, fence: FenceId, target: ScriptTarget) {
+    /// Opens the text box `target` of plugin or script fence `fence` over its row (the name box,
+    /// which takes the input method as a title's does).
+    pub(super) fn open_plugin_line(&mut self, fence: FenceId, target: ScriptTarget) {
         let index = target.row;
-        let Some(line) = self
-            .light
-            .running
-            .get(&fence)
-            .and_then(|(rows, ..)| rows.as_ref()?.get(index)?.input.clone())
-        else {
+        let rows = self.shown_rows(fence);
+        let Some(line) = rows.and_then(|rows| rows.get(index)?.input.clone()) else {
             return;
         };
         // Only over the fence's own rows: while the fence is a hidden tab, row `index` on
@@ -1183,16 +1202,14 @@ impl App {
                 let live = self.light_listens(fence, "input");
                 let number = (line.kind == "number").then(|| line.span());
                 if w.box_open(fence, target, (&line.value, kind, max), live, number) {
-                    self.held
-                        .lines
-                        .insert((fence, target), (line.id.clone(), many, max));
+                    self.box_opened(fence, target, (line.id, line.value), many, max);
                 } else {
                     tracing::info!(%fence, index, "plugin fence: the fence did not get the keyboard: no box opens, the row stays as it is, the next press tries again");
                 }
                 return;
             }
         }
-        let id = line.id.clone();
+        let opened = (line.id.clone(), line.value.clone());
         let number = (line.kind == "number").then(|| line.span());
         // A date or a time: Windows' picker over the field, with the value and, for a date,
         // the days `min` and `max` allow (the last one to its end).
@@ -1227,14 +1244,51 @@ impl App {
             w.script_box_extras(index),
         );
         // A box inside a container: its editor closes when the box may stand elsewhere.
-        let rows = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
-        if rows
-            .and_then(|r| r.get(index))
-            .is_some_and(|r| r.parent.is_some())
-        {
+        let rows = self.shown_rows(fence);
+        let inside = |r: &[ScriptRowView]| r.get(index).is_some_and(|r| r.parent.is_some());
+        if rows.is_some_and(|r| inside(&r)) {
             w.note_line_opened(index);
         }
-        self.held.lines.insert((fence, target), (id, many, max));
+        self.box_opened(fence, target, opened, many, max);
+    }
+
+    /// The text box `target` of fence `fence` is typed in from now, with its id and the text it
+    /// opened with: what its closing needs.
+    fn box_opened(
+        &mut self,
+        fence: FenceId,
+        target: ScriptTarget,
+        (id, was): (Option<String>, String),
+        many: bool,
+        max: usize,
+    ) {
+        if self.light_runs(fence) {
+            self.held.lines.insert((fence, target), (id, many, max));
+            return;
+        }
+        let script = self
+            .state
+            .config
+            .scripts
+            .get(&fence)
+            .map(|s| s.path.clone());
+        if let (Some(action), Some(script)) = (id, script) {
+            tracing::info!(%fence, row = target.row, chars = was.chars().count(), "script fence: its text box opens");
+            let open = ScriptBox {
+                action,
+                was,
+                script,
+            };
+            self.held.script_lines.insert((fence, target), open);
+        }
+    }
+
+    /// The rows fence `fence` shows: its light plugin's view, or what its script printed.
+    fn shown_rows(&self, fence: FenceId) -> Option<std::borrow::Cow<'_, [ScriptRowView]>> {
+        match self.light.running.get(&fence) {
+            Some((rows, ..)) => rows.as_deref().map(std::borrow::Cow::Borrowed),
+            None => self.script_rows(fence).map(std::borrow::Cow::Owned),
+        }
     }
 
     /// The menu of the box of `fence` that is typed in on the fence, at screen point `at`:
@@ -1288,18 +1342,16 @@ impl App {
         let Some(RenameTarget::PluginLine(f, target)) = crate::rename::active_target() else {
             return;
         };
-        let Some((id, ..)) = self.held.lines.get(&(fence, target)).filter(|_| f == fence) else {
+        if f != fence {
             return;
-        };
+        }
         let index = target.row;
-        let shown = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
-        let inside = shown
-            .and_then(|r| r.get(index))
-            .is_some_and(|r| r.parent.is_some());
+        let inside = (self.shown_rows(fence))
+            .is_some_and(|shown| (shown.get(index)).is_some_and(|r| r.parent.is_some()));
         let still = resolve_target(target.run, rows, &target) == Some((index, target.cell))
             && rows.get(index).is_some_and(|r| r.parent.is_some());
         if inside && !still {
-            tracing::info!(%fence, index, ?id, "plugin fence: the new view has no such text box in its container, its editor closes with its text");
+            tracing::info!(%fence, index, "plugin fence: the new view has no such text box in its container, its editor closes with its text");
             crate::rename::end_active(true);
         }
     }
@@ -1314,6 +1366,9 @@ impl App {
         text: Option<String>,
         submit: bool,
     ) {
+        if let Some(open) = self.held.script_lines.remove(&(fence, target)) {
+            return self.script_line_closed(fence, open, text);
+        }
         // The input the box opened for, by its id (the row at its place may be another by now).
         let open = self.held.lines.remove(&(fence, target));
         let index = target.row;

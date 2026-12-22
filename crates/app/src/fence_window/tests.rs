@@ -2599,6 +2599,52 @@ fn a_cancelled_title_drag_takes_the_other_monitors_scale_out_of_the_size() {
 /// A resize shows the lines of the edges the pointer drags, and of no other edge: also when it
 /// does not snap (GitHub #269, item 3).
 #[test]
+fn a_line_with_a_text_box_is_a_container_whose_rows_know_their_cells() {
+    let rows = ScriptRowView::from_output(
+        "Total | action=t\n:: Name | width=40 :: Hint | action=n input=a%20b fill=true :: ! | action=x :: ok\nNote | action=note input=",
+    );
+    // The line of cells: its container, a cell, the box, the two cells after it.
+    let sources: Vec<_> = rows.iter().map(|r| r.source).collect();
+    assert_eq!(sources, [(0, 0), (1, 0), (1, 0), (1, 1), (1, 2), (2, 0)]);
+    assert!(rows[1].container && rows[1].parent.is_none() && rows[1].key != 0);
+    assert!(rows[2..5].iter().all(|r| r.parent == Some(1)));
+    assert_eq!((rows[2].cells.len(), rows[4].cells.len()), (1, 2));
+    let input = |at: usize| rows[at].input.as_ref().expect("a text box");
+    assert_eq!(
+        (
+            input(3).id.as_deref(),
+            &*input(3).value,
+            &*input(3).placeholder
+        ),
+        (Some("n"), "a b", "Hint")
+    );
+    // One that fills takes the room; the others keep their width.
+    let grow = |at: usize| rows[at].style.as_ref().and_then(|s| s.grow);
+    assert_eq!(
+        (grow(2), grow(3), grow(4)),
+        (Some(0.0), Some(1.0), Some(0.0))
+    );
+    // A box on a line of its own is a row, as a plugin's.
+    assert!(rows[5].parent.is_none() && rows[5].clickable);
+    assert_eq!(
+        (input(5).id.as_deref(), &*input(5).value),
+        (Some("note"), "")
+    );
+    // The box is found again in another output by its action.
+    let target = script_target(0, &rows, 3, 0);
+    let next = ScriptRowView::from_output("new\nnew\n:: Hint | action=n input=c :: Name");
+    assert_eq!(resolve_target(0, &next, &target), Some((3, 0)));
+    assert_eq!(
+        resolve_target(0, &ScriptRowView::from_output("new"), &target),
+        None
+    );
+    let mut rows = rows;
+    ScriptRowView::set_typed(&mut rows, "n", "typed");
+    assert_eq!(rows[3].input.as_ref().map(|i| &*i.value), Some("typed"));
+    assert_eq!(rows[5].input.as_ref().map(|i| &*i.value), Some(""));
+}
+
+#[test]
 fn a_resize_shows_the_guides_of_the_dragged_edges_only() {
     let other = rc(600, 100, 800, 500);
     // Top and bottom are both level with the other fence's; the pointer drags the bottom edge.

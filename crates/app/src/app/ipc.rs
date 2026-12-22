@@ -695,8 +695,25 @@ impl App {
             request,
             reply,
             arrived,
+            plugin,
         } in batch
         {
+            if let Some(call) = plugin {
+                if call.active()
+                    && let Method::PluginsCall {
+                        plugin_id,
+                        method,
+                        fence,
+                        args,
+                    } = request.method
+                    && let Err(e) =
+                        self.start_method(&plugin_id, method.clone(), &fence, args, call.clone())
+                {
+                    super::plugin_methods::log_call(&plugin_id, &method, &fence, Some(&e));
+                    call.respond(Err(e));
+                }
+                continue;
+            }
             let method = request.method.name();
             if arrived.elapsed() > request_expiry(request.timeout_ms) {
                 tracing::debug!(
@@ -807,6 +824,11 @@ impl App {
     fn ipc_dispatch(&mut self, m: &Method) -> IpcResult {
         match m {
             Method::StatusGet => to_json(&self.status_dto()),
+            Method::PluginsList => Ok(self.installed_methods()),
+            Method::PluginsDescribe { plugin_id } => self.describe_methods(plugin_id),
+            Method::PluginsCall { .. } => {
+                Err(IpcError::internal("plugin calls require a reply channel"))
+            }
             Method::MonitorsList => to_json(&self.monitor_dtos()),
             Method::VirtualDesktopsList => {
                 let list: Vec<VirtualDesktopDto> = self
@@ -1484,7 +1506,7 @@ impl App {
 
     /// Fence selector; the alias `inbox` (any case) names the inbox fence whatever its
     /// localized title.
-    fn resolve_fence(&self, sel: &str) -> std::result::Result<FenceId, IpcError> {
+    pub(super) fn resolve_fence(&self, sel: &str) -> std::result::Result<FenceId, IpcError> {
         if is_inbox_alias(sel)
             && let Some(id) = self.state.inbox_id()
         {
@@ -2563,6 +2585,7 @@ impl App {
         }
         self.record_bounds(id, full, rolled, placed.h, "cli");
         self.apply_auto_height(id);
+        self.sync_light();
         self.schedule_save();
         let changed = self.state.fence(id) != Some(&before);
         self.push_settings_state();

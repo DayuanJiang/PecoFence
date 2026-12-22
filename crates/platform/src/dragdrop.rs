@@ -602,6 +602,46 @@ fn ida_has_root_item(b: &[u8]) -> bool {
             .any(|k| u32_at(4 + 4 * k).and_then(|o| b.get(o + 2)) == Some(&0x1F))
 }
 
+/// Are the files of this drag gone as soon as `Drop` returns? 7-Zip unpacks into a folder of
+/// its own under %TEMP%, drags the file there and deletes the folder after `DoDragDrop`.
+/// FileZilla and WinSCP drag an empty folder made there: their shell extension is asked by
+/// Windows' copy engine about each folder it copies, notes the destination and refuses the
+/// copy, and the program then downloads to that place itself (feedback #394). Files under
+/// %TEMP% from a source that does not let the target work on after `Drop`
+/// (`IDataObjectAsyncCapability`) must be copied by Windows, and before `Drop` returns.
+pub fn files_end_with_drop(data: &IDataObject) -> bool {
+    let paths = hdrop_paths(data);
+    // The file itself may not be there yet, its folder is.
+    let Some(folder) = paths.first().and_then(|p| p.parent()) else {
+        return false;
+    };
+    let temp = std::env::temp_dir();
+    // %TEMP% may be written with short names (C:\Users\LONGNA~1\...).
+    let same_place = || {
+        let (temp, folder) = (temp.canonicalize(), folder.canonicalize());
+        temp.is_ok_and(|t| folder.is_ok_and(|f| f.starts_with(t)))
+    };
+    volume_of(folder) == volume_of(&temp)
+        && (folder.starts_with(&temp) || same_place())
+        && !works_in_background(data)
+}
+
+/// Is async mode on: may the target of the drop go on with the files after `Drop` returned?
+fn works_in_background(data: &IDataObject) -> bool {
+    let mut raw: Raw = std::ptr::null_mut();
+    let mut on = windows_core::BOOL(0);
+    // SAFETY: a successful query gives a counted pointer to the interface asked for, released
+    // with `_held`.
+    unsafe {
+        if data.query(&IID_ASYNC_CAPABILITY, &mut raw).is_err() || raw.is_null() {
+            return false;
+        }
+        let _held = windows_core::IUnknown::from_raw(raw);
+        let vtbl = *(raw as *const *const CapabilityVtbl);
+        ((*vtbl).get_async_mode)(raw, &mut on).is_ok() && on.as_bool()
+    }
+}
+
 /// Hands a drop to the shell's own drop target for `folder` — what dropping onto that folder's
 /// icon in Explorer runs — for data we do not take apart ourselves (see [`has_shell_items`]):
 /// the shell writes the mail as `.msg`, creates the Start-menu app's shortcut, asks about name
@@ -2732,6 +2772,24 @@ mod effect_tests {
         assert_eq!(DropImage::for_effect(DropEffect::Move), DropImage::Move);
         assert_eq!(DropImage::for_effect(DropEffect::None), DropImage::None);
         assert_eq!(size_of::<DROPDESCRIPTION>(), 4 + 2 * 260 * 2);
+    }
+
+    /// Feedback #394: a temporary file is copied before the drop returns, unless its source
+    /// lets the target work on; a file elsewhere is not looked at further.
+    #[test]
+    fn a_temporary_file_ends_with_the_drop_of_a_source_that_does_not_wait() {
+        let _sta = crate::com::StaGuard::init();
+        let dir = std::env::temp_dir().join(format!("pecofence-ends-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("unpacked.txt");
+        std::fs::write(&file, "x").unwrap();
+        let temporary = data_object_for_paths(&[&file]).unwrap();
+        assert!(files_end_with_drop(&temporary));
+        assert!(!files_end_with_drop(&background_capable(temporary)));
+        let windows = std::env::var("SystemRoot").unwrap();
+        let elsewhere = data_object_for_paths(&[&Path::new(&windows).join("win.ini")]).unwrap();
+        assert!(!files_end_with_drop(&elsewhere));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `id_lists_of` parses each folder once and its files by name: the id lists are the ones

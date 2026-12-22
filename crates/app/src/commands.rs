@@ -368,6 +368,10 @@ pub enum Command {
         to: FenceId,
         landed: Vec<PathBuf>,
         on_desktop: bool,
+        /// The files are still to come: the shell is moving them now, or the source writes
+        /// them itself after the drop (FileZilla, WinSCP, `dragdrop::files_end_with_drop`).
+        /// What is new on the desktop from here on goes into `to`.
+        downloads: bool,
         /// Where it was let go on the fence (`DropPlace`).
         place: Option<DropPlace>,
     },

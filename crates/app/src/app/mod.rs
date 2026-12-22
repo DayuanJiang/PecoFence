@@ -91,6 +91,7 @@ mod motion;
 mod peek;
 mod pick;
 pub(crate) use pick::Look as FlyoutLook;
+mod plugin_methods;
 mod plugins;
 mod portals;
 mod push;
@@ -171,6 +172,7 @@ const TIMER_PEEK_SEARCH_READY: usize = 132;
 const TIMER_WALLPAPER_POLL: usize = 50;
 /// `events.subscribe` diff tick while at least one CLI stream is open (see `ipc.rs`).
 const TIMER_IPC_EVENTS: usize = 53;
+const TIMER_PLUGIN_METHODS: usize = 140;
 /// Read only the 16-byte desktop identity, never images/COM, while otherwise idle.
 const TIMER_DESKTOP_ID: usize = 51;
 /// Pushed back by every panel draw (`GPU_TRIM`): due once drawing has been quiet this long,
@@ -454,6 +456,9 @@ struct BesideDrop {
     until: Instant,
     /// Never longer than this (`dnd::DROP_CLAIM_MAX` after the drop).
     end: Instant,
+    /// A program downloads the files after a drop on the fence itself (`Command::ShellDrop`):
+    /// taken until `end`, one long file after another, and not selected.
+    downloads: bool,
     /// The files taken so far.
     claimed: Vec<PathBuf>,
 }
@@ -686,6 +691,7 @@ pub struct App {
     ipc_disk: Option<ipc::DiskPart>,
     /// Open `events.subscribe` streams and the last tick's state they are diffed against.
     ipc_subscribers: Vec<ipc::IpcSubscriber>,
+    plugin_calls: HashMap<String, plugin_methods::PendingMethod>,
     ipc_event_state: Option<ipc::EventState>,
     /// `PECOFENCE_INSTANCE` of this process (reported by `status.get`).
     instance: Option<String>,
@@ -2240,6 +2246,13 @@ impl App {
                                         app.housekeeping();
                                     }
                                 }
+                                TIMER_PLUGIN_METHODS => {
+                                    if let Ok(mut guard) = cell.try_borrow_mut()
+                                        && let Some(app) = guard.as_mut()
+                                    {
+                                        app.expire_methods();
+                                    }
+                                }
                                 TIMER_IPC_EVENTS => {
                                     if let Ok(mut guard) = cell.try_borrow_mut()
                                         && let Some(app) = guard.as_mut()
@@ -3020,6 +3033,7 @@ impl App {
             ipc_warnings: Vec::new(),
             ipc_disk: None,
             ipc_subscribers: Vec::new(),
+            plugin_calls: HashMap::new(),
             ipc_event_state: None,
             instance: args.instance.clone(),
             settings: None,
@@ -4807,6 +4821,7 @@ impl App {
                         fence: to,
                         until: now + dnd::DROP_PLACE_FOR,
                         end: now + dnd::DROP_CLAIM_MAX,
+                        downloads: false,
                         claimed: Vec::new(),
                     });
                     // The place of an earlier drop on the bare desktop is not for these files.
@@ -4848,8 +4863,9 @@ impl App {
                 to,
                 landed,
                 on_desktop,
+                downloads,
                 place,
-            } => self.shell_drop_landed(to, landed, on_desktop, place),
+            } => self.shell_drop_landed(to, landed, on_desktop, downloads, place),
             Command::PluginDrop {
                 fence,
                 paths,
@@ -5006,7 +5022,7 @@ impl App {
                 } else if self.light_runs(fence) {
                     self.plugin_row_clicked(fence, target, fraction, dragging, double)
                 } else {
-                    self.script_row_clicked(fence, row, cell, fraction, dragging, double)
+                    self.script_row_clicked(fence, target, fraction, dragging, double)
                 }
             }
             Command::ScriptPressCancelled { fence } => self.plugin_press_cancelled(fence),
@@ -5042,6 +5058,7 @@ impl App {
             } => self.plugin_reordered(fence, target, before),
             Command::ScriptPicturesReady { fence, serial } => self.rows_ready(fence, serial),
             Command::FenceInkChanged { fence, light_text } => {
+                self.script_ink_changed(fence, light_text);
                 self.plugin_ink_changed(fence, light_text)
             }
             Command::PluginLineClosed {

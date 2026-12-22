@@ -6,7 +6,8 @@
 //! "offline", the clipboard and the computer's state are fixed values, nothing reaches Windows or
 //! the network. It drives the fence through what a user does (resize, hide and show, settings, a
 //! time change, a click on every row and cell with an id, each menu entry and command, a dropped
-//! file, a drag out of each row with one), then leaves it at rest, and reports every pf call, every refused permission, the hosts
+//! file, a drag out of each row with one) and calls each of its methods (plugin.json's
+//! `methods`) once with arguments that fit, then leaves it at rest, and reports every pf call, every refused permission, the hosts
 //! the plugin tried, how often it showed a view, its memory and its slowest call. The plugin
 //! repository's checks run it on every pull request. Ends with `RESULT: PASS` or `RESULT: FAIL`
 //! (exit code 0 or 1); WARN lines are the soft rules of the repository's AGENTS.md, and what
@@ -896,6 +897,21 @@ fn check(a: Args) -> Result<bool, String> {
     if manifest.permissions.clipboard.reads() {
         send(Command::Event(fence, "clipboard", Value::Null));
     }
+    // A web plugin's methods are handled by its page, which is not here.
+    let light = manifest.layer == "light";
+    let called: Vec<_> = manifest.methods.iter().filter(|_| light).collect();
+    let live = Arc::new(());
+    for method in &called {
+        send(Command::Method {
+            fence,
+            generation: 1,
+            id: method.name.clone(),
+            name: method.name.clone(),
+            args: method.input_schema.sample(),
+            deadline: begun + Duration::from_secs_f64(a.seconds),
+            live: Arc::downgrade(&live),
+        });
+    }
     wait(0.5);
     let rest = Instant::now();
     fake.rest.store(true, Ordering::Relaxed);
@@ -905,8 +921,10 @@ fn check(a: Args) -> Result<bool, String> {
     thread.join().map_err(|_| "the plugin thread panicked")?;
 
     let (mut shows, mut stops) = (Vec::new(), Vec::new());
+    let mut answers = BTreeMap::new();
     for (at, o) in out_rx.try_iter() {
         match o {
+            Output::MethodReply(_, _, id, answer) => _ = answers.insert(id, answer),
             Output::Show(..) => shows.push(at),
             Output::Stopped(_, _, Stopped::TooLong) => stops.push("a run took over 50 ms".into()),
             Output::Stopped(_, _, Stopped::TooBusy) => {
@@ -922,6 +940,29 @@ fn check(a: Args) -> Result<bool, String> {
     let log = fake.log();
     let m = &manifest;
     let (mut fails, mut warns, mut info) = (drag_refused, Vec::new(), Vec::new());
+    for method in called {
+        let args = method.input_schema.sample();
+        let said = answers.get(&method.name).map(|a| (a["status"].as_str(), a));
+        let name = format!("method {} called with {args}", method.name);
+        match said {
+            Some((Some("ok"), a)) => match method.output_schema.validate(&a["result"]) {
+                Ok(()) => info.push(format!("{name}: {}", short(&a["result"]))),
+                Err(e) => fails.push(format!(
+                    "{name}: its result does not fit outputSchema: expected {} at {:?}",
+                    e.expected, e.path
+                )),
+            },
+            Some((Some("error"), a)) => info.push(format!(
+                "{name}: refused with {} ({})",
+                a["code"], a["message"]
+            )),
+            Some((Some("not_ready"), _)) => fails.push(format!(
+                "{name}: main.js has no handler for it (pf.methods.handle)"
+            )),
+            Some(_) => fails.push(format!("{name}: its result is no JSON value")),
+            None => fails.push(format!("{name}: no answer")),
+        }
+    }
     let calls: Vec<String> = log.calls.iter().map(|(k, v)| format!("{k} {v}")).collect();
     let calls = if calls.is_empty() {
         "none".into()

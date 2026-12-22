@@ -440,6 +440,19 @@ impl FenceWindow {
                     {
                         h.queue.push(Command::EndPluginBox);
                     }
+                    // The same for the text box over a script's or a plugin's row: its text
+                    // counts, as when the focus goes elsewhere.
+                    if matches!(
+                        crate::rename::active_target(),
+                        Some(crate::rename::RenameTarget::PluginLine(..))
+                    ) {
+                        tracing::debug!(
+                            ?hwnd,
+                            message,
+                            "a press in a fence ends the open text box"
+                        );
+                        h.queue.push(Command::EndItemRename { commit: true });
+                    }
                     // A press in the fence ends the wait of an earlier Delete for its icons
                     // to go (`UserDelete`): what leaves the fence later moves no focus.
                     if let Ok(mut guard) = h.view.try_borrow_mut()

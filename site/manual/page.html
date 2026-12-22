@@ -1005,6 +1005,19 @@ if ($env:PECOFENCE_ACTION -eq 'add') { $n++; Set-Content $file $n }
           </section>
 
           <section class="ws-sec">
+            <h3>在栅栏里打字</h3>
+            <p>带 <code>action=</code> 的一行里再写上 <code>input=内容</code>，这一行就变成一个文本框，里面是这段内容。点一下就能打字。按 <kbd>Enter</kbd> 或者点别处，PecoFence 把新的文字写成 <code>名字:"文字"</code> 交给脚本；按 <kbd>Esc</kbd>，或者没有改动，就什么也不交。</p>
+<pre class="ws-code"><code># 离截止日期还有几天：日期点一下就能改
+$file = Join-Path $env:PECOFENCE_DATA 'date.txt'
+$date = if (Test-Path $file) { Get-Content $file } else { '2027-01-15' }
+if ($env:PECOFENCE_ACTION -match '^date:(.*)$') { $date = ConvertFrom-Json $Matches[1]; Set-Content $file $date }
+$day = $date -as [datetime]
+"截止日期 | action=date input=$([uri]::EscapeDataString($date))"
+"还剩 $(if ($day) { ($day - (Get-Date).Date).Days } else { '?' }) 天"</code></pre>
+            <p><code>[uri]::EscapeDataString</code> 把内容编码，里面有空格、引号或竖线也不会出错；Python 里写 <code>urllib.parse.quote(text)</code>。文本框空着时，用灰色显示竖线前面的文字。</p>
+          </section>
+
+          <section class="ws-sec">
             <h3>一直运行的脚本</h3>
             <p>在脚本开头的注释里写上 <code>&lt;pecofence.type&gt;streamable&lt;/pecofence.type&gt;</code>，脚本就会一直运行，没有 10 秒的限制。它打印的每一行马上显示出来。打印一行 <code>~~~</code> 以后，下一行开始新的一屏，换掉原来的内容。栅栏留着最新的 300 行。「电脑状态」示例就是这样写的。</p>
 <pre class="ws-code"><code># &lt;pecofence.type&gt;streamable&lt;/pecofence.type&gt;
@@ -1027,6 +1040,7 @@ while ($true) {
                 <tr><td><code>PECOFENCE_DATA</code></td><td>这个栅栏自己的文件夹，用来存脚本要记住的东西。PecoFence 会自动建好它</td></tr>
                 <tr><td><code>PECOFENCE_THEME</code></td><td>PecoFence 现在的颜色模式：<code>light</code> 是浅色，<code>dark</code> 是深色</td></tr>
                 <tr><td><code>PECOFENCE_FENCE</code></td><td>这个栅栏的编号</td></tr>
+                <tr><td><code>PECOFENCE_WIDTH</code><br><code>PECOFENCE_HEIGHT</code></td><td>栅栏里放内容的地方有多宽、多高，单位是 DIP，在 100% 缩放下就是像素</td></tr>
               </tbody>
             </table>
             <p><code>PECOFENCE_DATA</code> 在配置文件夹里的 <code>scripts-data</code> 文件夹中，用栅栏的编号命名。配置文件夹在哪，「设置」→「布局与备份」里写着。</p>

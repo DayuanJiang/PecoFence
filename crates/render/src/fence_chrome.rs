@@ -2629,6 +2629,26 @@ impl FenceChrome {
         }
     }
 
+    /// The one line a text box at rest shows of `text`: all of it, or as much as fits `width`
+    /// and an ellipsis. The cut is measured with the font's own advances, and GDI's can be
+    /// wider: what is too long with them is cut once more. (Up to 2 DIPs stand in the box's
+    /// padding.)
+    fn fit_box_line(
+        &self,
+        text: &str,
+        format: &TextFormat,
+        width: f32,
+        scale: f32,
+    ) -> Result<String> {
+        let shown = self.fit_width(text, format, width);
+        let layout = self.layout_typed(&shown, format, box_edit::ONE_LINE, scale)?;
+        let over = layout.metrics().width - width;
+        Ok(match over > 2.0 {
+            true => self.fit_width(text, format, (width - over).max(1.0)),
+            false => shown,
+        })
+    }
+
     /// A theme's soft shadow under `text` (laid out as `layout` in `rect`), from its mask.
     fn draw_text_shadow(
         &self,
@@ -6823,18 +6843,22 @@ impl FenceChrome {
             let lines = row.line.map_or(1, |l| l.2);
             // A box that is typed in shows its whole line, moved under the caret, not cut.
             let typed = row.edit.as_ref().filter(|_| row.line.is_some());
+            // The text of a box that can be typed in is laid out with GDI's advances (it does
+            // not move when today's editor opens over it); the fence's own editor keeps them.
+            let gdi = row.line.is_some() && !row.dropdown && !row.read_only;
             let text = if row.line.is_some() && lines == 1 && typed.is_none() {
-                one_line = self.fit_width(text, &format, text_w);
+                one_line = match gdi {
+                    true => self.fit_box_line(text, &format, text_w, scale)?,
+                    false => self.fit_width(text, &format, text_w),
+                };
                 one_line.as_str()
             } else {
                 text
             };
             let text = if text.is_empty() { " " } else { text };
-            // The text of a box that can be typed in is laid out with GDI's advances (it does
-            // not move when today's editor opens over it); the fence's own editor keeps them.
-            let gdi = row.line.is_some() && !row.dropdown && !row.read_only;
             let layout = match (typed, gdi) {
-                (Some(_), _) if lines == 1 => {
+                // (One line never goes on under itself.)
+                (Some(_), _) | (_, true) if lines == 1 => {
                     self.layout_typed(text, &format, box_edit::ONE_LINE, scale)?
                 }
                 (_, true) => self.layout_typed(text, &format, text_w, scale)?,
