@@ -741,33 +741,29 @@ impl App {
                 {
                     rect.bottom = rect.top + full;
                 }
-                // Collapsed to its left tab column or compacted to its title row: reconstruct the
-                // expanded horizontal span on its anchored side (a no-op if `rect` is already the
-                // expanded rect, as from the CLI or undo). A row that no longer stands where that
-                // side puts it was dragged: it takes the side it stands at now.
+                // Collapsed to its left tab column or compacted to its title row: the saved rect is
+                // the open one, which reaches out from the side the row keeps (`rect` is that rect
+                // already when the CLI or undo placed the fence). A row that no longer stands where
+                // that side puts it was dragged: it takes the side it stands at now.
                 let mut held = None;
                 if rolled
                     && let Some((ew, side)) = w.collapsed_expanded_span_px()
                     && rect.right - rect.left < ew
                 {
-                    let span = |side| crate::fence_window::expanded_span_for_width(side, &rect, ew);
-                    let side = if w.is_compact_collapsed() {
-                        let stands = self.state.fence(id).is_some_and(|f| {
-                            let saved = self.state.fence_px_rect(f);
-                            (saved.left - span(side).0).abs() <= 1
-                                && (saved.right - span(side).1).abs() <= 1
-                        });
-                        let side = if stands {
-                            side
-                        } else {
-                            self.state.fence_side(id, crate::state::px_rect(&rect))
-                        };
-                        held = Some(side);
+                    let row = rect;
+                    let open_left = |side| crate::fence_window::left_for_width(side, &row, ew);
+                    let stands = self.state.fence(id).is_some_and(|f| {
+                        (self.state.fence_px_rect(f).left - open_left(side)).abs() <= 1
+                    });
+                    let compact = w.is_compact_collapsed();
+                    let side = if stands || !compact {
                         side
                     } else {
-                        side
+                        self.state.fence_side(id, crate::state::px_rect(&row))
                     };
-                    (rect.left, rect.right) = span(side);
+                    held = compact.then_some(side);
+                    rect.left = open_left(side);
+                    rect.right = rect.left + ew;
                 }
                 let choose = rolled
                     && w.rolled_at_rest()

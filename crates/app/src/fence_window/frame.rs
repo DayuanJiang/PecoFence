@@ -223,7 +223,7 @@ impl FrameHandle {
                 .roll_anim
                 .as_ref()
                 .and_then(|a| a.width)
-                .map(|wa| (wa.width.value_at(now).round() as i32, wa.align, wa.ref_w));
+                .map(|wa| (wa.width.value_at(now).round() as i32, wa.align));
             let height = v
                 .roll_anim
                 .as_ref()
@@ -235,7 +235,7 @@ impl FrameHandle {
             let draw_chrome = !moved
                 && height.is_none_or(|(h, _, _)| {
                     let (cur_w, cur_h) = window::window_rect_size(hwnd);
-                    h == cur_h && width.is_none_or(|(w, _, _)| w == cur_w)
+                    h == cur_h && width.is_none_or(|(w, _)| w == cur_w)
                 });
             let more = v.tick(now, draw_chrome) || gliding;
             (
@@ -252,7 +252,7 @@ impl FrameHandle {
         };
         let r = window::window_rect(hwnd);
         let (left, w) = match w {
-            Some((w, align, ref_w)) => (left_for_width_step(align, &r, ref_w, w), w),
+            Some((w, align)) => (left_for_width(align, &r, w), w),
             None => (r.left, r.right - r.left),
         };
         let top = top_for_height(upward, &r, h);

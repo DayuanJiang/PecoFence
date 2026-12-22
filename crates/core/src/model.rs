@@ -1031,12 +1031,13 @@ pub enum ItemSourceSpec {
     },
 }
 
-/// Horizontal edge (or centre) an [`Anchor`] holds onto.
+/// The side edge a rolled-up fence keeps when it is only as wide as its title
+/// (`rollUp.compactRolled`): the right one at the right of the screen. A fence in the middle
+/// keeps its left edge like one at the left, so the names of a column there stay in one line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HorizontalAnchor {
     #[default]
     Left,
-    Center,
     Right,
 }
 
@@ -1058,29 +1059,23 @@ pub enum Anchor {
 impl Anchor {
     pub const fn horizontal(self) -> HorizontalAnchor {
         match self {
-            Self::LeftTop | Self::LeftBottom | Self::LeftVCenter => HorizontalAnchor::Left,
             Self::RightTop | Self::RightBottom | Self::RightVCenter => HorizontalAnchor::Right,
-            Self::HCenterTop | Self::HCenterBottom | Self::Center => HorizontalAnchor::Center,
+            _ => HorizontalAnchor::Left,
         }
     }
 
     /// The same edge up and down, held at `side` across.
-    pub const fn held_at(self, side: HorizontalAnchor) -> Self {
-        use HorizontalAnchor::{Center, Left, Right};
-        match (self, side) {
-            (Self::LeftTop | Self::HCenterTop | Self::RightTop, Left) => Self::LeftTop,
-            (Self::LeftTop | Self::HCenterTop | Self::RightTop, Center) => Self::HCenterTop,
-            (Self::LeftTop | Self::HCenterTop | Self::RightTop, Right) => Self::RightTop,
-            (Self::LeftBottom | Self::HCenterBottom | Self::RightBottom, Left) => Self::LeftBottom,
-            (Self::LeftBottom | Self::HCenterBottom | Self::RightBottom, Center) => {
-                Self::HCenterBottom
-            }
-            (Self::LeftBottom | Self::HCenterBottom | Self::RightBottom, Right) => {
-                Self::RightBottom
-            }
-            (Self::LeftVCenter | Self::Center | Self::RightVCenter, Left) => Self::LeftVCenter,
-            (Self::LeftVCenter | Self::Center | Self::RightVCenter, Center) => Self::Center,
-            (Self::LeftVCenter | Self::Center | Self::RightVCenter, Right) => Self::RightVCenter,
+    pub fn held_at(self, side: HorizontalAnchor) -> Self {
+        if self.horizontal() == side {
+            return self;
+        }
+        match self {
+            Self::RightTop => Self::LeftTop,
+            Self::RightBottom => Self::LeftBottom,
+            Self::RightVCenter => Self::LeftVCenter,
+            Self::LeftTop | Self::HCenterTop => Self::RightTop,
+            Self::LeftBottom | Self::HCenterBottom => Self::RightBottom,
+            Self::LeftVCenter | Self::Center => Self::RightVCenter,
         }
     }
 }

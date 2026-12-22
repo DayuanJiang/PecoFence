@@ -60,39 +60,13 @@ pub(super) fn top_for_height(row_bottom: bool, r: &RECT, h: i32) -> i32 {
     if row_bottom { r.bottom - h } else { r.top }
 }
 
-/// Horizontal inset from the expanded rect's left edge to a width `w` anchored by `align`.
-fn width_offset(align: HorizontalAnchor, ref_w: i32, w: i32) -> i32 {
-    match align {
-        HorizontalAnchor::Left => 0,
-        HorizontalAnchor::Right => ref_w - w,
-        HorizontalAnchor::Center => (ref_w - w) / 2,
+/// Left edge of window rect `r` when it becomes `w` wide and keeps its edge at `side`: the title
+/// row of its open rect, the open rect of its title row, and every step between the two.
+pub(crate) fn left_for_width(side: HorizontalAnchor, r: &RECT, w: i32) -> i32 {
+    match side {
+        HorizontalAnchor::Left => r.left,
+        HorizontalAnchor::Right => r.right - w,
     }
-}
-
-/// Left edge of a `w`-wide window compacted inside expanded rect `r` with horizontal anchor `align`.
-pub(crate) fn compact_left_for_width(align: HorizontalAnchor, r: &RECT, w: i32) -> i32 {
-    r.left + width_offset(align, r.right - r.left, w)
-}
-
-/// Left edge of window rect `r` when a width animation (with reference expanded width `ref_w` and
-/// horizontal anchor `align`) steps to width `w`. Uses a telescoping offset difference so `Center`
-/// has zero rounding drift across frames while still following concurrent window drags.
-pub(super) fn left_for_width_step(align: HorizontalAnchor, r: &RECT, ref_w: i32, w: i32) -> i32 {
-    let cur_w = r.right - r.left;
-    r.left + width_offset(align, ref_w, w) - width_offset(align, ref_w, cur_w)
-}
-
-/// Expanded horizontal span `(left, right)` reconstructed from a narrowed window rect `r` whose
-/// expanded width is `expanded_w` and horizontal anchor is `align`. Exact inverse of
-/// [`compact_left_for_width`], and a no-op when `r` already has width `expanded_w`.
-pub(crate) fn expanded_span_for_width(
-    align: HorizontalAnchor,
-    r: &RECT,
-    expanded_w: i32,
-) -> (i32, i32) {
-    let cur_w = r.right - r.left;
-    let left = r.left - width_offset(align, expanded_w, cur_w);
-    (left, left + expanded_w)
 }
 
 /// Horizontal anchor of `rect` on its monitor's work area, falling back to `fallback` when the
@@ -119,13 +93,11 @@ fn compact_align_at(rect: &RECT, fallback: HorizontalAnchor) -> HorizontalAnchor
     pecofence_core::geometry::horizontal_anchor(crate::state::px_rect(rect), &wa)
 }
 
-/// Width component of a roll animation: the tween, which horizontal edge stays still, and the
-/// expanded reference width used for drift-free centre stepping.
+/// Width component of a roll animation: the tween and the side edge that stays still.
 #[derive(Clone, Copy)]
 pub(super) struct WidthAnim {
     pub(super) width: Tween,
     pub(super) align: HorizontalAnchor,
-    pub(super) ref_w: i32,
 }
 
 /// Roll-up / expand: the window height itself moves, which only the app can animate (an
@@ -637,14 +609,8 @@ impl FenceViewState {
         let w = cur.0.min(before.0).min(next_w).max(1);
         let h = cur.1.min(before.1).min(next_h).max(1);
         let mut out = r;
-        match width_align {
-            HorizontalAnchor::Left => out.right = r.left + w,
-            HorizontalAnchor::Right => out.left = r.right - w,
-            HorizontalAnchor::Center => {
-                out.left = r.left + (cur.0 - w) / 2;
-                out.right = out.left + w;
-            }
-        }
+        out.left = left_for_width(width_align, &r, w);
+        out.right = out.left + w;
         // The edge the animation keeps still.
         if self.anim_upward {
             out.top = r.bottom - h;
@@ -772,10 +738,6 @@ impl FenceViewState {
             match compact_align_at(rest, self.compact_align) {
                 HorizontalAnchor::Left => (0, extra),
                 HorizontalAnchor::Right => (extra, 0),
-                HorizontalAnchor::Center => {
-                    let l = extra / 2;
-                    (l, extra - l)
-                }
             }
         };
         let below = if self.expand_upward || self.row_bottom {
@@ -1382,7 +1344,6 @@ impl FenceViewState {
                     now,
                 ),
                 align,
-                ref_w: self.expanded_w_px,
             }),
             rolled_at_end: true,
         });
@@ -1574,7 +1535,6 @@ impl FenceViewState {
             width: to_w.map(|w| WidthAnim {
                 width: self.motion.tween(cur_w as f32, w as f32, dur, curve, now),
                 align: width_align,
-                ref_w: self.expanded_w_px,
             }),
             rolled_at_end: rolled,
         });

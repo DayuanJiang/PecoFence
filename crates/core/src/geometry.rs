@@ -111,32 +111,23 @@ impl PxRect {
     }
 }
 
-/// Horizontal side of `work_w` that a span `[x, x + w]` is closest to, matching [`pick_anchor`].
-fn pick_horizontal_side(x: f32, w: f32, work_w: f32, edge: f32) -> HorizontalAnchor {
-    let left = x;
-    let right = work_w - (x + w);
-    let hcenter = (x + w / 2.0 - work_w / 2.0).abs();
-    if hcenter < left.min(right) * 0.5 && left.min(right) > edge {
-        HorizontalAnchor::Center
-    } else if left <= right {
-        HorizontalAnchor::Left
-    } else {
-        HorizontalAnchor::Right
-    }
-}
-
 /// Picks the anchor by which edges the fence is closest to. A fence that reaches to within
 /// `EDGE_GAP_MAX_DIP` of both ends of an axis (a column as tall as the screen, a fence cut to
 /// fit) hangs from its nearer edge, the left or top one when they are equal: held by the
 /// middle it would float in the middle of a longer work area.
 fn pick_anchor(x: f32, y: f32, w: f32, h: f32, work_w: f32, work_h: f32, edge: f32) -> Anchor {
+    let left = x;
+    let right = work_w - (x + w);
     let top = y;
     let bottom = work_h - (y + h);
+    let hcenter = (x + w / 2.0 - work_w / 2.0).abs();
     let vcenter = (y + h / 2.0 - work_h / 2.0).abs();
-    let h_side = match pick_horizontal_side(x, w, work_w, edge) {
-        HorizontalAnchor::Center => 0,
-        HorizontalAnchor::Left => 1,
-        HorizontalAnchor::Right => 2,
+    let h_side = if hcenter < left.min(right) * 0.5 && left.min(right) > edge {
+        0 // centre
+    } else if left <= right {
+        1
+    } else {
+        2
     };
     let v_side = if vcenter < top.min(bottom) * 0.5 && top.min(bottom) > edge {
         0
@@ -158,12 +149,9 @@ fn pick_anchor(x: f32, y: f32, w: f32, h: f32, work_w: f32, work_h: f32, edge: f
     }
 }
 
-/// Horizontal anchor of a physical rectangle on `work`, using the same rule as [`normalize`].
+/// The side edge a rolled-up row as wide as its title keeps at `rect` ([`Anchor::horizontal`]).
 pub fn horizontal_anchor(rect: PxRect, work: &WorkArea) -> HorizontalAnchor {
-    let s = work.scale();
-    let x = (rect.left - work.left) as f32 / s;
-    let w = (rect.width() as f32 / s).clamp(MIN_W_DIP, MAX_DIP);
-    pick_horizontal_side(x, w, work.width_dip(), edge_gap_max())
+    normalize(rect, work).anchor.horizontal()
 }
 
 /// Converts a physical rectangle on `work` into monitor-relative DIPs.
@@ -823,26 +811,23 @@ mod tests {
         };
         assert_eq!(horizontal_anchor(left_compact, &wa), HorizontalAnchor::Left);
 
-        // Center-anchored.
+        // In the middle: the left edge, open and as a row.
         let center_rect = PxRect {
             left: 1420,
             top: 12,
             right: 2420,
             bottom: 524,
         };
-        assert_eq!(
-            horizontal_anchor(center_rect, &wa),
-            HorizontalAnchor::Center
-        );
+        assert_eq!(horizontal_anchor(center_rect, &wa), HorizontalAnchor::Left);
         let center_compact = PxRect {
-            left: 1420 + (1000 - 282) / 2,
+            left: 1420,
             top: 12,
-            right: 1420 + (1000 - 282) / 2 + 282,
+            right: 1420 + 282,
             bottom: 66,
         };
         assert_eq!(
             horizontal_anchor(center_compact, &wa),
-            HorizontalAnchor::Center
+            HorizontalAnchor::Left
         );
     }
 }

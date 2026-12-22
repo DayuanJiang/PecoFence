@@ -655,8 +655,8 @@ pub struct FenceViewState {
     /// Rolled (or rolling) to the width its title row needs (`rollUp.compactRolled`):
     /// `expanded_w_px` keeps its width.
     pub(super) compact_collapsed: bool,
-    /// Horizontal edge (or centre) kept still when `rollUp.compactRolled` narrows or widens this
-    /// fence, matching `Fence::geometry.anchor` (a left tab column always stays on the left).
+    /// The side edge that stays where it is when `rollUp.compactRolled` narrows or widens this
+    /// fence, as in `Fence::geometry.anchor` (a left tab column always stays on the left).
     pub(super) compact_align: pecofence_core::HorizontalAnchor,
     pub(super) _target: DesktopWindowTarget,
     /// Root of the window's visual tree: whole-window fades / scales animate this.

@@ -1061,7 +1061,7 @@ impl FenceWindow {
                     rect.right = rect.left + v.rolled_w_px();
                 } else if v.compact_collapsed {
                     let rw = v.rolled_w_px();
-                    rect.left = compact_left_for_width(v.compact_align, &rect, rw);
+                    rect.left = left_for_width(v.compact_align, &rect, rw);
                     rect.right = rect.left + rw;
                 }
             } else {
@@ -2807,7 +2807,7 @@ impl FenceWindow {
                 };
                 let on_row = pt.y >= row_top && pt.y < row_top + v.title_h_px();
                 let cw = v.compact_w_px();
-                let cleft = compact_left_for_width(v.compact_align, &r, cw);
+                let cleft = left_for_width(v.compact_align, &r, cw);
                 let leaves_pointer = pt.x < cleft || pt.x >= cleft + cw;
                 v.compact_hold = v.peek_blocked && on_row && v.compacts() && leaves_pointer;
                 tracing::debug!(
@@ -2933,9 +2933,8 @@ impl FenceWindow {
     pub fn footprint_rect(&self) -> RECT {
         let mut r = self.rect();
         if let Some((ew, align)) = self.collapsed_expanded_span_px() {
-            let (left, right) = expanded_span_for_width(align, &r, ew);
-            r.left = left;
-            r.right = right;
+            r.left = left_for_width(align, &r, ew);
+            r.right = r.left + ew;
         }
         r
     }
@@ -2978,7 +2977,7 @@ impl FenceWindow {
             .is_some_and(|g| g.as_ref().is_some_and(|v| v.compact_collapsed))
     }
 
-    /// Updates the horizontal edge (or centre) kept still for `rollUp.compactRolled`.
+    /// The side edge the row keeps with `rollUp.compactRolled`, as saved (`AppState::fence_side`).
     pub fn set_compact_align(&self, align: HorizontalAnchor) {
         self.with_view(|v| v.compact_align = align);
     }
@@ -3027,21 +3026,16 @@ impl FenceWindow {
             )
         };
         let r = self.rect();
-        let (exp_left, exp_right) = match prev_span {
-            Some((ew, prev_align, _)) => expanded_span_for_width(prev_align, &r, ew),
-            None => (r.left, r.right),
-        };
-        let exp_rect = RECT {
-            left: exp_left,
-            right: exp_right,
-            ..r
-        };
-        let left = if now_column {
-            exp_left
-        } else if now_compact {
-            compact_left_for_width(align, &exp_rect, w)
+        // Its open rect, and the new row in it.
+        let mut open = r;
+        if let Some((ew, prev_align, _)) = prev_span {
+            open.left = left_for_width(prev_align, &r, ew);
+            open.right = open.left + ew;
+        }
+        let left = if now_compact && !now_column {
+            left_for_width(align, &open, w)
         } else {
-            exp_left
+            open.left
         };
         let top = top_for_height(upward, &r, h);
         if (r.left, r.top, r.right - r.left, r.bottom - r.top) == (left, top, w, h) {
@@ -3104,8 +3098,8 @@ impl FenceWindow {
     /// Moves the window to `to` with a glide from where it is now (167 ms, decelerate): a
     /// fence let go a little over another one arrives at its free spot instead of jumping
     /// there. False when the caller should place it at once: animations off, a hidden window,
-    /// another size, 2 px or less to go, or a roll that moves its left edge at every step (a row
-    /// held at the right or in the middle opens): both would set where the window is.
+    /// another size, 2 px or less to go, or a roll that moves its left edge at every step (a row at
+    /// the right opens or closes): both would set where the window is.
     pub fn glide_to(&self, to: RECT) -> bool {
         self.end_zoom();
         self.start_glide(to, motion::FAST, Curve::Decelerate, true)

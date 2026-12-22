@@ -5438,34 +5438,34 @@ mod tests {
         assert!(!state.fence(id).unwrap().rolled_up);
     }
 
-    /// A row as wide as its title that was let go at the left third of the screen opens to the
-    /// right; its open rect alone lies in the middle. The side it was let go at stays while the
-    /// fence keeps its place across (opened, sized up and down, saved again) and is picked anew
-    /// once it moves.
+    /// A row as wide as its title that was let go at the right of the screen opens to the left; the
+    /// open rect of a wide fence alone lies in the middle, where a row keeps its left edge. The
+    /// side it was let go at stays while the fence keeps its place across (opened, sized up and
+    /// down, saved again) and is picked anew once it moves.
     #[test]
     fn a_fence_keeps_the_side_it_was_let_go_at() {
         let mut state = test_state(); // work area 1920 x 1040
         let id = state.fences()[0].id;
-        let side = |s: &AppState| s.fence(id).unwrap().geometry.anchor;
-        let set = |s: &mut AppState, x: i32, w: i32, h: i32, rolled: bool| {
-            s.set_fence_bounds(id, rect(x, 100, w, h), rolled, h, false, false);
+        let anchor = |s: &AppState| s.fence(id).unwrap().geometry.anchor;
+        let set = |s: &mut AppState, x: i32, h: i32, rolled: bool| {
+            s.set_fence_bounds(id, rect(x, 100, 1500, h), rolled, h, false, false);
         };
-        set(&mut state, 550, 700, 300, true);
-        assert_eq!(side(&state), Anchor::HCenterTop);
+        set(&mut state, 188, 300, true);
+        assert_eq!(anchor(&state), Anchor::HCenterTop);
         state.hold_fence_at(id, HorizontalAnchor::Left);
-        assert_eq!(side(&state), Anchor::LeftTop);
-        set(&mut state, 550, 700, 300, false);
-        set(&mut state, 550, 700, 420, false);
-        set(&mut state, 550, 700, 420, true);
-        assert_eq!(side(&state), Anchor::LeftTop);
+        assert_eq!(anchor(&state), Anchor::HCenterTop);
+        state.hold_fence_at(id, HorizontalAnchor::Right);
+        assert_eq!(anchor(&state), Anchor::RightTop);
+        set(&mut state, 188, 300, false);
+        set(&mut state, 188, 420, false);
+        set(&mut state, 188, 420, true);
+        assert_eq!(anchor(&state), Anchor::RightTop);
         assert_eq!(
-            state.fence_side(id, px_rect(&rect(550, 100, 700, 36))),
-            HorizontalAnchor::Left
+            state.fence_side(id, px_rect(&rect(188, 100, 1500, 36))),
+            HorizontalAnchor::Right
         );
-        set(&mut state, 600, 700, 420, true);
-        assert_eq!(side(&state), Anchor::HCenterTop);
-        set(&mut state, 1212, 700, 420, true);
-        assert_eq!(side(&state), Anchor::RightTop);
+        set(&mut state, 230, 420, true);
+        assert_eq!(anchor(&state), Anchor::HCenterTop);
     }
 
     /// The same monitor at 4K / 200 % and at 1080p / 100 %: each keeps its own spots.

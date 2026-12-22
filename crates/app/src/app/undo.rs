@@ -969,7 +969,7 @@ impl App {
         w.set_compact_align(side);
         let now_w = now.right - now.left;
         let to_left = if rolled && w.is_compact_collapsed() {
-            crate::fence_window::compact_left_for_width(side, &rect, now_w)
+            crate::fence_window::left_for_width(side, &rect, now_w)
         } else {
             rect.left
         };

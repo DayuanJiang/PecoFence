@@ -143,7 +143,7 @@ pub use api::FenceWindow;
 pub use box_edit::BoxDo;
 pub use dnd::{filter_folder_paths, shell_drop_landed};
 pub use frame::FrameHandle;
-pub(crate) use roll::{compact_left_for_width, expanded_span_for_width};
+pub(crate) use roll::left_for_width;
 pub use state::{DesktopArea, PluginDrops, WindowsIconPlaces};
 
 use self::consts::*;
