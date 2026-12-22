@@ -18,7 +18,7 @@
 function NoticeWin() { $n = [G]::FindWindowW('PecoFence.Notice', [NullString]::Value); if ($n -ne [IntPtr]::Zero -and [G]::IsWindowVisible($n)) { return $n }; return [IntPtr]::Zero }
 function Lines($re) { return @(PfLogAll | Where-Object { $_ -match $re -and $_ -notmatch 'omitted' } | Sort-Object -Unique) }
 function Since($re) { return @(Lines $re | Where-Object { $_.Length -gt 27 -and $_.Substring(0, 27) -ge $script:Since }) }
-function WaitLine($re, $sec = 20) { for ($i = 0; $i -lt $sec * 4; $i++) { $l = Since $re; if ($l.Count) { return $l[-1] }; Start-Sleep -Milliseconds 250 }; return $null }
+function WaitLine($re, $sec = 20) { for ($i = 0; $i -lt $sec * 4; $i++) { $l = @(Since $re); if ($l.Count) { return $l[-1] }; Start-Sleep -Milliseconds 250 }; return $null }
 function CardText($name) { $n = NoticeWin; if ($n -eq [IntPtr]::Zero) { return '' }; $r = Rect $n; return (OcrText $r.L $r.T ($r.R - $r.L) ($r.B - $r.T) $name) }
 function SiteHits() { return @(Get-Content "$PfRun\feed.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match 'GET /update\.json' }).Count }
 # PecoFence again with a clean notice record: GitHub's stand-in on port $Api, the site's on $Site;
@@ -147,6 +147,11 @@ Remove-Item "$PfApp\unins000.exe" -ErrorAction SilentlyContinue
 
 Case 'G: installer edition, a slow download says that it runs'
 PfQuit
+# Case F's notice ("Downloading the new version...") can still be on screen. This case's card comes up under it,
+# and the click below was made 0.8 s after the card: in 3 of 4 runs the card was back on top by then (0.6 s), in one
+# it was not (1.2 s), the click went to Windows' notice, no download began, and the check of the notice passed on
+# case F's text. Without that notice the card is on top from the start and the notice read below is this case's.
+ClearPfNotices
 Set-Content "$PfApp\unins000.exe" 'test'
 Again 8723 8723
 $card = WaitLine 'update card shown' 25

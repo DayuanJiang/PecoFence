@@ -65,15 +65,46 @@ impl MemoryStats {
     }
 }
 
-/// Hands this process's working set back to Windows. The pages stay in memory on the standby
-/// list and return on their next touch, so only what is used again comes back: memory that
-/// only startup or an earlier interaction needed stops counting in Task Manager.
-pub fn trim_working_set() {
+/// The physical memory Windows can give out at once (free and standby, Task Manager's
+/// "available"), in MB. None when Windows does not say.
+pub fn available_mb() -> Option<u64> {
+    let mut m = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a live struct with its length set.
+    unsafe { GlobalMemoryStatusEx(&mut m) }.ok().ok()?;
+    Some(m.ullAvailPhys.0 >> 20)
+}
+
+/// With less memory available than this, the working set is kept ([`trim_working_set`]).
+/// Measured on 16 GB test boxes with memory taken down to a level and a large file being
+/// copied, the first hover, scroll and right-click a minute after the trim: with 1,000 to
+/// 8,000 MB available, two page reads at most and no wait over 27 ms (11 runs); with 750 MB,
+/// 10 to 80 reads and waits of 0.2 to 1.3 s; with 500 MB, a menu after 6 to 7 s. The limit is
+/// twice the level where it begins: memory can go on falling after the trim (a sign-in).
+pub const TRIM_NEEDS_AVAILABLE_MB: u64 = 2048;
+
+/// Hands this process's working set back to Windows, while memory is plentiful. The pages stay
+/// in memory on the standby list and return on their next touch, so only what is used again
+/// comes back: memory that only startup or an earlier interaction needed stops counting in
+/// Task Manager. When memory is short the standby list is what Windows gives out next: the
+/// pages are gone before their next touch, the program's own data by way of the page file,
+/// and the thread that touches them waits for the disk (a guest half a minute after a
+/// sign-in: the thread of the windows did not answer for 3.4 s). So the working set is kept
+/// then, and Windows takes from it what it needs itself. Returns whether it was handed back
+/// and the memory that was available, for the caller's log line.
+pub fn trim_working_set() -> (bool, Option<u64>) {
     windows_core::link!("kernel32.dll" "system" fn K32EmptyWorkingSet(process: HANDLE) -> windows_core::BOOL);
+    let available = available_mb();
+    if available.is_some_and(|mb| mb < TRIM_NEEDS_AVAILABLE_MB) {
+        return (false, available);
+    }
     // SAFETY: the pseudo handle of this process.
     unsafe {
         let _ = K32EmptyWorkingSet(GetCurrentProcess());
     }
+    (true, available)
 }
 
 /// The private working set counted page by page (`QueryWorkingSet`): the resident pages no

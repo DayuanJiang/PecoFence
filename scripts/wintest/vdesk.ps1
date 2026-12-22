@@ -60,8 +60,9 @@ function VdClose() { VdChord 0x73 }
 function VdLeft() { VdChord 0x25 }
 function VdRight() { VdChord 0x27 }
 function TaskView() { [G]::KeyDown(0x5B); Start-Sleep -Milliseconds 40; [G]::Press(0x09); Start-Sleep -Milliseconds 40; [G]::KeyUp(0x5B); Start-Sleep -Seconds 2 }
-# Back to one desktop (a job may have left more).
-function VdOnlyOne() { for ($i = 0; $i -lt 8 -and @(VdIds).Count -gt 1; $i++) { VdClose } }
+# Back to one desktop (a job may have left more: 34 after a job that ended Explorer 38 times in 12 s,
+# 2026-12-08, where eight closes left 26 and vd-desktops failed 14 checks).
+function VdOnlyOne() { for ($i = 0; $i -lt 80 -and @(VdIds).Count -gt 1; $i++) { VdClose } }
 # Task View at 1600x900 centres the desktop tiles and the "New desktop" tile, 248 px apart.
 function TaskViewTileX($n) { $tiles = @(VdIds).Count + 1; return 800 - ($tiles - 1) * 124 + ($n - 1) * 248 }
 # Desktop $n (from 1) renamed in Task View: a click on its label, the new name, Enter.
@@ -105,6 +106,14 @@ function CloseToast() { [G]::Click(1556, 734); Start-Sleep -Milliseconds 500; [G
 # in a row, and one left over covered a fence in the next test file). Windows files a tray icon's
 # notices under an app id it makes (NotifyIconGeneratedAumid_<n>); its AppUserModelId key names
 # the exe (DisplayName pecofence.exe).
+# The texts of PecoFence's notices that Windows holds, on screen or in its notification center.
+function PfNotices() {
+  $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+  $ids = @(Get-ChildItem 'HKCU:\Software\Classes\AppUserModelId' -ErrorAction SilentlyContinue | Where-Object { (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).DisplayName -match 'pecofence' } | ForEach-Object { $_.PSChildName })
+  $out = @()
+  foreach ($id in $ids) { try { foreach ($n in @([Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory($id))) { $out += (($n.Content.GetXml() -replace '<[^>]+>', ' ') -replace '\s+', ' ').Trim() } } catch { $out += "unreadable: $($_.Exception.Message)" } }
+  return @($out)
+}
 function ClearPfNotices() {
   $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
   $ids = @(Get-ChildItem 'HKCU:\Software\Classes\AppUserModelId' -ErrorAction SilentlyContinue | Where-Object { (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).DisplayName -match 'pecofence' } | ForEach-Object { $_.PSChildName })

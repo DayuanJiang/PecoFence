@@ -148,6 +148,11 @@ function PartC() {
   Pf settings set language zh-CN | Out-Null
   ClearFences | Out-Null
   Start-Sleep -Seconds 1
+  # Part B's failed drop left PecoFence's notice at the bottom right (1221,712 to 1583,838 at
+  # 1600x900), and Windows counts a notice's seconds only while the PC is used: on two of three
+  # boxes it still showed 10.7 s later and took the drop below (drag-out finished ...
+  # class=Windows.UI.Core.CoreWindow), so the icon stayed where it was (2026-12-09).
+  ClearPfNotices; Start-Sleep -Milliseconds 500
   # One loose icon to the far corner: 「桌面」 arranged like the desktop spans the screen then.
   $p = ItemPt 'inbox' '独立的文件'
   DragTo $p[0] $p[1] 1500 760; Start-Sleep -Milliseconds 1200

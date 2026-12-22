@@ -83,7 +83,26 @@ pub(crate) fn note_draw() {
     });
 }
 
-fn create_gpu(compositor: &Compositor, generation: u32, allow_warp: bool) -> Result<(Gpu, bool)> {
+/// A Direct3D / Direct2D device made away from the UI thread (`RenderStack::make_device_ahead`)
+/// for a rebuild that nothing waits for. Windows opens files inside `D3D11CreateDevice` (it
+/// looks the program up in its DirectX database each time): on the UI thread a held open kept
+/// every fence still for 0.4 s once, in a rebuild that otherwise takes 20 ms.
+pub struct DeviceAhead {
+    device: GpuDevice,
+    is_warp: bool,
+    /// How long Windows took to make it.
+    pub made_ms: f32,
+}
+
+// SAFETY: none of the device's objects belongs to the thread that made it. The Direct3D
+// device is free-threaded; the Direct2D factory is made without locking
+// (D2D1_FACTORY_TYPE_SINGLE_THREADED: one thread at a time, whichever it is); the DirectWrite
+// factory is the shared one. The maker hands the whole value over and never touches it again.
+unsafe impl Send for DeviceAhead {}
+
+/// The device part of a GPU stack; callable on any thread.
+fn make_device(allow_warp: bool) -> Result<DeviceAhead> {
+    let started = std::time::Instant::now();
     let (device, is_warp) = match GpuDevice::new() {
         Ok(d) => (d, false),
         Err(e) if allow_warp => {
@@ -92,7 +111,29 @@ fn create_gpu(compositor: &Compositor, generation: u32, allow_warp: bool) -> Res
         }
         Err(e) => return Err(e),
     };
+    Ok(DeviceAhead {
+        device,
+        is_warp,
+        made_ms: started.elapsed().as_secs_f32() * 1000.0,
+    })
+}
+
+/// The composition graphics device on `made`, on the compositor's thread.
+fn finish_gpu(compositor: &Compositor, generation: u32, made: DeviceAhead) -> Result<(Gpu, bool)> {
+    let started = std::time::Instant::now();
+    let DeviceAhead {
+        device,
+        is_warp,
+        made_ms,
+    } = made;
     let graphics = device.create_graphics_device(compositor)?;
+    tracing::debug!(
+        generation,
+        is_warp,
+        device_ms = made_ms,
+        graphics_ms = started.elapsed().as_secs_f32() * 1000.0,
+        "GPU device made"
+    );
     Ok((
         Gpu {
             device,
@@ -102,6 +143,10 @@ fn create_gpu(compositor: &Compositor, generation: u32, allow_warp: bool) -> Res
         },
         is_warp,
     ))
+}
+
+fn create_gpu(compositor: &Compositor, generation: u32, allow_warp: bool) -> Result<(Gpu, bool)> {
+    finish_gpu(compositor, generation, make_device(allow_warp)?)
 }
 
 impl RenderStack {
@@ -257,6 +302,34 @@ impl RenderStack {
         let generation = self.gpu.borrow().generation + 1;
         let (gpu, is_warp) = create_gpu(&self.compositor, generation, allow_warp || self.is_warp)?;
         tracing::info!(generation, is_warp, "GPU device rebuilt");
+        *self.gpu.borrow_mut() = gpu;
+        Ok(())
+    }
+
+    /// The device's number: 0 at the start, one more with every rebuild.
+    pub fn generation(&self) -> u32 {
+        self.gpu.borrow().generation
+    }
+
+    /// Whether a rebuild that nothing waits for may fall back to WARP: only a stack that
+    /// started on it (`recover` with `allow_warp` false).
+    pub fn starts_on_warp(&self) -> bool {
+        self.is_warp
+    }
+
+    /// Makes the Direct3D / Direct2D device of a rebuild on the calling thread, which need
+    /// not be the UI thread; `recover_with` puts it in.
+    pub fn make_device_ahead(allow_warp: bool) -> Result<DeviceAhead> {
+        make_device(allow_warp)
+    }
+
+    /// `recover` with a device made ahead: only the composition graphics device is made
+    /// here. Callers must then recreate every drawing surface.
+    pub fn recover_with(&self, made: DeviceAhead) -> Result<()> {
+        let generation = self.gpu.borrow().generation + 1;
+        let made_ms = made.made_ms;
+        let (gpu, is_warp) = finish_gpu(&self.compositor, generation, made)?;
+        tracing::info!(generation, is_warp, made_ms, "GPU device rebuilt");
         *self.gpu.borrow_mut() = gpu;
         Ok(())
     }

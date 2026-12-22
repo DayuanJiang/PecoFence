@@ -3,7 +3,7 @@
 #   powershell -File scripts/cli-smoke.ps1                 # uses target/debug binaries
 #   powershell -File scripts/cli-smoke.ps1 -Profile release
 #
-# Copies pecofence.exe, pecofence-watchdog.exe, pecofence-cli.exe and WebView2Loader.dll into a
+# Copies pecofence.exe, pecofence-watchdog.exe, pecofence-shell.exe, pecofence-cli.exe and WebView2Loader.dll into a
 # scratch folder under .cache/, points LOCALAPPDATA/APPDATA there, and starts the app as
 # `PECOFENCE_INSTANCE=clitest --portable --no-hide-icons`, so the user's configuration and
 # desktop icons are never touched. Then it drives the instance with the CLI and asserts the JSON
@@ -17,16 +17,16 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
 $bin = Join-Path $root "target/$Profile"
-foreach ($f in "pecofence.exe", "pecofence-watchdog.exe", "pecofence-cli.exe") {
+foreach ($f in "pecofence.exe", "pecofence-watchdog.exe", "pecofence-shell.exe", "pecofence-cli.exe") {
     if (-not (Test-Path (Join-Path $bin $f))) {
-        throw "missing $bin/$f - build first: cargo build -p pecofence -p pecofence-watchdog -p pecofence-cli" + $(if ($Profile -eq "release") { " --release" } else { "" })
+        throw "missing $bin/$f - build first: cargo build -p pecofence -p pecofence-watchdog -p pecofence-shell -p pecofence-cli" + $(if ($Profile -eq "release") { " --release" } else { "" })
     }
 }
 
 $instance = "clitest-" + [guid]::NewGuid().ToString("N").Substring(0, 8)
 $stage = Join-Path $root ".cache/$instance"
 New-Item -ItemType Directory -Path $stage | Out-Null
-foreach ($f in "pecofence.exe", "pecofence-watchdog.exe", "pecofence-cli.exe") {
+foreach ($f in "pecofence.exe", "pecofence-watchdog.exe", "pecofence-shell.exe", "pecofence-cli.exe") {
     Copy-Item (Join-Path $bin $f) $stage
 }
 Copy-Item (Join-Path $root "third_party/webview2/WebView2Loader.x64.dll") (Join-Path $stage "WebView2Loader.dll")
@@ -630,7 +630,7 @@ try {
 finally {
     if ($app -and -not $app.HasExited) { Stop-Process -Id $app.Id -Force }
     Start-Sleep -Milliseconds 300
-    Get-Process pecofence-watchdog -ErrorAction SilentlyContinue |
+    Get-Process pecofence-watchdog, pecofence-shell -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -like "$stage*" } | Stop-Process -Force -ErrorAction SilentlyContinue
     $logPath = Join-Path $env:LOCALAPPDATA "PecoFence\pecofence.$instance.log"
     foreach ($k in $savedEnv.Keys) {

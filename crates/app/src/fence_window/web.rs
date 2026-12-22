@@ -71,6 +71,15 @@ impl FenceWindow {
     }
 
     /// The page the fence shows.
+    /// Takes the window and its shadow off the screen without a message to any window (a
+    /// quit with a web page: `App::shutdown`).
+    pub fn cloak(&self) {
+        let _ = desktop::set_cloak(self.hwnd(), true);
+        self.with_view(|v| {
+            let _ = desktop::set_cloak(v.shadow.hwnd(), true);
+        });
+    }
+
     pub fn web(&self) -> Option<Rc<WebFence>> {
         self.view.borrow().as_ref()?.web.clone()
     }

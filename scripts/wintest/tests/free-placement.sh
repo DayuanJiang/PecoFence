@@ -6,7 +6,7 @@
 # A job that writes C:\pf\clip-want.txt gets a file on the RDP client's clipboard (xclip on the
 # session's X display): Windows' remote clipboard (rdpclip) then offers it in pf's session as a
 # file copied on another machine (tests/issues-vm-paste.ps1, part V). By hand, before a plain
-# run.sh: the same xclip line with DISPLAY and XAUTHORITY of the box's xfreerdp3 process.
+# run.sh: the same xclip line with DISPLAY of the box's xfreerdp3 process.
 #   tests/free-placement.sh [--box ec2-2] [--part B|C] [--steps FILE] [run.sh options ...]
 # --steps runs another steps file that asks the same way (tests/fb-free-place-import.ps1); a
 # name that is no file here is looked up in tests/.
@@ -27,7 +27,7 @@ rdp_at() {
   # The box's RDP loop ends when its stop file is there and the client exits; start one at $1
   # (WIDTHxHEIGHT, then @SCALE for a desktop scale).
   touch "$STATE/rdp-$BOX.stop"
-  pkill -f "xfreerdp3 /v:$IP " 2>/dev/null
+  pkill -f "^xfreerdp3 /v:$IP " 2>/dev/null
   sleep 3
   local size=${1%@*} scale=
   [[ "$1" == *@* ]] && scale=${1#*@}
@@ -37,9 +37,8 @@ rdp_at() {
 
 clip_files() {
   # The client's clipboard: one small file, as text/uri-list on the X display of the box's RDP
-  # client (its DISPLAY and XAUTHORITY come from xvfb-run).
+  # client (its DISPLAY comes from box.sh's RDP loop).
   local pid env dir file
-  # The client itself, not the xvfb-run shell around it (its command line names it too).
   pid=$(pgrep -f "^xfreerdp3 /v:$IP " | head -1)
   [ -n "$pid" ] || { echo "clip: no RDP client for $BOX"; return; }
   env=$(tr '\0' '\n' < "/proc/$pid/environ" | grep -E '^(DISPLAY|XAUTHORITY)=')
@@ -71,5 +70,5 @@ while kill -0 "$RUN" 2>/dev/null; do
 done
 wait "$RUN"; rc=$?
 [ -n "${CLIP_PID:-}" ] && kill "$CLIP_PID" 2>/dev/null
-pgrep -f "xfreerdp3 /v:$IP /u:pf .*/size:${WINTEST_SIZE:-1600x900} /cert" >/dev/null || rdp_at "${WINTEST_SIZE:-1600x900}"
+pgrep -f "^xfreerdp3 /v:$IP /u:pf .*/size:${WINTEST_SIZE:-1600x900} /cert" >/dev/null || rdp_at "${WINTEST_SIZE:-1600x900}"
 exit $rc

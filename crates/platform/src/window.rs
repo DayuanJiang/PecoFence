@@ -380,6 +380,242 @@ pub fn send_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize
     unsafe { SendMessageW(hwnd, msg, WPARAM(wparam), LPARAM(lparam)).0 }
 }
 
+/// Lets Windows run the calls other threads sent to this thread's windows (`SendMessage` from
+/// another thread waits until the window's thread asks for messages). No posted message is
+/// taken out or handled. For a thread that waits for something else with its windows up: the
+/// UI thread while it waits for the shell helper's answer.
+pub fn answer_sent_messages() {
+    const PM_NOREMOVE: u32 = 0;
+    const PM_QS_SENDMESSAGE: u32 = 0x0040 << 16;
+    let mut msg = MSG::default();
+    // SAFETY: a live out value; with these flags Windows only delivers sent messages.
+    unsafe {
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+    }
+}
+
+/// A flag another thread sets and the UI thread waits for. While it waits it answers what
+/// others ask of it: the calls other threads send to its windows, and COM calls into its
+/// apartment. The shell helper builds a menu in its own process and asks this thread on the
+/// way for the files a copy in a fence put on the clipboard: left unanswered, every icon menu
+/// after a Ctrl+C waited its whole limit. The thread's own posted messages stay in its queue.
+pub struct Signal(HANDLE);
+
+// SAFETY: an event handle may be set and waited for on any thread.
+unsafe impl Send for Signal {}
+unsafe impl Sync for Signal {}
+
+impl Signal {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        windows_core::link!("kernel32.dll" "system" fn CreateEventW(security: *const core::ffi::c_void, manual: i32, set: i32, name: PCWSTR) -> HANDLE);
+        // SAFETY: plain FFI call; the handle is closed when this value goes.
+        Self(unsafe { CreateEventW(core::ptr::null(), 0, 0, PCWSTR::null()) })
+    }
+
+    pub fn set(&self) {
+        // SAFETY: plain FFI call on a handle we own.
+        unsafe {
+            let _ = SetEvent(self.0);
+        }
+    }
+
+    /// Waits until it is set, `ms` at most; true when it was set. On a thread with a
+    /// single-threaded apartment, which the UI thread is.
+    pub fn wait_answering(&self, ms: u32) -> bool {
+        windows_core::link!("ole32.dll" "system" fn CoWaitForMultipleHandles(flags: u32, timeout: u32, count: u32, handles: *const HANDLE, index: *mut u32) -> windows_core::HRESULT);
+        /// The time-out of COM's wait. (It was written as 0x8001010A here, which is
+        /// RPC_E_SERVERCALL_RETRYLATER: every time-out was then taken for "no apartment" and
+        /// followed by a second, plain wait of the same length, so a wait of 150 ms took 202
+        /// and the 5 s of a menu 5.07 to 5.12 s.)
+        const RPC_S_CALLPENDING: i32 = 0x8001_0115_u32 as i32;
+        let mut index = 0u32;
+        // SAFETY: one live handle and an out value. In a single-threaded apartment the call
+        // runs COM's own wait, which lets calls into the apartment through.
+        let waited = unsafe { CoWaitForMultipleHandles(0, ms, 1, &self.0, &mut index) };
+        answer_sent_messages();
+        if waited.is_err() && waited.0 != RPC_S_CALLPENDING {
+            tracing::debug!(
+                code = format_args!("{:#010x}", waited.0),
+                ms,
+                "wait_answering: COM's wait did not wait; a plain wait follows"
+            );
+            // No apartment on this thread: a plain wait, so that the caller's loop does not spin.
+            // SAFETY: plain FFI call on a handle we own.
+            return unsafe { WaitForSingleObject(self.0, ms) } == 0;
+        }
+        waited.is_ok()
+    }
+
+    /// Waits until it is set, `ms` at most, the way a popup menu waits for the person: this
+    /// thread's messages are handled meanwhile, so its windows go on painting, animating and
+    /// answering the pointer, and what other threads send and COM calls are answered as in
+    /// [`Signal::wait_answering`]. For the wait before a menu that a click or a key asked for.
+    /// `Err(what)`: the person did something else first, for which a menu that is open would
+    /// close: a mouse button or the wheel, a key going down (not one that is held), a hotkey,
+    /// or another window in front than `front` ([`own_foreground`] when the wait began). The
+    /// message that says so stays in the queue for the loop that runs next, which handles it
+    /// as at any other time; Esc alone is taken, as a menu takes it. `keys_wait`: the menu was
+    /// asked for with the keyboard, and the keys that follow are meant for it (the Menu key,
+    /// then Down): no key message is looked at, they all stay in the queue for the menu.
+    pub fn wait_pumping(
+        &self,
+        ms: u32,
+        front: Option<HWND>,
+        keys_wait: bool,
+    ) -> std::result::Result<bool, &'static str> {
+        windows_core::link!("user32.dll" "system" fn MsgWaitForMultipleObjectsEx(count: u32, handles: *const HANDLE, ms: u32, mask: u32, flags: u32) -> u32);
+        const QS_ALLINPUT: u32 = 0x04FF;
+        /// Also for messages a look has seen and left in the queue.
+        const MWMO_INPUTAVAILABLE: u32 = 0x0004;
+        const PM_NOREMOVE: u32 = 0;
+        /// A key message in the queue wakes the wait.
+        const QS_KEY: u32 = 0x0001;
+        // The messages looked at: all of them, or those below and above the key messages
+        // (WM_KEYDOWN 0x100 to WM_UNICHAR 0x109), which then wake nothing either.
+        let (ranges, wake): (&[(u32, u32)], u32) = if keys_wait {
+            (&[(0x10A, u32::MAX), (0, 0xFF)], QS_ALLINPUT & !QS_KEY)
+        } else {
+            (&[(0, 0)], QS_ALLINPUT)
+        };
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(ms.into());
+        let mut msg = MSG::default();
+        loop {
+            // SAFETY: a live out value for each look; a message is handled as the thread's own
+            // loop handles it.
+            unsafe {
+                let mut range = 0;
+                while range < ranges.len() {
+                    let (low, high) = ranges[range];
+                    if !PeekMessageW(&mut msg, None, low, high, PM_NOREMOVE).as_bool() {
+                        range += 1;
+                        continue;
+                    }
+                    range = 0;
+                    let means = in_menu_wait(&msg);
+                    if let InMenuWait::Ends(what) = means {
+                        return Err(what);
+                    }
+                    // The same message, taken out: none of its kind stands in front of it (a
+                    // WM_NULL, kind 0, cannot be asked for alone: the first of its range).
+                    let kind = msg.message;
+                    let (low, high) = if kind == 0 { (low, high) } else { (kind, kind) };
+                    if !PeekMessageW(&mut msg, None, low, high, PM_REMOVE as u32).as_bool() {
+                        continue;
+                    }
+                    match in_menu_wait(&msg) {
+                        InMenuWait::EndsTaken(what) => return Err(what),
+                        InMenuWait::Dropped => {}
+                        means => {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                            // Only when another message came in front in this very moment.
+                            if let InMenuWait::Ends(what) = means {
+                                return Err(what);
+                            }
+                        }
+                    }
+                    // Looked at after every message: a queue that never runs empty (frames
+                    // of an animation, a pointer that keeps moving) must not keep the menu.
+                    if WaitForSingleObject(self.0, 0) == 0 {
+                        return Ok(true);
+                    }
+                }
+                let now = GetForegroundWindow();
+                if front.is_some_and(|front| !now.0.is_null() && now != front) {
+                    return Err("another window in front");
+                }
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                let waited = MsgWaitForMultipleObjectsEx(
+                    1,
+                    &self.0,
+                    left.as_millis() as u32,
+                    wake,
+                    MWMO_INPUTAVAILABLE,
+                );
+                match waited {
+                    0 => return Ok(true),
+                    1 => {}
+                    _ => return Ok(false),
+                }
+            }
+        }
+    }
+}
+
+/// What a message means while a menu is being built ([`Signal::wait_pumping`]).
+#[derive(Debug, PartialEq)]
+enum InMenuWait {
+    /// Handled as at any other time.
+    Handled,
+    /// Something the person does for which an open menu would close: the wait ends and the
+    /// message stays in the queue.
+    Ends(&'static str),
+    /// Esc: the wait ends and the key is taken, as a menu takes it.
+    EndsTaken(&'static str),
+    /// A key that is held (the Shift of a Shift+right-click, the F10 of Shift+F10): its
+    /// repeats go nowhere, as an open menu takes them; handled, each repeat of Shift+F10
+    /// would ask for the menu again.
+    Dropped,
+}
+
+fn in_menu_wait(msg: &MSG) -> InMenuWait {
+    // The buttons going down in a window and on its frame, their double clicks.
+    const BUTTONS: [u32; 12] = [
+        0x00A1, 0x00A4, 0x00A7, 0x00AB, 0x0201, 0x0203, 0x0204, 0x0206, 0x0207, 0x0209, 0x020B,
+        0x020D,
+    ];
+    /// Bit 30 of a key message: the key was down before.
+    const HELD: isize = 1 << 30;
+    let kind = msg.message;
+    if BUTTONS.contains(&kind) {
+        InMenuWait::Ends("a mouse button")
+    } else if kind == WM_MOUSEWHEEL as u32 || kind == WM_MOUSEHWHEEL as u32 {
+        InMenuWait::Ends("the wheel")
+    } else if kind == WM_KEYDOWN as u32 || kind == WM_SYSKEYDOWN as u32 {
+        if msg.lParam.0 & HELD != 0 {
+            InMenuWait::Dropped
+        } else if msg.wParam.0 == VK_ESCAPE as usize {
+            InMenuWait::EndsTaken("Esc")
+        } else {
+            InMenuWait::Ends("a key")
+        }
+    } else if kind == WM_HOTKEY as u32 {
+        InMenuWait::Ends("a hotkey")
+    } else if kind == WM_QUIT as u32 {
+        InMenuWait::Ends("the program ends")
+    } else {
+        InMenuWait::Handled
+    }
+}
+
+/// The window in front, when it is one of this thread's.
+pub fn own_foreground() -> Option<HWND> {
+    // SAFETY: plain FFI calls.
+    unsafe {
+        let front = GetForegroundWindow();
+        let ours = GetWindowThreadProcessId(front, None) == GetCurrentThreadId();
+        (!front.0.is_null() && ours).then_some(front)
+    }
+}
+
+impl Drop for Signal {
+    fn drop(&mut self) {
+        // SAFETY: the handle is ours and closed once.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Lets process `pid` bring a window of its own to the front: a shell helper, for the window
+/// a command opens. Windows takes it from this process only while this process could take
+/// the foreground itself, which it can right after the user's click or key.
+pub fn allow_foreground(pid: u32) {
+    // SAFETY: plain FFI call.
+    let _ = unsafe { crate::store_bindings::AllowSetForegroundWindow(pid) };
+}
+
 pub fn post_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) {
     // SAFETY: plain FFI call.
     unsafe {
@@ -416,8 +652,9 @@ pub struct OpenOwner {
 impl OpenOwner {
     /// `fallback`: the owner when the hidden window cannot be made; the hidden window is at
     /// its place, so that a box Windows places by its owner comes up where it did with
-    /// `fallback` as the owner.
-    pub fn new(fallback: HWND) -> Self {
+    /// `fallback` as the owner. `from`: the window the open is asked from, for a fallback
+    /// that is not on screen: the hidden window is at the same place of that window's monitor.
+    pub fn new(fallback: HWND, from: Option<HWND>) -> Self {
         let class = to_wide("STATIC");
         // SAFETY: plain FFI calls; the class name outlives them. The window is of a system
         // class, whose window procedure destroys it on WM_CLOSE.
@@ -427,6 +664,30 @@ impl OpenOwner {
                 !front.0.is_null() && GetWindowThreadProcessId(front, None) == GetCurrentThreadId();
             let mut at = RECT::default();
             let _ = GetWindowRect(fallback, &mut at);
+            // A fallback that is not on screen (PecoFence's control window, at the primary
+            // monitor's corner) has no place a person knows. The hidden window is then at the
+            // corner of the monitor the open is asked from: the monitor of `from` (the fence
+            // of the icon, the Peek's search box), else the pointer's. Windows puts its "open
+            // with" window in the middle of its owner's monitor: for an icon on a second
+            // monitor it stood on the primary one. (The window in front does not say the
+            // monitor: a fence is never the active window.)
+            if !IsWindowVisible(fallback).as_bool() {
+                let mut pointer = POINT::default();
+                let _ = GetCursorPos(&mut pointer);
+                let monitor = match from {
+                    Some(from) => MonitorFromWindow(from, MONITOR_DEFAULTTONEAREST as u32),
+                    None => MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST as u32),
+                };
+                if let Some(on) = crate::monitors::query(monitor) {
+                    let (width, height) = (at.right - at.left, at.bottom - at.top);
+                    at = RECT {
+                        left: on.bounds.left,
+                        top: on.bounds.top,
+                        right: on.bounds.left + width,
+                        bottom: on.bounds.top + height,
+                    };
+                }
+            }
             let hidden = CreateWindowExW(
                 WS_EX_TOOLWINDOW as u32,
                 PCWSTR(class.as_ptr()),
@@ -440,6 +701,14 @@ impl OpenOwner {
                 None,
                 None,
                 None,
+            );
+            let (x, y, asked_from) = (at.left, at.top, from.is_some());
+            tracing::debug!(
+                x,
+                y,
+                asked_from,
+                made = !hidden.0.is_null(),
+                "open: the hidden owner's place (a fallback that is not on screen: the corner of the monitor the open is asked from)"
             );
             if hidden.0.is_null() {
                 return Self {
@@ -474,12 +743,82 @@ impl OpenOwner {
     }
 }
 
+/// The longest the hidden window of an [`OpenOwner`] stays after the open's call has come
+/// back, and how often its thread looks.
+const OPEN_OWNER_BOUND: std::time::Duration = std::time::Duration::from_secs(3);
+const OPEN_OWNER_LOOK: std::time::Duration = std::time::Duration::from_millis(30);
+
+/// A window of another program is in front.
+fn other_program_in_front() -> bool {
+    // SAFETY: plain FFI calls; the out-pointer is a local.
+    unsafe {
+        let (front, mut pid) = (GetForegroundWindow(), 0u32);
+        GetWindowThreadProcessId(front, Some(&mut pid));
+        !front.0.is_null() && pid != GetCurrentProcessId()
+    }
+}
+
 impl Drop for OpenOwner {
+    /// The hidden window closes when a window of another program is in front: the program
+    /// that was opened, or Windows' "open with" window. That window is a program of its own,
+    /// which the call gives no handle of. It is running when the call comes back and reads
+    /// the owner's monitor before its window is there, 134 to 853 ms later (measured, 36
+    /// opens): with the owner closed when the call came back it stood on the primary monitor
+    /// 7 times in 24 for an owner on a second monitor, with the owner closed once it was in
+    /// front, 0 in 12. An open that brings nothing to the front has the owner for
+    /// [`OPEN_OWNER_BOUND`]. With the opened program in front already, the owner closes at
+    /// once, as before.
     fn drop(&mut self) {
-        if self.hidden {
+        if !self.hidden {
+            return;
+        }
+        // A hidden window that is in front itself (it took the foreground for a Peek search
+        // row) closes at once as well: while it stays, the keys go to nothing.
+        // SAFETY: plain FFI call.
+        let in_front = unsafe { GetForegroundWindow() } == self.hwnd();
+        if in_front || other_program_in_front() {
+            post_message(self.hwnd(), WM_CLOSE as u32, 0, 0);
+            return;
+        }
+        let hwnd = self.hwnd;
+        let later = std::thread::Builder::new()
+            .name("pecofence-open-owner".into())
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                let began = std::time::Instant::now();
+                let mut other = false;
+                while !other && began.elapsed() < OPEN_OWNER_BOUND {
+                    std::thread::sleep(OPEN_OWNER_LOOK);
+                    other = other_program_in_front();
+                }
+                let ms = began.elapsed().as_millis() as u64;
+                tracing::debug!(
+                    ms,
+                    other,
+                    "open: the hidden owner stayed until another program's window was in front (other), or for its longest time"
+                );
+                post_message(HWND(hwnd as *mut core::ffi::c_void), WM_CLOSE as u32, 0, 0);
+            });
+        if let Err(error) = later {
+            tracing::warn!(%error, "open: no thread to close the hidden owner later; it closes now");
             post_message(self.hwnd(), WM_CLOSE as u32, 0, 0);
         }
     }
+}
+
+/// The hidden window of an [`OpenOwner`] that belongs to a window which is about to go (the
+/// Peek's, when a search result was opened): it lets go of that window, which would take it
+/// along, and takes the foreground itself. So what Windows shows for the open afterwards (the
+/// UAC prompt) still has an owner that is the foreground window. True: it has the foreground.
+/// Called on the UI thread, which made the window.
+pub fn open_owner_stands_alone(hidden: HWND) -> bool {
+    /// `SetWindowLongPtrW`: the window's owner.
+    const GWLP_HWNDPARENT: i32 = -8;
+    // SAFETY: plain FFI calls on a window of this thread.
+    unsafe {
+        SetWindowLongPtrW(hidden, GWLP_HWNDPARENT, 0);
+    }
+    claim_foreground(hidden)
 }
 
 /// Captures the mouse for `hwnd`.
@@ -517,6 +856,18 @@ pub fn track_mouse_leave(hwnd: HWND) {
     }
 }
 
+/// Runs `wait`, a call that handles this thread's messages until it is done (a question box,
+/// a file or folder dialog, the colour dialog wait for the user): the windows go on working
+/// meanwhile, so its time is no time a command kept them waiting (`tray::time_in_menus`
+/// takes it, and the App leaves that out of a command's time). A stall inside it is still one
+/// to the hang watch.
+pub fn pumping<T>(wait: impl FnOnce() -> T) -> T {
+    let started = std::time::Instant::now();
+    let out = wait();
+    crate::tray::add_pumped(started.elapsed());
+    out
+}
+
 /// Modal Yes / No warning box owned by `owner`; true only for Yes. No is the default button,
 /// so a stray Enter keeps things as they are. Pumps messages like any modal loop: call it
 /// with no `RefCell` borrow of window state held.
@@ -525,14 +876,14 @@ pub fn confirm(owner: HWND, text: &str, caption: &str) -> bool {
     let caption = to_wide(caption);
     let flags = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND;
     // SAFETY: both strings are NUL-terminated and outlive the call.
-    unsafe {
+    pumping(|| unsafe {
         MessageBoxW(
             Some(owner),
             PCWSTR(text.as_ptr()),
             PCWSTR(caption.as_ptr()),
             flags as u32,
         ) == IDYES
-    }
+    })
 }
 
 /// Modal warning box with OK owned by `owner`, for something the user did that cannot be done.
@@ -542,14 +893,14 @@ pub fn warn(owner: Option<HWND>, text: &str, caption: &str) {
     let caption = to_wide(caption);
     let flags = MB_OK | MB_ICONWARNING | MB_SETFOREGROUND;
     // SAFETY: both strings are NUL-terminated and outlive the call.
-    unsafe {
+    pumping(|| unsafe {
         MessageBoxW(
             owner,
             PCWSTR(text.as_ptr()),
             PCWSTR(caption.as_ptr()),
             flags as u32,
         );
-    }
+    })
 }
 
 /// Presses and releases `vk` as if typed (the modifiers held stay as they are): a shortcut
@@ -559,6 +910,18 @@ pub fn send_key(vk: u32) {
     unsafe {
         keybd_event(vk as u8, 0, 0, 0);
         keybd_event(vk as u8, 0, KEYEVENTF_KEYUP as u32, 0);
+    }
+}
+
+/// Presses and releases `vk` with `modifier` held around it, as if both were typed: a
+/// shortcut that goes on to the window in front after the person has let its modifier go.
+pub fn send_key_held(modifier: u32, vk: u32) {
+    // SAFETY: plain FFI calls injecting one key combination.
+    unsafe {
+        keybd_event(modifier as u8, 0, 0, 0);
+        keybd_event(vk as u8, 0, 0, 0);
+        keybd_event(vk as u8, 0, KEYEVENTF_KEYUP as u32, 0);
+        keybd_event(modifier as u8, 0, KEYEVENTF_KEYUP as u32, 0);
     }
 }
 
@@ -848,6 +1211,153 @@ pub fn claim_foreground(hwnd: HWND) -> bool {
     }
 }
 
+/// How [`claim_foreground_from_shell`] went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellClaim {
+    /// Windows gave the foreground at once, as over any ordinary window.
+    Granted,
+    /// Refused with an ordinary window in front: nothing more was tried.
+    Refused,
+    /// A window of Windows' shell was in front and gave the foreground when asked; nothing was
+    /// sent to it.
+    HandedOver,
+    /// A window of Windows' shell was in front: it was closed with Esc and the foreground taken.
+    ShellClosed,
+    /// A window of Windows' shell was in front and still is: a key stayed held, or Esc did not
+    /// close it.
+    ShellStayed,
+}
+
+/// The foreground for a window that the user's own key opened (a hotkey), also while the
+/// Start menu, Search, the notification center or Quick settings is in front.
+///
+/// Windows gives the program whose hotkey was pressed the foreground over any ordinary
+/// window, and refuses it over a window of its own shell (the bands above the ordinary one,
+/// `desktop::window_band`). Measured on build 26100 with the Start menu, Search and the
+/// notification center in front: SetForegroundWindow fails inside the hotkey's own message
+/// (error 1300) and on another thread, after an injected mouse event or Alt key, with the
+/// input queues attached (refused, error 5), through SwitchToThisWindow, SetActiveWindow, a
+/// minimize and restore, SC_HOTKEY and UI Automation. PowerToys Run has the same and leaves
+/// it ("Start menu is special ... we can't steal focus from it", PowerToys issue 8192). The
+/// shell window has to close first, and it closes at Esc, as when the user presses it: 5 to
+/// 30 ms later another window is in front and the foreground is granted.
+///
+/// So: the usual claim first. Refused with a shell window in front that is no CoreWindow,
+/// the window is asked to hand the foreground over (SC_HOTKEY). Else this waits until no key
+/// is held (with Ctrl or Alt still down an injected Esc would be Ctrl+Esc, which opens the
+/// Start menu, or Alt+Esc, which goes to the next window), sends that window one Esc and asks
+/// for the foreground again until Windows gives it. One Esc: a second one would go to the
+/// window that comes to the front next (the taskbar once Quick settings closed). A toast that
+/// has the foreground does not close at Esc and stays. It waits (up to 1 s for the keys, 1 s
+/// for the foreground): call it off the UI thread.
+pub fn claim_foreground_from_shell(hwnd: HWND) -> ShellClaim {
+    use crate::desktop::{class_name, foreground_window, window_band};
+    use std::time::{Duration, Instant};
+    const KEYS_UP: Duration = Duration::from_millis(1000);
+    const CLOSES: Duration = Duration::from_millis(1000);
+    let ours = || foreground_window() == hwnd;
+    if claim_foreground(hwnd) || ours() {
+        return ShellClaim::Granted;
+    }
+    let front = foreground_window();
+    let band = window_band(front);
+    let class = class_name(front);
+    // Hidden by Windows itself for now (a shell window that is coming up or is put away).
+    let cloaked = crate::desktop::is_cloaked(front);
+    if band <= 1 {
+        tracing::info!(%class, band, "foreground for a hotkey's window: refused with an ordinary window in front");
+        return ShellClaim::Refused;
+    }
+    // A shell window that is an ordinary window of Explorer's is asked to hand the foreground
+    // over, with the system command Windows itself sends for a window's hot key: the thread
+    // that has the foreground may give it away. The window that holds the keyboard after a
+    // sign-in while nothing is open (StartAndCortanaFocusHoldingTank, no size) does, 5 to 6 ms
+    // later, and at an Esc it does nothing; Quick settings does, and closes. The windows of
+    // the Start menu, Search and the notification center (CoreWindow) do not answer it.
+    if class != "Windows.UI.Core.CoreWindow" {
+        const HANDS_OVER: Duration = Duration::from_millis(80);
+        const SC_HOTKEY: usize = 0xF150;
+        post_message(front, WM_SYSCOMMAND as u32, SC_HOTKEY, hwnd.0 as isize);
+        let asked = Instant::now();
+        while asked.elapsed() < HANDS_OVER && !ours() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let got = ours();
+        tracing::info!(%class, band, cloaked, got, ms = asked.elapsed().as_millis() as u64, "foreground for a hotkey's window: the window of Windows' shell in front was asked to hand it over");
+        if got {
+            return ShellClaim::HandedOver;
+        }
+    }
+    // The modifiers, and the keys a hotkey is made of (a held Space would repeat into the
+    // shell window's search box). The input method's mode keys are left out: some keyboards
+    // report them as down for good.
+    let held = || {
+        let keys = [0x10u32, 0x11, 0x12, 0x5B, 0x5C].into_iter();
+        let mut keys = keys
+            .chain(0x20..=0x5A)
+            .chain(0x60..=0x87)
+            .chain(0xBA..=0xDF);
+        keys.find(|&vk| key_down_async(vk))
+    };
+    let began = Instant::now();
+    let mut key = held();
+    while key.is_some() && began.elapsed() < KEYS_UP {
+        std::thread::sleep(Duration::from_millis(10));
+        key = held();
+    }
+    let keys_ms = began.elapsed().as_millis() as u64;
+    if let Some(vk) = key {
+        tracing::info!(%class, band, cloaked, vk, keys_ms, "foreground for a hotkey's window: a window of Windows' shell is in front and a key stays held; it keeps the keyboard");
+        return ShellClaim::ShellStayed;
+    }
+    // The window this is for went away meanwhile (the hotkey pressed again while its keys were
+    // held), or the person closed the shell window: nothing is sent.
+    if !crate::desktop::is_visible(hwnd) {
+        tracing::info!(%class, band, keys_ms, "foreground for a hotkey's window: the window is gone; the window of Windows' shell stays");
+        return ShellClaim::Refused;
+    }
+    let closing = Instant::now();
+    let cloaked_at_esc = crate::desktop::is_cloaked(front);
+    let mut escapes = 0;
+    if foreground_window() == front {
+        // SAFETY: plain FFI calls; one Esc press and release, which go to the window in front.
+        unsafe {
+            keybd_event(VK_ESCAPE as u8, 0, 0, 0);
+            keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP as u32, 0);
+        }
+        escapes = 1;
+    }
+    // The claim itself says when Windows gives the foreground, whatever is in front then:
+    // another window (the usual case, 5 to 30 ms later, 0.2 s where the Start menu closes with
+    // an animation), the taskbar still in a band of the shell (once Quick settings closed), or
+    // the very window of the Start menu, hidden by now but left with the foreground (the
+    // first Start menu of a session on Windows 11 26300). So the claim is asked again until
+    // it is granted; what was in front when it was, and whether that window was hidden, is
+    // logged.
+    let mut got = false;
+    let mut hidden_at = None;
+    let mut asked = 0;
+    while !got && closing.elapsed() < CLOSES {
+        std::thread::sleep(Duration::from_millis(if asked < 10 { 5 } else { 20 }));
+        if hidden_at.is_none() && foreground_window() == front && crate::desktop::is_cloaked(front)
+        {
+            hidden_at = Some(closing.elapsed().as_millis() as u64);
+        }
+        got = claim_foreground(hwnd) || ours();
+        asked += 1;
+    }
+    let got_ms = closing.elapsed().as_millis() as u64;
+    let after = foreground_window();
+    tracing::info!(%class, band, cloaked, cloaked_at_esc, keys_ms, escapes, ?hidden_at, asked, got_ms, got, same_window = after == front, after = %class_name(after), "foreground for a hotkey's window: a window of Windows' shell was in front and got Esc");
+    if got {
+        ShellClaim::ShellClosed
+    } else if after == front {
+        ShellClaim::ShellStayed
+    } else {
+        ShellClaim::Refused
+    }
+}
+
 pub fn set_coalescable_timer(hwnd: HWND, id: usize, interval_ms: u32, tolerance_ms: u32) {
     // SAFETY: plain FFI call.
     unsafe {
@@ -1131,6 +1641,27 @@ pub unsafe fn windowpos_place_changed(lparam: isize) -> bool {
     pos.flags & still != still || pos.flags & (swp::SHOWWINDOW | swp::HIDEWINDOW) != 0
 }
 
+/// Inside a `WM_WINDOWPOSCHANGED` handler: the window was shown (it was hidden before).
+///
+/// # Safety
+/// `lparam` must be the `WINDOWPOS*` of a `WM_WINDOWPOSCHANGED` message being processed.
+pub unsafe fn windowpos_shown(lparam: isize) -> bool {
+    // SAFETY: caller guarantees a live WINDOWPOS.
+    unsafe { (lparam as *const WINDOWPOS).as_ref() }
+        .is_some_and(|pos| pos.flags & swp::SHOWWINDOW != 0)
+}
+
+/// Inside a `WM_WINDOWPOSCHANGED` handler: the window went to another place among the windows
+/// (its z-order changed, whatever else did).
+///
+/// # Safety
+/// `lparam` must be the `WINDOWPOS*` of a `WM_WINDOWPOSCHANGED` message being processed.
+pub unsafe fn windowpos_order_changed(lparam: isize) -> bool {
+    // SAFETY: caller guarantees a live WINDOWPOS.
+    unsafe { (lparam as *const WINDOWPOS).as_ref() }
+        .is_some_and(|pos| pos.flags & swp::NOZORDER == 0)
+}
+
 /// A pending pure move of a top-level window, in screen pixels.
 ///
 /// # Safety
@@ -1230,6 +1761,14 @@ pub fn tick_count() -> u32 {
     unsafe { GetTickCount64() as u32 }
 }
 
+/// Sets the pointer to where it is. Nothing moves; Windows takes it as mouse input and looks
+/// at its input queue again (see `settings_host::TitlePress`). False when Windows refused.
+pub fn set_cursor_where_it_is() -> bool {
+    let at = cursor_pos();
+    // SAFETY: plain FFI call.
+    unsafe { SetCursorPos(at.x, at.y).as_bool() }
+}
+
 /// Screen-space cursor position.
 pub fn cursor_pos() -> POINT {
     let mut pt = POINT::default();
@@ -1281,6 +1820,55 @@ pub fn outermost_message() -> bool {
     MESSAGE_DEPTH.with(|d| d.get()) == 1
 }
 
+/// Takes the thread's messages for as long as `more` says, `limit` at most. For a wait after
+/// the message loop has ended: other threads still call into this thread's windows (an open
+/// that Windows was handed with one of them as the owner does), and a thread that only
+/// sleeps keeps them waiting.
+pub fn pump_while(more: impl Fn() -> bool, limit: std::time::Duration) {
+    windows_core::link!("user32.dll" "system" fn MsgWaitForMultipleObjects(count: u32, handles: *const HANDLE, all: windows_core::BOOL, ms: u32, mask: u32) -> u32);
+    const PM_REMOVE: u32 = 1;
+    const QS_ALLINPUT: u32 = 0x04FF;
+    let began = std::time::Instant::now();
+    // SAFETY: a standard message pump; no handle is waited for, only the queue and the time.
+    unsafe {
+        let mut msg = MSG::default();
+        while more() && began.elapsed() < limit {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            MsgWaitForMultipleObjects(0, core::ptr::null(), false.into(), 20, QS_ALLINPUT);
+        }
+    }
+}
+
+/// Destroys the calling thread's top-level windows whose class name begins with `prefix`
+/// (their child windows go with them); how many went. What Windows keeps for a window goes
+/// with it: its hotkeys, timers, raw input and notifications.
+pub fn destroy_thread_windows(prefix: &str) -> usize {
+    windows_core::link!("user32.dll" "system" fn EnumThreadWindows(thread: u32, each: WNDENUMPROC, lparam: LPARAM) -> windows_core::BOOL);
+    unsafe extern "system" fn each(hwnd: HWND, list: LPARAM) -> windows_core::BOOL {
+        // SAFETY: `list` is the Vec of the call below, which outlives the enumeration.
+        unsafe { (*(list.0 as *mut Vec<HWND>)).push(hwnd) };
+        true.into()
+    }
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: the callback only runs during this call with a pointer to `all`.
+    unsafe {
+        let _ = EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(each),
+            LPARAM(&mut all as *mut Vec<HWND> as isize),
+        );
+    }
+    all.into_iter()
+        .filter(|&hwnd| crate::desktop::class_name(hwnd).starts_with(prefix))
+        // SAFETY: a window of this thread; one that went with its owner a moment ago is
+        // refused by Windows.
+        .filter(|&hwnd| unsafe { DestroyWindow(hwnd) }.as_bool())
+        .count()
+}
+
 /// Runs the thread's message loop until `WM_QUIT`.
 pub fn run_message_loop() -> i32 {
     /// `PeekMessageW`: take the message out of the queue.
@@ -1317,8 +1905,12 @@ pub fn session_ending() -> bool {
 
 pub fn post_quit(code: i32) {
     QUIT_POSTED.store(true, std::sync::atomic::Ordering::Relaxed);
-    // SAFETY: plain FFI call.
-    unsafe { PostQuitMessage(code) };
+    // SAFETY: plain FFI calls. The empty message wakes a loop inside a call to another
+    // thread or process (`com::CallsPump`), which gives the call up at a quit.
+    unsafe {
+        PostQuitMessage(code);
+        let _ = PostThreadMessageW(GetCurrentThreadId(), 0, WPARAM(0), LPARAM(0));
+    }
 }
 
 thread_local! {
@@ -1334,6 +1926,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
         let mut handled = None;
 
+        // The hang watch's posted probe (the desktop tests): taken from the queue, it is answered.
+        if crate::hangwatch::answer_probe(msg, wparam.0) {
+            return LRESULT(0);
+        }
         // Our code runs with exceptions masked, whatever a menu extension left (crate::fpu).
         crate::fpu::restore("window message");
         // A row of the fence menu or the tray menu, drawn in Windows 11's look.
@@ -1346,22 +1942,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         if msg == WM_ENTERIDLE && wparam.0 == MSGF_MENU {
             crate::tray::menu_idle();
         }
-        // A shell context menu being tracked on this thread gets first pick of menu messages.
-        let forwarded = crate::shell_menu::forward_menu_message(msg, wparam.0, lparam.0);
-        if forwarded.is_some() {
-            // The menu's handlers ran: the loop of TrackPopupMenuEx may return to our code next.
-            crate::fpu::restore("menu message");
+        // A submenu of the open popup menu opens: one whose rows come from the shell helper
+        // is filled now. No menu extension of another program is in this process to pass a
+        // menu message to.
+        if msg == WM_INITMENUPOPUP as u32 {
+            crate::tray::submenu_opens(wparam.0);
         }
-        // A letter that is no entry's access key in the open menu, and that Windows' part did
-        // not take either: one of our own entries may answer to it (`PopupMenu::key`).
+        // A letter that is no entry's access key in the open menu: one of our own entries may
+        // answer to it (`PopupMenu::key`).
         const WM_MENUCHAR: u32 = 0x0120;
         if msg == WM_MENUCHAR
-            && forwarded.is_none_or(|r| (r >> 16) & 0xFFFF == 0)
             && let Some(result) = crate::tray::menu_char(wparam.0, lparam.0)
         {
-            return LRESULT(result);
-        }
-        if let Some(result) = forwarded {
             return LRESULT(result);
         }
 
@@ -1370,6 +1962,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // How long the outermost message kept the thread: what a user waits for.
             let depth = MESSAGE_DEPTH.with(|d| d.replace(d.get() + 1));
             let started = std::time::Instant::now();
+            // The thread's own processor time over the message: far less than the time that
+            // passed says it waited (for the processor, a disk, a lock, another process)
+            // and did not work. Windows counts it in steps of its clock (up to 16 ms).
+            let cpu_before = (depth == 0).then(crate::busy::own_thread_cpu).flatten();
             handled = handler(hwnd, msg, wparam.0, lparam.0);
             MESSAGE_DEPTH.with(|d| d.set(depth));
             let spent = started.elapsed();
@@ -1377,9 +1973,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 crate::busy::note_message(msg, wparam.0, spent);
             }
             if depth == 0 && spent >= std::time::Duration::from_millis(4) {
+                let cpu_ms = cpu_before
+                    .zip(crate::busy::own_thread_cpu())
+                    .map(|(before, after)| after.saturating_sub(before).as_millis() as u64);
                 tracing::debug!(
                     ms = (spent.as_secs_f64() * 10000.0).round() / 10.0,
                     msg = format_args!("{msg:#06x}"),
+                    cpu_ms,
                     "slow message"
                 );
             }
@@ -1422,6 +2022,43 @@ pub fn create_click_through(class: &WindowClass, title: &str) -> Result<Window> 
 #[cfg(test)]
 mod frame_tests {
     use super::*;
+
+    #[test]
+    fn what_ends_the_wait_for_a_menu_that_is_being_built() {
+        let means = |message: i32, wparam: usize, lparam: isize| {
+            in_menu_wait(&MSG {
+                message: message as u32,
+                wParam: WPARAM(wparam),
+                lParam: LPARAM(lparam),
+                ..MSG::default()
+            })
+        };
+        // A press, the wheel, a key that goes down, a hotkey: no menu, and the message stays.
+        let ends = InMenuWait::Ends;
+        assert_eq!(means(WM_LBUTTONDOWN, 1, 0), ends("a mouse button"));
+        assert_eq!(means(WM_RBUTTONDOWN, 2, 0), ends("a mouse button"));
+        assert_eq!(means(WM_NCLBUTTONDOWN, 2, 0), ends("a mouse button"));
+        assert_eq!(means(WM_LBUTTONDBLCLK, 1, 0), ends("a mouse button"));
+        assert_eq!(means(WM_MOUSEWHEEL, 0, 0), ends("the wheel"));
+        assert_eq!(means(WM_KEYDOWN, 0x4D, 0x0032_0001), ends("a key"));
+        assert_eq!(means(WM_SYSKEYDOWN, 0x12, 0x2038_0001), ends("a key"));
+        assert_eq!(means(WM_HOTKEY, 1, 0), ends("a hotkey"));
+        // Esc is taken; a key that is held (bit 30) goes nowhere.
+        let esc = means(WM_KEYDOWN, VK_ESCAPE as usize, 0x0001_0001);
+        assert_eq!(esc, InMenuWait::EndsTaken("Esc"));
+        assert_eq!(means(WM_KEYDOWN, 0x10, 0x402A_0001), InMenuWait::Dropped);
+        // The pointer moving, a button or a key coming up, painting and timers go on.
+        for message in [
+            WM_MOUSEMOVE,
+            WM_RBUTTONUP,
+            WM_LBUTTONUP,
+            WM_KEYUP,
+            WM_PAINT,
+            WM_TIMER,
+        ] {
+            assert_eq!(means(message, 0, 0), InMenuWait::Handled, "{message:#x}");
+        }
+    }
 
     #[test]
     fn custom_frame_has_no_native_inset_before_its_first_paint() -> Result<()> {

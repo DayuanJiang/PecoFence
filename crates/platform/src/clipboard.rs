@@ -92,7 +92,16 @@ pub fn describe() -> String {
 /// the menu extension of every installed program, here on the UI thread at every key press
 /// (see `shell::delete_items`).
 pub fn set_files(paths: &[&Path], cut: bool) -> Result<()> {
-    let data = dragdrop::data_object_for_paths(paths)?;
+    if paths.is_empty() {
+        return Err(E_INVALIDARG.into());
+    }
+    set_parsed_files(&dragdrop::parse_files(paths), cut)
+}
+
+/// [`set_files`] for files the shell has found already (`dragdrop::parse_files`, which may
+/// wait for a share's server and so runs on another thread than this, the clipboard's).
+pub fn set_parsed_files(files: &dragdrop::ParsedFiles, cut: bool) -> Result<()> {
+    let data = dragdrop::data_object_for_parsed(files)?;
     let effect = if cut {
         DROPEFFECT_MOVE as u32
     } else {

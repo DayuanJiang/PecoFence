@@ -75,24 +75,36 @@ using System; using System.Drawing; using System.Drawing.Imaging; using System.C
 public static class Ticks {
   [DllImport("kernel32.dll")] static extern void GetSystemTimePreciseAsFileTime(out long t);
   static long Ms() { long t; GetSystemTimePreciseAsFileTime(out t); return t / 10000 - 11644473600000L; }
-  static long Hash(Bitmap b) {
-    var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-    var px = new int[b.Width * b.Height]; Marshal.Copy(d.Scan0, px, 0, px.Length); b.UnlockBits(d);
+  static long Hash(Bitmap b, int x, int w) {
+    var d = b.LockBits(new Rectangle(x, 0, w, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+    var px = new int[w * b.Height];
+    for (int row = 0; row < b.Height; row++) Marshal.Copy(IntPtr.Add(d.Scan0, row * d.Stride), px, row * w, w);
+    b.UnlockBits(d);
     long h = 1469598103934665603L; foreach (var p in px) h = (h ^ p) * 1099511628211L; return h;
   }
-  // When each of the boxes at (x0, y) and (x1, y) changed, as unix ms, for `ms`: "box,ms" lines.
+  // When each of the boxes at (x0, y) and (x1, y) changed, as unix ms, for `ms`: "box,ms" lines. Both boxes are
+  // read from one picture of the screen: two changes in the same frame get the same time. Read one after the other,
+  // each box was looked at every 62 ms, a frame apart from the other, and two changes 5 ms apart could read as 62 ms
+  // (one side of the look, the other side of the next): the check failed on that once in a while.
   public static string Watch(int x0, int x1, int y, int w, int h, int ms) {
     var log = new List<string>(); var last = new long[2]; long end = Ms() + ms;
-    using (var b = new Bitmap(w, h)) using (var g = Graphics.FromImage(b))
-      while (Ms() < end) for (int k = 0; k < 2; k++) {
-        g.CopyFromScreen(k == 0 ? x0 : x1, y, 0, 0, new Size(w, h)); long v = Hash(b), at = Ms();
-        if (last[k] != 0 && v != last[k]) log.Add(k + "," + at); last[k] = v;
+    int left = Math.Min(x0, x1), span = Math.Abs(x1 - x0) + w;
+    using (var b = new Bitmap(span, h)) using (var g = Graphics.FromImage(b))
+      while (Ms() < end) {
+        g.CopyFromScreen(left, y, 0, 0, new Size(span, h)); long at = Ms();
+        for (int k = 0; k < 2; k++) {
+          long v = Hash(b, (k == 0 ? x0 : x1) - left, w);
+          if (last[k] != 0 && v != last[k]) log.Add(k + "," + at); last[k] = v;
+        }
       }
     return string.Join(";", log);
   }
 }
 '@
 $nat = (PfFence 'Native').windowRect; $plg = (ClockFence).windowRect
+# The watch begins and ends in the middle of a second: begun at a second's turn it saw one clock's change and not
+# the other's, and the nearest change of that one was a second away (a gap of 969 ms, once).
+while ((([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() % 1000) -lt 350) -or (([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() % 1000) -gt 550)) { Start-Sleep -Milliseconds 20 }
 $seen = [Ticks]::Watch($nat.x + 8, $plg.x + 8, $nat.y + 40, 240, 60, 15000) -split ';' | Where-Object { $_ } | ForEach-Object { $a = $_ -split ','; [pscustomobject]@{ box = [int]$a[0]; ms = [long]$a[1] } }
 $n = @($seen | Where-Object box -eq 0); $p = @($seen | Where-Object box -eq 1)
 $gaps = @(foreach ($t in $n) { $q = $p | Sort-Object { [math]::Abs($_.ms - $t.ms) } | Select-Object -First 1; if ($q) { $q.ms - $t.ms } })

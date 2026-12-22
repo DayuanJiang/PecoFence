@@ -1,6 +1,6 @@
 //! PecoFence — open-source Fences-style desktop organizer for Windows 11.
 // GUI subsystem: no console window when launched from Explorer. Logs go to a file (see
-// `init_logging`); stderr is still used when a console is attached (e.g. `cargo run`).
+// `init_logging`).
 #![windows_subsystem = "windows"]
 
 mod anchor;
@@ -23,11 +23,15 @@ mod note_edit;
 mod notice;
 mod peek;
 mod peek_search;
+mod quiet_timer;
 mod rename;
 mod scripts;
 mod settings_host;
 mod shadow;
 mod share_log;
+mod shell_dialog;
+mod shell_host;
+mod shell_shot;
 mod state;
 mod web_plugin;
 
@@ -40,6 +44,56 @@ use windows_core::Result;
 /// process ends.
 pub(crate) static START_NEW_VERSION: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+
+/// The Store edition's sign-in task started this process (`--autostart`).
+pub(crate) static BY_SIGNIN_TASK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// A start by the Store edition's sign-in task (`pecofence_core::signin_task`) follows Windows'
+/// startup switch for the package. Switched off there (Task Manager, Settings > Apps > Startup)
+/// while PecoFence did not look, the task is still in the library: it is deleted here and
+/// nothing starts. A switch that cannot be read starts as usual and deletes nothing.
+fn signin_task_switched_off() -> bool {
+    use pecofence_core::signin_task::{Step, step};
+    use pecofence_platform::{process, signin_task, store};
+    if !process::is_packaged() || !store::startup_task_state().is_ok_and(|state| !state.is_on()) {
+        return false;
+    }
+    if step(false, store::store_signed()) == Step::Delete {
+        let _ = signin_task::delete();
+    }
+    true
+}
+
+/// The sign-in task starts PecoFence 0.3 to 0.8 s after the sign-in, before Explorer has made its
+/// desktop (0.5 to 1 s after it on a fast PC, much later on a slow one). A start that went on
+/// then put the fences on a bare screen within a second, could not read where Windows has the
+/// desktop's icons, and took the kind of desktop (the one of Windows 11 24H2 or the one before)
+/// from half of its signs. So this start waits for the desktop's icon view with nothing on
+/// screen, for as long as that takes: a session without Explorer's desktop has no use for fences.
+fn wait_for_the_desktop() {
+    use pecofence_platform::desktop::{Generation, resolve_icon_host};
+    let there = || resolve_icon_host(Generation::Legacy).is_some();
+    let asked = std::time::Instant::now();
+    if there() {
+        tracing::info!("sign-in start: Explorer's desktop is there");
+        return;
+    }
+    tracing::info!("sign-in start: Explorer's desktop is not there yet; nothing shows until it is");
+    while !there() {
+        // A sign-in is over in seconds; a desktop that does not come costs one look a second.
+        let rest = if asked.elapsed().as_secs() < 30 {
+            50
+        } else {
+            1000
+        };
+        std::thread::sleep(std::time::Duration::from_millis(rest));
+    }
+    tracing::info!(
+        waited_ms = asked.elapsed().as_millis() as u64,
+        "sign-in start: Explorer's desktop is there, the start goes on"
+    );
+}
 
 /// Starts this program's exe again with the same arguments. After an update of the ZIP edition
 /// the file at that place is the new version's; antivirus may hold it for a moment.
@@ -85,13 +139,14 @@ fn parse_args() -> app::Args {
         test_script: value("--test-script"),
         instance: None,
         restarted_after_crash: None,
+        restart_times: None,
     }
 }
 
 /// `%LOCALAPPDATA%\PecoFence`: the logs (see `pecofence_core::brand::log_file_name`) and crash
-/// dumps.
+/// dumps. Without `LOCALAPPDATA` in the environment, the folder Windows names.
 pub(crate) fn log_dir() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)?;
+    let (base, _) = pecofence_platform::shell::local_app_data().ok()?;
     let dir = base.join("PecoFence");
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)
@@ -100,6 +155,16 @@ pub(crate) fn log_dir() -> Option<std::path::PathBuf> {
 /// The size at which a log file is put aside as the previous one while the app runs (every
 /// roll of a fence, every menu writes a line or two: about 1 MB for 2,500 of them).
 const LOG_MAX_BYTES: u64 = 16 << 20;
+
+/// What `start_log` could not do as usual, said in the log once it is there.
+static LOG_START_NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn note_log_start(note: String) {
+    LOG_START_NOTES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(note);
+}
 
 /// Starts this run's `current` log file, keeping the last run's as `previous` (a crash report
 /// needs the log of the run that crashed). A second instance (PECOFENCE_INSTANCE) keeps its own
@@ -119,7 +184,12 @@ fn start_log(
     let kept = match std::fs::rename(&path, &prev) {
         Ok(()) => true,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-        Err(_) => std::fs::copy(&path, &prev).is_ok(),
+        Err(e) => {
+            let copied = std::fs::copy(&path, &prev).is_ok();
+            let which = if current.is_empty() { "log" } else { current };
+            note_log_start(format!("{which}: {e}; copied instead: {copied}"));
+            copied
+        }
     };
     if !kept {
         // Write on after the last run's lines rather than erase them.
@@ -129,17 +199,27 @@ fn start_log(
             .open(path)
             .ok();
     }
-    std::fs::File::create(path).ok()
+    // Emptied, then opened to append: a line goes to the file's end wherever it comes from. The
+    // run before may still write its last line (it waits for what it was opening when it quit,
+    // `app::wait_for_opens`), and when its log could only be copied above, this is the file it
+    // writes to.
+    std::fs::File::create(&path).ok()?;
+    std::fs::OpenOptions::new().append(true).open(path).ok()
 }
 
 /// `RUST_LOG` takes `level` and `target=level` directives, e.g. `pecofence=debug` (default
 /// `info`). `Targets` instead of `EnvFilter` keeps the regex engine out of the binary; span and
-/// field filters are not supported. Output goes to the log file and to stderr; the latter only
-/// shows up when a console is attached. The shareable log (`share_log`) runs beside them.
+/// field filters are not supported. Output goes to the log file. The shareable log
+/// (`share_log`) runs beside it. Nothing goes to stderr while there is a log file: a line
+/// written there is written by the thread that logs it, under the log's lock, and a starter
+/// that gave PecoFence a pipe for stderr and did not read it stopped the start after the
+/// first 4 KB of lines (28 lines), every thread behind the one that waited; one that gave a
+/// file made every line wait for the disk. A program started by Explorer, from a terminal or
+/// by the test kit has no stderr at all (the handle is 0). Without a log folder the lines
+/// still go to stderr, the only place left.
 fn init_logging(instance: Option<&str>) {
     use pecofence_core::brand;
     use tracing_subscriber::filter::Targets;
-    use tracing_subscriber::fmt::writer::MakeWriterExt;
     use tracing_subscriber::prelude::*;
     let filter = std::env::var("RUST_LOG")
         .ok()
@@ -170,7 +250,7 @@ fn init_logging(instance: Option<&str>) {
                 .with(
                     tracing_subscriber::fmt::layer()
                         .with_ansi(false)
-                        .with_writer(file.and(std::io::stderr)),
+                        .with_writer(file),
                 )
                 .with(share)
                 .with(filter)
@@ -184,6 +264,28 @@ fn init_logging(instance: Option<&str>) {
                 .init();
         }
     }
+}
+
+/// On a thread of its own, once the start is over and the fences show (not during the start:
+/// what the start reads goes first), at background priority: Windows reads the whole of this
+/// program's file into memory (`process::read_own_image_ahead`), so that the first run of a
+/// piece of code (the first one-minute check, the first opening of Settings, the first
+/// search) does not wait for the disk on the thread of the windows. The pages are the program's image, shared
+/// and not counted as its private memory; Windows may take them back when memory is short,
+/// and a piece of code used after that is read from the disk again.
+pub(crate) fn read_own_file_ahead() {
+    let _ = std::thread::Builder::new()
+        .name("own-file-ahead".into())
+        .spawn(|| {
+            let started = std::time::Instant::now();
+            let bytes = pecofence_platform::process::read_own_image_ahead();
+            tracing::debug!(
+                ms = started.elapsed().as_secs_f32() * 1000.0,
+                bytes = bytes.unwrap_or(0),
+                read = bytes.is_some(),
+                "the program's own file read into memory ahead of its first uses"
+            );
+        });
 }
 
 /// Panics inside a window procedure or COM callback abort the process (GUI subsystem: no
@@ -252,9 +354,11 @@ fn main() -> Result<()> {
     // out of the environment at once, so programs started from here (an update's setup) do not
     // inherit it.
     let restarted_after_crash = std::env::var("PECOFENCE_RESTARTED_AFTER").ok();
+    let restart_times = std::env::var("PECOFENCE_RESTARTED_TIMES").ok();
     if restarted_after_crash.is_some() {
         // SAFETY: first statement of main, before any other thread exists.
         unsafe { std::env::remove_var("PECOFENCE_RESTARTED_AFTER") };
+        unsafe { std::env::remove_var("PECOFENCE_RESTARTED_TIMES") };
     }
     // `PECOFENCE_INSTANCE=<name>` runs a second, independent instance (developer testing with
     // `--portable`); the default name keeps one PecoFence per session. Checked before logging
@@ -272,8 +376,11 @@ fn main() -> Result<()> {
         // Started again from the Start menu or a shortcut: Windows 11 hides new tray icons
         // in the overflow, so show the running copy's settings rather than exit silently.
         // With an argument it ends quietly with exit code 0: the ZIP edition of an older
-        // version starts the new exe this way (`--update-probe`) before it replaces its files.
-        if std::env::args().len() == 1 {
+        // version starts the new exe this way (`--update-probe`) before it replaces its files,
+        // and the Store edition's sign-in task starts it with `--autostart`. So does the Store
+        // package's own startup task, which comes 27 to 46 s after the sign-in task on a PC with
+        // many startup programs, however long this instance has run by then.
+        if std::env::args().len() == 1 && !pecofence_platform::store::started_by_startup_task() {
             show_running_settings(instance.as_deref());
         }
         return Ok(());
@@ -283,9 +390,29 @@ fn main() -> Result<()> {
         return Ok(());
     };
 
+    // Before the log starts: a start that ends here leaves the last run's log as it is. The
+    // exit code is what the task's "Last Run Result" shows.
+    let by_signin_task =
+        std::env::args().any(|arg| arg == pecofence_core::signin_task::AUTOSTART_ARG);
+    if by_signin_task && signin_task_switched_off() {
+        std::process::exit(2);
+    }
+    BY_SIGNIN_TASK.store(by_signin_task, std::sync::atomic::Ordering::Relaxed);
+
     init_logging(instance.as_deref());
     // Lines logged before an early return below (a start that failed) are waited for.
     let _log = LogWritten;
+    for note in std::mem::take(&mut *LOG_START_NOTES.lock().unwrap_or_else(|e| e.into_inner())) {
+        tracing::info!(%note, "log file: the last run's log was not put aside by a rename (a program holds it, or the run before is still ending)");
+    }
+    {
+        use std::os::windows::io::AsRawHandle;
+        let given = !std::io::stderr().as_raw_handle().is_null();
+        tracing::debug!(
+            given,
+            "stderr of the starter: no log line goes there, the log file has them"
+        );
+    }
     install_panic_hook();
     if let Some(dir) = log_dir() {
         pecofence_platform::crashlog::install(dir, instance.as_deref().unwrap_or("main"));
@@ -297,6 +424,7 @@ fn main() -> Result<()> {
     let mut args = parse_args();
     args.instance = instance;
     args.restarted_after_crash = restarted_after_crash;
+    args.restart_times = restart_times;
     let exit_after = args.exit_after_ms;
     // Back after an update closed it. Not named test instances: their environment would be
     // lost and the restart would take the main instance's place.
@@ -307,10 +435,18 @@ fn main() -> Result<()> {
         tracing::warn!(error = %e, "restart after updates not registered");
     }
 
+    if by_signin_task {
+        wait_for_the_desktop();
+    }
     window::set_process_dpi_awareness_v2();
+    // Windows' one-time work for the first tooltip's text, off the UI thread.
+    pecofence_platform::tooltip::prepare_text();
     let _ole = OleGuard::init()?;
 
     let cell = app::App::create(args)?;
+    // Before Settings or the smart fence editor can ask for a WebView2 environment: its
+    // library's file is read into memory on a thread of its own, once the start is over.
+    settings_host::read_library_file_ahead();
     if let Some(ms) = exit_after {
         window::quit_after(ms);
     }
@@ -332,12 +468,25 @@ fn main() -> Result<()> {
     );
     // The next start reads this line as a normal end (`feedback::log_ends_normally`).
     log_file::written(EXIT_WAIT);
+    // The name goes here: the new version, and a PecoFence that is started while this process
+    // still waits below, would end as a second instance otherwise.
+    drop(held_legacy);
+    drop(held);
     if START_NEW_VERSION.load(std::sync::atomic::Ordering::Relaxed) {
-        // The new version starts once this one gave up its name: it would end as a second
-        // instance otherwise.
-        drop(held_legacy);
-        drop(held);
         start_new_version();
+        log_file::written(EXIT_WAIT);
+    }
+    // What was clicked right before the quit still starts (Windows took up to 5.9 s to start a
+    // program on a test box). Only the process stays for it: the fences and the tray icon are
+    // gone, the line of the end is written and the name is given up, so a PecoFence started
+    // meanwhile starts as any other.
+    if app::wait_for_opens(std::time::Duration::from_secs(10)) {
+        log_file::written(EXIT_WAIT);
+    }
+    // The menus' helpers end in order first: Windows ends what is left of them with this
+    // process. The wait for a helper that does not end is no stall of this thread.
+    pecofence_platform::hangwatch::ending();
+    if shell_host::end_at_quit() {
         log_file::written(EXIT_WAIT);
     }
     std::process::exit(code);

@@ -63,6 +63,9 @@ struct Slot {
     by: Vec<HWND>,
     /// The top the push wanted before the work area stopped it (`y` when nothing stopped it).
     want: i32,
+    /// It has no spot of its own here yet (`reflow_pushed_except`): it moves out of the others'
+    /// way after this pass.
+    settles: bool,
 }
 
 impl Slot {
@@ -314,7 +317,10 @@ fn rooms_below(slots: &[Slot]) -> (Vec<(HWND, i32)>, Vec<HWND>) {
                 && a.left < b.right
                 && b.left < a.right
                 && b.base >= a.base + a.title_h;
-            if below && b.role == Role::Held {
+            // One that settles moves out of the way after this pass: like a fence in the user's
+            // hands it limits nothing, and the fence above keeps its height until then (fitted
+            // to the room above it, that fence got shorter and the one that settles stayed).
+            if below && (b.role == Role::Held || b.settles) {
                 held_below = true;
             } else if below {
                 reach = reach.min(deepest[i] - down_slack(a, b));
@@ -489,6 +495,7 @@ impl App {
                     y: r.top,
                     by,
                     want: r.top,
+                    settles,
                 });
             }
         }
@@ -745,6 +752,7 @@ mod tests {
             y,
             by: Vec::new(),
             want: y,
+            settles: false,
         }
     }
 
@@ -1028,6 +1036,19 @@ mod tests {
         m.pushes = false;
         stack(&mut s, true);
         assert_eq!(ys(&s, &[2, 3]), vec![146, 420]);
+    }
+
+    /// Feedback #319: a fence that settles lands inside an open one, 200 px under its top. The
+    /// open one keeps its height (fitted to those 200 px, it got shorter and the other stayed).
+    #[test]
+    fn a_settling_fence_leaves_the_one_above_its_height() {
+        let mut s = vec![slot(1, 0, 100, 300, 300), slot(2, 0, 300, 200, 200)];
+        let m = get(&mut s, 2);
+        (m.role, m.pushes, m.lifts) = (Role::Fixed, false, false);
+        stack(&mut s, true);
+        assert_eq!(rooms_below(&s), (vec![(hwnd(1), 200 - 8)], vec![]));
+        get(&mut s, 2).settles = true;
+        assert_eq!(rooms_below(&s), (vec![], vec![hwnd(1)]));
     }
 
     #[test]

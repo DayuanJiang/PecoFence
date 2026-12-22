@@ -153,3 +153,34 @@ mod tests {
         assert_eq!(take_seen(), "");
     }
 }
+
+windows_core::link!("shell32.dll" "system" fn SHChangeNotifySuspendResume(suspend: windows_core::BOOL, pidl: *const core::ffi::c_void, recursive: windows_core::BOOL, reserved: u32) -> windows_core::BOOL);
+
+/// Lets Windows' file change notices flow again after a process died inside a file operation.
+/// While Windows deletes, copies or moves, its file operation holds the notices of the folders
+/// it works in back (`SHChangeNotifySuspendResume`) and lets them go when it is done. A process
+/// that dies inside the operation never lets them go: from then on Windows' desktop and every
+/// File Explorer window no longer follow their folders (a new file shows after F5 only), until
+/// Explorer starts again. Measured on Windows Server 2025 (build 26100) with the shell
+/// helper's process ended by a copy hook that crashed while a folder on the desktop was
+/// deleted: Windows' desktop listed no new file for the rest of Explorer's run, and kept the
+/// rows of files that were gone. The holds are counted: that one delete left two (two resumes
+/// for everything under the desktop's root brought the desktop back within 1.5 s, one did not;
+/// a resume for the desktop folder alone, or without "and everything below", changed nothing),
+/// and a resume with nothing held changes nothing (three in a row, then one hold and one resume:
+/// as it should be). This gives back what the dead process owed, twice over, since Windows does
+/// not say how many holds an operation has: a transfer between two folders may hold more than
+/// a delete. False when Windows refused.
+pub fn resume_after_lost_operation() -> bool {
+    /// Twice the two holds measured for a delete.
+    const RESUMES: u32 = 4;
+    // The desktop's root is the id list with no id in it: one empty entry.
+    let root = [0u8; 4];
+    // SAFETY: a valid, empty id list that outlives the calls.
+    (0..RESUMES).fold(true, |ok, _| {
+        ok & unsafe {
+            SHChangeNotifySuspendResume(false.into(), root.as_ptr().cast(), true.into(), 0)
+        }
+        .as_bool()
+    })
+}

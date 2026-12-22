@@ -142,6 +142,20 @@ pub(super) fn on_timer_tip(
 ) -> Option<isize> {
     let HandlerCtx { view, .. } = h;
     window::kill_timer(hwnd, TIMER_TIP);
+    // Windows still prepares the first text of the process on its own thread (a slow disk or
+    // an antivirus right after the PC started): the tip waits for that outside the UI thread
+    // and comes when it is over.
+    if !pecofence_platform::tooltip::text_ready() {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::info!(
+                retry_ms = TIP_RETRY_MS,
+                "infotip put off: Windows' first-text preparation is not over yet"
+            );
+        });
+        window::set_timer(hwnd, TIMER_TIP, TIP_RETRY_MS);
+        return Some(0);
+    }
     if let Ok(mut guard) = view.try_borrow_mut()
         && let Some(v) = guard.as_mut()
     {
@@ -299,6 +313,13 @@ pub(super) fn on_timer_peek_open(
             }
             v.peeking = true;
             v.pointer_peek = true;
+            if let Some((_, ms, again)) = h.peek_rest.take() {
+                tracing::debug!(
+                    ms,
+                    began_again = again,
+                    "hover expand: the pointer rested on the rolled title row for the short wait; opening"
+                );
+            }
             let pt = window::cursor_pos();
             let c = window::screen_to_client(hwnd, pt);
             v.peek_arrow_at = v
@@ -352,6 +373,28 @@ pub(super) fn on_timer_drag_peek(
             v.start_roll_anim(false);
             v.hover_raised = true;
             h.queue.push(Command::RaiseForHover(hwnd));
+        }
+    }
+    Some(0)
+}
+
+/// A drag rested on the pill of a tab that is not shown for the hover delay: that tab shows
+/// (`FenceViewState::drag_over_tab`), at once, without the swap's fade: the drag goes on over it.
+pub(super) fn on_timer_drag_tab(h: &HandlerCtx, hwnd: HWND) -> Option<isize> {
+    window::kill_timer(hwnd, TIMER_DRAG_TAB);
+    if let Ok(mut guard) = h.view.try_borrow_mut()
+        && let Some(v) = guard.as_mut()
+        && let Some(tab) = v.drag_tab_switch.take()
+    {
+        let there = v.tabs.iter().any(|t| t.id == tab);
+        let shown = !v.retired && there && tab != v.active && (!v.rolled_up || v.peeking);
+        tracing::debug!(%tab, shown, "a drag rested on another tab for the hover delay");
+        if shown {
+            v.tab_swap_at_once = true;
+            h.queue.push(Command::SwitchTab {
+                host: h.fence_id,
+                tab,
+            });
         }
     }
     Some(0)

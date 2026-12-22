@@ -33,6 +33,9 @@ pub(super) const TIMER_SCROLLBAR: usize = 34;
 pub(super) const TIMER_RENAME: usize = 35;
 /// Infotip delay (SPI_GETMOUSEHOVERTIME) after the pointer settles on an item / tab / button.
 pub(super) const TIMER_TIP: usize = 36;
+/// How soon a tip that waits for Windows' first-text preparation is tried again
+/// (`pecofence_platform::tooltip::text_ready`).
+pub(super) const TIP_RETRY_MS: u32 = 100;
 /// Infotip auto-pop (SPI_GETMESSAGEDURATION, default 5 s), comctl32's TTDT_AUTOPOP equivalent;
 /// TTF_TRACK tips do not pop on their own.
 pub(super) const TIMER_TIP_HIDE: usize = 38;
@@ -46,6 +49,8 @@ pub(super) const TIMER_SCROLL_REPEAT: usize = 41;
 /// A drag resting on a rolled fence's title unrolls it after the hover delay (Explorer's
 /// navigation pane spring-loads a collapsed folder under a drag the same way).
 pub(super) const TIMER_DRAG_PEEK: usize = 42;
+/// A drag rests on the pill of a tab that is not shown: that tab shows after the hover delay.
+pub(super) const TIMER_DRAG_TAB: usize = 64;
 /// A dragged icon rested on a place between the icons, which make room (`DropGap`).
 pub(super) const TIMER_DROP_ROOM: usize = 63;
 /// How long the pointer rests on a place before the icons make room there.

@@ -1,7 +1,8 @@
 # Owner round, third batch: texts of notices, of one settings card and of an empty fence.
 # --var Part=N|W|J (default all).
-#   N: after a crash inside ExplorerPatcher while a menu was built, the notice names the Windows
-#      menu entries that are off now and the tray menu that brings them back (any build).
+#   N: after a crash inside ExplorerPatcher while a menu was built, the notice names the setting
+#      of ExplorerPatcher to untick, and Windows' entries of the menus stay on: since the shell
+#      helper builds them, only three ends of the helper in ten minutes turn them off (any build).
 #   W: Settings › 布局与备份 in Simplified Chinese at the window's default size: the description of
 #      the 导出 / 导入配置文件 card is one line (it broke inside the word 电脑). Since the rows'
 #      descriptions are tips of their info marks, the line is read in the tip, with the pointer
@@ -16,7 +17,8 @@ if ($Part -match 'N') {
   PfStart
   PfQuit
   # A crashed run's shareable log as crashlog leaves it: the CRASH line names ExplorerPatcher's
-  # DLL as the faulting module and the menu that was being built (feedback.rs crashed_building_menu).
+  # DLL as the faulting module and the menu that was being built (0.5.5 turned Windows' entries off
+  # for that: feedback.rs crashed_building_menu, gone with the shell helper).
   $t = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.ffffffZ')
   Add-Content (ShareLog) "$t ERROR pecofence_platform::crashlog: CRASH (unhandled exception) code=0xc0000005 at=ExplorerPatcher.amd64.dll+0xc0c1 module_owner=other module_version=26100.8457.70.3 command=ItemMenu access=write stack=  ExplorerPatcher.amd64.dll+0xc0c1" -Encoding UTF8
   PfStart
@@ -24,8 +26,8 @@ if ($Part -match 'N') {
   Crop 'n-notice' 1180 600 420 260 | Out-Null
   $ep = PfWaitLog 'the crash was inside ExplorerPatcher' 5
   $off = PfWaitLog 'item menus are built without the Windows part' 2
-  Check 'N the start sees the crash inside ExplorerPatcher and builds menus without the Windows part' ([bool]$ep -and [bool]$off) "ep: $ep | off: $off"
-  Check 'N the notice names the setting and the tray menu' ($toast -match 'Register as shell extension' -and $toast -match 'tray menu') "toast: '$toast'"
+  Check 'N the start sees the crash inside ExplorerPatcher and leaves the Windows part of the item menus on' ([bool]$ep -and -not $off -and -not (Test-Path "$PfApp\config\windows-menu-off.marker")) "ep: $ep | off: $off | marker there=$(Test-Path ($PfApp + '\config\windows-menu-off.marker'))"
+  Check 'N the notice names the setting of ExplorerPatcher and sends nobody to the tray menu' ($toast -match 'Register as shell extension' -and $toast -notmatch 'tray menu') "toast: '$toast'"
   PfQuit
 }
 

@@ -81,7 +81,7 @@ function GpuMb([int]$id) {
   return @([math]::Round($d / 1MB, 1), [math]::Round($sh / 1MB, 1))
 }
 
-'build,run,second,group_ws_mb,app_ws_mb,app_commit_mb,children,children_ws_mb,gpu_dedicated_mb,gpu_shared_mb,threads,handles,cpu_s' | Set-Content "$Out\samples.csv" -Encoding UTF8
+'build,run,second,group_ws_mb,app_ws_mb,app_commit_mb,children,children_ws_mb,gpu_dedicated_mb,gpu_shared_mb,threads,handles,cpu_s,helper_ws_mb' | Set-Content "$Out\samples.csv" -Encoding UTF8
 $run = 0
 foreach ($b in $Order.Split(',')) {
   $run++
@@ -112,9 +112,11 @@ foreach ($b in $Order.Split(',')) {
     $appWs = $ws[$p.Id]
     $kids = @($ids | Where-Object { $_ -ne $p.Id })
     $kidWs = 0; foreach ($k in $kids) { if ($ws[$k]) { $kidWs += $ws[$k] } }
+    # The shell helper (pecofence-shell.exe) among them: other programs' menu extensions load there.
+    $helperWs = 0; foreach ($k in @(Get-Process pecofence-shell -ErrorAction SilentlyContinue | Where-Object { $kids -contains $_.Id } | ForEach-Object Id)) { if ($ws[$k]) { $helperWs += $ws[$k] } }
     $g = GpuMb $p.Id
     $mb = { param($v) [math]::Round($v / 1MB, 1) }
-    "$b,$run,$sec,$(& $mb ($appWs + $kidWs)),$(& $mb $appWs),$(& $mb $p.PrivateMemorySize64),$($kids.Count),$(& $mb $kidWs),$($g[0]),$($g[1]),$($p.Threads.Count),$($p.HandleCount),$([math]::Round($p.TotalProcessorTime.TotalSeconds, 2))" | Add-Content "$Out\samples.csv" -Encoding UTF8
+    "$b,$run,$sec,$(& $mb ($appWs + $kidWs)),$(& $mb $appWs),$(& $mb $p.PrivateMemorySize64),$($kids.Count),$(& $mb $kidWs),$($g[0]),$($g[1]),$($p.Threads.Count),$($p.HandleCount),$([math]::Round($p.TotalProcessorTime.TotalSeconds, 2)),$(& $mb $helperWs)" | Add-Content "$Out\samples.csv" -Encoding UTF8
     # Some use every five minutes: a fence rolls up and opens again.
     if ($sec -ge 300 * ($rolls + 1)) {
       $rolls++

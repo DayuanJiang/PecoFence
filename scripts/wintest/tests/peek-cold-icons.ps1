@@ -56,7 +56,20 @@ foreach ($f in @(Get-ChildItem -LiteralPath $Cold -File -Recurse)) {
   try { $f.Attributes = 'Normal'; [IO.File]::Move($f.FullName, $to); [IO.File]::SetLastWriteTime($to, $now.AddSeconds(-($n % 600))); $n++ } catch { }
 }
 Check 'about 1300 cold program copies named q…, j…, x…' ($n -ge 600) "files=$n in $([int]$t.Elapsed.TotalSeconds) s"
-Start-Sleep -Seconds 5
+# Windows is at work on the new files for five to six seconds after the copy: a small program that runs to its end
+# in 80 ms took 440 to 970 ms then (three boxes, every run), while the processors showed no load. PecoFence was
+# started five seconds after the copy, at the end of that time: one start of eight fell into it and took 1,073 ms,
+# every stage of it longer (the graphics device 167 ms for 16), where the others took 152 to 231 ms. It starts once
+# that small program is back at its speed three times in a row.
+$calm = 0; $busy = [Diagnostics.Stopwatch]::StartNew(); $runs = @()
+while ($calm -lt 3 -and $busy.Elapsed.TotalSeconds -lt 60) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $p = Start-Process "$env:WINDIR\System32\where.exe" -ArgumentList 'cmd' -WindowStyle Hidden -PassThru; $p.WaitForExit()
+  $ms = [int]$sw.ElapsedMilliseconds; $runs += $ms
+  if ($ms -lt 200) { $calm++ } else { $calm = 0 }
+  Start-Sleep -Milliseconds 300
+}
+Log "after the copy: a small program ran to its end in $($runs -join ', ') ms; Windows was calm again after $([math]::Round($busy.Elapsed.TotalSeconds, 1)) s"
 PfStart -Lang en
 Pf settings set tools.everything true | Out-Null
 Start-Sleep -Seconds 3

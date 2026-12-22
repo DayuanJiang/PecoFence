@@ -122,6 +122,9 @@ struct View {
     show_for_ms: u32,
     /// Nobody touched the card and its time ran out ([`Notice::timed_out`]).
     timed_out: bool,
+    /// The window that was in front when a click made the card the window in front
+    /// (`give_front_back`).
+    front_before: Option<HWND>,
 }
 
 impl View {
@@ -373,6 +376,7 @@ impl Notice {
             held: false,
             show_for_ms: SHOW_FOR_MS,
             timed_out: false,
+            front_before: None,
         }));
         shared.borrow_mut().redraw();
         *view.borrow_mut() = Some(shared.clone());
@@ -589,6 +593,7 @@ impl Notice {
 
 impl Drop for Notice {
     fn drop(&mut self) {
+        give_front_back(self.window.hwnd(), &self.view);
         self.view.borrow().shadow.hide();
         self.window.hide();
     }
@@ -606,6 +611,32 @@ fn press(hwnd: HWND, view: &Rc<RefCell<View>>, queue: &CommandQueue, hit: Notice
         // What the click opens should not wait for the exit fade.
         queue.push(Command::Notice(hwnd.0 as isize, NoticeEvent::Action));
     }
+}
+
+/// The card is about to be hidden. A click had made it the window in front (so that what the
+/// click opens may come to the front): hidden as that, Windows hands the front to the taskbar
+/// when no other program has a window open, and its Start button shows the keyboard focus and
+/// the tooltip 「Start」 (every card since 0.1.5). The window that was in front before the click
+/// is in front again instead: the desktop, on an empty one. Nothing when the click opened a
+/// window that is in front now, or the user went on to another one.
+fn give_front_back(hwnd: HWND, view: &RefCell<View>) {
+    // No borrow while the front changes: the card hears that it lost the keyboard.
+    let Some(front) = view.borrow_mut().front_before.take() else {
+        return;
+    };
+    let (in_front, there) = (
+        desktop::foreground_window() == hwnd,
+        desktop::is_window(front) && desktop::is_visible(front),
+    );
+    if in_front && there {
+        window::bring_to_front(front);
+    }
+    tracing::info!(
+        class = %desktop::class_name(front),
+        in_front,
+        there,
+        "notice that was clicked leaves: the window in front before the click gets the front back"
+    );
 }
 
 /// × or the timeout: the app hears of it, and drops the notice, once it has faded out.
@@ -633,6 +664,24 @@ fn handle(
             v.looks_changed(hwnd);
         }
     };
+    // A click on a card that is not in front brings it there (Windows' own answer to
+    // WM_MOUSEACTIVATE). Which window it takes the place of is kept for when the card goes:
+    // read while the pointer moves over the card, since Windows names no window in front
+    // any more by the time it asks about the click.
+    if m == msg::WM_MOUSEMOVE || m == msg::WM_MOUSEACTIVATE {
+        let front = desktop::foreground_window();
+        if !front.0.is_null() && front != hwnd {
+            view.borrow_mut().front_before = Some(front);
+        }
+        if m == msg::WM_MOUSEACTIVATE {
+            tracing::debug!(
+                named = !front.0.is_null(),
+                own = front == hwnd,
+                "notice clicked while it is not in front"
+            );
+            return None;
+        }
+    }
     // A card that is fading out, or kept for the next card's texts, takes no input.
     let inert = {
         let v = view.borrow();
@@ -786,6 +835,7 @@ fn handle(
                     // shows. Hiding sends messages back here: no borrow held.
                     v.shadow.hide();
                     drop(v);
+                    give_front_back(hwnd, view);
                     desktop::hide_window(hwnd);
                 } else if v.closing {
                     let event = if v.declined {

@@ -180,6 +180,11 @@ Shot "screen-light-$Lng"
 ParkMouse
 Start-Sleep -Seconds 1
 CheckPane 'light' @(244, 246, 252)
+# The backdrop for the player is decoded once per change, not again and again: with the decode on a
+# worker thread a set of a live wallpaper, which the cache does not keep, was decoded for ever
+# (140 times in the two seconds up to here) and the fences never got the pane.
+$decodes = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'backdrops ready why="live wallpaper"' }).Count
+Check 'the backdrop for that player is decoded a few times, not again and again' ($decodes -le 6) "decodes for the live wallpaper so far: $decodes"
 ClickPlain
 Check '保留 Liquid Glass closes the card and keeps the look' ((WaitGoneWin 'PecoFence.Notice' 4) -and (Pf settings get themeStyle) -match 'liquidGlass') "card='$(NoticeTitle)' themeStyle=$(Pf settings get themeStyle)"
 Check 'notices.json remembers the player' ((NoticesJson) -match '"liveWallpaperTold": \[ "standin.exe" \]') (NoticesJson)

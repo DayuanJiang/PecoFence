@@ -59,8 +59,23 @@ function IconMenu($fence, $name) {
   return @(Rows $script:Menu)
 }
 # The submenu a row of the open menu opens: clicks the row; its rows.
-function OpenSub($row) {
-  [G]::Click([int](($row.L + $row.R) / 2), [int](($row.T + $row.B) / 2))
+function OpenSub($row, $rows = @()) {
+  $m = Rect $script:Menu
+  if (@($rows).Count -gt 0 -and ($row.T -lt $m.T -or $row.B -gt $m.B)) {
+    # The row is outside the menu's window: a menu taller than the screen scrolls (a folder's
+    # menu on a box with twelve programs' entries has some sixty rows), and a click at the
+    # row's place goes beside the menu and closes it. The keyboard goes to the row: Down until
+    # the highlight is on it (the menu scrolls along), then Right.
+    $downs = 0; $lit = $null
+    for ($k = 0; $k -le @($rows).Count + 1 -and -not ($lit -and $lit.i -eq $row.i); $k++) {
+      [G]::Press(0x28); Start-Sleep -Milliseconds 40; $downs++
+      $lit = @(MenuRows $script:Menu | Where-Object { $_.state -band 0x80 }) | Select-Object -First 1
+    }
+    Log "the row '$($row.text)' is outside the menu's window (row $($row.T) to $($row.B), window $($m.T) to $($m.B)): reached with the keyboard, Down $downs times, the highlight on '$($lit.text)'"
+    [G]::Press(0x27)
+  } else {
+    [G]::Click([int](($row.L + $row.R) / 2), [int](($row.T + $row.B) / 2))
+  }
   for ($i = 0; $i -lt 30; $i++) {
     $sub = @([W]::Tops('#32768') | Where-Object { $_ -ne $script:Menu }) | Select-Object -First 1
     if ($sub) { Start-Sleep -Milliseconds 500; return @(Rows $sub) }
@@ -140,7 +155,7 @@ if ($Part -match 'P') {
     $subText = RowsText $sub
   }
   CloseMenus
-  $calls = @(Get-Content "$ExtDir\calls.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match 'host=pecofence\.exe' -and $_ -match 'InvokeCommand command' })
+  $calls = @(Get-Content "$ExtDir\calls.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match 'host=pecofence(-shell)?\.exe' -and $_ -match 'InvokeCommand command' })
   Check 'P the third entry of the submenu, clicked, reaches the extension as its third command' ($picked -and $calls.Count -eq 1 -and $calls[0] -match 'InvokeCommand command 2$') "clicked: '$picked'; submenu: $subText; calls: $(($calls -join ' / ') -replace 'ms=\d+ ', '')"
 
   Case 'P Send to still opens'
@@ -182,7 +197,15 @@ if ($Part -match 'R') {
   $bz = RegHas 'HKLM\SOFTWARE\Classes\Directory\shellex\ContextMenuHandlers\AABdzCtx'
   $zip7 = RegHas 'HKLM\SOFTWARE\Classes\Directory\shellex\ContextMenuHandlers\7-Zip'
   Check 'R Bandizip and 7-Zip are installed on this box' ($bz -and $zip7) "Bandizip: $bz; 7-Zip: $zip7"
-  Log "R Bandizip shell_ShowSubmenu: $((Get-ItemProperty 'HKCU:\Software\Bandizip' -ErrorAction SilentlyContinue).shell_ShowSubmenu)"
+  # Bandizip's cascaded menu with a dozen entries (feedback #275 had it so): its options are
+  # pf's, and its extension reads them when it is loaded. As installed its three entries stand
+  # in the menu itself. Switched on here, put back at the end.
+  $bzKey = 'HKCU:\Software\Bandizip'
+  $bzOn = @('shell_ShowSubmenu', 'shell_ArchivingAndDel', 'shell_ArchivingAndEmail', 'shell_AddtoZip', 'shell_ArchivingZipx', 'shell_ArchivingExe', 'shell_ArchivingTar', 'shell_ArchivingTgz', 'shell_ArchivingLzh', 'shell_ArchivingIso')
+  $bzWas = @{}
+  foreach ($n in $bzOn) { $bzWas[$n] = (Get-ItemProperty $bzKey -ErrorAction SilentlyContinue).$n }
+  Log "R Bandizip's options as they were: $((@($bzOn | ForEach-Object { "$_=$($bzWas[$_])" })) -join ' ')"
+  if (Test-Path $bzKey) { foreach ($n in $bzOn) { Set-ItemProperty $bzKey $n 1 -Type DWord } }
   SkStart
   Pf item move (Join-Path $PfDesk 'sk 文本.txt') (Join-Path $PfDesk 'sk 另一个.txt') (Join-Path $PfDesk 'sk 文件夹') --to SK | Out-Null
   Pf fence set SK sort name | Out-Null
@@ -230,11 +253,12 @@ if ($Part -match 'R') {
     $rows = @(IconMenu 'SK' 'sk 文件夹')
     $p = @($rows | Where-Object { $_.popup -and ($_.text -replace '&', '') -match "^($name)" }) | Select-Object -First 1
     if (-not $p) { Log "R ($name): no such entry in the folder's menu on this box"; CloseMenus; continue }
-    $sub = @(OpenSub $p)
+    $sub = @(OpenSub $p $rows)
     Check "R the submenu of $name opens with its entries" (@($sub | Where-Object { $_.text }).Count -ge 1) "$(RowsText $sub)"
     CloseMenus
   }
   PfQuit
+  if (Test-Path $bzKey) { foreach ($n in $bzOn) { if ($null -ne $bzWas[$n]) { Set-ItemProperty $bzKey $n ([int]$bzWas[$n]) -Type DWord } else { Remove-ItemProperty $bzKey $n -ErrorAction SilentlyContinue } } }
 }
 
 Case 'cleanup'

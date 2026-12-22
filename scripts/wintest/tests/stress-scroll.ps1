@@ -103,7 +103,10 @@ if ($Part -eq 'T') {
   Add-Content "$PfShots\scroll.tsv" $row -Encoding UTF8
   Check 'T the wheel scrolled the fence' ($draws.Count -ge 40) "$($draws.Count) content draws"
   # On the box (software rendering, 31 ms a frame): 2.4 ms before with Fluent, 5.3 ms with Liquid Glass.
-  $limit = if ($Style -eq 'fluent') { 1.3 } else { 3.2 }
+  # Fluent: 1.8 ms (1.3 until 2026-12-09). Test boxes differ by a fifth and more with the same build (0.93 to
+  # 0.96 ms on one standing box, 1.08 to 1.12 on another, 1.43 on a slow fleet box of the third whole-suite
+  # round, with three builds alike); 1.8 still catches a doubling and stays far under one frame at 144 Hz (6.9 ms).
+  $limit = if ($Style -eq 'fluent') { 1.8 } else { 3.2 }
   if (-not $View) { Check 'T at least 80 % of the scroll frames moved the picture they had' ($draws.Count -gt 0 -and $moved.Count -ge 0.8 * $draws.Count) "$($moved.Count) of $($draws.Count)" }
   if (-not $View -and -not $UiScale) { Check "T a scroll frame takes under $limit ms on average" ((Mean $ms) -lt $limit) "mean $(Mean $ms) ms, worst $worst ms, $over over 6.9 ms; moved the picture: $(Mean @($moved | ForEach-Object { Num $_ 'ms' })) ms, full draws: $(Mean @($all | ForEach-Object { Num $_ 'ms' })) ms" }
 }

@@ -844,6 +844,18 @@ fn a_list_change_moves_only_the_icons_near_the_viewport() {
     assert!(moving(8000) < 40, "{} glides", moving(8000));
 }
 
+/// 像桌面一样排列: the icons in the columns past the screen's right edge are out of sight, and
+/// a list change gives them no glide and no fade.
+#[test]
+fn icons_past_the_windows_width_are_out_of_sight() {
+    // A window 1,600 wide, cells 80 wide.
+    let seen = |x: f32| super::items::within_width(x, 80.0, 1600.0);
+    assert!(seen(0.0) && seen(1520.0));
+    assert!(seen(1599.0), "begins inside at the right edge");
+    assert!(!seen(1600.0) && !seen(20_000.0));
+    assert!(seen(-79.0) && !seen(-80.0));
+}
+
 /// A scroll bar that came with new icons is as strong as the strongest of them, and stays
 /// whole once the first is in: a picture that arrived 100 ms later is at 40 % then.
 #[test]

@@ -110,12 +110,19 @@ if ($Part -match 'S') {
   ParkMouse
 
   Case 'S an icon menu, closed without a choice: its menu object is kept'
-  $kept = LogCount "item menu: Windows' menu object stays until the next icon menu.*kept=true|kept=true.*item menu: Windows' menu object stays"
+  # Since 0.5.6 Windows' menu object is the shell helper's: it stays there until the rows of the
+  # next icon menu went out (the helper's line "the menu before let go menu=N") or for five
+  # minutes ("menu let go"). pecofence.exe's own line of 0.5.5 for it is gone with the object.
+  $letGo = LogCount 'pecofence_shell: menu let go'
   $m = RClickItem 'Shared' 'rm-report'
   Start-Sleep -Milliseconds 700
   [G]::Press(0x1B); Start-Sleep -Milliseconds 500; CloseMenus
   Start-Sleep -Milliseconds 600
-  Check 'S the menu came, and the log says its object stays' ($m -ne [IntPtr]::Zero -and (LogCount "item menu: Windows' menu object stays until the next icon menu.*kept=true|kept=true.*item menu: Windows' menu object stays") - $kept -eq 1) "menu=$m kept lines=$((LogCount 'kept=true') - 0)"
+  $built = "$(@(PfLogAll | Where-Object { $_ -match 'pecofence_shell: build: answered' }) | Select-Object -Last 1)"
+  $menuId = if ($built -match ' id=(\d+) ') { $Matches[1] } else { '' }
+  Start-Sleep -Milliseconds 1200
+  $gone = (LogCount "pecofence_shell: the menu before let go menu=$menuId ") + (LogCount 'pecofence_shell: menu let go') - $letGo
+  Check 'S the menu came, and its object stays in the shell helper: no line says that it was let go' ($m -ne [IntPtr]::Zero -and $menuId -and $gone -eq 0) "menu=$m, the helper's menu $menuId; lines that it was let go: $gone"
 
   Case 'S the icon is opened while that object is kept'
   $owners = LogCount 'open: the owner of what Windows shows for it'
@@ -155,6 +162,7 @@ if ($Part -match 'S') {
   $np = $null; for ($i = 0; $i -lt 40 -and -not $np; $i++) { Start-Sleep -Milliseconds 250; $np = Get-Process notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'rm-notes' } | Select-Object -First 1 }
   Start-Sleep -Milliseconds 800
   Check 'S 打开 in the menu of another icon opens it in front, with an owner of its own' ($m -ne [IntPtr]::Zero -and [bool]$np -and (Fg) -match 'rm-notes' -and (LogCount 'open: the owner of what Windows shows for it') - $owners -eq 1) "menu=$m notepad=$([bool]$np) foreground $(Fg)"
+  Check 'S the menu object of the first icon stayed until this menu''s rows went out' ($menuId -and (LogCount "pecofence_shell: the menu before let go menu=$menuId ") -eq 1) "lines 'the menu before let go menu=$menuId': $(LogCount "pecofence_shell: the menu before let go menu=$menuId ")"
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
   $sw = [Diagnostics.Stopwatch]::StartNew()
   PfQuit

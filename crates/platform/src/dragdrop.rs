@@ -9,10 +9,10 @@ use crate::wide::to_wide;
 use std::cell::RefCell;
 use std::path::Path;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use windows_core::{GUID, HRESULT, Interface, PCWSTR, Result};
 
-pub use crate::bindings::{IDataObject, POINTL};
+pub use crate::bindings::{IDataObject, IDropTarget, POINTL};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DropEffect {
@@ -360,6 +360,18 @@ unsafe extern "system" fn drop_(
     }
 }
 
+/// A drop target object of this thread's apartment that calls `handler`.
+fn drop_target_object(handler: Box<dyn DropHandler>) -> IDropTarget {
+    let object = Box::new(DropTargetObject {
+        vtbl: &VTBL,
+        refs: AtomicU32::new(1),
+        handler: RefCell::new(handler),
+    });
+    // SAFETY: the raw pointer is a valid COM object with one owned reference, which is
+    // transferred to the `IDropTarget` wrapper.
+    unsafe { IDropTarget::from_raw(Box::into_raw(object).cast()) }
+}
+
 /// Keeps a window registered as an OLE drop target. Revokes on drop.
 pub struct DropTargetRegistration {
     hwnd: HWND,
@@ -370,14 +382,7 @@ impl DropTargetRegistration {
     /// Registers `handler` as the drop target of `hwnd`. `OleInitialize` must have run on
     /// this thread.
     pub fn register(hwnd: HWND, handler: Box<dyn DropHandler>) -> Result<Self> {
-        let object = Box::new(DropTargetObject {
-            vtbl: &VTBL,
-            refs: AtomicU32::new(1),
-            handler: RefCell::new(handler),
-        });
-        // SAFETY: the raw pointer is a valid COM object with one owned reference, which is
-        // transferred to the `IDropTarget` wrapper.
-        let target: IDropTarget = unsafe { IDropTarget::from_raw(Box::into_raw(object).cast()) };
+        let target = drop_target_object(handler);
         // SAFETY: valid HWND and interface pointer.
         unsafe { RegisterDragDrop(hwnd, &target).ok()? };
         Ok(Self {
@@ -614,19 +619,24 @@ pub fn shell_folder_drop(
     pt: DragPoint,
     allowed: u32,
 ) -> Result<DropEffect> {
-    let w = to_wide(&folder.to_string_lossy());
+    // In `pecofence.exe` the target is the helper's, and its calls go there.
+    let (target, session) = match DROP_OUTSIDE.get().and_then(|run| run(folder)) {
+        Some(outside) => outside.map(|(target, session)| (target, Some(session)))?,
+        None => (folder_drop_target(folder)?, None),
+    };
     let pt = POINTL { x: pt.x, y: pt.y };
     let modifiers = key_state & !(MK_LBUTTON | MK_RBUTTON);
     // The button that carried the drag: the target remembers it from DragEnter / DragOver and
     // decides on its menu in Drop, when no button is down any more.
     let held = modifiers | if right_button { MK_RBUTTON } else { MK_LBUTTON };
     // SAFETY: standard IDropTarget protocol on the UI (STA) thread; every DragEnter is
-    // balanced by a Drop or a DragLeave; the strings outlive the calls.
-    unsafe {
-        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None)?;
-        let target: IDropTarget = item.BindToHandler(None, &BHID_SFUIObject)?;
+    // balanced by a Drop or a DragLeave.
+    let played = (|| unsafe {
         let mut effect = allowed;
         target.DragEnter(data, held, pt, &mut effect).ok()?;
+        if let Some(session) = &session {
+            session.entered();
+        }
         effect = allowed;
         let over = target.DragOver(held, pt, &mut effect);
         if over.is_err() || effect == 0 {
@@ -637,6 +647,101 @@ pub fn shell_folder_drop(
         effect = allowed;
         target.Drop(data, modifiers, pt, &mut effect).ok()?;
         Ok(DropEffect::from_raw(effect))
+    })();
+    if let Some(session) = &session {
+        session.over(played.as_ref().err());
+    }
+    played
+}
+
+/// The own drop target of `folder`: what a drop onto that folder's icon in Explorer runs.
+pub fn folder_drop_target(folder: &Path) -> Result<IDropTarget> {
+    let w = to_wide(&folder.to_string_lossy());
+    // SAFETY: plain COM calls; the string outlives them.
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None)?;
+        item.BindToHandler(None, &BHID_SFUIObject)
+    }
+}
+
+/// What keeps a drop target of the helper process: told when the target has taken
+/// `DragEnter`, and let go of when the drop is over.
+pub trait DropSession {
+    fn entered(&self);
+    /// The calls are over; `error`: the one that failed.
+    fn over(&self, error: Option<&windows_core::Error>);
+}
+
+/// Asks the helper process for the drop target of a folder. `None`: the process could not be
+/// created (nothing was asked of it). `Err`: it gave no target.
+pub type DropOutside =
+    Box<dyn Fn(&Path) -> Option<Result<(IDropTarget, Box<dyn DropSession>)>> + Send + Sync>;
+static DROP_OUTSIDE: OnceLock<DropOutside> = OnceLock::new();
+
+/// `pecofence.exe` at its start: from here on the target [`shell_folder_drop`] plays a drop
+/// on lives in the helper process (`pecofence-shell.exe --verb drop`). A folder's own drop
+/// target loads other programs' drag-and-drop handlers into its process; one that crashes or
+/// hangs takes the helper, and PecoFence stays. The calls go there as the calls of a drag's
+/// source go to a drop target in another program, so the source of the data sees them as
+/// part of the drop it waits for. The helper sets nothing and has the target in itself.
+pub fn set_drop_outside(run: DropOutside) {
+    let _ = DROP_OUTSIDE.set(run);
+}
+
+type RawStream = *mut core::ffi::c_void;
+windows_core::link!("shlwapi.dll" "system" fn SHCreateMemStream(init: *const u8, len: u32) -> RawStream);
+windows_core::link!("shlwapi.dll" "system" fn IStream_Size(stream: RawStream, size: *mut u64) -> HRESULT);
+windows_core::link!("shlwapi.dll" "system" fn IStream_Reset(stream: RawStream) -> HRESULT);
+windows_core::link!("shlwapi.dll" "system" fn IStream_Read(stream: RawStream, to: *mut u8, len: u32) -> HRESULT);
+windows_core::link!("ole32.dll" "system" fn CoMarshalInterface(stream: RawStream, iid: *const GUID, unknown: *mut core::ffi::c_void, context: u32, reserved: *const core::ffi::c_void, flags: u32) -> HRESULT);
+windows_core::link!("ole32.dll" "system" fn CoUnmarshalInterface(stream: RawStream, iid: *const GUID, out: *mut *mut core::ffi::c_void) -> HRESULT);
+
+/// A memory stream over a copy of `bytes`, released when dropped.
+fn memory_stream(bytes: &[u8]) -> Result<windows_core::IUnknown> {
+    // SAFETY: the bytes are copied; a null return is no stream.
+    let raw = unsafe { SHCreateMemStream(bytes.as_ptr(), bytes.len() as u32) };
+    if raw.is_null() {
+        return Err(E_FAIL.into());
+    }
+    // SAFETY: a stream with one reference, which this value takes over.
+    Ok(unsafe { windows_core::IUnknown::from_raw(raw) })
+}
+
+/// `target` as a packet that one other process on this PC turns into its own reference to it
+/// (`CoMarshalInterface`): the target stays in this process, on the calling thread, which must
+/// run a message loop for its calls to come in.
+pub fn marshal_drop_target(target: &IDropTarget) -> Result<Vec<u8>> {
+    let stream = memory_stream(&[])?;
+    let raw = stream.as_raw();
+    // SAFETY: a live stream and object; MSHCTX_LOCAL (0), MSHLFLAGS_NORMAL (0); the buffer
+    // has the length asked for.
+    unsafe {
+        CoMarshalInterface(
+            raw,
+            &IDropTarget::IID,
+            target.as_raw(),
+            0,
+            core::ptr::null(),
+            0,
+        )
+        .ok()?;
+        let mut size = 0u64;
+        IStream_Size(raw, &mut size).ok()?;
+        let mut packet = vec![0u8; size as usize];
+        IStream_Reset(raw).ok()?;
+        IStream_Read(raw, packet.as_mut_ptr(), packet.len() as u32).ok()?;
+        Ok(packet)
+    }
+}
+
+/// The drop target of a packet [`marshal_drop_target`] made in another process.
+pub fn unmarshal_drop_target(packet: &[u8]) -> Result<IDropTarget> {
+    let stream = memory_stream(packet)?;
+    let mut out = core::ptr::null_mut();
+    // SAFETY: a live stream; on success `out` holds one reference, which the value takes over.
+    unsafe {
+        CoUnmarshalInterface(stream.as_raw(), &IDropTarget::IID, &mut out).ok()?;
+        Ok(IDropTarget::from_raw(out))
     }
 }
 
@@ -661,8 +766,19 @@ pub fn is_archive_path(path: &Path) -> bool {
 /// working directory). Keep it for one hover, and call without holding a view's RefCell borrow:
 /// Shell extensions may pump messages. Dropping opens the dragged files and folders, never
 /// transfers them.
+///
+/// The Shell's target lives on a thread of its own ([`ElsewhereTarget`]) and is called from
+/// here through COM. Windows opens the program's file when a drag comes over the target and
+/// starts the program inside the drop, and both wait for whatever keeps that file's open
+/// waiting: an antivirus that had not seen the file yet held a drop 2.9 s on a test PC, on
+/// the thread of the windows. Inside a call this thread runs its message loop, so the fences
+/// paint and answer meanwhile. For a drag that began in a fence the keys and the mouse stay
+/// in the queue until the call has come back (its loop is on this thread and waits for
+/// them, [`calls_pump`]); for one from another program they are handled like the rest. The
+/// source of the drag waits for the call as before, and sees the target's questions as
+/// part of its own drag.
 pub struct ShortcutDropTarget {
-    target: IDropTarget,
+    elsewhere: ElsewhereTarget,
     entered: bool,
     button: u32,
 }
@@ -701,17 +817,16 @@ impl ShortcutDropTarget {
         }
         // Resolve only to check the target type. Bind the link (or the program) itself, so
         // the Shell keeps its saved arguments, working directory and launch behaviour.
-        let path = to_wide(&shortcut.to_string_lossy());
-        // SAFETY: COM is initialized on the UI STA and the string outlives the call.
-        let target: Result<IDropTarget> = unsafe {
-            match SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(path.as_ptr()), None) {
-                Ok(item) => item.BindToHandler(None, &BHID_SFUIObject),
-                Err(e) => Err(e),
-            }
-        };
-        let target = target.map_err(|_| "the Shell gave no drop target")?;
+        let began = std::time::Instant::now();
+        let elsewhere = ElsewhereTarget::bind(shortcut);
+        let (ms, bound) = (began.elapsed().as_millis() as u64, elsewhere.is_ok());
+        tracing::debug!(
+            ms,
+            bound,
+            "program under a drag: its drop target on a thread of its own"
+        );
         Ok(Self {
-            target,
+            elsewhere: elsewhere.map_err(|_| "the Shell gave no drop target")?,
             entered: false,
             button: MK_LBUTTON,
         })
@@ -733,12 +848,15 @@ impl ShortcutDropTarget {
         // The final hover check happens after button-up. The Shell remembers which
         // button carried the drag from DragEnter/DragOver, not from Drop.
         let keys = keys | self.button;
-        // SAFETY: one DragEnter per hover, balanced by Drop or DragLeave on this STA.
+        let target = self.elsewhere.target();
+        let _pump = calls_pump();
+        // SAFETY: one DragEnter per hover, balanced by Drop or DragLeave, on the target's
+        // own thread through COM.
         let result = unsafe {
             if self.entered {
-                self.target.DragOver(keys, point, &mut effect)
+                target.DragOver(keys, point, &mut effect)
             } else {
-                let result = self.target.DragEnter(data, keys, point, &mut effect);
+                let result = target.DragEnter(data, keys, point, &mut effect);
                 self.entered = result.is_ok();
                 result
             }
@@ -765,35 +883,273 @@ impl ShortcutDropTarget {
         // 1809 that menu took no key after a right-button drag from File Explorer, so Esc did
         // not close it (#219), unless the state of the mouse buttons is read first. Measured
         // with the suite line drop-on-program-D on build 17763: 4 of 4 runs fail without this
-        // read, 3 of 3 pass with it, although the read finds both buttons up by then.
-        let buttons_synced = crate::window::sync_mouse_buttons();
-        tracing::debug!(
-            buttons_synced,
-            "drop on a program: handing the drop to the shell"
+        // read, 3 of 3 pass with it, although the read finds both buttons up by then. The
+        // target's thread reads it, where the menu comes from.
+        self.elsewhere.drop_comes();
+        let began = std::time::Instant::now();
+        let target = self.elsewhere.target();
+        let own_loop = OWN_DRAG_LOOPS.get() > 0;
+        // The line without the one after it: a Drop that has not come back. Its thread then
+        // stays, and the fences go on.
+        tracing::info!(
+            own_loop,
+            "drop on a program: Windows' Drop is called on the target's own thread (own_loop: the drag began in a fence, the keys and the mouse wait for the call)"
         );
+        let _pump = calls_pump();
         // SAFETY: a successful DragEnter preceded this Drop; data lives through the call.
-        unsafe {
-            self.target
-                .Drop(
-                    data,
-                    keys & !(MK_LBUTTON | MK_RBUTTON),
-                    POINTL { x: pt.x, y: pt.y },
-                    &mut effect,
-                )
-                .ok()?;
-        }
+        let dropped = unsafe {
+            target.Drop(
+                data,
+                keys & !(MK_LBUTTON | MK_RBUTTON),
+                POINTL { x: pt.x, y: pt.y },
+                &mut effect,
+            )
+        };
+        let (ms, ok) = (began.elapsed().as_millis() as u64, dropped.is_ok());
+        tracing::info!(
+            ms,
+            ok,
+            "drop on a program: the shell's Drop ran on the target's own thread; this thread ran its message loop meanwhile"
+        );
+        dropped.ok()?;
         Ok(DropEffect::from_raw(
             effect & allowed & (DROPEFFECT_COPY | DROPEFFECT_LINK) as u32,
         ))
     }
 }
 
+thread_local! {
+    /// How many drag loops of our own run on this thread ([`do_drag_drop`]).
+    static OWN_DRAG_LOOPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The message loop this thread runs inside a call to a target of another thread. A drag
+/// that began in a fence has its loop on this thread, and that loop waits for the button to
+/// go up and for Esc: then the keys and the mouse stay in the queue (handled inside the
+/// call, the release never reached the loop and the drop came when the mouse next moved).
+/// A drag that began in another program has its loop there: every message is handled, so a
+/// click on a fence does not wait for Windows' call.
+fn calls_pump() -> Result<crate::com::CallsPump> {
+    if OWN_DRAG_LOOPS.get() > 0 {
+        crate::com::CallsPump::start_without_input()
+    } else {
+        crate::com::CallsPump::start()
+    }
+}
+
+/// Thread messages of an [`ElsewhereTarget`]'s thread: a Drop is about to be called; the
+/// calls are over.
+const DROP_COMES: u32 = WM_APP as u32 + 1;
+const DROP_CALLS_OVER: u32 = WM_APP as u32 + 2;
+
+/// The shell's drop target of a program file, a shortcut to one or a zip on a thread of its
+/// own, called from the thread that made it through COM. What the target does inside its
+/// calls (open the file, start the program, show the menu of a right-button drop) it does on
+/// that thread.
+struct ElsewhereTarget {
+    target: Option<IDropTarget>,
+    thread: u32,
+}
+
+/// What the thread hands back: the target as a marshalled packet and the thread's id, or
+/// the error's code.
+type Bound = std::result::Result<(Vec<u8>, u32), i32>;
+
+impl ElsewhereTarget {
+    /// The calling thread's messages are handled while the thread binds the target (some
+    /// milliseconds; 5 s at most).
+    fn bind(path: &Path) -> Result<Self> {
+        let (tell, told) = crate::com::sta_channel::<Bound>();
+        let path = path.to_path_buf();
+        std::thread::Builder::new()
+            .name("pecofence-program-drop".into())
+            .spawn(move || elsewhere_thread(&path, &tell))
+            .map_err(|_| windows_core::Error::from(E_FAIL))?;
+        let (packet, thread) = told
+            .recv_within(Some(std::time::Duration::from_secs(5)))
+            .map_err(|_| windows_core::Error::from(E_FAIL))?
+            .map_err(|code| windows_core::Error::from(HRESULT(code)))?;
+        let target = unmarshal_drop_target(&packet);
+        if target.is_err() {
+            // SAFETY: plain FFI call; the thread ends.
+            unsafe {
+                let _ = PostThreadMessageW(thread, DROP_CALLS_OVER, WPARAM(0), LPARAM(0));
+            }
+        }
+        Ok(Self {
+            target: Some(target?),
+            thread,
+        })
+    }
+
+    fn target(&self) -> &IDropTarget {
+        self.target.as_ref().expect("held until dropped")
+    }
+
+    /// Before the Drop is called: the thread reads the state of the mouse buttons.
+    fn drop_comes(&self) {
+        // SAFETY: plain FFI call.
+        unsafe {
+            let _ = PostThreadMessageW(self.thread, DROP_COMES, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+impl Drop for ElsewhereTarget {
+    fn drop(&mut self) {
+        // At a quit the target is left as it is: letting it go is a call to its thread, which
+        // may be inside Windows' Drop and answer when that is through.
+        if crate::window::quit_posted() {
+            std::mem::forget(self.target.take());
+        }
+        self.target.take();
+        // SAFETY: plain FFI call.
+        unsafe {
+            let _ = PostThreadMessageW(self.thread, DROP_CALLS_OVER, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Drops that are with Windows on a target's own thread right now. The exit of the program
+/// waits for these as for an open: a quit gives up the call the thread of the windows made,
+/// and the end of the process would end the thread before the program has its files.
+static DROPS_WITH_WINDOWS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many drops onto a program are with Windows right now.
+pub fn program_drops_with_windows() -> usize {
+    DROPS_WITH_WINDOWS.load(Ordering::SeqCst)
+}
+
+/// Hands every call on to the shell's target, on the thread that has it.
+struct HandsOn(IDropTarget);
+
+impl DropHandler for HandsOn {
+    fn drag_enter(
+        &mut self,
+        data: &IDataObject,
+        key_state: u32,
+        pt: DragPoint,
+        allowed: u32,
+    ) -> DropEffect {
+        let (mut effect, point) = (allowed, POINTL { x: pt.x, y: pt.y });
+        // SAFETY: the IDropTarget protocol, as the caller keeps it.
+        if unsafe { self.0.DragEnter(data, key_state, point, &mut effect) }.is_ok() {
+            DropEffect::from_raw(effect)
+        } else {
+            DropEffect::None
+        }
+    }
+
+    fn drag_over(&mut self, key_state: u32, pt: DragPoint, allowed: u32) -> DropEffect {
+        let (mut effect, point) = (allowed, POINTL { x: pt.x, y: pt.y });
+        // SAFETY: as above.
+        if unsafe { self.0.DragOver(key_state, point, &mut effect) }.is_ok() {
+            DropEffect::from_raw(effect)
+        } else {
+            DropEffect::None
+        }
+    }
+
+    fn drag_leave(&mut self) {
+        // SAFETY: as above.
+        unsafe {
+            let _ = self.0.DragLeave();
+        }
+    }
+
+    fn drop(
+        &mut self,
+        data: &IDataObject,
+        key_state: u32,
+        pt: DragPoint,
+        allowed: u32,
+    ) -> DropEffect {
+        let (mut effect, point) = (allowed, POINTL { x: pt.x, y: pt.y });
+        DROPS_WITH_WINDOWS.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: as above.
+        let dropped = unsafe { self.0.Drop(data, key_state, point, &mut effect) };
+        DROPS_WITH_WINDOWS.fetch_sub(1, Ordering::SeqCst);
+        tracing::debug!(
+            ok = dropped.is_ok(),
+            "drop on a program: Windows' Drop is back on the target's own thread"
+        );
+        if dropped.is_ok() {
+            DropEffect::from_raw(effect)
+        } else {
+            DropEffect::None
+        }
+    }
+}
+
+/// The thread of an [`ElsewhereTarget`]: binds the target, hands it over and runs a message
+/// loop, in which the calls arrive. It ends when the calls are over: at once after a hover
+/// alone, and after a Drop 5 s later, once no window of it is on screen (a zip that takes
+/// the dropped files shows its progress from here).
+fn elsewhere_thread(path: &Path, tell: &crate::com::StaSender<Bound>) {
+    let _ole = crate::com::OleGuard::init();
+    // What goes to the other thread is an object of this thread that hands each call on. The
+    // shell's own target of a shortcut may be called from any thread and then runs on the
+    // caller's: handed over itself, its DragEnter ran on the thread of the windows again.
+    let bound = folder_drop_target(path).and_then(|shell| {
+        let target = drop_target_object(Box::new(HandsOn(shell)));
+        marshal_drop_target(&target).map(|packet| (target, packet))
+    });
+    // SAFETY: plain FFI call.
+    let thread = unsafe { GetCurrentThreadId() };
+    let _target = match bound {
+        Ok((target, packet)) => {
+            tell.send(Ok((packet, thread)));
+            target
+        }
+        Err(error) => {
+            tell.send(Err(error.code().0));
+            return;
+        }
+    };
+    let has_window = || {
+        crate::desktop::top_level_windows().into_iter().any(|w| {
+            // SAFETY: plain FFI call.
+            crate::desktop::is_visible(w) && unsafe { GetWindowThreadProcessId(w, None) } == thread
+        })
+    };
+    let (mut msg, mut dropped, mut over) = (MSG::default(), false, false);
+    // SAFETY: this thread's own message loop; `msg` is a live out-struct.
+    unsafe {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            let of_thread = msg.hwnd.0.is_null();
+            if of_thread && msg.message == DROP_COMES {
+                dropped = true;
+                let buttons_synced = crate::window::sync_mouse_buttons();
+                tracing::debug!(
+                    buttons_synced,
+                    "drop on a program: handing the drop to the shell"
+                );
+            } else if of_thread && msg.message == DROP_CALLS_OVER {
+                if !dropped {
+                    break;
+                }
+                over = true;
+                SetTimer(None, 0, 5000, None);
+            } else if of_thread && msg.message == WM_TIMER as u32 && over {
+                if !has_window() {
+                    break;
+                }
+            } else {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+    tracing::debug!(dropped, "drop on a program: the target's own thread ends");
+}
+
 impl Drop for ShortcutDropTarget {
     fn drop(&mut self) {
         if self.entered {
+            let _pump = calls_pump();
             // SAFETY: balance an entered hover when it leaves, is rejected or is cancelled.
             unsafe {
-                let _ = self.target.DragLeave();
+                let _ = self.elsewhere.target().DragLeave();
             }
         }
     }
@@ -1087,23 +1443,44 @@ pub fn data_object_for_paths(paths: &[&Path]) -> Result<IDataObject> {
     if paths.is_empty() {
         return Err(windows_core::Error::from_hresult(E_INVALIDARG));
     }
-    let pidls = id_lists_of(paths);
-    let bound = (|| -> Result<IDataObject> {
-        if pidls.is_empty() {
-            return Err(windows_core::Error::from_hresult(E_FAIL));
+    data_object_for_parsed(&parse_files(paths))
+}
+
+/// The shell's id lists of a set of files ([`parse_files`]), freed with it.
+pub struct ParsedFiles(Vec<LPCITEMIDLIST>);
+
+// SAFETY: an id list is a block of the shell's memory that names an item; nothing in it belongs
+// to the thread that parsed it, and it is freed with `ILFree` from any thread.
+unsafe impl Send for ParsedFiles {}
+
+impl Drop for ParsedFiles {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            // SAFETY: each id list came from the shell's parse and is freed once, here.
+            unsafe { ILFree(Some(*p)) };
         }
-        // SAFETY: the array copies the id lists; BHID_DataObject yields the folder's data object
-        // for exactly these items.
-        unsafe {
-            let array: IShellItemArray = SHCreateShellItemArrayFromIDLists(&pidls)?;
-            array.BindToHandler(None, &BHID_DataObject)
-        }
-    })();
-    for p in pidls {
-        // SAFETY: each pidl came from SHParseDisplayName.
-        unsafe { ILFree(Some(p)) };
     }
-    bound
+}
+
+/// Has the shell find `paths` (unknown ones are skipped). For a file on a share the shell asks
+/// its server, which can take as long as the network waits: callers with such files do this on
+/// a thread of their own and make the data object ([`data_object_for_parsed`]) where they
+/// need it.
+pub fn parse_files(paths: &[&Path]) -> ParsedFiles {
+    ParsedFiles(id_lists_of(paths))
+}
+
+/// [`data_object_for_paths`] for files that are parsed already.
+pub fn data_object_for_parsed(files: &ParsedFiles) -> Result<IDataObject> {
+    if files.0.is_empty() {
+        return Err(windows_core::Error::from_hresult(E_FAIL));
+    }
+    // SAFETY: the array copies the id lists; BHID_DataObject yields the folder's data object
+    // for exactly these items.
+    unsafe {
+        let array: IShellItemArray = SHCreateShellItemArrayFromIDLists(&files.0)?;
+        array.BindToHandler(None, &BHID_DataObject)
+    }
 }
 
 /// A data object of `text` alone (`CF_UNICODETEXT`), with `url` also as a browser link
@@ -1135,7 +1512,7 @@ pub fn data_object_for_text(text: &str, url: bool) -> Result<IDataObject> {
 }
 
 /// Puts `bytes` on `data` as format `fmt` in a new HGLOBAL (the data object owns it then).
-fn set_hglobal(data: &IDataObject, fmt: &FORMATETC, bytes: &[u8]) -> Result<()> {
+pub(crate) fn set_hglobal(data: &IDataObject, fmt: &FORMATETC, bytes: &[u8]) -> Result<()> {
     windows_core::link!("kernel32.dll" "system" fn GlobalAlloc(uflags: u32, dwbytes: usize) -> HGLOBAL);
     windows_core::link!("kernel32.dll" "system" fn GlobalFree(hmem: HGLOBAL) -> HGLOBAL);
     // SAFETY: standard GlobalAlloc / GlobalLock / SetData protocol; on success the data object
@@ -1238,6 +1615,7 @@ pub fn do_drag_drop(
     );
     let source = skip_drop.map(|skip| new_drop_source(data, skip, describe));
     let mut effect: u32 = 0;
+    OWN_DRAG_LOOPS.set(OWN_DRAG_LOOPS.get() + 1);
     // SAFETY: valid HWND and interfaces; a null IDropSource asks the shell for its default one.
     let hr = unsafe {
         SHDoDragDrop(
@@ -1250,6 +1628,7 @@ pub fn do_drag_drop(
             &mut effect,
         )
     };
+    OWN_DRAG_LOOPS.set(OWN_DRAG_LOOPS.get().saturating_sub(1));
     if hr.is_err() {
         tracing::warn!(error = %windows_core::Error::from_hresult(hr), "SHDoDragDrop failed");
     }

@@ -7,7 +7,8 @@
 # prompt is ended.
 #   1  the fences alone on the desktop: a double-click on a program and on a shortcut, Enter,
 #      Enter on two selected, the menu's Open, Run as administrator in the menu and by
-#      Ctrl+Shift+Enter, a Peek search row of a fence and of the whole computer (Everything)
+#      Ctrl+Shift+Enter, a Windows entry of the menu (it runs in the helper pecofence-shell.exe),
+#      a Peek search row of a fence and of the whole computer (Everything)
 #   2  another program's window open and in front before each way: a double-click, a double-click
 #      and Ctrl+Shift+Enter during a Peek, the two Peek search rows
 # The prompt is on the secure desktop, where no program in pf's session can press a key or end
@@ -94,7 +95,7 @@ function UaEnd($where) {
 # After a way: Windows' box about a prompt that was ended from outside, an open menu, a Peek.
 function UaTidy() {
   Start-Sleep -Milliseconds 400
-  foreach ($d in @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -eq 'pecofence' })) { [W]::PostMessageW($d, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+  foreach ($d in @([W]::Tops('#32770') | Where-Object { [W]::ProcOf($_) -match '^pecofence(-shell)?$' })) { [W]::PostMessageW($d, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
   CloseMenus
   for ($i = 0; $i -lt 3 -and [G]::IsWindowVisible([G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value)); $i++) { [G]::Press(0x1B); Start-Sleep -Milliseconds 500 }
   Start-Sleep -Milliseconds 300
@@ -165,6 +166,12 @@ $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 Check 'the test programs are built' ((Test-Path "$PfRun\ua-target.exe") -and (Test-Path "$PfRun\ua-other.exe")) ''
 Copy-Item "$PfRun\ua-target.exe" "$PfDesk\ua-admin.exe"
 $sc = (New-Object -ComObject WScript.Shell).CreateShortcut("$PfDesk\ua-link.lnk"); $sc.TargetPath = "$PfRun\ua-target.exe"; $sc.Save()
+# A kind of file whose Windows entry "PF ask test" starts the program: the entry runs in the
+# helper (pecofence-shell.exe), which has to bring its own owner window to the front first.
+& reg.exe add 'HKCU\Software\Classes\.uatest' /ve /d 'PfUaTest' /f | Out-Null
+& reg.exe add 'HKCU\Software\Classes\PfUaTest\shell\pfask' /ve /d 'PF ask test' /f | Out-Null
+& reg.exe add 'HKCU\Software\Classes\PfUaTest\shell\pfask\command' /ve /d "`"$PfRun\ua-target.exe`"" /f | Out-Null
+Set-Content "$PfDesk\ua-entry.uatest" 'x' -Encoding ASCII
 # A program in no fence, for the search row of the whole computer.
 $UaFar = "$PfDocs\pf-uac-284"
 New-Item -ItemType Directory -Force $UaFar | Out-Null
@@ -184,7 +191,7 @@ Pf fence set --all sort name | Out-Null
 Start-Sleep -Milliseconds 1500
 CloseNotice | Out-Null
 $names = @(PfJson item list --fence UA | ForEach-Object { $_.name }) -join ', '
-Check 'the fence UA holds the program and the shortcut' ($names -eq 'ua-admin, ua-link') "UA: $names"
+Check 'the fence UA holds the program, the file with the entry and the shortcut' ($names -eq 'ua-admin, ua-entry, ua-link') "UA: $names"
 $UaPid = (Get-Process pecofence | Select-Object -First 1).Id
 
 Case '1 the fences alone on the desktop'
@@ -201,6 +208,7 @@ UaWay 'Enter on two selected icons' { UaSel 'ua-admin'; [G]::KeyDown(0x11); $p =
 UaWay 'Open in the menu' { UaSel 'ua-admin'; $m = RClickItem 'UA' 'ua-admin'; MenuPick '^Open' $m | Out-Null }
 UaWay 'Run as administrator in the menu' { UaSel 'ua-admin'; $m = RClickItem 'UA' 'ua-admin'; MenuPick '^Run as administrator' $m | Out-Null }
 UaWay 'Ctrl+Shift+Enter' { UaSel 'ua-admin'; UaKeys }
+UaWay 'a Windows entry of the menu' { $m = RClickItem 'UA' 'ua-entry'; MenuPick '^PF ask test' $m | Out-Null }
 UaWay 'a Peek search row of a fence' { UaSearch 'ua-admin' { DeskClick 1500 820 | Out-Null }; [G]::Press(0x0D) }
 if ($UaEv) {
   UaWay 'a Peek search row of the whole computer' { UaSearch 'uafar284' { DeskClick 1500 820 | Out-Null }; Start-Sleep -Seconds 2; [G]::Press(0x0D) }
@@ -219,12 +227,44 @@ if ($UaEv) {
   UaWay 'with another window open, a Peek search row of the whole computer' { UaSearch 'uafar284' { UaOther }; Start-Sleep -Seconds 2; [G]::Press(0x0D) }
 }
 
+# --var Held=2: six ways once more, that many times, while the open of Windows' prompt program
+# (consent.exe) is kept waiting 600 ms (assets\hold-open.ps1), as a cold start, a virus scan or a
+# busy disk keep it: the prompt then comes after what PecoFence does in the first tenths of a second
+# after the open. Round 2026-12-07, a Hyper-V guest: once in ten runs the prompt of a Peek search row
+# waited minimized in the taskbar; with the hold it does every time (0.5.5 too): the Peek ends 0.1 s
+# after the open and the foreground goes to the window that had it before, so the owner Windows got
+# no longer belongs to the foreground window when the prompt comes. The other ways keep it in front.
+if ($Held) {
+  Case '2H the ways once more while Windows is slow to bring its prompt'
+  $script:UaHoldN = 0
+  function UaHeld($name, [scriptblock]$act) {
+    $script:UaHoldN++
+    $out = "$PfRun\ua-hold-$($script:UaHoldN).txt"
+    Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\pf\kit\assets\hold-open.ps1', '-Path', 'C:\Windows\System32\consent.exe', '-HoldMs', '600', '-Out', $out -WindowStyle Hidden
+    for ($i = 0; $i -lt 100 -and -not (Test-Path $out); $i++) { Start-Sleep -Milliseconds 100 }
+    UaWay "prompt held, $name" $act
+    Log "hold for '$name': $((Get-Content $out -ErrorAction SilentlyContinue) -join ' / ')"
+    Start-Sleep -Seconds 2
+  }
+  foreach ($n in 1..([int]$Held)) {
+    UaHeld "$n with another window open, a double-click on a program" { UaOther; $p = UaPt 'ua-admin'; DoubleClick $p[0] $p[1] }
+    UaHeld "$n with another window open, a double-click during a Peek" { UaOther; PeekKey; Start-Sleep -Seconds 1; $p = UaPt 'ua-admin'; DoubleClick $p[0] $p[1] }
+    UaHeld "$n with another window open, Ctrl+Shift+Enter during a Peek" { UaOther; PeekKey; Start-Sleep -Seconds 1; UaSel 'ua-admin'; UaKeys }
+    UaHeld "$n with another window open, a Peek search row of a fence" { UaSearch 'ua-admin' { UaOther }; [G]::Press(0x0D) }
+    UaHeld "$n the fences in front, a double-click on a program" { DeskClick 1500 820 | Out-Null; $p = UaPt 'ua-admin'; DoubleClick $p[0] $p[1] }
+    UaHeld "$n the fences in front, a Peek search row of a fence" { UaSearch 'ua-admin' { DeskClick 1500 820 | Out-Null }; [G]::Press(0x0D) }
+  }
+}
+
 Case 'afterwards'
 Start-Sleep -Seconds 1
 $pidNow = @(Get-Process pecofence -ErrorAction SilentlyContinue | ForEach-Object Id) -join ','
 Check 'PecoFence is the same process' ($pidNow -eq "$UaPid") "process $pidNow (was $UaPid)"
-# The hidden window an open hands Windows as the owner goes when the open has ended.
-$left = [Uac284]::Count($UaPid, 'Static')
+# The hidden window an open hands Windows as the owner goes when a window of another program is in
+# front, 3 s after the open at the latest (Windows' "open with" window looks at it after the call
+# has come back).
+$left = 1
+for ($i = 0; $i -lt 16 -and $left; $i++) { Start-Sleep -Milliseconds 500; $left = [Uac284]::Count($UaPid, 'Static') }
 Check 'no hidden owner window is left' ($left -eq 0) "windows of the class Static in PecoFence: $left"
 $said = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'open: the owner of what Windows shows' })
 $lost = @($said | Where-Object { $_ -match 'of_front=false' -and $_ -match 'took_front=false' })
@@ -234,5 +274,7 @@ for ($k = 0; $k -lt 3 -and (UaUp); $k++) { Log "a prompt is still up at the end:
 Get-Process ua-other, ua-admin, ua-target, uafar284 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 if ($UaEv) { Pf settings set tools.everything false | Out-Null; if (-not $UaEvRan) { EvStop | Out-Null } }
 Remove-Item -LiteralPath $UaFar -Recurse -Force -ErrorAction SilentlyContinue
+& reg.exe delete 'HKCU\Software\Classes\PfUaTest' /f 2>$null | Out-Null
+& reg.exe delete 'HKCU\Software\Classes\.uatest' /f 2>$null | Out-Null
 # A prompt ended from outside is a failed open in the log.
 $PfAllowLogErrors = $true

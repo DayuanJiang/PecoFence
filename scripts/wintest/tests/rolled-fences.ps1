@@ -230,38 +230,22 @@ if ($Part -match 'D') {
     [G]::Click(673, 218); Start-Sleep -Milliseconds 200; Park; Start-Sleep -Milliseconds 900
     Check "U21 a chevron click while rolling up expands it again ($k)" (-not (FenceGet Anim).rolledUp) "height at the second click $hAt, at the end $(AnimH)"
   }
-  # The 167 ms roll-up is too short for PowerShell timing: this waits for it to start and
-  # double-clicks the title at once (both presses within about 45 ms), all in compiled code.
-  Add-Type @"
-using System; using System.Threading; using System.Diagnostics; using System.Runtime.InteropServices;
-public static class RgRoll {
-  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
-  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
-  [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
-  public static int Height(IntPtr h) { RECT r; GetWindowRect(h, out r); return r.B - r.T; }
-  // Waits until the window is shorter than h0 - 3 (the roll-up started), then double-clicks
-  // (x, y). Returns the heights at the first and the second press.
-  public static string DblClickWhenShrinking(IntPtr h, int h0, int x, int y) {
-    var sw = Stopwatch.StartNew();
-    while (Height(h) >= h0 - 3 && sw.ElapsedMilliseconds < 3000) { Thread.Sleep(1); }
-    int first = Height(h);
-    SetCursorPos(x, y);
-    mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(10); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
-    Thread.Sleep(20);
-    int second = Height(h);
-    mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(10); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
-    return first + " " + second + " after " + sw.ElapsedMilliseconds + " ms";
-  }
-}
-"@
+  # The 167 ms roll-up is short: the steps wait for its first step in the log and double-click the
+  # title at once (both presses within about 45 ms).
   foreach ($k in 1..4) {
     Case "C13b double-click as the hover peek rolls up ($k)"
     Pf fence roll Anim | Out-Null; Park; Start-Sleep -Milliseconds 300
     [G]::MoveTo(500, 218); Start-Sleep -Milliseconds 1100
     $hOpen = AnimH
+    # The height the fence shows comes from the program's steps: its window keeps the open size until the
+    # roll-up has landed.
+    $sp = StepPos; $sw = [Diagnostics.Stopwatch]::StartNew()
     [G]::MoveTo(1450, 300)
-    $at = [RgRoll]::DblClickWhenShrinking($hw, $hOpen, 500, 218)
+    do { Nap 2; $first = ShownH $sp } while (($first -lt 0 -or $first -ge $hOpen - 3) -and $sw.ElapsedMilliseconds -lt 3000)
+    [G]::MoveTo(500, 218); MDown; Nap 10; MUp; Nap 20
+    $second = ShownH $sp
+    MDown; Nap 10; MUp
+    $at = "$first $second after $($sw.ElapsedMilliseconds) ms"
     Start-Sleep -Milliseconds 300; Park; Start-Sleep -Milliseconds 1200
     $f = FenceGet Anim
     $mid = [int]($at.Split(' ')[1])

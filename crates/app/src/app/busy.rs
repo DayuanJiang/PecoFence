@@ -67,7 +67,10 @@ impl App {
         let Some(cpu) = busy::process_cpu() else {
             return;
         };
+        let listing = Instant::now();
         let threads = busy::thread_cpu();
+        // How long the look at the threads took, on the thread of the windows.
+        let threads_listed_ms = (listing.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
         let ui = busy::current_thread_id();
         let watch = &mut self.busy;
         let frames = std::mem::take(&mut watch.frames);
@@ -144,6 +147,7 @@ impl App {
                 recycle_bin_asks = bin_asks,
                 recycle_bin_ask_ms = bin_ask_time.as_millis() as u64,
                 shell_notices = %shell_notices,
+                threads_listed_ms,
                 "busy: PecoFence used the processor"
             );
         } else {
@@ -157,6 +161,7 @@ impl App {
                 recycle_bin_asks = bin_asks,
                 recycle_bin_ask_ms = bin_ask_time.as_millis() as u64,
                 shell_notices = %shell_notices,
+                threads_listed_ms,
                 "processor over the last minute"
             );
         }

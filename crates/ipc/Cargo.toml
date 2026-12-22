@@ -11,6 +11,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }
 schemars = { workspace = true, optional = true }
+# The pixels of menu icons in the helper's lines (shell.rs). Without the crate's unsafe SIMD paths.
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 
 [features]
 # JSON Schema export for `pecofence-cli describe`; the app never enables it.

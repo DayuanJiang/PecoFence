@@ -48,12 +48,15 @@ const CODE_TEXT_FIELDS: &[&str] = &[
     "class",
     "command",
     "controls",
+    "differs",
     "effect",
     "family",
     "file_ext",
+    "folder_from",
     "generation",
     "hotkey",
     "host_kind",
+    "in",
     "install",
     "language",
     "layers",
@@ -101,12 +104,14 @@ pub fn safe_text(name: &str, value: &str) -> String {
 }
 
 /// Code-defined text, still refused when it looks like it could be anything else (a path, a
-/// quoted string, non-ASCII text).
+/// quoted string, non-ASCII text). `;` is let through for the class of a WPF window
+/// (`HwndWrapper[Program.exe;;id]`): feedback #306 named the window that ended a Peek
+/// `class=<omitted>`.
 fn code_text(value: &str) -> Option<String> {
     let plain = value.len() <= 4096
         && value
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || " _.:+-()[]{},=#<>!*&|`'\n".contains(c));
+            .all(|c| c.is_ascii_alphanumeric() || " _.:;+-()[]{},=#<>!*&|`'\n".contains(c));
     plain.then(|| value.to_string())
 }
 
@@ -254,6 +259,8 @@ fn shared(meta: &Metadata<'_>) -> bool {
     *meta.level() <= Level::INFO
         && meta.target().starts_with("pecofence")
         && meta.target() != "pecofence::test"
+        // What a shell helper sends for the log is written with whatever its fields hold.
+        && meta.target() != crate::shell_host::LOG_TARGET
         && !meta
             .module_path()
             .is_some_and(|m| m.ends_with("::testscript"))
@@ -525,6 +532,13 @@ mod tests {
     }
 
     #[test]
+    fn a_wpf_window_class_is_written() {
+        let class = "HwndWrapper[Listary.exe;;c55bfaee-1452-4cc1-92a1-b86890842080]";
+        assert_eq!(safe_text("class", class), class);
+        assert_eq!(safe_text("class", r"C:\Users\jane\a;b"), OMITTED);
+    }
+
+    #[test]
     fn numeric_shapes() {
         for ok in [
             "0",
@@ -683,6 +697,7 @@ mod tests {
         ("at", "?args.position()"), // where a drag began in a web page: two numbers
         ("behavior", "?behavior"),  // ShowDesktopBehavior enum
         ("by", "by"),               // `&'static str`: what saved a fence rect / changed settings
+        ("differs", "differs"),     // wallpaper_refresh::key_change: fixed words
         ("class", "%class"),        // window class (under the cursor / above the desktop)
         ("class", "%cls"),          // class of the window that ended a peek
         ("class", "%desktop::class_name(front)"), // class of the window in front
@@ -710,9 +725,14 @@ mod tests {
         ("place", "place"), // shell::drive_kind of a script picture: fixed names
         ("command", "a.worst_command"), // `Command` variant name (command_name)
         ("command", "command.as_deref()"), // hangwatch::running_command: a `Command` variant name
-        ("effect", "?effect"), // DropEffect enum
+        // The same name, in the line of a browser process that was ended for giving no answer.
+        (
+            "command",
+            "running_command().as_deref().unwrap_or(\"none\")",
+        ),
+        ("effect", "?effect"),         // DropEffect enum
         ("effect", "?outcome.effect"), // DropEffect enum (a drag out of a plugin row)
-        ("family", "%f.family"), // installed font family
+        ("family", "%f.family"),       // installed font family
         // menu_w11: the family of the menus' text, Windows' menu font or a Han UI face.
         ("family", "family.as_str()"),
         // shell::log_ext: an extension of up to 10 ASCII letters and digits, `other`, `none`.
@@ -757,6 +777,7 @@ mod tests {
         ("source", "source"),          // fixed names of the file the settings came from
         ("source", "?report.menu_style"), // MenuStyleFrom: Default, MigratedOnce, Chosen
         ("stack", "%frames.join(\"\\n\")"), // crashlog: `module+rva` per frame
+        ("stack", "%halfway.join(\"\\n\")"), // hang watch: the same, halfway to the limit
         ("storage", "state.storage_kind()"), // fixed names of the config folder's kind
         ("style", "?style"),           // backdrop style enum
         ("style", "?config.settings.menu_style"), // MenuStyle enum
@@ -769,6 +790,16 @@ mod tests {
         ("what", "kind"),          // JavaScript error type from a fixed list
         ("what", "what.as_str()"), // settings::changed_settings: `Settings` field names
         ("what", "event"),         // sysparams::session_event_name: fixed names
+        // state::FolderFrom::as_str: fixed names of how the config folder was found.
+        ("folder_from", "state.folder_from.as_str()"),
+        ("folder_from", "self.state.folder_from.as_str()"),
+        // shell_host: the file name of a DLL another program's menu extension brought into
+        // the shell helper, and that it was there.
+        ("module", "%module"),
+        ("in", "%\"helper\""),
+        // shell_host::Without: why an icon menu or Peek's menu has no Windows part.
+        ("reason", "?without"),
+        ("reason", "?reason"),
     ];
 
     struct Callsite {

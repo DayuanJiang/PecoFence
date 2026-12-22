@@ -86,10 +86,15 @@ Case 'pointer: the event follows the pointer, at most 30 a second, none while it
 $p = PointerAt $script:See
 Check 'the event says where the pointer is (800, 500) and its monitor' ($p -and [Math]::Abs($p[0] - 800) -le 2 -and [Math]::Abs($p[1] - 500) -le 2 -and (Out $script:See) -match 'monitor 0,0,\d+,\d+') "$(Out $script:See)"
 $n0 = Count $script:See 'pointer'
+$asks0 = @(PfLogAll | Where-Object { $_ -match 'config path on disk: the file system was asked' }).Count
 Glide 700 400 1100 700 100 25
 Start-Sleep -Milliseconds 400
 $n1 = Count $script:See 'pointer'
 Check 'a 2.5 s move gives between 20 and 80 pointer events' (($n1 - $n0) -ge 20 -and ($n1 - $n0) -le 80) "events $n0 -> $n1"
+# Every event is a picture of the fence, and the App wants the real path of config.json for each: it opened the file
+# every time until 0.5.6 (one open took 628 ms on the thread of the windows in the release test of 0.5.6).
+$asks1 = @(PfLogAll | Where-Object { $_ -match 'config path on disk: the file system was asked' }).Count
+Check 'config.json is not opened for its real path while the fence takes these pictures (asked once, at an earlier call)' ($asks0 -ge 1 -and $asks1 -eq $asks0 -and ($n1 - $n0) -ge 20) "log lines 'the file system was asked': $asks0 before, $asks1 after $($n1 - $n0) pictures"
 Start-Sleep -Seconds 2
 $n2 = Count $script:See 'pointer'
 Check 'no pointer event while it rests' ($n2 -eq $n1) "events $n1 -> $n2"

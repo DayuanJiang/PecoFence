@@ -22,6 +22,13 @@ const PEEK_FOCUS_LOST: [&str; 3] = [
 /// How long after the Peek began the desktop coming to the front is taken for the late answer
 /// to a click before the shortcut (seen 0.65 s after it on Windows 10), not for a move away.
 const PEEK_LATE_DESKTOP: Duration = Duration::from_millis(1500);
+/// How long after the Peek got the keyboard by closing a window of Windows' shell a window
+/// that comes to the front is the one Windows brings there itself
+/// (`peek::shell_closed_within`).
+const PEEK_SHELL_SETTLE: Duration = Duration::from_millis(500);
+/// The one late look of `peek_keyboard_left`: a window of the Peek lost the keyboard and no
+/// window had it yet.
+const PEEK_FRONT_LATE_MS: u32 = 30;
 /// Frames between making a covered fence transparent and raising it over the window that hides
 /// it: the opacity reaches the compositor only when the message loop has run again, and the
 /// fence must not come over the window while it is still opaque on screen.
@@ -348,6 +355,15 @@ impl App {
         })
     }
 
+    /// `toggle_peek` for a key of the user's (the Peek's hotkey, Ctrl twice, a plugin's
+    /// shortcut): a Peek that opens gets the keyboard also over the Start menu, Search and
+    /// the other windows of Windows' shell, which close for it.
+    pub(super) fn toggle_peek_by_key(&mut self) {
+        self.peek_by_key = true;
+        self.toggle_peek();
+        self.peek_by_key = false;
+    }
+
     /// Peek: fences float above everything (over a dimmer) until ended.
     pub(super) fn toggle_peek(&mut self) {
         if let Some(p) = self.peek.as_mut() {
@@ -381,12 +397,15 @@ impl App {
                 .is_some_and(|a| a.is_desktop_window(front));
         self.peek_from = ours.then_some(front);
         self.peek_back = None;
+        self.peek_left_held = None;
+        self.peek_passed_over = None;
         let dim = self.state.config.settings.peek.dim;
         let overlay = match PeekOverlay::show(
             &self.peek_class,
             self.queue.clone(),
             self.control.hwnd(),
             dim,
+            self.peek_by_key,
             &self.ctx.motion,
         ) {
             Ok(o) => o,
@@ -607,6 +626,79 @@ impl App {
         self.end_peek_now();
     }
 
+    /// Whether `front` is a window of the Peek: a dimmer, a fence, the search box or another
+    /// window of PecoFence's that shows over the desktop (`DesktopAnchor::is_own_overlay`).
+    fn peek_window_in_front(&self, front: HWND) -> bool {
+        self.peek.as_ref().is_some_and(|p| p.contains(front))
+            || (self.anchor.borrow().as_ref()).is_some_and(|a| a.is_own_overlay(front))
+    }
+
+    /// The Peek's dimmer went to another place among the windows (`WM_WINDOWPOSCHANGED` with
+    /// a new order): the fences, and the search box over them, go back above it. Windows
+    /// raises the dimmer when it makes it the foreground window, with or without a change of
+    /// the focus, and that can land after the last time the fences were put above it.
+    pub(super) fn on_peek_mask_moved(&mut self, dimmer: HWND) {
+        if !self
+            .peek
+            .as_ref()
+            .is_some_and(|p| p.contains(dimmer) && !p.is_closing())
+        {
+            return;
+        }
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.reanchor("peek mask moved");
+        }
+        crate::peek_search::raise();
+    }
+
+    /// A window of the Peek (the search box, the dimmer) lost the keyboard to a window of
+    /// another thread (`Command::PeekKeyboardLeft`; `late`: the one look 30 ms after it), in a
+    /// Peek in which a window's coming to the front was passed over because a window of the
+    /// Peek was in front by the time it was handled (`peek_passed_over`). That window can take
+    /// the foreground once more, and Windows sends no second event for it: Listary's launcher,
+    /// which opens at Ctrl twice as the Peek does, took the foreground 21 to 30 ms after the
+    /// Peek began, the Peek took it back 1 to 13 ms later (the dimmer's claim, or the search
+    /// box's as the dimmer's hand-over ended, `on_peek_focused`), and the launcher took it
+    /// again 15 to 85 ms after that. The Peek stayed open under it, without the keyboard.
+    /// The loss of the keyboard is the one sign of that second taking: the window in front
+    /// then goes through `DesktopAnchor::on_foreground` as the change it is, unless its event
+    /// did come since (`told`: the window under a Start menu that closed for the Peek comes to
+    /// the front twice, with an event each time).
+    pub(super) fn peek_keyboard_left(&mut self, late: bool) {
+        let Some(passed) = self.peek_passed_over else {
+            return;
+        };
+        if !self.peek.as_ref().is_some_and(|p| !p.is_closing()) {
+            return;
+        }
+        let front = desktop::foreground_window();
+        let ours = self.peek_window_in_front(front);
+        let told =
+            (self.anchor.borrow().as_ref()).is_some_and(|a| a.told_of_front_since(front, passed));
+        tracing::info!(
+            late,
+            ours,
+            told,
+            class = %desktop::class_name(front),
+            "peek: a window of the Peek lost the keyboard after a window's coming to the front was passed over; the window in front decides"
+        );
+        if front.0.is_null() {
+            // The window that takes the keyboard is not active yet: one look later.
+            if !late {
+                window::set_timer(self.control.hwnd(), TIMER_PEEK_FRONT, PEEK_FRONT_LATE_MS);
+            }
+            return;
+        }
+        if ours || told {
+            // The Peek took the keyboard back meanwhile, or the event is handled already.
+            return;
+        }
+        self.peek_passed_over = None;
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.on_foreground(front);
+        }
+    }
+
     /// The asynchronous focus handoff may have raised the topmost dimmer above the fences.
     /// Reapply the Peek band only if this completion belongs to the current overlay.
     pub(super) fn on_peek_focused(&mut self, dimmer: HWND) {
@@ -614,9 +706,32 @@ impl App {
             return;
         }
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            // The Peek took the keyboard from the Start menu or another window of Windows' shell:
+            // the fences are no-activate windows again at once (a window of ours in front is not
+            // reported by the foreground hook, and a press on a fence that still counted as an
+            // ordinary window would take the keyboard from the dimmer).
+            a.fences_follow_flyout("peek focused");
             a.reanchor("peek focused");
         }
         crate::peek_search::raise();
+        // A window that came to the front while the Peek took the keyboard (`end_peek`): it ends
+        // the Peek now when it is still in front.
+        if !crate::peek::taking_foreground()
+            && let Some(reason) = self.peek_left_held.take()
+        {
+            let front = desktop::foreground_window();
+            let ours = self.peek_window_in_front(front);
+            tracing::info!(
+                reason,
+                ours,
+                class = %desktop::class_name(front),
+                "peek: the keyboard is taken; what came to the front meanwhile ends the Peek when it is still there"
+            );
+            if !ours && !front.0.is_null() {
+                return self.end_peek(reason);
+            }
+            self.peek_passed_over = Some(Instant::now());
+        }
         // The dimmer's focus handoff runs on another thread and can land after the search box
         // took the keyboard (double Ctrl opens both at once): give it back to the box, or
         // Enter, Backspace and the arrows would go to the dimmer. Once a fence was clicked in
@@ -635,12 +750,15 @@ impl App {
         let peeking = self.peek.as_ref().filter(|p| !p.is_closing());
         // A note's editor or a name box the same press opened has the keyboard by now.
         let from_box = crate::peek_search::has_keyboard();
-        let taken = from_box && peeking.is_some_and(|p| p.take_keys_from_box());
+        // No window has it: the press closed the Start menu this Peek began under.
+        let from_nobody = desktop::foreground_window().0.is_null();
+        let taken = (from_box || from_nobody) && peeking.is_some_and(|p| p.take_keys_from_box());
         tracing::info!(
             peeking = peeking.is_some(),
             from_box,
+            from_nobody,
             taken,
-            "peek: a fence was pressed while the search box had the keyboard; the keys go to that fence"
+            "peek: a fence was pressed while the search box or no window had the keyboard; the keys go to that fence"
         );
     }
 
@@ -830,10 +948,51 @@ impl App {
     /// during the fade are no-ops. `reason` (a fixed text) goes to the log.
     pub(super) fn end_peek(&mut self, reason: &'static str) {
         let now = Instant::now();
+        if self.peek.as_ref().is_none_or(|p| p.is_closing()) {
+            return;
+        }
+        if PEEK_FOCUS_LOST.contains(&reason) {
+            // While the Peek takes the keyboard (`peek::taking_foreground`): a Peek opened by a
+            // key closes the Start menu or another window of Windows' shell for that
+            // (`window::claim_foreground_from_shell`), and the window under it comes to the
+            // front for some milliseconds. Decided when the keyboard is taken
+            // (`on_peek_focused`).
+            if crate::peek::taking_foreground() {
+                tracing::info!(
+                    reason,
+                    "peek: a window came to the front while the Peek takes the keyboard; decided when that is done"
+                );
+                self.peek_left_held = Some(reason);
+                return;
+            }
+            // The same change, reported after the Peek got the keyboard.
+            let front = desktop::foreground_window();
+            if reason == "another window came to the front" && self.peek_window_in_front(front) {
+                tracing::info!(
+                    reason,
+                    class = %desktop::class_name(front),
+                    "peek: a window of the Peek is in front by now; peek kept"
+                );
+                // That window can take the foreground once more, without a second event
+                // (`peek_keyboard_left`).
+                self.peek_passed_over = Some(Instant::now());
+                return;
+            }
+        }
         let Some(p) = self.peek.as_mut() else {
             return;
         };
-        if p.is_closing() {
+        // The Start menu closed for this Peek a moment ago: Windows brings the window that was
+        // under it to the front. Keep the Peek and take the keyboard back.
+        if PEEK_FOCUS_LOST.contains(&reason) && crate::peek::shell_closed_within(PEEK_SHELL_SETTLE)
+        {
+            let front = desktop::foreground_window();
+            tracing::info!(
+                reason,
+                class = %desktop::class_name(front),
+                "peek: the window under the shell window that closed for the Peek came to the front; peek kept, the keyboard is taken back"
+            );
+            p.take_focus(self.control.hwnd());
             return;
         }
         // Windows 10 can make the desktop the foreground window about a second after a click
@@ -864,6 +1023,8 @@ impl App {
             .peek_from
             .take()
             .filter(|_| PEEK_CLOSED_BY_USER.contains(&reason));
+        // Before the search box closes below.
+        self.peek_open_stands_alone();
         if !self.ctx.motion.enabled() {
             self.end_peek_now();
             return;
@@ -901,11 +1062,36 @@ impl App {
         );
     }
 
+    /// The Peek ends, and a search result was opened from it a moment ago (`peek_open`): the
+    /// open's hidden owner belongs to the search box, which goes with the Peek and would take
+    /// it along (it goes when its own fade is over, before or after the dimmer's). The owner
+    /// stands alone and takes the foreground now, so that what Windows shows for the open
+    /// later, the UAC prompt of a program that asks for administrator rights, has an owner in
+    /// front; nothing gets the foreground back afterwards. The Peek fades as it did. GitHub
+    /// #284: the prompt waited in the taskbar whenever it came after the Peek's windows had
+    /// gone (5 of 5 with the prompt's program held for 0.6 s; about 1 in 10 without).
+    fn peek_open_stands_alone(&mut self) {
+        let Some(owner) = self.peek_open.take() else {
+            return;
+        };
+        let there = desktop::is_window(owner);
+        let took = there && window::open_owner_stands_alone(owner);
+        if there {
+            self.peek_back = None;
+        }
+        tracing::info!(
+            there,
+            took,
+            "peek ends with an open made from its search box: the open's hidden owner stands alone and takes the foreground (there: false, Windows had answered the open already; took: false, the UAC prompt may wait in the taskbar)"
+        );
+    }
+
     pub(super) fn end_peek_now(&mut self) {
         if self.peek.is_none() {
             return;
         }
         let started = Instant::now();
+        self.peek_open_stands_alone();
         self.end_peek_search();
         let searched = Instant::now();
         self.ctx.behavior.floating.set(false);

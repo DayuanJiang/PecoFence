@@ -320,6 +320,17 @@ impl WebView {
         Ok(ScriptId(pump::wait(&slot)?))
     }
 
+    /// PecoFence: as [`Self::add_script_to_execute_on_document_created`] without the wait:
+    /// `handler` hears from the thread's message loop that the script is registered.
+    pub fn add_script_to_execute_on_document_created_async<F: FnOnce(Result<String>) + 'static>(
+        &self,
+        javascript: &str,
+        handler: F,
+    ) -> Result<()> {
+        let handler = handler::AddScriptCompleted::create(handler);
+        unsafe { self.0.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(javascript), &handler) }.ok()
+    }
+
     /// Removes a script previously registered on document creation.
     pub fn remove_script_to_execute_on_document_created(&self, id: &ScriptId) -> Result<()> {
         let id = HSTRING::from(&id.0);

@@ -133,7 +133,23 @@ pub fn set_enabled(on: bool, control: HWND) {
     }
 }
 
+/// A window of PecoFence, or of a helper process that shows a file dialog for it: such a
+/// dialog is PecoFence's own, as it was when it opened inside PecoFence, and is never jumped.
+fn ours(hwnd: HWND) -> bool {
+    let pid = desktop::window_pid(hwnd);
+    pid == pecofence_platform::process::current_pid()
+        || pecofence_platform::filedialog::is_helper(pid)
+}
+
 fn on_foreground(hwnd: HWND) {
+    // PecoFence's own windows give no events; its dialogs in a helper's process do.
+    if ours(hwnd) {
+        tracing::debug!(
+            window = hwnd.0 as isize,
+            "dialog jump: a dialog of PecoFence's own in a helper process, left alone"
+        );
+        return;
+    }
     JUMPER.with(|cell| {
         let mut guard = cell.borrow_mut();
         let Some(j) = guard.as_mut() else {
@@ -267,10 +283,7 @@ pub fn poll(control: HWND) {
         let front = desktop::foreground_window();
         let raw = front.0 as isize;
         // PecoFence's own windows (the Peek, menus, settings) give no events on purpose.
-        if front.0.is_null()
-            || j.last_front == Some(raw)
-            || desktop::window_pid(front) == pecofence_platform::process::current_pid()
-        {
+        if front.0.is_null() || j.last_front == Some(raw) || ours(front) {
             return None;
         }
         Some(front)
@@ -331,7 +344,7 @@ pub fn note_folder(dir: &Path) {
         let mut front = desktop::foreground_window();
         // A press on a fence's title or edge takes the keyboard, so the fence may be in front
         // by now: the dialog it took the front from (our windows give no events) is the one.
-        if desktop::window_pid(front) == pecofence_platform::process::current_pid()
+        if ours(front)
             && let Some(last) = j.last_front.map(h).filter(|&d| dialogs::is_file_dialog(d))
         {
             tracing::info!(
@@ -500,7 +513,7 @@ pub fn set_offering(on: bool, control: HWND) {
 /// A `#32770` window came to the front: the first time for this window, a worker looks
 /// whether it is a file dialog that does not show the folder of the Explorer window on top.
 fn on_offer_foreground(hwnd: HWND) {
-    if desktop::class_name(hwnd) != "#32770" {
+    if desktop::class_name(hwnd) != "#32770" || ours(hwnd) {
         return;
     }
     let raw = hwnd.0 as isize;

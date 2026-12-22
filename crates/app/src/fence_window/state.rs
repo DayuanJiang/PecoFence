@@ -220,6 +220,8 @@ pub struct FenceViewState {
     pub(super) drop_tab: Option<usize>,
     /// Drag dwell timer: the rolled-fence unroll is armed.
     pub(super) drag_peek_armed: bool,
+    /// The tab a drag rests on, which `TIMER_DRAG_TAB` will show.
+    pub(super) drag_tab_switch: Option<FenceId>,
     /// Client point of a plain right button press, which took the capture: the release opens a
     /// menu only when it pairs with one here and the pointer stayed on it (a right drag that
     /// starts on an icon becomes the shell drag and takes this, one from anywhere else opens
@@ -356,6 +358,11 @@ pub struct FenceViewState {
     /// The last double-click on an item: when and where (client px). With `navigated_at` it
     /// tells presses three and four of a quick row on a folder (`on_lbuttondblclk`).
     pub(super) item_dblclk: Option<(Instant, i32, i32)>,
+    /// The last plain press on an icon: when, on which one, where (client px). The next press
+    /// on it within the double-click time is the second press of a double-click when the
+    /// pointer has not gone farther than a drag begins (`second_press_of_double_click`), and
+    /// never the slow second click that renames.
+    pub(super) item_press: Option<(Instant, ItemId, i32, i32)>,
     /// When the fence last showed another folder (`begin_portal_navigation`).
     pub(super) navigated_at: Option<Instant>,
     /// Double-click on a folder item navigates inside the portal instead of launching it.
@@ -435,6 +442,14 @@ pub struct FenceViewState {
     /// The pictures of `image=` rows decoded (the newest last, a few kept): their key (path,
     /// modification time and size), None when the file could not be decoded.
     pub(super) script_images: Vec<(String, Option<Image>)>,
+    /// The keys of the pictures worker threads are decoding (`prepare_script_pictures`), and
+    /// where the workers leave them for `take_script_pictures`.
+    pub(super) script_decoding: Vec<String>,
+    pub(super) script_decoded: ScriptPictures,
+    /// The pictures the app waits for before it shows new rows: the rows' fence, the number
+    /// the wait was given and the pictures' keys (`prepare_script_pictures`).
+    pub(super) script_wanted: Option<(FenceId, u32, Vec<String>)>,
+    pub(super) script_serial: u32,
     /// How the rows of the script scroll, as last drawn (the offset is `scroll_y`).
     pub(super) script_scroll: ScriptScrollState,
     /// The glide running was started by a script following a line: its end does not light up
@@ -700,6 +715,10 @@ pub struct FenceViewState {
     pub(super) row_bottom: bool,
     /// The `row_bottom` the running height animation started with: it keeps moving that edge.
     pub(super) anim_upward: bool,
+    /// How the height animation that runs sizes its windows, decided once for the whole
+    /// animation (`height_once`): once for the animation, or at every step. None: not asked
+    /// yet since the animation began.
+    pub(super) once: std::cell::Cell<Option<bool>>,
     /// Per-fence material override; None follows the global setting.
     pub(super) backdrop_override: Option<BackdropMode>,
     /// Per-fence opacity multiplier for the glass layer (1.0 = default).
@@ -876,6 +895,9 @@ pub struct FenceViewState {
     pub(super) placing: bool,
     pub(super) behavior: Rc<Behavior>,
 }
+
+/// Pictures of script and plugin rows on their way from the worker threads to the window.
+pub(super) type ScriptPictures = std::sync::Arc<std::sync::Mutex<Vec<(String, Option<Image>)>>>;
 
 impl FenceViewState {
     /// Posts `msg` with `wparam` to this window from the compositor's callback thread.

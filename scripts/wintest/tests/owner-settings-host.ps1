@@ -126,6 +126,17 @@ function PartO() {
   CloseWindows
   PfStart -Lang 'zh-CN'
   ParkMouse
+  # The first open on a box since Windows started also starts the browser's own processes for
+  # the first time: 2.5 s on a box just started ("WebView2 controller ready ms=2507"), in the
+  # background, with 15 ms of it on the UI thread. The page then comes after the 1.5 s of frames
+  # an open is judged by, and that time is the browser's. So one open comes before the judged
+  # ones: it waits up to 10 s for its page and is logged without a check. The first open of a
+  # PecoFence run is still judged, by the open after the restart below.
+  $sw0 = [Diagnostics.Stopwatch]::StartNew()
+  Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
+  $drawn0 = PfWaitLog 'settings: page drawn' 10
+  Log "the open before the judged ones (not judged: the browser's first start on this box): page drawn=$([bool]$drawn0) after $($sw0.ElapsedMilliseconds) ms; app log: page ready $(LastLogMs 'settings: page ready') ms, controller ready $(LastLogMs 'WebView2 controller ready') ms"
+  CloseSettings; Start-Sleep -Seconds 2
   $early = 0
   foreach ($mode in 'light', 'dark') {
     Pf settings set theme $mode | Out-Null

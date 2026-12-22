@@ -25,6 +25,8 @@ thread_local! {
     /// The shadow window whose timer watches a drag of another program (`watch_foreign_drag`);
     /// 0: none.
     static DRAG_WATCH: Cell<isize> = const { Cell::new(0) };
+    /// The shadow window that was posted `WM_GRAB_RESTACK` and has not handled it yet; 0: none.
+    static RESTACK_ASKED: Cell<isize> = const { Cell::new(0) };
 }
 
 /// `WM_TIMER` id of the shadow window that watches a drag of another program, and how often
@@ -97,6 +99,54 @@ fn foreign_drag_tick() {
     set_drag(DRAG_FOREIGN, false);
 }
 
+/// A shadow went to another place among the windows and nothing else about it changed: the
+/// frames go directly above their shadows again, all of them in one step once the pass that
+/// moved the shadows is over (a press on a fence's title puts every fence's windows in order
+/// again). Windows does not take an owned window along when its owner is placed with
+/// `SWP_NOOWNERZORDER`, as every fence and shadow is, so a frame kept the place it got when it
+/// was last put around its fence. One that got it while the fences stood above the other
+/// programs (Windows shows the desktop, a Peek, a docked fence in front for a hover: the
+/// shadow is always on top then, and so is a frame placed above it) stayed always on top when
+/// the fences went back to the desktop: with nothing to show, its strips took the pointer
+/// over every other program's window, as resize edges of a fence that lay under that window
+/// (feedback #316 and #318).
+fn ask_restack(shadow: HWND) {
+    if RESTACK_ASKED.with(Cell::get) == 0 {
+        RESTACK_ASKED.with(|a| a.set(shadow.0 as isize));
+        window::post_message(shadow, WM_GRAB_RESTACK, 0, 0);
+    }
+}
+
+/// See `ask_restack`. A hidden frame is left out: `GrabEdges::place` gives it its place when it
+/// shows again.
+fn restack_frames() {
+    RESTACK_ASKED.with(|a| a.set(0));
+    let started = std::time::Instant::now();
+    let pairs: Vec<(HWND, HWND)> = GRAB_SHADOWS.with(|s| {
+        s.borrow()
+            .iter()
+            .filter(|(_, frame)| desktop::is_visible(*frame))
+            .map(|&(shadow, frame)| (frame, shadow))
+            .collect()
+    });
+    let on_top_before = pairs
+        .iter()
+        .filter(|(f, _)| desktop::is_topmost(*f))
+        .count();
+    let moved = desktop::insert_each_directly_above(&pairs);
+    tracing::debug!(
+        frames = pairs.len(),
+        moved,
+        on_top_before,
+        on_top = pairs
+            .iter()
+            .filter(|(f, _)| desktop::is_topmost(*f))
+            .count(),
+        ms = started.elapsed().as_secs_f32() * 1000.0,
+        "grab frames: followed their shadows to another place among the windows"
+    );
+}
+
 /// How far outside a fence's edge a press still resizes it (DIPs). The fence window is exactly
 /// its visible body, so the resize zone was only the 6 DIPs inside the edge: a pointer one
 /// pixel outside drew a rectangle on the desktop instead. Windows' own windows can be
@@ -108,7 +158,12 @@ const WM_GRAB_SYNC: u32 = msg::WM_APP + 40;
 /// frame is put around the fence again. Following every step of a drag or a roll made the
 /// shadow itself late (95 ms behind a dragged edge, for 60 allowed).
 const TIMER_GRAB_SETTLE: usize = 1;
+/// Posted to a shadow window whose place among the windows changed: every frame goes directly
+/// above its shadow again (`restack_frames`), once for all the shadows a pass moved.
+const WM_GRAB_RESTACK: u32 = msg::WM_APP + 41;
 const GRAB_SETTLE_MS: u32 = 80;
+/// While the shadow moves, its timer ticks this often and looks whether it stands still.
+const GRAB_SETTLE_TICK_MS: u32 = 40;
 
 /// A frame of up to four strips just outside a fence's edges that hands a press to the fence
 /// as a press on its own resize edge. It is one window with nothing to show (no redirection
@@ -128,6 +183,9 @@ struct GrabEdges {
     /// The shadow is moving or changing size: the frame is hidden until it has stood still
     /// for `GRAB_SETTLE_MS` (`place`).
     parked: Cell<bool>,
+    /// The timer of that wait. Every step of a drag or a roll pushes it back, without a call
+    /// into Windows (a SetTimer per step, and so per frame of a roll, until 2026-12-08).
+    settle: crate::quiet_timer::QuietTimer,
 }
 
 /// What the fence answers for the point of its edge nearest to the screen point (`x`, `y`).
@@ -176,9 +234,12 @@ impl GrabEdges {
             *c.borrow_mut() = Some(class.clone());
             Ok(class)
         })?;
-        let handler: MessageHandler = Box::new(move |_hwnd, m, _wparam, lparam| match m {
+        let handler: MessageHandler = Box::new(move |hwnd, m, _wparam, lparam| match m {
             msg::WM_MOUSEACTIVATE => Some(msg::MA_NOACTIVATE),
             msg::WM_NCHITTEST => {
+                // The Start menu in front: like its fence, the frame takes the press that may
+                // follow as an ordinary window, so that the press closes the Start menu.
+                crate::anchor::follow_shell_flyout(&[hwnd]);
                 if PROBING.with(Cell::get) {
                     return Some(msg::HTTRANSPARENT);
                 }
@@ -237,6 +298,7 @@ impl GrabEdges {
             pad: Cell::new(0),
             width: Cell::new(0),
             parked: Cell::new(false),
+            settle: crate::quiet_timer::QuietTimer::new(TIMER_GRAB_SETTLE, GRAB_SETTLE_TICK_MS),
         })
     }
 
@@ -248,16 +310,16 @@ impl GrabEdges {
             self.frame.hide();
         }
         if desktop::is_visible(shadow) {
-            window::set_timer(shadow, TIMER_GRAB_SETTLE, GRAB_SETTLE_MS);
+            self.settle.arm(shadow, GRAB_SETTLE_MS);
         } else {
-            window::kill_timer(shadow, TIMER_GRAB_SETTLE);
+            self.settle.stop(shadow);
         }
     }
 
     /// Puts the frame around the body the shadow stands for, with a strip for every edge the
     /// fence resizes now.
     fn place(&self, shadow: HWND) {
-        window::kill_timer(shadow, TIMER_GRAB_SETTLE);
+        self.settle.stop(shadow);
         self.parked.set(false);
         let (pad, g) = (self.pad.get(), self.width.get());
         let s = window::window_rect(shadow);
@@ -654,6 +716,10 @@ pub struct ShadowWindow {
     /// every frame was up to half of what a roll frame's shadow cost.
     keep: Option<i32>,
     canvas: Option<LayeredImage>,
+    /// While `keep` holds: the window keeps the size of the section's whole room and only its
+    /// picture changes from frame to frame (`keep_size`); and the window has that size now.
+    fixed: Option<i32>,
+    roomy: bool,
     /// The frame outside a fence's edges (`set_grab_target`); none for a notice's shadow.
     grab: Rc<RefCell<Option<GrabEdges>>>,
     /// `Some(rows)`: only the body's first `rows` rows show, the shadow is cut off straight
@@ -677,6 +743,11 @@ impl ShadowWindow {
                 msg::WM_NCHITTEST => Some(msg::HTTRANSPARENT),
                 msg::WM_DESTROY => {
                     GRAB_SHADOWS.with(|s| s.borrow_mut().retain(|(h, _)| *h != hwnd));
+                    // The message that asks the frames to follow went with this window: the
+                    // next shadow that moves asks again.
+                    if RESTACK_ASKED.with(Cell::get) == hwnd.0 as isize {
+                        RESTACK_ASKED.with(|a| a.set(0));
+                    }
                     // The watch of a drag of another program goes on with another shadow.
                     if DRAG_WATCH.with(Cell::get) == hwnd.0 as isize {
                         watch_foreign_drag(DRAGS.with(Cell::get) & DRAG_FOREIGN != 0);
@@ -688,23 +759,39 @@ impl ShadowWindow {
                     Some(0)
                 }
                 msg::WM_WINDOWPOSCHANGED => {
-                    // A shadow that only goes to another place among the windows takes the
-                    // frame it owns along. A press on a fence's title puts every fence's
-                    // windows in order again: each of the thirty frames was hidden for that
-                    // and put around its fence again 80 ms later (stress round, the frames' cost
-                    // with many fences).
                     // SAFETY: lparam is the WINDOWPOS of the message being processed.
-                    if unsafe { window::windowpos_place_changed(lparam) }
-                        && let Ok(g) = strips.try_borrow()
+                    let (place, order) = unsafe {
+                        (
+                            window::windowpos_place_changed(lparam),
+                            window::windowpos_order_changed(lparam),
+                        )
+                    };
+                    if let Ok(g) = strips.try_borrow()
                         && let Some(g) = g.as_ref()
                     {
-                        g.follow(hwnd);
+                        if place {
+                            g.follow(hwnd);
+                        } else if order {
+                            // A shadow that only goes to another place among the windows:
+                            // the frame stays as it is and goes there with it. A press on a
+                            // fence's title puts every fence's windows in order again: each
+                            // of the thirty frames was hidden for that and put around its
+                            // fence again 80 ms later (stress round, the frames' cost with
+                            // many fences).
+                            ask_restack(hwnd);
+                        }
                     }
                     None
+                }
+                WM_GRAB_RESTACK => {
+                    restack_frames();
+                    Some(0)
                 }
                 msg::WM_TIMER | WM_GRAB_SYNC => {
                     if let Ok(g) = strips.try_borrow()
                         && let Some(g) = g.as_ref()
+                        // The shadow moved again since the timer was set: it waits for the rest.
+                        && (message != msg::WM_TIMER || g.settle.due(hwnd))
                     {
                         g.place(hwnd);
                     }
@@ -737,6 +824,8 @@ impl ShadowWindow {
             cut: None,
             last_cut: None,
             canvas: None,
+            fixed: None,
+            roomy: false,
         })
     }
 
@@ -772,7 +861,24 @@ impl ShadowWindow {
         self.keep = tallest_body;
         if tallest_body.is_none() {
             self.canvas = None;
+            self.fixed = None;
+            // The window still has the animation's size: the next `update` gives it the
+            // shadow's own, also for the body it showed last.
+            if std::mem::take(&mut self.roomy) {
+                self.last = None;
+            }
         }
+    }
+
+    /// With `keep_upload`: the shadow window is `window_h` px tall while the height animates,
+    /// the height its window has at the taller end of the animation; the frames change its
+    /// picture only (the rows below the shadow are clear). For a fence whose own window keeps
+    /// its size through the animation: a window that changes its size makes Windows find the
+    /// window under the pointer anew each time (`LayeredImage::present_in_room`). A fence that
+    /// gets smaller starts with its shadow's window at that height already, so its shadow
+    /// asks nothing of Windows until the animation has landed.
+    pub fn keep_size(&mut self, window_h: Option<i32>) {
+        self.fixed = window_h.filter(|_| self.keep.is_some());
     }
 
     pub fn ring(&self) -> Option<SelectionRing> {
@@ -926,13 +1032,14 @@ impl ShadowWindow {
             let prev_h = prev.bottom - prev.top;
             tpl.restretch(w, prev_h, h, section.pixels_mut());
             let written = started.elapsed();
-            let presented = section.present_top(
-                self.window.hwnd(),
-                body.left - pad,
-                body.top - pad,
-                self.alpha,
-                shown_rows,
-            );
+            let (hwnd, x, y) = (self.window.hwnd(), body.left - pad, body.top - pad);
+            let presented = if let Some(window_h) = self.fixed {
+                self.roomy = true;
+                section.present_in_room(hwnd, x, y, self.alpha, shown_rows, window_h)
+            } else {
+                self.roomy = false;
+                section.present_top(hwnd, x, y, self.alpha, shown_rows)
+            };
             tracing::trace!(
                 target: "pecofence::render_timing",
                 w,
@@ -1040,14 +1147,15 @@ impl ShadowWindow {
             }
         };
         let copied = started.elapsed();
-        let presented = upload.and_then(|up| {
-            let done = up.present_top(
-                self.window.hwnd(),
-                body.left - pad,
-                body.top - pad,
-                self.alpha,
-                shown_rows,
-            );
+        let fixed = self.fixed;
+        self.roomy = fixed.is_some();
+        let presented = upload.and_then(|mut up| {
+            let (hwnd, x, y) = (self.window.hwnd(), body.left - pad, body.top - pad);
+            let done = if let Some(window_h) = fixed {
+                up.present_in_room(hwnd, x, y, self.alpha, shown_rows, window_h)
+            } else {
+                up.present_top(hwnd, x, y, self.alpha, shown_rows)
+            };
             if self.keep.is_some() {
                 self.canvas = Some(up);
             }

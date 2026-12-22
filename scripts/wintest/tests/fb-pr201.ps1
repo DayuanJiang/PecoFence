@@ -1,9 +1,15 @@
-# PR #201 电脑状态 (PC status) example: the fence made from 添加到桌面 › 新建小工具 › 电脑状态 in
-# Chinese and English, its rows (IP of the box, drive rows), its height, a click on the IP row
-# (clipboard, the 已复制 tip beside the pointer, no focus taken, gone after about 2 s, a failed
-# copy while another program holds the clipboard), an unedited 0.3.0 script replaced at the next
-# start while an edited one stays, and many drive rows in an old (230) and a new (300) fence.
-# Needs --extra with old/status.{zh,en}.ps1 (the 0.3.0 scripts) and --var Build=new|old.
+# The 电脑状态 (PC status) example of earlier versions in a script fence (PR #201; since 0.5.0 the
+# example is the store's pc-status plugin and 新建小工具 has no entry for it, so the steps put the
+# example's file there themselves, from the kit's copies in assets\old-examples): PecoFence shows
+# an example nobody edited itself, without PowerShell, in Chinese and English: its rows (IP of the
+# box, drive rows), a click on the IP row (clipboard, the 已复制 tip beside the pointer, no focus
+# taken, gone after about 2 s, a failed copy while another program holds the clipboard); 0.3.0's
+# unedited text is shown the same way and its file stays as it is, an edited copy runs as a script
+# again; and many drive rows in an old (230) and a new (300) fence.
+# --var Build=old only for a build before PR #201 (0.3.x).
+# The edited copy of the example never ends by itself (it sleeps 2 s between its screens), and the
+# steps quit PecoFence while it runs.
+$PfAllowEndWait = 'the edited copy of the 电脑状态 example runs in PowerShell and never ends by itself'
 Case 'setup'
 CloseWindows
 . C:\pf\kit\rec.ps1
@@ -16,8 +22,7 @@ public static class CB {
   [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr h, int i);
 }
 '@
-# run.sh --var Build=new (the PR build) or Build=old (origin/main before it).
-$New = ($Build -eq 'new')
+$New = ($Build -ne 'old')
 Log "build has the PR: $New"
 $BoxIp = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4Address.IPAddress
 Log "box IP $BoxIp"
@@ -36,16 +41,15 @@ function SubOf($h, $regex, $want) {
   foreach ($m in @([W]::Tops('#32768'))) { if ((MenuTexts $m) -match $want) { return $m } }
   return $null
 }
-# 添加到桌面 › 新建小工具 › 电脑状态 in the first plain fence's menu.
+# The example as 0.4.0 wrote it (the kit's copy), in a script fence 300 tall, as the menu entry
+# of those versions made it.
 function AddStatus($zh) {
-  $add = if ($zh) { '^添加到桌面' } else { '^Add to desktop' }
-  $tool = if ($zh) { '^新建小工具' } else { '^New tool' }
-  $status = if ($zh) { '^电脑状态$' } else { '^PC status$' }
-  # A submenu is found by an item it holds (its first one is 新建栅栏 / the clock).
-  $h = SubOf (FenceMenu (PlainFence)) $add $tool.TrimStart('^')
-  $sub = if ($h) { SubOf $h $tool $status.Trim('^$') } else { $null }
-  Log "menus: add=$h $(if ($h) { MenuTexts $h }) tool=$sub $(if ($sub) { MenuTexts $sub })"
-  if ($sub) { MenuPick $status $sub | Out-Null } else { CloseMenus }
+  $name = if ($zh) { '电脑状态' } else { 'PC status' }
+  $src = "C:\pf\kit\assets\old-examples\status.$(if ($zh) { 'zh' } else { 'en' }).0.4.0.ps1"
+  New-Item -ItemType Directory -Force (ConfigScripts) | Out-Null
+  $file = Join-Path (ConfigScripts) "$name.ps1"
+  Copy-Item $src $file -Force
+  Pf fence create --title $name --script $file --rect '300,120,280,300' | Out-Null
   Start-Sleep -Seconds 2
 }
 function ScriptOf($f) { $g = PfJson fence get $f.id; if ($g.fence) { return $g.fence.script }; return $g.script }
@@ -98,8 +102,8 @@ function StatusCase($zh) {
   $tag = if ($zh) { 'zh' } else { 'en' }
   AddStatus $zh
   $all = ToolFences 'script'
-  $f = $all | Where-Object { $_.title -match '电脑状态|pc-status' } | Select-Object -First 1
-  Check "$tag | 添加到桌面 › 新建小工具 › 电脑状态 makes the fence" ($null -ne $f) (($all | ForEach-Object { $_.title }) -join ', ')
+  $f = $all | Where-Object { $_.title -match '电脑状态|PC status' } | Select-Object -First 1
+  Check "$tag | the example of 0.4.0 is in a script fence" ($null -ne $f) (($all | ForEach-Object { $_.title }) -join ', ')
   if (-not $f) { return }
   $drive = if ($zh) { 'C 盘剩余 \d+ GB（\d+%） \| open=C:\\ ' } else { 'C: free \d+ GB \(\d+%\) \| open=C:\\ ' }
   $s = WaitRows $f 'copy='
@@ -112,8 +116,8 @@ function StatusCase($zh) {
   $f = PfFence $f.title
   $wr = $f.windowRect
   Log "$tag fence windowRect $($wr.x),$($wr.y) $($wr.w)x$($wr.h)"
-  $wantH = if ($New) { 300 } else { 230 }
-  Check "$tag | a new PC status fence is $wantH tall" ([math]::Abs($wr.h - $wantH) -le 2) "h=$($wr.h)"
+  $own = @(@(PfLogAll) -match 'the unchanged 电脑状态 example is shown by PecoFence itself')
+  Check "$tag | PecoFence shows the unedited example itself, without PowerShell" ($own.Count -ge 1 -and $own[-1] -match "chinese=$("$zh".ToLower())") "$($own.Count) line(s); last: $(if ($own.Count) { $own[-1] })"
   # Room for the tip below the fence when it sits low.
   Pf fence move $f.id --x 300 --y 120 | Out-Null; Start-Sleep -Seconds 1
   $f = PfFence $f.title; $wr = $f.windowRect
@@ -183,47 +187,47 @@ function StatusCase($zh) {
   [G]::MoveTo(80, 860); Start-Sleep -Milliseconds 300
 }
 
-Case 'zh: 电脑状态 from the fence menu'
+Case 'zh: the unedited 电脑状态 example in a script fence'
 Set-Culture zh-CN
 PfStart -Lang zh-CN
 Start-Sleep -Seconds 3
 StatusCase $true
 
-# An unedited 0.3.0 script gets the new one at the next start; an edited copy stays.
+# 0.3.0's text, unedited: shown by PecoFence itself as well, and the file stays as it is (0.3.2 to
+# 0.4.0 wrote a newer example over it; since 0.5.0 nothing does). An edited copy runs as a script.
+function OwnSince($t0) {
+  return @(@(PfLogAll) -match 'the unchanged 电脑状态 example is shown by PecoFence itself' | Where-Object { $_ -match '^(\S+Z)\s' -and [datetime]::Parse($Matches[1]).ToUniversalTime() -ge $t0 } | Select-Object -Unique)
+}
 function OldCase() {
   trap { PfTrap $_; continue }
   $file = Join-Path (ConfigScripts) '电脑状态.ps1'
   Check 'the example file is in the config scripts folder' (Test-Path $file) $file
   PfQuit
-  WriteScript $file ([IO.File]::ReadAllText("$PfExtra\old\status.zh.ps1", [Text.Encoding]::UTF8))
-  $oldLen = (Get-Item $file).Length
+  Copy-Item 'C:\pf\kit\assets\old-examples\status.zh.0.3.0.ps1' $file -Force
+  $before = [IO.File]::ReadAllBytes($file)
+  $t0 = [datetime]::UtcNow
   PfStart -Lang zh-CN
   Start-Sleep -Seconds 8
-  $now = [IO.File]::ReadAllText($file, [Text.Encoding]::UTF8)
-  $bom = ([IO.File]::ReadAllBytes($file)[0..2] -join ',') -eq '239,187,191'
-  # PfLogAll also reads the shareable copy of the log: lines can come twice.
-  $replaced = @(@(PfLogAll) -match 'unedited example script of an earlier version replaced')
-  if ($New) {
-    Check 'an unedited 0.3.0 script is replaced at the next start' ($now -match 'Get-LocalIP' -and $bom -and $now -match "`r`n" -and $replaced.Count -ge 1) "len $oldLen -> $((Get-Item $file).Length) bom=$bom log=$($replaced[0])"
-    Check 'the log names the fence that runs the updated example' (@(@(PfLogAll) -match 'script fence runs the updated example id=').Count -ge 1)
-  } else {
-    Check 'before: the 0.3.0 script stays as it was' ($now -notmatch 'Get-LocalIP' -and $now -match 'Get-NetIPAddress') "len $oldLen -> $((Get-Item $file).Length)"
-  }
   $all = ToolFences 'script'
   $f = $all | Select-Object -First 1
   $s = WaitRows $f 'copy='
-  Check 'the fence runs it and shows its rows' ("$($s.output)" -match 'CPU \d+%' -and "$($s.output)" -match 'copy=') (("$($s.output)" -split "`n") -join ' / ')
+  $own = @(OwnSince $t0)
+  Check 'the unedited script of 0.3.0 is shown by PecoFence itself, with its rows' ($own.Count -ge 1 -and "$($s.output)" -match 'CPU \d+%' -and "$($s.output)" -match 'copy=') "log lines since the start $($own.Count); $(("$($s.output)" -split "`n") -join ' / ')"
+  $after = [IO.File]::ReadAllBytes($file)
+  Check 'and its file stays as it is' ([Convert]::ToBase64String($before) -eq [Convert]::ToBase64String($after)) "len $($before.Length) -> $($after.Length)"
   PfQuit
-  $count = $replaced.Count
-  $edited = [IO.File]::ReadAllText("$PfExtra\old\status.zh.ps1", [Text.Encoding]::UTF8) + "`r`n# 我改过这一行`r`n"
+  $edited = [IO.File]::ReadAllText($file, [Text.Encoding]::UTF8) + "`r`n# 我改过这一行`r`n"
   WriteScript $file $edited
   $before = [IO.File]::ReadAllBytes($file)
+  $t1 = [datetime]::UtcNow
   PfStart -Lang zh-CN
   Start-Sleep -Seconds 8
+  $s = WaitRows (@(ToolFences 'script') | Select-Object -First 1) 'copy=' 40
+  $own = @(OwnSince $t1)
+  $ps = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | Where-Object { $_.CommandLine -like '*电脑状态.ps1*' })
+  Check 'an edited copy runs as a script again: PowerShell runs it and its rows show' ($own.Count -eq 0 -and $ps.Count -ge 1 -and "$($s.output)" -match 'CPU \d+%') "log lines since the start $($own.Count); powershell processes with the file $($ps.Count); $(("$($s.output)" -split "`n") -join ' / ')"
   $after = [IO.File]::ReadAllBytes($file)
-  Check 'an edited 0.3.0 script stays as it is' ([Convert]::ToBase64String($before) -eq [Convert]::ToBase64String($after)) "len $($before.Length) -> $($after.Length)"
-  $again = @(@(PfLogAll) -match 'unedited example script of an earlier version replaced').Count
-  Check 'and is not logged as replaced again' ($again -le $count) "log lines $count -> $again"
+  Check 'and stays as it is' ([Convert]::ToBase64String($before) -eq [Convert]::ToBase64String($after)) "len $($before.Length) -> $($after.Length)"
 }
 Case 'an old PC status fence after the update'
 OldCase
@@ -258,7 +262,7 @@ Case 'many drives'
 Set-Culture en-US
 ManyCase
 
-Case 'en: PC status from the fence menu'
+Case 'en: the unedited PC status example in a script fence'
 PfFresh
 Start-Sleep -Seconds 3
 StatusCase $false

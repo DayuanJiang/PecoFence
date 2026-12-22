@@ -330,6 +330,23 @@ function UpPartR() {
   if ($Record) { RecStop }
   Check 'a name without the colon is taken' (Test-Path -LiteralPath (Join-Path $PfDesk 'a.txt')) "a.txt exists: $(Test-Path -LiteralPath (Join-Path $PfDesk 'a.txt'))"
   Remove-Item -LiteralPath (Join-Path $PfDesk 'a.txt') -Force -ErrorAction SilentlyContinue
+  # With Windows' animations off (every remote desktop session) the reason goes at once, inside
+  # the key's message, and a key that replaces selected text leaves the box waiting for a paint
+  # at that moment. 0.4.0 to 0.5.5 ended there with a panic.
+  [Anim]::Set($false); Start-Sleep -Milliseconds 800
+  $p = ItemPt '资料' '会议纪要 11月'
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500
+  [G]::Press(0x71); Start-Sleep -Milliseconds 800
+  [G]::Type('c:d'); Start-Sleep -Milliseconds 400
+  [G]::Press(0x0D); Start-Sleep -Milliseconds 1200
+  $shown = @(UpTips).Count
+  [G]::KeyDown(0x11); [G]::Press(0x41); [G]::KeyUp(0x11); Start-Sleep -Milliseconds 100
+  [G]::Type('c'); Start-Sleep -Milliseconds 600
+  $gone = @(UpTips).Count
+  [G]::Press(0x0D); Start-Sleep -Milliseconds 1200
+  $made = Test-Path -LiteralPath (Join-Path $PfDesk 'c.txt')
+  Check 'animations off: a name typed over the selected one takes the reason away and is taken' ($shown -gt 0 -and $gone -eq 0 -and $made) "reasons shown: $shown, after the key: $gone; c.txt exists: $made"
+  Remove-Item -LiteralPath (Join-Path $PfDesk 'c.txt') -Force -ErrorAction SilentlyContinue
   [Anim]::Set($anim)
   PfQuit
   UpClean

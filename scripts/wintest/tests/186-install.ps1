@@ -1,5 +1,6 @@
 # #186 setup: install the released 0.2.5 the way a user does, change a fence, upgrade with the
 # new setup, check that the fences and their titles stay and the new 小工具 switches are off,
+# then the new setup once more as the program's own updater starts it, with a 属性 window open,
 # then uninstall. Needs --extra with old-setup.exe (released) and new-setup.exe (under test).
 Case 'setup'
 CloseWindows
@@ -58,6 +59,25 @@ $log = "$env:LOCALAPPDATA\PecoFence\pecofence.log"
 $warn = @(Get-Content $log -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match ' (ERROR|WARN) .*config' })
 Check 'no config warnings in the log' ($warn.Count -eq 0) (($warn | Select-Object -First 2) -join ' | ')
 Shot 'i02-upgraded'
+
+Case 'an update handed over by the running program, with a 属性 window open'
+# As PecoFence's updater starts setup (start_setup in crates/app/src/app/updates.rs): /UPDATE=
+# lists the program, its watchdogs, its menu helper and the process of the open 属性 window, and
+# setup waits until all of them are gone. PecoFence quits right away, as the updater does.
+PfUseUser
+$p = ItemPt 'inbox' 'Recycle Bin'; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
+Chord 0x12 0x0D
+$sheet = $null; for ($i = 0; $i -lt 40 -and -not $sheet; $i++) { Start-Sleep -Milliseconds 200; $sheet = @(ProcTops '#32770' 'pecofence-shell' | Where-Object { [W]::Title($_) -match 'Properties' }) | Select-Object -First 1 }
+$ids = @(Get-Process pecofence, pecofence-watchdog, pecofence-shell -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+$s = Start-Process "$PfExtra\new-setup.exe" -ArgumentList '/SP-', '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/UPDATE=$($ids -join ',')", "/LOG=$PfRun\setup-update.log" -PassThru
+PfQuit
+$s.WaitForExit(180000) | Out-Null
+$waited = "$(Select-String -Path "$PfRun\setup-update.log" -Pattern 'Update: waited \d+ ms' | Select-Object -Last 1)" -replace '^.*(Update: waited)', '$1'
+$h = WaitWin 'PecoFence.Control' 40 -Hidden
+Start-Sleep -Seconds 6
+$shell = @(Get-Process pecofence-shell -ErrorAction SilentlyContinue)
+$m = RClickItem 'inbox' 'Recycle Bin'; $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }; CloseMenus
+Check 'setup waits for the helper processes, goes through and starts PecoFence again with a new helper' ($sheet -and $s.ExitCode -eq 0 -and $waited -and $h -ne [IntPtr]::Zero -and $shell.Count -ge 1 -and @($shell | Where-Object { $ids -contains $_.Id }).Count -eq 0 -and $texts -match 'Create shortcut') "sheet before: $(if ($sheet) { 'open' } else { 'none' }); setup exit $($s.ExitCode); $waited; helper processes now: $(($shell | ForEach-Object Id) -join ','); menu: $texts"
 
 Case 'uninstall'
 # Like setup, the uninstaller will not remove a running PecoFence (AppMutex: interactively it

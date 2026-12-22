@@ -60,12 +60,16 @@ pub(super) enum ConfigSource {
     Backup,
     /// The saved files, read once another program stopped holding them open.
     Unlocked,
+    /// The layout of an earlier copy of the user's, taken over at a first start
+    /// (`found_layout.rs`): the user's own file like a backup, said and undone like an
+    /// import.
+    Found,
 }
 
 impl ConfigSource {
     fn done(self) -> &'static str {
         match self {
-            Self::Import => pecofence_core::i18n::text("已导入配置"),
+            Self::Import | Self::Found => pecofence_core::i18n::text("已导入配置"),
             Self::Backup => pecofence_core::i18n::text("已恢复备份"),
             Self::Unlocked => pecofence_core::i18n::text("已读到配置文件，你的栅栏已恢复。"),
         }
@@ -73,9 +77,9 @@ impl ConfigSource {
 
     /// The name of the snapshot taken before a restore from a file (an import or a backup;
     /// reading the unlocked files takes none).
-    fn before(self) -> &'static str {
+    pub(super) fn before(self) -> &'static str {
         match self {
-            Self::Import => pecofence_core::i18n::text("导入配置前"),
+            Self::Import | Self::Found => pecofence_core::i18n::text("导入配置前"),
             Self::Backup | Self::Unlocked => pecofence_core::i18n::text("恢复备份前"),
         }
     }
@@ -158,10 +162,23 @@ fn not_done_for_snapshot_limit_text() -> String {
 /// While another program holds the configuration files open, the fences on show are a
 /// stand-in that is never saved: an import would be gone once the files are read, and an
 /// export would write the stand-in.
-pub(super) fn config_locked_text() -> &'static str {
+fn config_locked_text() -> &'static str {
     pecofence_core::i18n::text(
         "请等 PecoFence 读到配置文件后再试：它正被其他程序占用，现在不能导入、导出或恢复备份。",
     )
+}
+
+/// Why nothing is imported, exported or restored now ([`AppState::locked_config`]): another
+/// program holds the configuration files, or the run found no configuration folder (the text
+/// of its tray notice at the start).
+fn config_held_text(state: &AppState) -> &'static str {
+    if state.folder_from == FolderFrom::None {
+        pecofence_core::i18n::text(
+            "现在的更改不会保存：Windows 没有给出 AppData 文件夹。请注销后重新登录。",
+        )
+    } else {
+        config_locked_text()
+    }
 }
 
 /// What the user reads while scripts of an imported configuration wait for the 小工具 switch
@@ -177,6 +194,57 @@ pub(super) fn scripts_held_text() -> &'static str {
 const SETTINGS_PAGES: &[&str] = &[
     "general", "layout", "fences", "rules", "peek", "tools", "about",
 ];
+
+/// Store edition: the sign-in task follows Windows' startup switch for the package
+/// (`pecofence_core::signin_task`): registered or renewed while the switch is on, deleted when
+/// it is off, and never touched by a package the Store did not sign. On a worker: Windows and
+/// the Task Scheduler are asked.
+fn follow_signin_task(on: bool) {
+    let _ = std::thread::Builder::new()
+        .name("pecofence-signin-task".into())
+        .spawn(move || {
+            use pecofence_core::signin_task::{Step, step};
+            use pecofence_platform::{signin_task, store};
+            static STARTED_BY: std::sync::Once = std::sync::Once::new();
+            STARTED_BY.call_once(|| {
+                if crate::BY_SIGNIN_TASK.load(std::sync::atomic::Ordering::Relaxed) {
+                    tracing::info!("this run was started by the sign-in task");
+                } else if store::started_by_startup_task() {
+                    tracing::info!("this run was started by the package's startup task");
+                } else {
+                    tracing::info!("this run was started by a person or another program");
+                }
+            });
+            match step(on, store::store_signed()) {
+                Step::Leave => {
+                    tracing::info!(
+                        on,
+                        "sign-in task: none, the Store did not sign this package"
+                    )
+                }
+                Step::Register => match signin_task::register() {
+                    Ok(Some(task)) => tracing::info!(
+                        task = task.name,
+                        program = task.program,
+                        end = task.end,
+                        renewed = task.renewed,
+                        "sign-in task registered"
+                    ),
+                    Ok(None) => tracing::warn!(
+                        "sign-in task: not registered, the package has no alias of the main program"
+                    ),
+                    Err(e) => tracing::warn!(error = %e, "sign-in task: registering failed"),
+                },
+                Step::Delete => match signin_task::delete() {
+                    Ok(there) => tracing::info!(
+                        there,
+                        "sign-in task: deleted, Windows' startup switch for the package is off"
+                    ),
+                    Err(e) => tracing::warn!(error = %e, "sign-in task: deleting failed"),
+                },
+            }
+        });
+}
 
 /// The names of the top-level settings that differ (`hideRealIcons,quickHide`): field names of
 /// `Settings`, never their values (a path, a hotkey).
@@ -244,7 +312,9 @@ impl App {
         if scripts_held {
             new_settings.tools.enabled = false;
         }
-        if pecofence_platform::process::is_packaged() {
+        // Nor does the layout of an earlier copy change whether this copy starts with Windows:
+        // a portable copy's file says whether its own startup entry existed.
+        if pecofence_platform::process::is_packaged() || matches!(source, ConfigSource::Found) {
             new_settings.autostart = old_settings.autostart;
         }
         // 发送使用统计 moves only by the user's hand: an imported file or a backup keeps it as
@@ -275,22 +345,36 @@ impl App {
         self.refresh_visuals(true);
         self.migrate_tools(true);
         self.plugins_after_replace();
-        // Written before the page lists the backups: the first save of a day adds one.
-        self.state.save_and_wait("import");
+        // The page shows the new configuration at once. It lists the backups, and says that
+        // the import is done, once the files are written: the first save of a day adds a
+        // backup. A save that failed is told by the tray, as any other (`notice_save_failure`).
         self.push_settings_state();
-        if scripts_held {
-            self.settings_toast(scripts_held_text());
-            file_scripts
+        let done = if scripts_held {
+            scripts_held_text()
         } else {
-            self.settings_toast(source.done());
-            0
-        }
+            source.done()
+        };
+        self.after_save(
+            "import",
+            |written| written,
+            move |app, written| {
+                if written {
+                    app.note_take_over_saved();
+                }
+                app.push_settings_state();
+                app.settings_toast(done);
+            },
+        );
+        if scripts_held { file_scripts } else { 0 }
     }
 
     pub(super) fn export_config(&mut self) {
         if self.state.locked_config.is_some() {
-            tracing::info!("export refused: the configuration files are locked");
-            self.settings_error(config_locked_text());
+            tracing::info!(
+                folder_from = self.state.folder_from.as_str(),
+                "export refused: the configuration files are locked, or there is no configuration folder"
+            );
+            self.settings_error(config_held_text(&self.state));
             return;
         }
         let owner = self.settings.as_ref().map(|h| h.hwnd());
@@ -357,6 +441,19 @@ impl App {
     /// `TIMER_CONFIG_LOCKED`: the config file another program held open at start is read as
     /// soon as it opens, and replaces what showed meanwhile (which was never saved).
     pub(super) fn retry_locked_config(&mut self) {
+        // A start that waits for its reads has no fence window yet, and a configuration taken
+        // over now would change the fences under it: the file is tried again after the start.
+        if self.start_waits_for_reads() {
+            tracing::info!(
+                "config file: the retry of a locked file waits until the start has made the fence windows"
+            );
+            window::set_timer(
+                self.control.hwnd(),
+                super::TIMER_CONFIG_LOCKED,
+                super::CONFIG_LOCKED_RETRY_MS,
+            );
+            return;
+        }
         self.config_lock_tries += 1;
         let Some((outcome, report)) = self.state.load_after_lock() else {
             if let Some(path) = &self.state.locked_config {
@@ -474,8 +571,11 @@ impl App {
 
     pub(super) fn restore_from_file(&mut self, path: &std::path::Path, source: ConfigSource) {
         if self.state.locked_config.is_some() {
-            tracing::info!("import or backup restore refused: the configuration files are locked");
-            self.settings_error(config_locked_text());
+            tracing::info!(
+                folder_from = self.state.folder_from.as_str(),
+                "import or backup restore refused: the configuration files are locked, or there is no configuration folder"
+            );
+            self.settings_error(config_held_text(&self.state));
             return;
         }
         match pecofence_core::ConfigStore::parse_file(path) {
@@ -551,73 +651,154 @@ impl App {
             None,
             self.settings_kept.closed_at,
         );
-        let opened = frame.and_then(|mut host| {
-            self.set_host_icons(&mut host);
-            if let Some(fence) = beside {
-                host.place_beside(fence);
-            }
-            host.show_frame();
-            if !self.ensure_web_env() {
-                // The tray has said why; the empty frame goes again.
-                host.close();
-                return Ok(None);
-            }
-            match host.load(self.web_env.as_ref().unwrap()) {
-                Ok(true) => Ok(Some(host)),
-                // Closed by the user meanwhile.
-                Ok(false) => Ok(None),
-                Err(e) => {
-                    host.close();
-                    Err(e)
+        match frame {
+            Ok(mut host) => {
+                self.set_host_icons(&mut host);
+                if let Some(fence) = beside {
+                    host.place_beside(fence);
                 }
+                host.show_frame();
+                self.own_window_opened();
+                // The browser and the page come in by themselves: this command ends here.
+                self.settings = Some(host);
+                self.load_hosts();
             }
-        });
-        match opened {
-            Ok(host) => self.settings = host,
-            Err(_) if window::quit_posted() => window::post_quit(0),
-            Err(e) => {
-                tracing::error!(error = %e, "settings window failed");
-                if let Some(t) = &self.tray {
-                    t.show_info(
-                        "PecoFence",
-                        pecofence_core::i18n::text("无法打开设置窗口（WebView2 初始化失败），请检查 Microsoft Edge WebView2 运行时。"),
-                        true,
-                    );
-                }
-            }
+            Err(e) => self.settings_failed(&e),
         }
     }
 
-    /// The WebView2 environment the settings and the smart fence editor share, made on first
-    /// use. False when it cannot be made (the tray says why).
-    pub(super) fn ensure_web_env(&mut self) -> bool {
-        if self.web_env.is_some() {
-            return true;
+    fn settings_failed(&self, e: &windows_core::Error) {
+        tracing::error!(error = %e, "settings window failed");
+        if let Some(t) = &self.tray {
+            t.show_info(
+                "PecoFence",
+                pecofence_core::i18n::text("无法打开设置窗口（WebView2 初始化失败），请检查 Microsoft Edge WebView2 运行时。"),
+                true,
+            );
         }
-        match WebEnvironment::create() {
-            Ok(env) => {
-                self.web_env = Some(env);
-                true
+    }
+
+    /// Brings the browser and the page into the settings window and the smart fence editor,
+    /// and WebView2's environment to the web plugin fences that wait for it
+    /// (`start_web_fence`), a step at each call and never waiting for WebView2: when a
+    /// window's frame is on screen, when a web plugin's page is to start, and at every answer
+    /// of WebView2 (`Command::BrowserStep`). Waiting inside the command that opened the
+    /// window took 2.8 s the first time and 0.3 s later, with every other command queued
+    /// behind it.
+    /// The browser process ended under Settings or the smart fence editor (`hwnd`): a new
+    /// environment is asked for, and the window loads its page again (`load_hosts`).
+    pub(super) fn host_browser_gone(&mut self, hwnd: HWND) {
+        self.web_env = None;
+        let editor = self.smart_editor.as_mut().map(|ed| &mut ed.host);
+        for host in [self.settings.as_mut(), editor].into_iter().flatten() {
+            if host.hwnd() == hwnd {
+                host.browser_gone();
             }
-            // WebView2's wait for its callback pumps messages and ends with an error when it
-            // takes a WM_QUIT (the session ends): quit after all.
-            Err(_) if window::quit_posted() => {
-                window::post_quit(0);
-                false
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "WebView2 environment failed");
-                if let Some(t) = &self.tray {
-                    t.show_info(
-                        "PecoFence",
-                        pecofence_core::i18n::text(
-                            "无法创建 WebView2 环境，请确认已安装 Microsoft Edge WebView2 运行时。",
-                        ),
-                        true,
-                    );
+        }
+        self.queue.push(Command::BrowserStep);
+    }
+
+    pub(super) fn load_hosts(&mut self) {
+        if let Some(made) = self.web_env_made.as_ref().and_then(|answer| answer.take()) {
+            self.web_env_made = None;
+            match made {
+                Ok(env) => self.web_env = Some(env),
+                Err(e) => {
+                    self.web_env_failed(&e);
+                    // The tray has said why; the empty frames go again.
+                    if let Some(host) = self.settings.take() {
+                        host.close();
+                    }
+                    if let Some(ed) = self.smart_editor.take() {
+                        ed.host.close();
+                    }
+                    return self.web_env_missing();
                 }
-                false
             }
+        }
+        let Some(env) = self.web_env.as_ref() else {
+            if self.web_env_made.is_none() {
+                if !self.web_library_loaded() {
+                    return;
+                }
+                let answer = Rc::new(Cell::new(None));
+                let (to, queue) = (answer.clone(), self.queue.clone());
+                let asked = WebEnvironment::create_async(move |env| {
+                    to.set(Some(env));
+                    queue.push(Command::BrowserStep);
+                });
+                // Refused at once: the next step says so.
+                if let Err(e) = asked {
+                    answer.set(Some(Err(e)));
+                    self.queue.push(Command::BrowserStep);
+                }
+                self.web_env_made = Some(answer);
+            }
+            return;
+        };
+        for host in std::mem::take(&mut self.web_env_wanted) {
+            self.queue.push(Command::StartWebFence(host));
+        }
+        // A window that is gone stays until its `WindowGone` takes it.
+        if let Some(e) = self.settings.as_mut().and_then(|h| h.load(env).err()) {
+            if let Some(host) = self.settings.take() {
+                host.close();
+            }
+            self.settings_failed(&e);
+        }
+        if let Some(e) = (self.smart_editor.as_mut()).and_then(|ed| ed.host.load(env).err()) {
+            if let Some(ed) = self.smart_editor.take() {
+                ed.host.close();
+            }
+            tracing::error!(error = %e, "smart fence editor window failed");
+        }
+    }
+
+    /// Whether WebView2's library is in the process, so that asking for the environment does
+    /// not load it on this thread (`settings_host::load_library`). The first call has a worker
+    /// thread load it, which then has `load_hosts` run again; false until that.
+    fn web_library_loaded(&mut self) -> bool {
+        if let Some(loaded) = self.web_library {
+            return loaded;
+        }
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        let spawned = std::thread::Builder::new()
+            .name("webview-load".into())
+            .spawn(move || {
+                crate::settings_host::load_library();
+                let job: super::light_host::UiJob = Box::new(|app: &mut App| {
+                    app.web_library = Some(true);
+                    app.load_hosts();
+                });
+                Self::post_job(&jobs, control, job);
+            });
+        if let Err(e) = &spawned {
+            tracing::warn!(error = %e, "settings: no thread to load WebView2's library; the ask loads it on the UI thread");
+        }
+        // Without a thread the ask loads it, as before.
+        self.web_library = Some(spawned.is_err());
+        spawned.is_err()
+    }
+
+    /// The frame of a window of ours is in front and its browser starts next: the fences that
+    /// wait over the raised desktop go back to their place first
+    /// (`DesktopAnchor::own_window_opened`).
+    pub(super) fn own_window_opened(&self) {
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.own_window_opened();
+        }
+    }
+
+    fn web_env_failed(&self, e: &windows_core::Error) {
+        tracing::error!(error = %e, "WebView2 environment failed");
+        if let Some(t) = &self.tray {
+            t.show_info(
+                "PecoFence",
+                pecofence_core::i18n::text(
+                    "无法创建 WebView2 环境，请确认已安装 Microsoft Edge WebView2 运行时。",
+                ),
+                true,
+            );
         }
     }
 
@@ -888,6 +1069,8 @@ impl App {
             if changed {
                 tracing::info!(old = ?self.store_startup_state, new = ?state, "startup task state");
                 self.store_startup_state = Some(state);
+                // The first read of a run comes here too: every start renews the task.
+                follow_signin_task(state.is_on());
             }
             let on = state.is_on();
             if self.state.config.settings.autostart != on {
@@ -900,8 +1083,7 @@ impl App {
         }
         if refused {
             tracing::info!("startup switch kept by Windows; opening Windows' Startup settings");
-            let _ =
-                shell::shell_execute(std::path::Path::new("ms-settings:startupapps"), None, None);
+            super::items::open_detached("ms-settings:startupapps", None, "startup apps", |_| ());
         }
     }
 
@@ -1165,7 +1347,7 @@ impl App {
                         .spawn();
                 }
                 Some("openThemeGuide") => {
-                    let _ = shell::shell_execute(Path::new(THEME_GUIDE_URL), None, None);
+                    super::items::open_detached(THEME_GUIDE_URL, None, "theme guide", |_| ());
                 }
                 // 查找设置 in a Chinese interface: the pinyin of the page's Chinese characters.
                 Some("pinyin") => {
@@ -1379,11 +1561,11 @@ impl App {
                 ) => self.on_plugin_action(name, &v),
                 Some("openRepository") => {
                     let url = pecofence_core::brand::REPOSITORY_URL;
-                    let _ = shell::shell_execute(std::path::Path::new(url), None, None);
+                    super::items::open_detached(url, None, "repository", |_| ());
                 }
                 Some("openCliDocs") => {
                     let url = pecofence_core::brand::CLI_DOCS_URL;
-                    let _ = shell::shell_execute(std::path::Path::new(url), None, None);
+                    super::items::open_detached(url, None, "command line guide", |_| ());
                 }
                 _ => {}
             },
@@ -1412,7 +1594,20 @@ impl App {
     /// Both rescue buttons and the tray use the same idempotent operation. A second
     /// request must still repair Explorer's state if it changed outside PecoFence.
     pub(super) fn set_desktop_icons_hidden(&mut self, hidden: bool) {
-        if self.apply_desktop_icons_hidden(hidden) {
+        // Asked now. What follows (the setting, the notice) waits for Explorer's answer
+        // when it has not answered at once, and then asks how it went.
+        let done = self.apply_desktop_icons_hidden(hidden);
+        let out = !done && pecofence_platform::shell_icons::toggle_out().is_some();
+        self.after_icons_answer("icons switch", move |app| {
+            let done = done || (out && app.apply_desktop_icons_hidden(hidden));
+            app.desktop_icons_switched(hidden, done);
+        });
+    }
+
+    /// The Windows icons were asked to show or hide by the tray or a rescue button, and
+    /// Explorer has answered: `done` says whether they are as asked.
+    fn desktop_icons_switched(&mut self, hidden: bool, done: bool) {
+        if done {
             self.state.config.settings.hide_real_icons = hidden;
             self.settings_mutated();
             self.desktop_icons_setting_changed();
@@ -1439,6 +1634,24 @@ impl App {
         self.offer_icons_twice("icons switched");
     }
 
+    /// The Settings page chose to show or hide the Windows icons while Explorer was slow to
+    /// answer, and now it has (or the wait is over): asks how it went.
+    fn desktop_icons_setting_answered(&mut self, hidden: bool) {
+        let done = self.apply_desktop_icons_hidden(hidden);
+        tracing::info!(hidden, done, "icons setting: Explorer's answer is in");
+        if !done {
+            self.state.config.settings.hide_real_icons = !hidden;
+            self.settings_mutated();
+            self.settings_error(pecofence_core::i18n::text(
+                "桌面图标状态未能更改，请稍后重试。",
+            ));
+        }
+        // Again with the icons as they are now: the card for icons that show twice, the
+        // page's buttons, the desktop items in 「桌面」.
+        self.desktop_icons_setting_changed();
+        self.push_settings_state();
+    }
+
     fn apply_desktop_icons_hidden(&self, hidden: bool) -> bool {
         let mut guard = self.anchor.borrow_mut();
         let Some(a) = guard.as_mut() else {
@@ -1451,8 +1664,12 @@ impl App {
         if pecofence_platform::shell_icons::desktop_icons_hidden()
             && let Some(h) = desktop::resolve_icon_host(a.generation)
         {
-            let _ = pecofence_platform::shell_icons::set_desktop_icons_hidden(
-                false, h.def_view, h.host,
+            // Hidden by the user or another program, or our own show is still out (then
+            // nothing more is sent): shown all the same, without this thread waiting.
+            let _ = pecofence_platform::shell_icons::show_desktop_icons_within(
+                h.def_view,
+                h.host,
+                crate::anchor::ICONS_QUICK_WAIT,
             );
             // Clear our recovery marker only after Explorer actually restored the icons.
             a.restore_desktop_icons();
@@ -1488,10 +1705,19 @@ impl App {
         if new.hide_real_icons != old.hide_real_icons
             && !self.apply_desktop_icons_hidden(new.hide_real_icons)
         {
-            new.hide_real_icons = old.hide_real_icons;
-            self.settings_error(pecofence_core::i18n::text(
-                "桌面图标状态未能更改，请稍后重试。",
-            ));
+            if pecofence_platform::shell_icons::toggle_out().is_some() {
+                // Explorer has the request and has not answered yet: the setting stands as
+                // chosen, and is taken back should Explorer not do it after all.
+                let hidden = new.hide_real_icons;
+                self.after_icons_answer("icons setting", move |app| {
+                    app.desktop_icons_setting_answered(hidden)
+                });
+            } else {
+                new.hide_real_icons = old.hide_real_icons;
+                self.settings_error(pecofence_core::i18n::text(
+                    "桌面图标状态未能更改，请稍后重试。",
+                ));
+            }
         }
         let icons_toggled = new.hide_real_icons != old.hide_real_icons;
         if new.keep_icons_hidden != old.keep_icons_hidden

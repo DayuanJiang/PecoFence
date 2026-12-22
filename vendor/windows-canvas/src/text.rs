@@ -315,7 +315,40 @@ impl TextLayout {
     }
 }
 
+/// `DWRITE_FACTORY_TYPE_ISOLATED` (dwrite.h): "Objects created from the isolated factory do
+/// not interact with internal DirectWrite state from other components."
+const DWRITE_FACTORY_TYPE_ISOLATED: DWRITE_FACTORY_TYPE = 1;
+
+thread_local! {
+    /// This thread's own factory (`isolate_text_on_this_thread`).
+    static OWN_FACTORY: std::cell::RefCell<Option<IDWriteFactory>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// From here on, the text formats and layouts this thread makes come from a DirectWrite
+/// factory of its own, of the isolated kind (PecoFence patch): its cached font data and the
+/// lock around it are not the shared factory's. A thread that waits inside DirectWrite for a
+/// font's file then keeps no other thread's text waiting (Windows 11 preview 26300: the
+/// shared factory's `IBaseCacheContextImpl::GetElementData` holds its lock across that wait).
+pub fn isolate_text_on_this_thread() -> Result<()> {
+    let mut factory: Option<IDWriteFactory> = None;
+    unsafe {
+        DWriteCreateFactory(
+            DWRITE_FACTORY_TYPE_ISOLATED,
+            &IDWriteFactory::IID,
+            &mut factory as *mut _ as *mut _,
+        )
+        .ok()?;
+    }
+    let factory = factory.ok_or_else(Error::empty)?;
+    OWN_FACTORY.with(|own| *own.borrow_mut() = Some(factory));
+    Ok(())
+}
+
 pub(crate) fn dwrite_factory() -> Result<IDWriteFactory> {
+    if let Some(own) = OWN_FACTORY.with(|own| own.borrow().clone()) {
+        return Ok(own);
+    }
     // The DirectWrite shared factory is thread-safe, but the metadata does not
     // mark `IDWriteFactory` `[agile]`. Wrap it for the process-wide `OnceLock`.
     struct SharedFactory(IDWriteFactory);

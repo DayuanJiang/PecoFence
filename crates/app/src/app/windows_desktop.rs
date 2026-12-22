@@ -24,29 +24,10 @@ impl App {
         // The anchor sees the double-click that hides and shows the fences: in this mode it
         // hands it to the App (`MarqueeEvent::DoubleClickInWindowsDesktop`).
         a.windows_desktop = on;
+        // Only the icons PecoFence hid: icons hidden in Explorer itself stay hidden.
+        let hidden = pecofence_platform::shell_icons::desktop_icons_hidden();
         if on {
-            // Only the icons PecoFence hid: icons hidden in Explorer itself stay hidden.
-            let hidden = pecofence_platform::shell_icons::desktop_icons_hidden();
             a.restore_desktop_icons();
-            // File Explorer shows its icons about a third of a second after it is asked, and
-            // the fences had faded out by then: the desktop was empty in between, as at 退出
-            // (see `Command::Quit`). The fences stay until the icons are about to show.
-            let holds = hidden
-                && !pecofence_platform::shell_icons::desktop_icons_hidden()
-                && self.ctx.motion.enabled();
-            tracing::debug!(
-                holds,
-                "windows desktop: the fences wait for File Explorer's icons"
-            );
-            if holds {
-                window::set_timer(
-                    self.control.hwnd(),
-                    TIMER_WINDOWS_DESKTOP_FADE,
-                    ICONS_BACK_HOLD_MS,
-                );
-            } else {
-                a.set_fences_hidden(true, true, "windows desktop");
-            }
         } else {
             // Switched off again before the fences went: they stay.
             window::kill_timer(self.control.hwnd(), TIMER_WINDOWS_DESKTOP_FADE);
@@ -63,7 +44,51 @@ impl App {
         }
         tracing::info!(on, reason, "windows desktop");
         drop(guard);
+        if on {
+            // The fences go once Explorer has answered, as they did when this thread waited
+            // for the answer.
+            let out = pecofence_platform::shell_icons::toggle_out().is_some();
+            self.after_icons_answer("windows desktop", move |app| {
+                app.windows_desktop_fences_go(hidden, out)
+            });
+        }
         self.follow_desktop_paste(desktop::foreground_window());
+    }
+
+    /// 「临时显示 Windows 桌面」 on, with Explorer's answer to the show of its icons in
+    /// (`hidden`: they were hidden before it was asked; `waited`: the answer did not come at
+    /// once).
+    fn windows_desktop_fences_go(&mut self, hidden: bool, waited: bool) {
+        // Switched off again while Explorer was asked: the fences stay.
+        if !self.windows_desktop {
+            return;
+        }
+        // Asked once more after a wait: a show that could not go out while a hide was still
+        // without its answer goes now, and the marker of one Explorer has done since is
+        // taken away.
+        let hidden = hidden || (waited && pecofence_platform::shell_icons::desktop_icons_hidden());
+        if waited && let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.restore_desktop_icons();
+        }
+        // File Explorer shows its icons about a third of a second after it is asked, and
+        // the fences had faded out by then: the desktop was empty in between, as at 退出
+        // (see `Command::Quit`). The fences stay until the icons are about to show.
+        let holds = hidden
+            && !pecofence_platform::shell_icons::desktop_icons_hidden()
+            && self.ctx.motion.enabled();
+        tracing::debug!(
+            holds,
+            "windows desktop: the fences wait for File Explorer's icons"
+        );
+        if holds {
+            window::set_timer(
+                self.control.hwnd(),
+                TIMER_WINDOWS_DESKTOP_FADE,
+                ICONS_BACK_HOLD_MS,
+            );
+        } else if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.set_fences_hidden(true, true, "windows desktop");
+        }
     }
 
     /// `TIMER_WINDOWS_DESKTOP_FADE`: File Explorer's icons are about to show, the fences fade

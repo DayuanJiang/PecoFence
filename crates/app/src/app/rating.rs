@@ -437,7 +437,7 @@ fn open_store_page() {
         "ms-windows-store://review/?ProductId={}",
         pecofence_core::brand::STORE_PRODUCT_ID
     );
-    let _ = shell::shell_execute(Path::new(&page), None, None);
+    super::items::open_detached(page, None, "Store page", |_| ());
 }
 
 #[cfg(test)]

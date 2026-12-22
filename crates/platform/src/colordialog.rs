@@ -32,7 +32,7 @@ pub fn pick(owner: Option<HWND>, initial: Option<[u8; 3]>, accent: [u8; 3]) -> O
         ..Default::default()
     };
     // SAFETY: `cc` and the 16 slots it points at outlive the modal call.
-    let chosen = unsafe { ChooseColorW(&mut cc) }.as_bool();
+    let chosen = crate::window::pumping(|| unsafe { ChooseColorW(&mut cc) }).as_bool();
     // Slots edited before a cancel are kept too, as in Paint.
     *CUSTOM_COLORS.lock().unwrap_or_else(|e| e.into_inner()) = Some(custom);
     if !chosen {

@@ -42,10 +42,31 @@ const CANCEL_RETRY: Duration = Duration::from_millis(10);
 /// Pause after a failed pipe-instance creation before the listener tries again.
 const CREATE_BACKOFF: Duration = Duration::from_millis(100);
 
+/// What the UI thread sends back for a request, and each event of a stream: the reply as it
+/// is, or the reply together with what it still needs from the disk (an item's creation time,
+/// a shortcut's target). The connection's own thread reads that ([`Reply::ready`]): a busy
+/// disk, a share that does not answer or a drive that is asleep then keeps this one client
+/// waiting, and the fences go on (the UI thread read it until 0.5.5: one `item list` every two
+/// seconds while 6 GB were copied to the desktop stopped it for 0.6 to 1.0 s each time).
+pub enum Reply {
+    Now(Response),
+    Later(Box<dyn FnOnce() -> Response + Send>),
+}
+
+impl Reply {
+    /// The reply to write. Never called on the UI thread.
+    pub fn ready(self) -> Response {
+        match self {
+            Reply::Now(response) => response,
+            Reply::Later(read) => read(),
+        }
+    }
+}
+
 /// A parsed request waiting for the UI thread.
 pub struct Pending {
     pub request: Request,
-    pub reply: mpsc::Sender<Response>,
+    pub reply: mpsc::Sender<Reply>,
     pub arrived: Instant,
 }
 
@@ -292,7 +313,7 @@ fn serve(connection: File, control: isize, pending: &PendingQueue, active: &Atom
                 0,
             );
             let response = match rx.recv_timeout(timeout) {
-                Ok(r) => r,
+                Ok(r) => r.ready(),
                 Err(_) => Response::err(
                     IpcError::new(ErrorCode::Timeout, "PecoFence did not answer in time")
                         .hint("Close any open PecoFence menu or dialog and retry"),
@@ -333,6 +354,7 @@ fn serve(connection: File, control: isize, pending: &PendingQueue, active: &Atom
     }
     let mut lines = 0u64;
     while let Ok(event) = rx.recv() {
+        let event = event.ready();
         let _deadline = IoDeadline::arm(&thread, WRITE_DEADLINE);
         if !write_reply(&connection, &event, false) {
             break;

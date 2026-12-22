@@ -52,6 +52,24 @@ function OpenExplorer($path) {
   return $h
 }
 function Opened($regex) { return (LogCount "a dialog opened; it keeps its own folder.*$regex") }
+# A dialog of one of these titles, once it is on screen. Windows makes a dialog's window first and
+# shows it when it is filled: a property sheet stays unseen while its pages load, some tenths of
+# a second for the first one after Windows started, and a click on its place then lands on what
+# is behind it (the desktop took the click and the foreground, and the sheet came up behind).
+function ShownDialog([string[]]$Titles, $Sec = 8) {
+  $there = $null; $sw = [Diagnostics.Stopwatch]::StartNew()
+  while ($sw.Elapsed.TotalSeconds -lt $Sec) {
+    foreach ($t in $Titles) {
+      $h = [G]::FindWindowW('#32770', $t)
+      if ($h -eq [IntPtr]::Zero) { continue }
+      if ($null -eq $there) { $there = [int]$sw.ElapsedMilliseconds }
+      if ([G]::IsWindowVisible($h)) { Log "dialog '$t' window $($h): there after $there ms, on screen after $([int]$sw.ElapsedMilliseconds) ms"; return $h }
+    }
+    Start-Sleep -Milliseconds 100
+  }
+  Log "dialog '$($Titles -join "' / '")' is not on screen after $Sec s (there after $there ms)"
+  return [IntPtr]::Zero
+}
 function NoticeWin() {
   $n = [G]::FindWindowW('PecoFence.Notice', [NullString]::Value)
   if ($n -ne [IntPtr]::Zero -and [G]::IsWindowVisible($n)) { return $n }
@@ -192,12 +210,12 @@ Front $run 40; Start-Sleep -Seconds 2
 $isRun = [L]::GetForegroundWindow() -eq $run
 [L]::PostMessageW($run, 0x111, [IntPtr]2, [IntPtr]0) | Out-Null; Start-Sleep -Seconds 1
 $boxProc = Start-Process powershell.exe -PassThru -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-Command', "(New-Object -ComObject WScript.Shell).Popup('not a file dialog', 30, 'PF old dialog box', 0)"
-for ($i = 0; $i -lt 80; $i++) { $box = [G]::FindWindowW('#32770', 'PF old dialog box'); if ($box -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 100 }
+$box = ShownDialog 'PF old dialog box'
 Front $box 40; Start-Sleep -Seconds 3
 $isBox = [L]::GetForegroundWindow() -eq $box
 Stop-Process -Id $boxProc.Id -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1
 (New-Object -ComObject Shell.Application).NameSpace($a).ParseName('in-a.txt').InvokeVerb('properties')
-for ($i = 0; $i -lt 80; $i++) { $prop = [G]::FindWindowW('#32770', 'in-a Properties'); if ($prop -eq [IntPtr]::Zero) { $prop = [G]::FindWindowW('#32770', 'in-a.txt Properties') }; if ($prop -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 100 }
+$prop = ShownDialog 'in-a Properties', 'in-a.txt Properties'
 Front $prop; Start-Sleep -Seconds 3
 $isProp = [L]::GetForegroundWindow() -eq $prop
 [L]::PostMessageW($prop, 0x111, [IntPtr]2, [IntPtr]0) | Out-Null; Start-Sleep -Seconds 1

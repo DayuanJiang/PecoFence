@@ -1,5 +1,6 @@
 # Feedback #266: with showDesktop = keepVisible the fences float in the always-on-top band while Windows shows the
-# desktop (Win+D, the corner of the taskbar, three fingers down on a touchpad). They went to the top of
+# desktop (Win+D, the corner of the taskbar, three fingers down on a touchpad, which is the shell's
+# ToggleDesktop). They went to the top of
 # that band, over the taskbar: where the taskbar hides itself the work area is the whole screen, a
 # fence may reach the bottom edge, and the taskbar came up UNDER it. They also lay over any window
 # another program keeps always on top. They now go to the bottom of the band, under the taskbar and
@@ -36,7 +37,10 @@ function Fb266BarUp($x, $y) {
   return [W]::RootClassAt($x, $y)
 }
 function Fb266ShowDesktop($way) {
-  if ($way -eq 'Win+D') { Chord 0x5B 0x44 } else {
+  if ($way -eq 'Win+D') { Chord 0x5B 0x44 } elseif ($way -eq 'the shell command') {
+    # What three fingers down on a touchpad ask of the shell (the report's way): the same toggle as Win+D.
+    (New-Object -ComObject Shell.Application).ToggleDesktop()
+  } else {
     [G]::MoveTo($b.Width - 300, $b.Height - 1); Start-Sleep -Milliseconds 1200
     [G]::Click($b.Width - 3, $b.Height - 8)
   }
@@ -56,7 +60,7 @@ Check 'the fence reaches the bottom edge of the screen' ($low.y + $low.h -eq $b.
 Start-Process notepad.exe
 Start-Sleep -Seconds 2
 $px = $low.x + 160; $py = $b.Height - 20
-foreach ($way in 'Win+D', 'the corner') {
+foreach ($way in 'Win+D', 'the corner', 'the shell command') {
   $at = Fb266BarUp $px $py
   Check "$($way): before, the taskbar comes up over the fence" ($at -eq 'Shell_TrayWnd') "at $px,$($py): $at"
   [G]::MoveTo(800, 300); Start-Sleep -Milliseconds 1500

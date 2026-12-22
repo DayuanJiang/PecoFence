@@ -109,6 +109,20 @@ function SilentSetup($exe, $logName) {
 # The tray icon (on the taskbar or under Show Hidden Icons) and its menu, with the real mouse.
 # A UI Automation element with a real rectangle on screen (hidden tray icons have NaN rects).
 function OnScreen($el) { $r = $el.Current.BoundingRectangle; return ((-not $el.Current.IsOffscreen) -and $r.Width -gt 0 -and $r.Height -gt 0 -and -not [double]::IsNaN($r.X)) }
+# The rectangle of an element once it stands still. The window of hidden icons slides up for 0.2 s
+# when it opens, and the icon's rectangle moves with it: read in that time, its middle was up to
+# 23 px under the icon's place (1445,838 for an icon at 1445,815 in a cell 40 px high), and a click
+# there reached no icon (the release test of 0.5.5; six openings of six sampled on 2026-12-05).
+function StillRect($el) {
+  $r = $el.Current.BoundingRectangle
+  for ($i = 0; $i -lt 20; $i++) {
+    Start-Sleep -Milliseconds 100
+    $n = $el.Current.BoundingRectangle
+    if ($n -eq $r -and -not $n.IsEmpty) { return $n }
+    $r = $n
+  }
+  return $r
+}
 function TrayIconRect() {
   $any = [Windows.Automation.Condition]::TrueCondition
   for ($try = 0; $try -lt 3; $try++) {
@@ -128,7 +142,7 @@ function TrayIconRect() {
     if ($ov -ne [IntPtr]::Zero -and [G]::IsWindowVisible($ov)) {
       $o = @([Windows.Automation.AutomationElement]::FromHandle($ov).FindAll([Windows.Automation.TreeScope]::Descendants, $any))
       $pf = $o | Where-Object { $_.Current.Name -match '^PecoFence' -and (OnScreen $_) } | Select-Object -First 1
-      if ($pf) { return $pf.Current.BoundingRectangle }
+      if ($pf) { return (StillRect $pf) }
     }
     Start-Sleep -Seconds 1
   }

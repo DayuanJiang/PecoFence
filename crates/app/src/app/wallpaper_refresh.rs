@@ -84,9 +84,15 @@ impl WallpaperReader {
             .name("pecofence-wallpaper-read".into())
             .spawn(move || {
                 let _com = pecofence_platform::com::MtaGuard::init();
+                // One object for all reads of this thread (released before COM is left): a
+                // new one at every check made Explorer read its pictures again each time.
+                let mut explorer = pecofence_platform::wallpaper::ExplorerObject::default();
                 while jobs.recv().is_ok() {
-                    let read = super::visuals::wallpaper_snapshot(wallpaper_override.as_deref())
-                        .map_err(|error| error.to_string());
+                    let read = super::visuals::wallpaper_snapshot_from(
+                        &mut explorer,
+                        wallpaper_override.as_deref(),
+                    )
+                    .map_err(|error| error.to_string());
                     if answer.send(read).is_err() {
                         break;
                     }
@@ -270,6 +276,94 @@ fn file_identity(signature: &str) -> String {
 /// app rewriting the picture in place): `old`'s pixels cannot come back.
 pub(super) fn supersedes(old: &str, new: &str) -> bool {
     old != new && file_identity(old) == file_identity(new)
+}
+
+/// Which parts of a check's key differ between `old` and `new` (see
+/// `WallpaperSnapshot::signature` and `backdrop_signature`), for the log. Feedback #315's
+/// fences changed between two backdrops at every check, with nothing in the log to say what
+/// Explorer answered differently from one read to the next.
+pub(super) fn key_change(old: &str, new: &str) -> String {
+    struct Key<'a> {
+        position: &'a str,
+        background: &'a str,
+        /// Id, rectangle and picture of each monitor, in Explorer's order.
+        monitors: Vec<(&'a str, &'a str, Option<&'a str>)>,
+        live: Vec<&'a str>,
+    }
+    fn parse(key: &str) -> Key<'_> {
+        let mut segments = key.split('|');
+        let position = segments.next().unwrap_or_default();
+        let background = segments.next().unwrap_or_default();
+        let (mut monitors, mut live) = (Vec::new(), Vec::new());
+        for segment in segments {
+            if segment.starts_with(LIVE_MARK.trim_start_matches('|')) {
+                live.push(segment);
+                continue;
+            }
+            let (id, rest) = segment.split_once('@').unwrap_or((segment, ""));
+            let (rect, picture) = match rest.split_once('=') {
+                Some((rect, picture)) => (rect, Some(picture)),
+                None => (rest, None),
+            };
+            monitors.push((id, rect, picture));
+        }
+        Key {
+            position,
+            background,
+            monitors,
+            live,
+        }
+    }
+    let (old_files, new_files) = (file_identity(old), file_identity(new));
+    let (a, b) = (parse(&old_files), parse(&new_files));
+    let mut changed = Vec::new();
+    if a.position != b.position {
+        changed.push("position");
+    }
+    if a.background != b.background {
+        changed.push("background colour");
+    }
+    fn ids<'a>(key: &Key<'a>) -> Vec<&'a str> {
+        key.monitors.iter().map(|m| m.0).collect()
+    }
+    let (ids_a, ids_b) = (ids(&a), ids(&b));
+    if ids_a != ids_b {
+        let (mut sorted_a, mut sorted_b) = (ids_a.clone(), ids_b.clone());
+        sorted_a.sort_unstable();
+        sorted_b.sort_unstable();
+        changed.push(if ids_a.len() != ids_b.len() {
+            "monitor count"
+        } else if sorted_a == sorted_b {
+            "monitor order"
+        } else {
+            "monitor ids"
+        });
+    }
+    // Monitor by monitor, whatever their order.
+    let (mut rectangles, mut picture_or_none, mut pictures) = (false, false, false);
+    for (id, rect, picture) in &a.monitors {
+        if let Some((_, rect_b, picture_b)) = b.monitors.iter().find(|m| m.0 == *id) {
+            rectangles |= rect != rect_b;
+            picture_or_none |= picture.is_some() != picture_b.is_some();
+            pictures |= picture.is_some() && picture_b.is_some() && picture != picture_b;
+        }
+    }
+    if rectangles {
+        changed.push("monitor rectangles");
+    }
+    if picture_or_none {
+        changed.push("picture or none");
+    }
+    if pictures {
+        changed.push("picture files");
+    }
+    if a.live != b.live {
+        changed.push("live wallpaper");
+    }
+    if changed.is_empty() && old != new {
+        changed.push("file size or time");
+    }
+    changed.join(", ")
 }
 
 struct Entry {
@@ -626,5 +720,49 @@ mod tests {
         let two =
             |a: &str, b: &str| format!("Fill|[0, 0, 0]|m1@0,0,1,1=x.jpg{a}|m2@1,0,2,1=y.jpg{b}");
         assert!(supersedes(&two("#1#1", "#2#2"), &two("#1#1", "#3#3")));
+    }
+
+    #[test]
+    fn a_changed_key_names_the_parts_that_differ() {
+        let one = "DISPLAY#GSM5B09#5&1#{e6f07b5f}";
+        let two = "DISPLAY#MTT1337#1&2#{e6f07b5f}";
+        let old = format!(
+            "Span|[0, 0, 0]|{one}@0,0,2560,1440=C:/a=b@c.jpg#100#5|{two}@-2560,0,0,1440=C:/a=b@c.jpg#100#5"
+        );
+        assert_eq!(key_change(&old, &old), "");
+        // Feedback #315's shape on build 26100: every second read names no picture.
+        let none = format!("Span|[0, 0, 0]|{one}@0,0,2560,1440|{two}@-2560,0,0,1440");
+        assert_eq!(key_change(&old, &none), "picture or none");
+        assert_eq!(
+            key_change(&old, &old.replace("C:/a=b@c.jpg", "C:/other.jpg")),
+            "picture files"
+        );
+        assert_eq!(
+            key_change(&old, &old.replace("#100#5", "#120#6")),
+            "file size or time"
+        );
+        let swapped = format!(
+            "Span|[0, 0, 0]|{two}@-2560,0,0,1440=C:/a=b@c.jpg#100#5|{one}@0,0,2560,1440=C:/a=b@c.jpg#100#5"
+        );
+        assert_eq!(key_change(&old, &swapped), "monitor order");
+        assert_eq!(
+            key_change(&old, &format!("{old}|DISPLAY#OLD#3#{{e6f07b5f}}@0,0,0,0")),
+            "monitor count"
+        );
+        assert_eq!(
+            key_change(&old, &old.replace("-2560,0,0,1440", "2560,0,5120,1440")),
+            "monitor rectangles"
+        );
+        assert_eq!(
+            key_change(
+                &old.replace("Span", "Fill"),
+                &old.replace("[0, 0, 0]", "[9, 9, 9]")
+            ),
+            "position, background colour"
+        );
+        assert_eq!(
+            key_change(&old, &format!("{old}{LIVE_MARK}0,0,2560,1440")),
+            "live wallpaper"
+        );
     }
 }

@@ -445,13 +445,21 @@ function PartRD {
   Check 'RD setup: two fences, a folder in 「桌面」 and one in a fence, a File Explorer window' ($hw -ne [IntPtr]::Zero -and $inbox -and $inbox -ne 'Dst' -and (ItemFence $fenceFolder) -eq 'Dst') "explorer=$hw desktop folder in '$inbox', fence folder in '$(ItemFence $fenceFolder)'"
 
   Case 'RD from a fence to a File Explorer window'
+  # File Explorer shows its right-drag menu inside its Drop, and the program the drag came from
+  # waits in Windows' drag call until the menu is answered: so does PecoFence here, from the
+  # drop to the choice (0.97 and 1.5 s seen). Every program that drags is held that way.
+  $rdWait = 'a right-drag dropped on a File Explorer window: PecoFence waits in Windows'' drag call while Explorer shows its menu, until the steps choose an entry'
+  PfStallBegin $rdWait
   $f = RdDrag $exPt
   Shot 'rd-explorer-menu'
   RdPick $f.menu '^Move here$'
+  PfStallEnd
   $r = DropOutcome $f.path $dir
   Check 'RD File Explorer shows its menu (Copy here, Move here, Create shortcuts here, Cancel) and Move here moves the file' ($f.menu.text -match 'Copy here' -and $f.menu.text -match 'Move here' -and $f.menu.text -match 'Create shortcuts here' -and $f.menu.text -match 'Cancel' -and $r -eq 'move') "menu: $($f.menu.text); outcome=$r"
+  PfStallBegin $rdWait
   $f = RdDrag $exPt
   RdPick $f.menu '^Cancel$'
+  PfStallEnd
   $r = DropOutcome $f.path $dir 2
   Check 'RD Cancel in that menu: the file stays in its fence' ($f.menu.text -match 'Cancel' -and $r -eq 'none' -and (ItemFence $f.leaf) -eq 'Src') "menu: $($f.menu.text); outcome=$r fence='$(ItemFence $f.leaf)'"
   Remove-Item -LiteralPath $f.path -Force -ErrorAction SilentlyContinue

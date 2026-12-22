@@ -166,18 +166,23 @@ Case '43 hang watch: the UI thread stops answering for 7 s'
 PfFresh
 $ctl = [G]::FindWindowW('PecoFence.Control', [NullString]::Value)
 $tid = [Th]::UiThread($ctl)
+# The steps stop the UI thread themselves, to see the watch's lines (the UI thread guard's mark).
+PfStallBegin 'the steps stop the UI thread for 7 s to see what the hang watch writes'
 $froze = [Th]::Freeze($tid, 7000)
 Start-Sleep -Seconds 2
 $nr = PfWaitLog 'UI thread not responding' 3
 $stack = PfWaitLog 'UI thread stack' 2
 $again = PfWaitLog 'UI thread responding again' 3
+PfStallEnd
 Check 'the log says the UI thread stopped answering, with the command running' ($froze -and $nr -match 'command=') "froze=$froze tid=$tid | $nr"
 Check 'and where it was stuck' ($stack -match '\+0x') "$(if ($stack) { $stack.Substring(0, [math]::Min(200, $stack.Length)) })"
 Check 'and how long it took to answer again' ($again -match 'ms=\d+') "$again"
 # Ended while it does not answer (Windows' End task, Task Manager): the next 反馈 sends that run.
+PfStallBegin 'the steps stop the UI thread and end PecoFence while it does not answer'
 $h = [Th]::Suspend($tid)
 Start-Sleep -Seconds 1
 Get-Process pecofence -ErrorAction SilentlyContinue | Stop-Process -Force
+PfStallEnd
 Start-Sleep -Seconds 2
 PfStart @('sleep 5000', 'feedback-info', 'sleep 3600000')
 $fi = FeedbackInfo 30
@@ -456,7 +461,8 @@ Chord 0x5B 0x44; Start-Sleep -Seconds 2
 $m = RClickItem Sel2 'h2-sel-b'
 $picked = MenuPick '^Properties'
 $pr = $null
-for ($k = 0; $k -lt 20 -and -not $pr; $k++) { $pr = ProcTops '#32770' 'pecofence' | Select-Object -First 1; Start-Sleep -Milliseconds 300 }
+# The sheet is a window of the shell helper (pecofence-shell.exe), where 属性 opens.
+for ($k = 0; $k -lt 20 -and -not $pr; $k++) { $pr = ProcTops '#32770' 'pecofence-shell' | Select-Object -First 1; Start-Sleep -Milliseconds 300 }
 Start-Sleep -Milliseconds 800
 $s2 = FenceGet Sel2
 if ($pr) { [L]::MoveWindow($pr, $s2.windowRect.x + 40, $s2.windowRect.y + 20, 380, 480, $true) | Out-Null }

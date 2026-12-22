@@ -82,6 +82,14 @@ pub(super) fn near_viewport(y: f32, h: f32, view_h: f32, offsets: [f32; 2]) -> b
         .any(|at| y + h > at - view_h && y < at + 2.0 * view_h)
 }
 
+/// Whether a cell at `x`, `w` wide (content DIPs), lies within the window's `width`.
+/// 像桌面一样排列 puts the icons the screen has no room for in columns past its right edge,
+/// where the window ends: of 2,000 icons on a screen of 152 cells that is 1,850. They are
+/// never seen, so a list change gives them no glide and no fade (`replace_items`).
+pub(super) fn within_width(x: f32, w: f32, width: f32) -> bool {
+    x + w > 0.0 && x < width
+}
+
 /// Cell origin of an icon whose centre is at (`cx`, `cy`): where a dropped icon starts, under
 /// its drag picture.
 pub(super) fn landing_origin(cx: f32, cy: f32, cell: &CellRect) -> (f32, f32) {
@@ -648,6 +656,11 @@ impl FenceViewState {
         let (_, view_h) = self.scroll_extent();
         let offsets = [self.scroll_y, self.scroll_target()];
         let near = |y: f32, h: f32| near_viewport(y, h, view_h, offsets);
+        // And within the window's width: the cells of 像桌面一样排列 past the screen's edge
+        // are out of sight too. 2,000 desktop files deleted at once by another program gave
+        // each of the 1,300 icons out there a fade: one draw of them took 300 to 550 ms, the
+        // graphics work it queued another 0.5 to 1.4 s (0.5.5, the test boxes).
+        let seen = |x: f32, y: f32, w: f32, h: f32| near(y, h) && within_width(x, w, width_dip);
         let mut far = 0usize;
         let mut motion: HashMap<ItemId, ItemMotion> = HashMap::new();
         let (mut landed, mut waited) = (0usize, 0usize);
@@ -692,7 +705,7 @@ impl FenceViewState {
                     let alpha = prev.map_or(Tween::at(1.0, now), |m| m.alpha);
                     let moves =
                         (fx - c.x).abs() > 0.5 || (fy - c.y).abs() > 0.5 || !alpha.is_done(now);
-                    if moves && !(near(fy, c.h) || near(c.y, c.h)) {
+                    if moves && !(seen(fx, fy, c.w, c.h) || seen(c.x, c.y, c.w, c.h)) {
                         far += 1;
                     } else if moves {
                         motion.insert(
@@ -705,7 +718,7 @@ impl FenceViewState {
                         );
                     }
                 }
-                None if !near(c.y, c.h) => far += 1,
+                None if !seen(c.x, c.y, c.w, c.h) => far += 1,
                 None => {
                     // Its cell is still being left by an icon sliding away: the fade-in starts
                     // 83 ms later, so the two names do not lie on top of each other (WinUI
@@ -762,6 +775,7 @@ impl FenceViewState {
         // a removal mid fade-out just keeps fading.
         let calm = self.calm_icons();
         let icons = self.icons.borrow();
+        let mut left_unseen = 0usize;
         for (id, o) in old {
             let Some(c) = old_pos.get(&id) else {
                 continue;
@@ -770,7 +784,8 @@ impl FenceViewState {
             let (x, y) = m.map_or((c.x, c.y), |m| (m.x.value_at(now), m.y.value_at(now)));
             let a0 = m.map_or(1.0, |m| m.alpha.value_at(now)).clamp(0.0, 1.0);
             // One that left out of sight has no fade to show.
-            if a0 <= 0.01 || !near(y, c.h) {
+            if a0 <= 0.01 || !seen(x, y, c.w, c.h) {
+                left_unseen += 1;
                 continue;
             }
             let (icon_key, icon) = o.drawn_icon(&icons, calm);
@@ -793,9 +808,11 @@ impl FenceViewState {
             });
         }
         drop(icons);
-        if !self.leaving.is_empty() {
+        if !self.leaving.is_empty() || left_unseen > 0 {
             tracing::debug!(
                 leaving = self.leaving.len(),
+                // Gone out of sight (scrolled away, or past the screen's edge): no fade.
+                left_unseen,
                 old_len,
                 new_len = self.items.len(),
                 "icons leaving fade out"

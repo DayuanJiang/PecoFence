@@ -149,6 +149,52 @@ pub fn foreground_window() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
+/// `GetWindowBand(hwnd, band)`.
+type GetWindowBand = unsafe extern "system" fn(HWND, *mut u32) -> windows_core::BOOL;
+
+/// `GetWindowBand` is in user32.dll since Windows 8 and is not documented: it is looked up
+/// at run time, so that the program still starts on a Windows that has none.
+fn get_window_band() -> Option<GetWindowBand> {
+    static PROC: std::sync::OnceLock<Option<GetWindowBand>> = std::sync::OnceLock::new();
+    *PROC.get_or_init(|| {
+        let name = to_wide("user32.dll");
+        // SAFETY: loading a system DLL by name from System32 and looking up an export; the
+        // transmute matches the signature of that export.
+        unsafe {
+            let dll = LoadLibraryExW(
+                PCWSTR(name.as_ptr()),
+                None,
+                LOAD_LIBRARY_SEARCH_SYSTEM32 as u32,
+            );
+            if dll.0.is_null() {
+                return None;
+            }
+            let proc = GetProcAddress(dll, PCSTR(c"GetWindowBand".as_ptr().cast()))?;
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                GetWindowBand,
+            >(proc))
+        }
+    })
+}
+
+/// The band of windows `hwnd` stands in, 0 for no window or where Windows does not say.
+/// Ordinary windows, the desktop and the taskbar are in band 1; Windows keeps the bands above
+/// it for its own shell: 2 for programs with UI access, 4 for Quick settings and the
+/// notification center, 5 for Task View, 6 for the Start menu, 13 for Search opened with Win+S
+/// (measured on build 26100).
+pub fn window_band(hwnd: HWND) -> u32 {
+    let mut band = 0u32;
+    let Some(get) = get_window_band() else {
+        return 0;
+    };
+    // SAFETY: plain FFI call with an out-pointer to a local.
+    if hwnd.0.is_null() || !unsafe { get(hwnd, &mut band) }.as_bool() {
+        return 0;
+    }
+    band
+}
+
 pub fn window_from_point(x: i32, y: i32) -> HWND {
     // SAFETY: plain FFI call.
     unsafe { WindowFromPoint(POINT { x, y }) }
@@ -244,6 +290,46 @@ pub fn box_of_another_thread_shows() -> bool {
             && unsafe { IsWindowVisible(h).as_bool() }
             && class_name(h) == "#32770"
     })
+}
+
+/// The windows of other programs that Windows has to look into whenever it finds the window
+/// under the pointer, wherever the pointer is: visible, layered, not transparent to the mouse
+/// and as large as the monitor they are on (an overlay: NVIDIA's has two). Class and program
+/// file name of each. Windows reads such a window's picture from the graphics card for that,
+/// with the window manager's lock held, after every change of a window's place or size.
+pub fn layered_covers() -> Vec<(String, String)> {
+    let own = crate::process::current_pid();
+    top_level_windows()
+        .into_iter()
+        .filter_map(|h| {
+            let ex = ex_style(h);
+            // SAFETY: plain query on a window handle that may be gone by now.
+            let visible = unsafe { IsWindowVisible(h).as_bool() };
+            if ex & WS_EX_LAYERED as u32 == 0
+                || ex & WS_EX_TRANSPARENT as u32 != 0
+                || !visible
+                || is_cloaked(h)
+            {
+                return None;
+            }
+            let pid = window_pid(h);
+            if pid == own {
+                return None;
+            }
+            let r = crate::window::window_rect(h);
+            let monitor =
+                crate::monitors::monitor_from_point((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            let b = crate::monitors::query(monitor)?.bounds;
+            let covers = (r.right - r.left) * 10 >= (b.right - b.left) * 9
+                && (r.bottom - r.top) * 10 >= (b.bottom - b.top) * 9;
+            covers.then(|| {
+                let module = crate::process::image_path(pid)
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .unwrap_or_default();
+                (class_name(h), module)
+            })
+        })
+        .collect()
 }
 
 /// Enumerates top-level windows in z-order (top to bottom).
@@ -427,6 +513,60 @@ fn place_above_refused(hwnd: HWND, refused: HWND, topmost: bool) -> Result<()> {
                 placed => return placed,
             }
         }
+    }
+}
+
+/// Puts windows directly above others in one step (`DeferWindowPos`): each pair is a window
+/// and the window of this process it goes directly above, into that window's band (always on
+/// top when that one is, ordinary when it is not). A window of `pairs` that
+/// stands above another pair's `below` now does not count as what is above it (it is on its
+/// way to its own place). Returns how many windows were moved. One by one when Windows
+/// refuses the batch.
+pub fn insert_each_directly_above(pairs: &[(HWND, HWND)]) -> usize {
+    // SAFETY: plain FFI calls on caller-supplied handles.
+    unsafe {
+        let moves: Vec<(HWND, HWND)> = pairs
+            .iter()
+            .filter_map(|&(hwnd, below)| {
+                let mut above = GetWindow(below, GW_HWNDPREV as u32);
+                if above == hwnd {
+                    return None;
+                }
+                while !above.0.is_null() && pairs.iter().any(|(w, _)| *w == above) {
+                    above = GetWindow(above, GW_HWNDPREV as u32);
+                }
+                let on_top = is_topmost(below);
+                let insert_after = if above.0.is_null() || is_topmost(above) != on_top {
+                    if on_top {
+                        HWND_TOPMOST
+                    } else if is_topmost(hwnd) {
+                        HWND_NOTOPMOST
+                    } else {
+                        HWND_TOP
+                    }
+                } else {
+                    above
+                };
+                Some((hwnd, insert_after))
+            })
+            .collect();
+        let mut batch = if moves.len() > 1 {
+            BeginDeferWindowPos(moves.len() as i32)
+        } else {
+            HDWP::default()
+        };
+        for &(hwnd, insert_after) in &moves {
+            if batch.0.is_null() {
+                break;
+            }
+            batch = DeferWindowPos(batch, hwnd, Some(insert_after), 0, 0, 0, 0, ANCHOR_FLAGS);
+        }
+        if batch.0.is_null() || !EndDeferWindowPos(batch).as_bool() {
+            for &(hwnd, insert_after) in &moves {
+                let _ = SetWindowPos(hwnd, Some(insert_after), 0, 0, 0, 0, ANCHOR_FLAGS);
+            }
+        }
+        moves.len()
     }
 }
 

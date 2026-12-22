@@ -8,82 +8,20 @@
 
 use super::*;
 use pecofence_platform::com::OleGuard;
-use pecofence_platform::winevent::{self, WinEventHook};
+use pecofence_platform::winevent::WinEventHook;
 
-/// The window in which Windows shows the progress of a file operation.
-const PROGRESS_CLASS: &str = "OperationStatusWindow";
-
-/// Windows makes the progress window of a file operation as the operation starts, hidden, and
-/// puts it in front of the fence that had the foreground. It shows itself only when the
-/// operation takes long; a short one ends about a third of a second later. Until then a key
-/// went to the hidden window: Esc there ended PecoFence with an access violation inside
-/// Windows' DUI70.dll (0.5.1, build 26100: a paste, an icon dropped on a folder, Delete), any
-/// other key was lost. This hook hears every foreground change inside this process and gives
-/// the foreground back to the window that had it (`on_own_foreground`), for every file
-/// operation Windows runs here, whoever started it. A progress window that shows keeps the
-/// foreground.
+/// The hidden progress window of a file operation Windows runs in this process (an operation
+/// on files; one on a folder runs in the helper, which has the same watch) gives the foreground
+/// back to the window that had it: `progress_front::watch`.
 pub(super) fn watch_progress_windows() -> Option<WinEventHook> {
-    let hook = WinEventHook::install_own(
-        winevent::SYSTEM_FOREGROUND,
-        winevent::SYSTEM_FOREGROUND,
-        Box::new(|_event, front| on_own_foreground(front)),
-    );
+    fn own_front(front: HWND) {
+        crate::anchor::note_front(front);
+        super::helper_files::fence_in_front(front);
+    }
+    let hook = pecofence_platform::progress_front::watch(own_front, crate::anchor::front_before);
     // The window in front now, until the first change is heard.
     crate::anchor::note_front(desktop::foreground_window());
-    if let Err(error) = &hook {
-        tracing::warn!(%error, "hidden progress windows are not watched: the hook failed");
-    }
-    hook.ok()
-}
-
-/// A window of this process came to the front (`watch_progress_windows`). A hidden progress
-/// window gives the foreground to the window that was in front right before it, ours or
-/// another program's (a file dropped from File Explorer leaves Explorer in front), if that
-/// window still shows and takes input; else to the window that owns the operation, else to the
-/// desktop.
-fn on_own_foreground(front: HWND) {
-    if desktop::class_name(front) != PROGRESS_CLASS {
-        crate::anchor::note_front(front);
-        return;
-    }
-    let shows = desktop::is_visible(front);
-    let still_front = desktop::foreground_window() == front;
-    let candidates = [
-        crate::anchor::front_before(),
-        desktop::owner_window(front),
-        desktop::shell_window(),
-    ];
-    // (shows, takes input) of each candidate.
-    let states = candidates.map(|w| {
-        let shown = !w.0.is_null() && desktop::is_window(w) && desktop::is_visible(w);
-        (shown, shown && desktop::is_enabled(w))
-    });
-    let to = foreground_after_progress(states);
-    let given =
-        !shows && still_front && to.is_some_and(|i| window::claim_foreground(candidates[i]));
-    tracing::info!(
-        shows,
-        still_front,
-        // 0: the window in front before, 1: the operation's owner, 2: the desktop.
-        to = ?to,
-        // The fence was there but Windows had it disabled for the operation's question.
-        question_coming = to.is_none() && states.iter().any(|s| s.0),
-        ours = to.is_some_and(|i| desktop::window_pid(candidates[i]) == std::process::id()),
-        given,
-        "a file operation's progress window came to the front; a hidden one gives the foreground back"
-    );
-}
-
-/// Which of the three candidates of `on_own_foreground` (the window in front before, the
-/// operation's owner, the desktop) gets the foreground from a hidden progress window, by
-/// (shows, takes input) of each: the first that takes input. A fence that shows but takes no
-/// input has been disabled by Windows for the operation's own question (永久删除 asks first):
-/// the question comes to the front by itself, and the desktop must not get the keyboard
-/// meanwhile (it ended the fence's selection, so 否 left nothing selected).
-pub(super) fn foreground_after_progress(states: [(bool, bool); 3]) -> Option<usize> {
-    let to = states.iter().position(|s| s.1)?;
-    let question_coming = states[..2].iter().any(|s| s.0 && !s.1);
-    (to < 2 || !question_coming).then_some(to)
+    hook
 }
 
 /// The items a transfer wrote at its destination, as the shell reported them item by item
@@ -96,24 +34,6 @@ pub(super) fn made_paths(made: &MadePaths) -> Vec<PathBuf> {
         |_| Vec::new(),
         |m| m.iter().map(|(p, _)| p.clone()).collect(),
     )
-}
-
-/// Of the items a copy reported, the ones it was asked to make: what a copied folder holds is
-/// reported too (under the folder's own path) and is no copy of its own. Told by the reported
-/// paths alone, however the destination folder is spelled.
-pub(super) fn top_made(items: Vec<shell::MadeItem>) -> Vec<shell::MadeItem> {
-    // An item is under another one when a folder above it is in the list too: a look-up per
-    // folder above it. (Each item against every other: the reports of 2,000 duplicated files
-    // took 3.2 s on the UI thread, those of 10,000 kept it for 43 s at a stretch.)
-    let keep: Vec<bool> = {
-        let all: HashSet<&Path> = items.iter().map(|(p, _)| p.as_path()).collect();
-        (items.iter())
-            .map(|(p, _)| !p.ancestors().skip(1).any(|above| all.contains(above)))
-            .collect()
-    };
-    (items.into_iter().zip(keep))
-        .filter_map(|(item, keep)| keep.then_some(item))
-        .collect()
 }
 
 /// Two paths of one file, whatever their case.
@@ -205,7 +125,19 @@ impl App {
             | FileOpThen::Duplicate { made } => Some(made.clone()),
             _ => None,
         };
-        self.run_fileop(owner, then, move |owner| {
+        // Windows' question for an operation on a folder no longer keeps the fence from input
+        // (the operation runs in the helper), so the same items can be asked for again while
+        // it stands: an operation on an item that a running one was given is not started.
+        if let Some(busy) = paths.iter().find(|p| self.in_fileop(p)) {
+            tracing::info!(
+                count = paths.len(),
+                busy = %busy.display(),
+                "file operation not started: a running operation was given one of its items"
+            );
+            return;
+        }
+        let given = paths.clone();
+        let started = self.run_fileop(owner, then, move |owner| {
             shell::transfer_to_folder(
                 &paths,
                 &dest,
@@ -216,6 +148,15 @@ impl App {
                 made.as_ref(),
             )
         });
+        if started {
+            self.transferring.push((self.fileop_serial, given));
+        }
+    }
+
+    /// A file operation that still runs was given `path`.
+    fn in_fileop(&self, path: &PathBuf) -> bool {
+        let moved = |(_, paths): &(u64, Vec<PathBuf>)| paths.contains(path);
+        self.deleting.contains(path) || self.transferring.iter().any(moved)
     }
 
     /// Renames `path` to `new_name` through the shell on a worker thread (see
@@ -239,7 +180,7 @@ impl App {
         permanent: bool,
     ) {
         let asked = paths.len();
-        paths.retain(|p| !self.deleting.contains(p));
+        paths.retain(|p| !self.in_fileop(p));
         let count = paths.len();
         if count < asked {
             tracing::info!(
@@ -336,7 +277,14 @@ impl App {
                 // this thread, parented to the fence window.
                 let _sta = OleGuard::init();
                 let owner = owner.map(|h| HWND(h as *mut core::ffi::c_void));
-                let result = job(owner).map_err(|e| e.to_string());
+                // No text: the operation ran in a helper process that ended without its
+                // answer, and what it did is not known (`drain_fileops`).
+                let lost = |e: &pecofence_platform::Error| e.code() == shell::E_HELPER_LOST;
+                let text = |e: pecofence_platform::Error| match lost(&e) {
+                    true => String::new(),
+                    false => e.to_string(),
+                };
+                let result = job(owner).map_err(text);
                 if let Ok(mut r) = results.lock() {
                     r.push((serial, then, result));
                 }
@@ -417,16 +365,48 @@ impl App {
             .lock()
             .map(|mut d| d.drain(..).collect())
             .unwrap_or_default();
-        let any = !done.is_empty();
-        for (serial, then, result) in done {
+        let (any, mut unknown) = (!done.is_empty(), false);
+        for (serial, then, mut result) in done {
             self.fileops_running = self.fileops_running.saturating_sub(1);
             crate::fence_window::own_file_op_ended();
+            self.transferring.retain(|(op, _)| *op != serial);
+            // The helper process of an operation on a folder ended without its answer (a
+            // copy hook of another program crashed or hung in it): what it did is not known.
+            // One notice; from here it is handled as an operation that was stopped, so
+            // nothing is run again, the folders are read again and it is no step of Ctrl+Z.
+            if matches!(&result, Err(e) if e.is_empty()) {
+                tracing::warn!(
+                    serial,
+                    "file operation: its helper process ended without the answer: one notice, handled as stopped, no step of Ctrl+Z"
+                );
+                self.toast(
+                    pecofence_core::i18n::text("文件操作没有完成，请检查文件。").to_string(),
+                );
+                // The process died inside Windows' file operation, which had held Windows'
+                // file change notices back: they flow again, or Windows' desktop and File
+                // Explorer would not follow their folders until Explorer starts again.
+                let resumed = pecofence_platform::shell_notify::resume_after_lost_operation();
+                tracing::info!(
+                    serial,
+                    resumed,
+                    "file operation: Windows' file change notices, which the ended process had held back, flow again"
+                );
+                (result, unknown) = (Ok(false), true);
+            }
             self.on_fileop_done(serial, then, result);
         }
         // A Ctrl+Z pressed while an operation was running (`undo_last`): its step is noted now.
+        // After an operation with no known outcome it undoes nothing: the newest step would
+        // be an older one, which the user did not mean.
         if self.undo_waiting && self.fileops_running == 0 {
             self.undo_waiting = false;
-            self.undo_last("Ctrl+Z, after the file operation");
+            if unknown {
+                tracing::info!(
+                    "the Ctrl+Z that waited for a file operation undoes nothing: what the operation did is not known"
+                );
+            } else {
+                self.undo_last("Ctrl+Z, after the file operation");
+            }
         }
         if any {
             // A paste's files may be in their fence now; those the folder watcher still has
@@ -634,7 +614,7 @@ impl App {
                     .map(|mut m| std::mem::take(&mut *m))
                     .unwrap_or_default();
                 let count = reported.len();
-                let made = top_made(reported);
+                let made = shell::top_made(reported);
                 tracing::info!(
                     reported = count,
                     copies = made.len(),

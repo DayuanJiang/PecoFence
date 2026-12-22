@@ -3,8 +3,10 @@
 //! results under them, and what Enter / Ctrl+Enter / the actions menu do with a row. When an
 //! Open / Save dialog was in front as the Peek began, Enter hands the row to that dialog.
 
+use super::menus::ShellPart;
 use super::*;
 use crate::peek_search::Row;
+use crate::shell_host::{Asked, BUILD_LIMIT, Built, Without};
 use pecofence_core::everything as ev;
 use pecofence_core::matcher;
 use pecofence_core::type_filter;
@@ -25,6 +27,11 @@ const REPLY_TAG: usize = 0x5046_0000;
 const CMD_OPEN: u32 = 1;
 const CMD_OPEN_FOLDER: u32 = 2;
 const CMD_COPY_PATH: u32 = 3;
+/// 剪切, 复制 and 属性 of our own: Windows' rows of these verbs choose them, and a menu
+/// without Windows' part has rows of ours for them.
+const CMD_CUT: u32 = 4;
+const CMD_COPY: u32 = 5;
+const CMD_PROPERTIES: u32 = 6;
 const CMD_SHELL_FIRST: u32 = 0x100;
 const CMD_SHELL_LAST: u32 = 0x7FFF;
 
@@ -110,7 +117,7 @@ impl App {
             return;
         }
         if !peeking {
-            self.toggle_peek();
+            self.toggle_peek_by_key();
         }
         if self.peek.is_none() {
             return;
@@ -819,31 +826,65 @@ impl App {
                 (p.x, p.y)
             });
         let menu = PopupMenu::new();
-        let _loads = pecofence_platform::shell_menu::LoadWatch::new("SearchMenu");
-        // Not after a crash in a menu extension (see `App::windows_menu_off`).
-        let bound =
-            (!self.windows_menu_off()).then(|| ShellContextMenu::for_paths(&[path.as_path()]));
-        let mut shell_menu = match bound {
-            None => None,
-            Some(Ok(sm)) => Some(sm),
-            Some(Err(e)) => {
-                tracing::info!(error = %e, "search actions: no Windows menu for the row");
-                None
+        // Windows' part comes from the shell helper, as in the icon menu of a fence, and goes
+        // into the empty menu first with ours above it. Its 剪切, 复制 and 属性 choose our
+        // commands; without it the three are rows of ours.
+        let (started, range) = (Instant::now(), (CMD_SHELL_FIRST, CMD_SHELL_LAST));
+        let paths = [path.clone()];
+        let limit = started + BUILD_LIMIT;
+        let asked = if at.is_some() {
+            Asked::Pointer
+        } else {
+            Asked::Keys
+        };
+        let mut host = self.shell_host.borrow_mut();
+        let built = host.build(
+            &paths,
+            false,
+            range,
+            "SearchMenu",
+            Some((x, y)),
+            limit,
+            asked,
+        );
+        drop(host);
+        let (part, reason) = match built {
+            // The person did something else before the menu was built (typed on, clicked,
+            // pressed Esc): no menu.
+            Built::Without(Without::Cancelled(by)) => {
+                tracing::info!(row = index, by, "search actions: no menu");
+                return;
+            }
+            Built::Menu {
+                menu: id, entries, ..
+            } => {
+                let mut own = vec![("open", 0), ("cut", CMD_CUT), ("copy", CMD_COPY)];
+                own.push(("properties", CMD_PROPERTIES));
+                (Some(ShellPart::add(&menu, id, &entries, own)), None)
+            }
+            Built::Without(without) => {
+                menu.item(
+                    CMD_CUT,
+                    pecofence_core::i18n::text("剪切\tCtrl+X"),
+                    false,
+                    false,
+                )
+                .item(
+                    CMD_COPY,
+                    pecofence_core::i18n::text("复制\tCtrl+C"),
+                    false,
+                    false,
+                )
+                .separator()
+                .item(
+                    CMD_PROPERTIES,
+                    pecofence_core::i18n::text("属性"),
+                    false,
+                    false,
+                );
+                (None, Some(without))
             }
         };
-        // Windows' part goes into the empty menu first and ours above it, as in the icon menu
-        // of a fence: filled in below ours, some of its entries landed in another group.
-        if let Some(sm) = shell_menu.as_mut() {
-            match sm.populate(menu.handle(), 0, CMD_SHELL_FIRST, CMD_SHELL_LAST, false) {
-                Ok(_) => {
-                    sm.remove_verbs(menu.handle(), &["open"]);
-                }
-                Err(e) => {
-                    tracing::info!(error = %e, "search actions: the Windows menu could not be added");
-                    shell_menu = None;
-                }
-            }
-        }
         // The same glyphs as the icon menu in a fence.
         menu.insert_from(0)
             .item(CMD_OPEN, pecofence_core::i18n::text("打开"), false, false)
@@ -870,16 +911,21 @@ impl App {
             row = index,
             by,
             what = row_kind,
-            windows_menu = shell_menu.is_some(),
+            windows_menu = part.is_some(),
+            reason = ?reason,
+            ms = crate::share_log::millis(started.elapsed()),
             x,
             y,
             "search actions menu shown"
         );
-        let cmd = self.track_menu("search_row", || menu.show_context(owner, x, y));
-        if let Some(sm) = shell_menu.as_ref()
-            && sm.contains(cmd)
+        let cmd = self.track_shell_menu("search_row", menu, part.as_ref(), owner, x, y);
+        if let Some(part) = &part {
+            self.shell_host.borrow_mut().menu_closed(part.id);
+        }
+        if let Some(part) = part.as_ref()
+            && (CMD_SHELL_FIRST..=CMD_SHELL_LAST).contains(&cmd)
         {
-            let verb = sm.verb(cmd).unwrap_or_default();
+            let verb = part.verb(cmd);
             tracing::info!(row = index, by, %verb, "search: shell verb invoked");
             // The window an entry opens (Properties, Open with, the program of Edit, a delete
             // confirmation) would sit under the Peek, which stays topmost. The Peek ends first,
@@ -887,18 +933,22 @@ impl App {
             // the fade would run.
             self.end_peek("search: Windows menu entry chosen");
             self.end_peek_now();
-            let owner = self.control.hwnd();
             let directory = path.parent().filter(|d| d.is_absolute());
-            if let Err(e) = sm.invoke(cmd, owner, POINT { x, y }, false, directory) {
-                tracing::warn!(error = %e, %verb, "search: shell verb failed");
+            let mut host = self.shell_host.borrow_mut();
+            let handed = host.invoke(part.id, cmd, (x, y), false, directory, None);
+            drop(host);
+            if !handed {
+                self.toast(pecofence_core::i18n::text("这一项没有执行，请再试一次。").to_string());
             }
             return;
         }
-        drop(shell_menu);
         let outcome = match cmd {
             CMD_OPEN => "open",
             CMD_OPEN_FOLDER => "open containing folder",
             CMD_COPY_PATH => "copy path",
+            CMD_CUT => "cut",
+            CMD_COPY => "copy",
+            CMD_PROPERTIES => "properties",
             0 => "closed without a choice",
             _ => "unknown command",
         };
@@ -916,6 +966,25 @@ impl App {
             CMD_COPY_PATH => {
                 let ok = clipboard::set_text(owner, &path.to_string_lossy());
                 tracing::info!(ok, "search: path copied");
+            }
+            CMD_CUT | CMD_COPY => {
+                // As a fence's Ctrl+C: a result on a share is looked for on a thread.
+                tracing::info!(cut = cmd == CMD_CUT, "search: file to the clipboard");
+                self.files_to_clipboard(vec![path.clone()], Vec::new(), cmd == CMD_CUT);
+                // The rows are Windows' own, which choose our commands, and a Windows entry
+                // ends the Peek: it did when Windows' menu itself took the file (0.5.5), and
+                // what follows a copy is a paste somewhere under the Peek.
+                self.end_peek("search: cut or copy chosen");
+                self.end_peek_now();
+            }
+            CMD_PROPERTIES => {
+                // Its window would be under the Peek, which stays topmost: the Peek ends first.
+                self.end_peek("search: properties");
+                self.end_peek_now();
+                let verb = pecofence_ipc::shell::VERB_PROPERTIES;
+                self.shell_host
+                    .borrow_mut()
+                    .run_verb(verb, &paths, (x, y), None);
             }
             _ => {}
         }
@@ -978,8 +1047,8 @@ fn item_is_of(types: &[type_filter::TypeToken], it: &pecofence_core::Item) -> bo
         .and_then(|p| Path::new(p).file_name())
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| it.display_name.clone());
-    super::filter::type_fit(types, &file, it.is_folder, it.key.as_path(), Some(it.mtime))
-        == Some(true)
+    let stamp = Some((it.mtime, it.size));
+    super::filter::type_fit(types, &file, it.is_folder, it.key.as_path(), stamp) == Some(true)
 }
 
 /// `text` with Everything's words for the type tab after it.

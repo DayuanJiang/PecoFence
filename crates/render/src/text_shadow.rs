@@ -450,12 +450,21 @@ impl TextShadows {
             (m.left + m.width + pad).ceil() - left,
             (m.top + m.height + pad).ceil() - top,
         );
+        let started = std::time::Instant::now();
         let bitmap = match &mut self.device {
             Some(device) if !caption.text.trim().is_empty() && m.width > 0.0 => {
                 Some(device.mask(caption.layout, area, scale, blur)?)
             }
             _ => None,
         };
+        // Once per caption (the mask is kept): the first one of a device also pays for the
+        // device's first text draw.
+        tracing::debug!(
+            ms = started.elapsed().as_secs_f32() * 1000.0,
+            masks = self.masks.len(),
+            drawn = bitmap.is_some(),
+            "caption shadow mask made"
+        );
         Ok(Mask {
             text: caption.text.to_string(),
             format: caption.format.clone(),

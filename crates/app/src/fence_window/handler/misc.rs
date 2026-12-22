@@ -201,6 +201,16 @@ pub(super) fn on_app_tab_rail(
 /// `lparam` of a fade completion that the fallback timer delivered (the compositor's is 0).
 pub(super) const FADE_DONE_BY_TIMER: isize = 1;
 
+/// A worker thread has decoded the pictures of script or plugin rows that wait for them.
+pub(super) fn on_app_script_picture(h: &HandlerCtx) -> Option<isize> {
+    if let Ok(mut guard) = h.view.try_borrow_mut()
+        && let Some(v) = guard.as_mut()
+    {
+        v.take_script_pictures();
+    }
+    Some(0)
+}
+
 pub(super) fn on_app_fade_done(
     h: &HandlerCtx,
     hwnd: HWND,

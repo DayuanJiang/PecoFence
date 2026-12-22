@@ -336,8 +336,18 @@ impl Motion {
 
     /// A client-side tween that respects the animations switch (zero duration when off).
     pub fn tween(&self, from: f32, to: f32, dur: Duration, curve: Curve, now: Instant) -> Tween {
+        // Test hook: PECOFENCE_TEST_SLOW=<n> makes every client tween n times as long (a clip
+        // of an animation a person can follow).
+        static SLOW: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        let slow = *SLOW.get_or_init(|| {
+            std::env::var("PECOFENCE_TEST_SLOW")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .filter(|n| (2..=100).contains(n))
+                .unwrap_or(1)
+        });
         let dur = if self.enabled.get() {
-            dur
+            dur * slow
         } else {
             Duration::ZERO
         };

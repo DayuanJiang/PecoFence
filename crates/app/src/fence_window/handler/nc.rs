@@ -72,6 +72,18 @@ pub(super) fn on_nchittest(
     let HandlerCtx { view, .. } = h;
     let x = msg::lo_i16(lparam);
     let y = msg::hi_i16(lparam);
+    // The Start menu in front: this fence takes the press that may follow as an ordinary window.
+    if anchor::follow_shell_flyout(&[hwnd]) > 0 {
+        let front = desktop::foreground_window();
+        tracing::info!(
+            fence = %h.fence_id,
+            no_activate = desktop::ex_style(hwnd) & style::EX_NOACTIVATE != 0,
+            front_class = %desktop::class_name(front),
+            front_band = desktop::window_band(front),
+            button_down = window::primary_button_down_async(),
+            "hit test: the fence's no-activate style follows the window in front"
+        );
+    }
     // WindowFromPoint & friends send WM_NCHITTEST synchronously while another
     // arm may hold the borrow: degrade to HTCLIENT instead of panicking.
     let Ok(guard) = view.try_borrow() else {
@@ -80,7 +92,21 @@ pub(super) fn on_nchittest(
     let Some(v) = guard.as_ref() else {
         return Some(msg::HTCLIENT);
     };
-    let hit = hit_code(v, &window::window_rect(hwnd), x, y, v.locked);
+    let mut rect = window::window_rect(hwnd);
+    // A height animation in a window that keeps its size: below the part that shows, a fence
+    // that opens is already there (the press is on it), one that rolls up is gone, and
+    // nothing takes the press for those 150 to 350 ms.
+    if let Some((shown, shrinks)) = v.behavior.step_height(hwnd) {
+        if y >= rect.top + shown && y < rect.bottom {
+            return Some(if shrinks {
+                msg::HTNOWHERE
+            } else {
+                msg::HTCLIENT
+            });
+        }
+        rect.bottom = rect.top + shown;
+    }
+    let hit = hit_code(v, &rect, x, y, v.locked);
     // The roll animation owns the window bounds until it lands.
     if v.roll_anim.is_some() && (msg::HTLEFT..=msg::HTBOTTOMRIGHT).contains(&hit) {
         return Some(msg::HTCLIENT);
@@ -211,7 +237,6 @@ pub(super) fn on_ncmousemove(
     let HandlerCtx {
         view,
         behavior,
-        peek_armed,
         menu_open,
         in_size_move,
         ..
@@ -283,9 +308,8 @@ pub(super) fn on_ncmousemove(
             && !behavior.click_to_expand.get()
             && !in_size_move.get()
             && !menu_open.get()
-            && !peek_armed.replace(true)
         {
-            window::set_timer(hwnd, TIMER_PEEK_OPEN, behavior.peek_open_wait_ms());
+            arm_peek_open(h, hwnd);
         }
         behavior.note_rolled_title_pointer(v.rolled_up || v.peeking);
         if v.peeking {
@@ -316,6 +340,7 @@ pub(super) fn on_ncmouseleave(
         // pending hover-peek keeps counting; WM_MOUSEMOVE takes over.
         window::kill_timer(hwnd, TIMER_PEEK_OPEN);
         peek_armed.set(false);
+        note_peek_passed(h);
     }
     // A press on the title row pairs only with a release there: once the pointer has left the
     // non-client area (into the chevron, a tab, another window) the release goes elsewhere,
@@ -419,6 +444,7 @@ pub(super) fn on_nclbuttondown(
                     return Some(0);
                 }
                 if v.theme.liquid_glass {
+                    v.height_step_dropped();
                     v.height_anim = None;
                     v.glide = None;
                     v.remote_drag = Some(RemoteDrag {
@@ -695,7 +721,11 @@ pub(super) fn on_size(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize) 
         let crop_done = Instant::now();
         // The parts of an animated step's draw, for the `resize stages` line.
         let (mut clip_us, mut surface_us) = (0, 0);
-        let drawn = if v.height_animating() {
+        let drawn = if v.height_animating() && v.behavior.step_height(hwnd).is_some() {
+            // The animation's one resize: the frame draws its steps (`height_step_draw`).
+            Ok(())
+        } else if v.height_animating() {
+            FenceViewState::trace_height_step(v.fence_id, w, h);
             // Frame-clock resize: the content surface is frozen at its
             // expanded size; only the chrome (backdrop, rim) follows.
             let clipped = v.update_shape_clip(w, h);
@@ -718,6 +748,10 @@ pub(super) fn on_size(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize) 
             tracing::error!(error = %e, "fence resize/redraw failed");
         }
         let draw_done = Instant::now();
+        // (In the one resize of an animation that sizes the window once this gives the shadow's
+        // window its size for the animation in the same breath: Windows then looks once for
+        // the window under the pointer, where a resize now and a new shadow size a draw later
+        // made it look twice, and the frame after waited behind the second look as well.)
         v.update_shadow();
         if tracing::enabled!(target: "pecofence::frame_shape", tracing::Level::TRACE)
             && v.theme.liquid_glass
@@ -810,6 +844,7 @@ pub(super) fn on_entersizemove(
     if let Ok(mut guard) = view.try_borrow_mut()
         && let Some(v) = guard.as_mut()
     {
+        v.height_step_dropped();
         v.height_anim = None;
         v.glide = None;
     }

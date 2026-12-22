@@ -5,6 +5,7 @@ use super::*;
 use pecofence_platform::dragdrop;
 
 const VK_V: u32 = 0x56;
+const VK_CONTROL: u32 = 0x11;
 
 thread_local! {
     /// Ctrl+V is registered on the control window for the desktop (`App::follow_desktop_paste`).
@@ -12,14 +13,21 @@ thread_local! {
 }
 
 /// The desktop's Ctrl+V was pressed with something else in front, or while the App was busy:
-/// the shortcut is dropped and the key goes on to the window in front (the user still holds
-/// Ctrl, so it gets its Ctrl+V).
+/// the shortcut is dropped and the key goes on to the window in front. A person who still
+/// holds Ctrl gets the Ctrl+V from a V alone. After a quick Ctrl+V the Ctrl is up again by
+/// the time this runs (0.08 s after the key on a PC just started): a V alone would be typed
+/// as a letter and nothing pasted, so the whole combination goes on.
 pub(super) fn pass_on_desktop_paste(control: HWND, why: &'static str) {
     if DESKTOP_PASTE_KEY.replace(false) {
         hotkey::unregister(control, HOTKEY_DESKTOP_PASTE);
     }
-    tracing::info!(why, "Ctrl+V passed on to the window in front");
-    window::send_key(VK_V);
+    let ctrl_held = window::key_down_async(VK_CONTROL);
+    tracing::info!(why, ctrl_held, "Ctrl+V passed on to the window in front");
+    if ctrl_held {
+        window::send_key(VK_V);
+    } else {
+        window::send_key_held(VK_CONTROL, VK_V);
+    }
 }
 
 /// A paste through the shell, ready to run (`App::paste_shell_items`).
@@ -42,6 +50,185 @@ pub(super) fn run_shell_paste(job: &ShellPaste) -> dragdrop::DropEffect {
         tracing::warn!(%error, folder = %job.dest.display(), "paste through the shell failed");
         dragdrop::DropEffect::None
     })
+}
+
+/// Hands `target` (a file, a folder, a web address, a `ms-settings:` page) to Windows on a
+/// thread of its own, as an icon's double-click is (`App::start_launch`). `ShellExecuteEx`
+/// comes back only once the program has started, or once a box of Windows is answered (the
+/// target is gone, the program asks for administrator rights), and inside a command on the
+/// UI thread no fence did anything until then (418 ms for the manual on a test box; a box
+/// left open: for as long as it stood). `what` names the caller in the log; `done` gets the
+/// outcome on that thread (the caller's own log line).
+///
+/// `owner`: the window of the caller (a fence). What Windows shows for the open is owned by a
+/// hidden window at its place, as for an icon (`open_owner`, GitHub #284): with the fence
+/// itself as the owner, the UAC prompt of a program that asks for administrator rights
+/// waited in the taskbar whenever another program's window was in front (5 of 5 for a
+/// script row).
+pub(super) fn open_detached(
+    target: impl Into<PathBuf>,
+    owner: Option<HWND>,
+    what: &'static str,
+    done: impl FnOnce(&windows_core::Result<()>) + Send + 'static,
+) {
+    let (target, owner) = (target.into(), owner.map(|at| open_owner(at, None)));
+    let under_way = OpenUnderWay::new();
+    let spawned = std::thread::Builder::new()
+        .name("pecofence-open".into())
+        .spawn(move || {
+            let _under_way = under_way;
+            // The shell's verbs and the programs' own handlers want an STA.
+            let _sta = pecofence_platform::com::OleGuard::init();
+            let began = Instant::now();
+            let owner = owner.as_ref().map(|o| o.hwnd());
+            let opened = shell::shell_execute(&target, None, owner);
+            tracing::info!(
+                what,
+                ok = opened.is_ok(),
+                error = opened.as_ref().err().map(|e| e.to_string()),
+                owned = owner.is_some(),
+                ms = crate::share_log::millis(began.elapsed()),
+                "open: Windows was asked on a thread of its own and has answered (ms: until the program had started or a box of Windows was closed)"
+            );
+            done(&opened);
+        });
+    if let Err(e) = spawned {
+        tracing::warn!(what, error = %e, "open: no thread for it; nothing was opened");
+    }
+}
+
+/// The owner of what Windows shows for an open or a start as administrator: a box of its
+/// own (the target is gone) and the UAC prompt of a program that asks for administrator
+/// rights, which is in front only with an owner that belongs to the foreground window or is
+/// it (`OpenOwner`). Made on the UI thread; it goes with the open's thread.
+pub(super) fn open_owner(fallback: HWND, from: Option<HWND>) -> window::OpenOwner {
+    let owner = window::OpenOwner::new(fallback, from);
+    tracing::info!(
+        of_front = owner.of_front(),
+        took_front = owner.took_front(),
+        "open: the owner of what Windows shows for it (a box of its own, the UAC prompt) is a hidden window that belongs to the foreground window (of_front) or took the foreground itself (took_front); with neither the UAC prompt may wait in the taskbar"
+    );
+    owner
+}
+
+/// How many opens are with Windows on a thread of their own (`OpenUnderWay`).
+static OPENS_UNDER_WAY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The opens, and the drops onto a program, that are with Windows on a thread of their own.
+fn with_windows() -> usize {
+    OPENS_UNDER_WAY.load(std::sync::atomic::Ordering::SeqCst)
+        + pecofence_platform::dragdrop::program_drops_with_windows()
+}
+
+/// The Windows session ends (a sign-out, a shutdown or a restart; not a request to close this
+/// program alone, as a package update makes): the exit waits for no open then. Windows ends
+/// every program of the session, the opened one as well, and a process that stayed would be
+/// one more for it to end.
+static SESSION_ENDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `WM_ENDSESSION` came for the end of the session itself.
+pub(super) fn session_ends_now() {
+    SESSION_ENDS.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// An open that is with Windows on a thread of its own, from the click until the call is
+/// back: the exit waits for these (`wait_for_opens`).
+pub(super) struct OpenUnderWay(());
+
+impl OpenUnderWay {
+    pub(super) fn new() -> Self {
+        OPENS_UNDER_WAY.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(())
+    }
+}
+
+impl Drop for OpenUnderWay {
+    fn drop(&mut self) {
+        OPENS_UNDER_WAY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// How many opens the exit stays for: the ones with Windows on their threads right now; none
+/// when the session ends (the line says how many are left to Windows then).
+pub(super) fn opens_under_way() -> usize {
+    let opens = with_windows();
+    if opens > 0 && SESSION_ENDS.load(std::sync::atomic::Ordering::SeqCst) {
+        tracing::info!(
+            opens,
+            "exit: the session ends; the opens that are still with Windows are not waited for (Windows ends the session's programs, and a process that stayed would hold nothing back)"
+        );
+        return 0;
+    }
+    opens
+}
+
+impl App {
+    /// The end of `shutdown` when the process outlives its fences: it stays for an open
+    /// that is still with Windows (`wait_for_opens`), or it starts the new version of the ZIP
+    /// edition before it ends. Nothing else of this PecoFence stays. The command line's pipe
+    /// closes, the hooks on other programs' windows and on the mouse go, and every window of
+    /// this thread goes (a settings window or a notice that was open, the Control window with
+    /// the hotkeys, timers and raw input Windows keeps for it). So no key, command or dialog
+    /// of another program reaches this process any more, and the PecoFence that starts
+    /// meanwhile finds the pipe and the hotkeys free: one that found the pipe taken ran
+    /// without the command line. The hidden owners of the opens stay: Windows calls into
+    /// them until the programs have started.
+    pub(super) fn leave_the_process(&mut self, new_version: bool) {
+        let began = Instant::now();
+        let control = self.control.hwnd();
+        pecofence_platform::hangwatch::ending();
+        self._ipc = None;
+        self._progress_watch = None;
+        self._desktop_drop_watch = None;
+        crate::dialog_jump::set_enabled(false, control);
+        crate::dialog_jump::set_offering(false, control);
+        crate::double_ctrl::set_enabled(false, control);
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.end_hooks();
+        }
+        // Their browsers close with them, as when the user closes these windows.
+        self.settings = None;
+        self.smart_editor = None;
+        // The helper gets no further request and ends itself: at once when it is idle, one
+        // with a copy running or a prompt up when that is through.
+        self.shell_host.borrow_mut().retire_all("PecoFence ends");
+        // So does the process kept for the next dialog or file operation.
+        crate::shell_shot::let_kept_go();
+        let windows = window::destroy_thread_windows("PecoFence.");
+        tracing::info!(
+            opens = with_windows(),
+            new_version,
+            windows,
+            ms = began.elapsed().as_millis() as u64,
+            "exit: the pipe, the hooks and the windows of this PecoFence are gone; the process alone stays (for an open that is still with Windows, or to start the new version)"
+        );
+    }
+}
+
+/// The last thing of the exit, with the fences and the tray icon gone, the end's line in the
+/// log and the instance's name given up (a PecoFence started meanwhile starts as any other; a
+/// line logged from here on goes to the log that start put aside): waits for the opens that
+/// are still with Windows, `limit` at most. The end of the process ends their threads, and what was clicked a moment
+/// before the quit would not start; when the call was made inside a command on the UI
+/// thread, the quit came after it. The limit is for a box of Windows nobody answers.
+pub(crate) fn wait_for_opens(limit: Duration) -> bool {
+    let began = Instant::now();
+    let at_first = with_windows();
+    if SESSION_ENDS.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
+    // With this thread's messages taken: Windows calls into the owner's thread while it
+    // starts the program, and an exit that only slept kept the open waiting to the limit.
+    window::pump_while(|| with_windows() > 0, limit);
+    if at_first > 0 {
+        tracing::info!(
+            at_first,
+            left = with_windows(),
+            waited_ms = began.elapsed().as_millis() as u64,
+            "exit: waited for the opens that were still with Windows on their threads (left: given up at the limit, their programs may not start)"
+        );
+    }
+    at_first > 0
 }
 
 /// A launch that ended on its worker thread (`App::start_launch`).
@@ -83,6 +270,16 @@ pub(super) enum RenameError {
     Denied(String),
     /// The filesystem refused (message).
     Io(String),
+}
+
+/// Renames the file `old` to `new` (`same`: the same name in another case) unless a file of
+/// that name is there. On any thread: every call asks the disk, or a share's server.
+fn rename_on_disk(old: &Path, new: &Path, same: bool) -> std::result::Result<(), RenameError> {
+    if !same && new.exists() {
+        return Err(RenameError::Exists);
+    }
+    // Not `std::fs::rename`: that would replace a file created at `new` since the check.
+    shell::rename_no_replace(old, new).map_err(rename_error)
 }
 
 fn rename_error(e: std::io::Error) -> RenameError {
@@ -192,34 +389,58 @@ impl App {
                 kind.ext.as_str(),
             ),
         };
-        let mut path = dir.join(format!("{base}{ext}"));
-        let mut n = 2;
-        while path.exists() {
-            path = dir.join(format!("{base} ({n}){ext}"));
-            n += 1;
-        }
         use pecofence_platform::shell_new::NewContent;
-        let created = match what {
-            NewItem::Folder => std::fs::create_dir(&path),
-            // `create_new`: a file another program put there since the check is not truncated.
-            NewItem::Text
-            | NewItem::Kind(pecofence_platform::shell_new::NewKind {
-                content: NewContent::Empty,
-                ..
-            }) => std::fs::File::create_new(&path).map(drop),
-            NewItem::Kind(kind) => std::fs::File::create_new(&path).and_then(|mut file| {
-                use std::io::Write;
-                match &kind.content {
-                    NewContent::Data(bytes) => file.write_all(bytes),
-                    NewContent::Template(from) => {
-                        std::fs::read(from).and_then(|b| file.write_all(&b))
-                    }
-                    NewContent::Empty => Ok(()),
-                }
-            }),
+        // None: a folder.
+        let content = match what {
+            NewItem::Folder => None,
+            NewItem::Text => Some(NewContent::Empty),
+            NewItem::Kind(kind) => Some(kind.content.clone()),
         };
+        let (folder_dir, kind) = (dir.clone(), ext.to_string());
+        let make = move || -> std::io::Result<PathBuf> {
+            let mut path = dir.join(format!("{base}{kind}"));
+            let mut n = 2;
+            while path.exists() {
+                path = dir.join(format!("{base} ({n}){kind}"));
+                n += 1;
+            }
+            let Some(content) = content else {
+                return std::fs::create_dir(&path).map(|()| path);
+            };
+            // `create_new`: a file another program put there since the check is not truncated.
+            let mut file = std::fs::File::create_new(&path)?;
+            use std::io::Write;
+            match content {
+                NewContent::Data(bytes) => file.write_all(&bytes)?,
+                NewContent::Template(from) => file.write_all(&std::fs::read(from)?)?,
+                NewContent::Empty => {}
+            }
+            Ok(path)
+        };
+        let kind = ext.to_string();
+        // In a fence on a share the name is found and the file made on a thread of its own:
+        // each of these calls waits for the server (73 s without an answer in a test).
+        if portal_dir.as_deref().is_some_and(crate::state::on_share) {
+            self.on_share_thread(folder_dir, make, move |app, created, shown| {
+                shown(app);
+                app.desktop_item_created(fence, portal_dir, &kind, created)
+            });
+            return;
+        }
+        let created = make();
+        self.desktop_item_created(fence, portal_dir, &kind, created);
+    }
+
+    /// The new item of `create_desktop_item_of` was made (its path), or not.
+    fn desktop_item_created(
+        &mut self,
+        fence: FenceId,
+        portal_dir: Option<PathBuf>,
+        ext: &str,
+        created: std::io::Result<PathBuf>,
+    ) {
         match created {
-            Ok(()) => {
+            Ok(path) => {
                 tracing::info!(path = %path.display(), %fence, kind = ext, "created item from fence menu");
                 self.note_created_for_undo(vec![path.clone()]);
                 if let Some(dir) = portal_dir {
@@ -405,11 +626,15 @@ impl App {
             let dy = (r.top - pt.y).max(pt.y - r.bottom).max(0) as f64;
             dx.hypot(dy)
         };
+        // 像桌面一样排列 (feedback #283): they stay on that monitor as loose icons, under the
+        // click (`desktop_menu_at` is for its loose area then).
+        let area = self.loose_area_at((pt.x, pt.y)).filter(|a| *a != inbox);
         let pick = self
             .fences
             .iter()
             .filter(|(host, w)| {
-                self.on_current_desktop(**host)
+                area.is_none()
+                    && self.on_current_desktop(**host)
                     && pecofence_platform::desktop::is_visible(w.hwnd())
                     && on_wa(w.rect())
                     && self.state.fence(**host).is_some_and(|f| !f.locked)
@@ -423,37 +648,183 @@ impl App {
                         .is_some_and(|f| f.kind == FenceKind::Virtual && f.holds_items())
             })
             .map(|(host, id, r)| (gap(r), host, id))
-            .min_by(|a, b| a.0.total_cmp(&b.0));
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .or(area.map(|a| (0.0, a, a)));
         // The click is used up by these icons, as 「桌面」's own (#238).
-        self.desktop_menu_at = None;
+        if area.is_none() {
+            self.desktop_menu_at = None;
+        }
         let Some((distance, host, fence)) = pick else {
             tracing::info!(click = ?pt, monitor = ?wa, items = new.len(), "desktop menu on a monitor without 「桌面」: no fence there takes new items, 「桌面」 keeps them");
             return;
         };
         let rolled = self.fences.get(&host).is_some_and(|w| w.is_rolled());
-        tracing::info!(click = ?pt, monitor = ?wa, %fence, distance = distance.round(), rolled, items = new.len(), "desktop menu on a monitor without 「桌面」: new items go to the fence nearest the click");
+        tracing::info!(click = ?pt, monitor = ?wa, %fence, distance = distance.round(), rolled, loose = area.is_some(), items = new.len(), "desktop menu on a monitor without 「桌面」: new items go to the fence nearest the click, or stay loose there (loose)");
         // A rolled fence opens, as a click on it would, so the new icon and its name box show.
         if rolled {
             self.set_roll(host, false);
         }
         let moved = self.move_items_placed(&new, fence, None);
-        // What 新建 makes is empty; an empty file pasted with the menu gets the box too (accepted).
-        let fresh = |id: &ItemId| {
-            self.state
-                .item(*id)
-                .and_then(|it| it.path().map(PathBuf::from))
-                .is_some_and(|p| {
-                    std::fs::read_dir(&p).map_or_else(
-                        |_| std::fs::metadata(&p).is_ok_and(|m| m.len() == 0),
-                        |mut d| d.next().is_none(),
-                    )
-                })
-        };
-        if moved > 0 && new.len() == 1 && fresh(&new[0]) {
-            self.refresh_fence(fence);
-            self.begin_item_rename(fence, new[0]);
+        // The first new items after the menu end the wait for what its 新建 makes.
+        let waited = self.name_wait_live("new items on a monitor without 「桌面」");
+        self.name_after_menu = None;
+        if moved > 0 && new.len() == 1 && waited && self.made_by_new(new[0]) {
+            self.name_new_item(fence, new[0]);
         }
         self.schedule_save();
+    }
+
+    /// Whether the wait for what the desktop menu's 新建 makes still stands
+    /// (`name_after_menu`): its time is not over, and the keyboard is still with Windows'
+    /// desktop or its menu. With a fence or another program's window in front it is over.
+    fn name_wait_live(&mut self, why: &str) -> bool {
+        let Some(until) = self.name_after_menu else {
+            return false;
+        };
+        let front = desktop::foreground_window();
+        let explorer = desktop::window_pid(desktop::shell_window());
+        let live = Instant::now() < until && desktop::window_pid(front) == explorer;
+        if !live {
+            tracing::info!(
+                why,
+                front = %desktop::class_name(desktop::root_ancestor(front)),
+                "the wait for what the desktop menu's 新建 makes is over: its time passed, or another window than Windows' desktop is in front"
+            );
+            self.name_after_menu = None;
+        }
+        live
+    }
+
+    /// Another program's window came to the front while the wait stands: what comes to the
+    /// desktop from now on is not what the desktop menu's 新建 made.
+    pub(super) fn name_wait_front(&mut self, front: HWND) {
+        if self.name_after_menu.is_some()
+            && desktop::window_pid(front) != desktop::window_pid(desktop::shell_window())
+        {
+            self.name_after_menu = None;
+            tracing::debug!(
+                "the wait for what the desktop menu's 新建 makes is over: another program's window in front"
+            );
+        }
+    }
+
+    /// Whether the item is as 新建 makes one: an empty folder, or a file that holds what
+    /// Windows starts its kind with (nothing for a text document, the kind's starting bytes,
+    /// a copy of its template). A file pasted with the menu that holds just that gets the
+    /// name box too (accepted for feedback #207).
+    fn made_by_new(&self, id: ItemId) -> bool {
+        use pecofence_platform::shell_new::{NewContent, new_kinds};
+        let Some(path) = (self.state.item(id)).and_then(|it| it.path().map(PathBuf::from)) else {
+            return false;
+        };
+        if let Ok(mut entries) = std::fs::read_dir(&path) {
+            return entries.next().is_none();
+        }
+        let Ok(len) = std::fs::metadata(&path).map(|m| m.len()) else {
+            return false;
+        };
+        if len == 0 {
+            return true;
+        }
+        // A template is a few kilobytes; nothing larger is read for the comparison.
+        let ext = (path.extension()).map(|e| format!(".{}", e.to_string_lossy()));
+        let kind = (new_kinds().into_iter()).find(|k| {
+            ext.as_deref()
+                .is_some_and(|e| k.ext.eq_ignore_ascii_case(e))
+        });
+        let starts_as = match kind.map(|k| k.content) {
+            Some(NewContent::Data(bytes)) => Some(bytes),
+            Some(NewContent::Template(from)) => std::fs::read(from).ok(),
+            Some(NewContent::Empty) | None => None,
+        };
+        starts_as.is_some_and(|bytes| {
+            bytes.len() as u64 == len && std::fs::read(&path).is_ok_and(|have| have == bytes)
+        })
+    }
+
+    /// GitHub #314: what the desktop's own menu makes with 新建 has its name in edit at once,
+    /// as on a Windows desktop, wherever it lands: in 「桌面」, in the fence a rule files it in.
+    /// (On a monitor without 「桌面」 `route_to_menu_monitor` has done it.) Windows' own name
+    /// box does not open while its icons are hidden, and the fences opened one only for what
+    /// their own menu made. The wait begins with a right-click on the bare desktop
+    /// (`name_after_menu`, `MENU_PLACE_FOR` long) and is for one thing: the first new desktop
+    /// items end it, whatever they are, and so does another program's window in front, or a
+    /// fence in front when the items come. One new item that is as 新建 makes it gets the box.
+    pub(super) fn name_what_the_desktop_menu_made(&mut self, added: &[PathBuf]) {
+        if self.name_after_menu.is_none() {
+            return;
+        }
+        let desktops = [shell::user_desktop(), shell::public_desktop()];
+        let new: Vec<ItemId> = added
+            .iter()
+            .filter(|p| desktops.iter().flatten().any(|d| p.parent() == Some(d)))
+            .filter_map(|p| self.state.item_id_for_path(p))
+            .collect();
+        if new.is_empty() || !self.name_wait_live("new desktop items") {
+            return;
+        }
+        self.name_after_menu = None;
+        let [item] = new[..] else {
+            tracing::info!(
+                items = new.len(),
+                "new desktop items after the desktop menu: several, no name box"
+            );
+            return;
+        };
+        let fence = (self.state.fences().iter())
+            .find(|f| f.items.iter().any(|r| r.item_id == item))
+            .map(|f| f.id);
+        let as_new = self.made_by_new(item);
+        let Some(fence) = fence.filter(|_| as_new) else {
+            tracing::info!(
+                as_new,
+                in_a_fence = fence.is_some(),
+                "a new desktop item after the desktop menu: no name box (not as 新建 makes one, or in no fence)"
+            );
+            return;
+        };
+        self.name_new_item(fence, item);
+    }
+
+    /// The name box of the item the desktop menu's 新建 made, where it landed.
+    fn name_new_item(&mut self, fence: FenceId, item: ItemId) {
+        // A loose area with free places gives the icon its cell under the click first
+        // (`Command::DesktopCellsPlaced`): the box opens on the icon's place then. Not when
+        // it has its cell already: the minute's own look at the desktop found the file
+        // before the folder's change notice came, and no cells are placed after that.
+        let waits_for_cell = (self.state.fence(fence)).is_some_and(|f| {
+            f.free_placement && f.desktop_layout && !f.desktop_cells.contains_key(&item)
+        }) && self.state.portal_path(fence).is_none();
+        tracing::info!(
+            %fence,
+            waits_for_cell,
+            "the desktop menu's 新建 made an item: its name box opens where it landed"
+        );
+        if waits_for_cell {
+            self.name_box_due = Some((fence, item, Instant::now()));
+            return;
+        }
+        // A rolled fence opens, as a click on it would, so the new icon and its name box show.
+        let host = self.state.host_of(fence);
+        if self.fences.get(&host).is_some_and(|w| w.is_rolled()) {
+            self.set_roll(host, false);
+        }
+        self.refresh_fence(fence);
+        self.name_box_after_menu(fence, item);
+    }
+
+    /// Opens the name box of what the desktop menu's 新建 made. Windows' desktop has the
+    /// foreground then, and the fence takes it first: when the box closes, the keyboard goes
+    /// back to the window that had it before the box. With the desktop before it, that was a
+    /// window of Windows' shell on a PC where Search or the Start menu had been open (seen on
+    /// one of three test PCs), which the fence may not take the foreground from: the renamed
+    /// item was left without the keyboard, Ctrl+C or Delete went nowhere.
+    pub(super) fn name_box_after_menu(&mut self, fence: FenceId, item: ItemId) {
+        if let Some(w) = self.window_for(fence) {
+            let got = window::claim_foreground(w.hwnd());
+            tracing::debug!(%fence, got, "the fence takes the foreground before the name box of a new desktop item");
+        }
+        self.begin_item_rename(fence, item);
     }
 
     /// Moves portal items out to the real desktop and routes them into `to` once they appear.
@@ -706,7 +1077,46 @@ impl App {
         let old = it.path().map(PathBuf::from);
         let new_name = format!("{name}{suffix}");
         let portal = self.state.is_portal_item(item);
-        let toast = match self.rename_item_to(item, &new_name) {
+        // A file of a fence on a share is renamed on a thread of its own: the check for the
+        // name and the rename wait for the server (72 s without an answer in a test).
+        if portal
+            && old.as_deref().is_some_and(crate::state::on_share)
+            && let Ok((from, to, same)) = self.rename_plan(item, &new_name)
+            && to != from
+            && let Some(dir) = from.parent().map(Path::to_path_buf)
+        {
+            let (f, t, typed) = (from.clone(), to.clone(), name.to_string());
+            let work = move || rename_on_disk(&f, &t, same);
+            self.on_share_thread(dir, work, move |app, done, shown| {
+                if done.is_ok() {
+                    app.renamed(item, &from, &to, same);
+                }
+                shown(app);
+                // Another file has the name, which only the server knew: the box comes back
+                // with the reason, as `reopen_refused_name` does for a local folder.
+                let taken = matches!(done, Err(RenameError::Exists));
+                if taken && app.reopen_name_box(item, &typed, &Self::name_taken(), false) {
+                    return;
+                }
+                app.rename_outcome(item, old, &new_name, portal, done.map(|()| to));
+            });
+            return;
+        }
+        let result = self.rename_item_to(item, &new_name);
+        self.rename_outcome(item, old, &new_name, portal, result);
+    }
+
+    /// What the name box's rename came to: the fence follows the icon and Ctrl+Z gets its
+    /// step, or the reason is said.
+    fn rename_outcome(
+        &mut self,
+        item: ItemId,
+        old: Option<PathBuf>,
+        new_name: &str,
+        portal: bool,
+        result: std::result::Result<PathBuf, RenameError>,
+    ) {
+        let toast = match result {
             Ok(new) => {
                 // In a sorted fence the new name may send the icon out of view: the fence
                 // follows it (a folder fence's item has a new id, made from its path).
@@ -741,8 +1151,8 @@ impl App {
                         .map_or_else(|| self.control.hwnd(), |w| w.hwnd());
                     // The watcher reports the prompt's rename; it must not be refused for a
                     // deleted file's record at the new name (as in `rename_item_to`).
-                    self.state.forget_orphan_at(&old.with_file_name(&new_name));
-                    self.start_shell_rename(old, new_name, owner);
+                    self.state.forget_orphan_at(&old.with_file_name(new_name));
+                    self.start_shell_rename(old, new_name.to_string(), owner);
                     None
                 }
                 None => Some(pecofence_core::i18n::format("重命名失败：{0}", &[e])),
@@ -776,19 +1186,89 @@ impl App {
                     .to_string(),
             );
         }
+        let (new, same) = self.typed_path(item, name)?;
+        // A file on a share is not asked for here: `name_box_enter` asks on a thread.
+        (!same && !crate::state::on_share(&new) && new.exists()).then(Self::name_taken)
+    }
+
+    fn name_taken() -> String {
+        pecofence_core::i18n::text("此文件夹中已有同名项目。").to_string()
+    }
+
+    /// The path the typed `name` gives `item`, and whether it is the item's own file in
+    /// another spelling (case, trailing dots), which is no other file.
+    fn typed_path(&self, item: ItemId, name: &str) -> Option<(PathBuf, bool)> {
+        let it = self.state.item(item)?;
         let old = PathBuf::from(it.path()?);
         let file_name = old.file_name()?.to_string_lossy().into_owned();
         let suffix =
             crate::rename::rename_hidden_suffix(&it.display_name, &file_name, it.is_folder);
-        let new_name = format!("{name}{suffix}");
+        let new_name = format!("{}{suffix}", name.trim());
         let new = old
             .parent()?
             .join(new_name.trim().trim_end_matches(['.', ' ']));
-        // The same file in another spelling (case, trailing dots) is no other file.
         let same = ItemKey::from_path(&new.to_string_lossy())
             == ItemKey::from_path(&old.to_string_lossy());
-        (!same && new.exists())
-            .then(|| pecofence_core::i18n::text("此文件夹中已有同名项目。").to_string())
+        Some((new, same))
+    }
+
+    /// Enter in the name box of `item`, which holds `name`. A name that cannot be taken keeps
+    /// the box open with the reason under it, where the user is looking; any other closes
+    /// the box and is taken. Whether another file on a share has the name is asked on a
+    /// thread (the server may not answer): the box stays open with the name until then.
+    pub(super) fn name_box_enter(&mut self, item: ItemId, name: &str) {
+        let on_share = (self.typed_path(item, name))
+            .filter(|(new, same)| !same && crate::state::on_share(new));
+        if let Some(why) = self.name_box_problem(item, name) {
+            tracing::info!(%item, "name box stays open after Enter: the name cannot be taken");
+            if !crate::rename::show_hint(&why) {
+                self.toast(why);
+            }
+        } else if let Some((new, _)) = on_share {
+            // Another Enter meanwhile asks again; an answer for a box that has closed or holds
+            // another name by then is dropped (`share_name_checked`).
+            let asked = (item, name.to_string());
+            tracing::info!(%item, "name box stays open after Enter: a share is asked whether the name is taken");
+            let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+            std::thread::spawn(move || {
+                let taken = match std::fs::symlink_metadata(&new) {
+                    Ok(_) => Ok(true),
+                    // ERROR_FILE_NOT_FOUND only: `ErrorKind::NotFound` is also a server that
+                    // was not found (os error 53), after a minute of waiting.
+                    Err(e) if e.raw_os_error() == Some(2) => Ok(false),
+                    Err(e) => Err(e.to_string()),
+                };
+                let job: super::light_host::UiJob =
+                    Box::new(move |app: &mut App| app.share_name_checked(asked, taken));
+                Self::post_job(&jobs, control, job);
+            });
+        } else {
+            crate::rename::end_active(true);
+        }
+    }
+
+    /// The share's answer to `name_box_enter`. Taken: the reason under the box, as for a
+    /// local folder. Free: the box closes and the name is taken. No answer from the server:
+    /// the box closes and a notice says that the rename failed.
+    fn share_name_checked(
+        &mut self,
+        asked: (ItemId, String),
+        taken: std::result::Result<bool, String>,
+    ) {
+        // Esc closed the box, or it holds another name by now: this answer is for nothing.
+        if crate::rename::active_item_text(asked.0).as_deref() != Some(asked.1.as_str()) {
+            return;
+        }
+        tracing::info!(item = %asked.0, ?taken, "name box: the share answered");
+        match taken {
+            Ok(true) if crate::rename::show_hint(&Self::name_taken()) => {}
+            Ok(true) => self.toast(Self::name_taken()),
+            Ok(false) => crate::rename::end_active(true),
+            Err(e) => {
+                crate::rename::end_active(false);
+                self.toast(pecofence_core::i18n::format("重命名失败：{0}", &[e]));
+            }
+        }
     }
 
     /// A click on another icon or fence closed the name box of `item` over `name`, which
@@ -803,6 +1283,12 @@ impl App {
         let Some(why) = refused.or_else(|| extension.then(Self::extension_hint)) else {
             return false;
         };
+        self.reopen_name_box(item, name, &why, extension)
+    }
+
+    /// The name box of `item` opens again over `name` with `why` under it
+    /// (`reopen_refused_name`, and a share's answer that another file has the name).
+    fn reopen_name_box(&mut self, item: ItemId, name: &str, why: &str, extension: bool) -> bool {
         let asked = (item, name.to_string());
         let again = self.refused_reopened.take().is_some_and(|a| a == asked);
         let ours = desktop::window_pid(desktop::foreground_window()) == std::process::id();
@@ -828,7 +1314,7 @@ impl App {
             return false;
         }
         crate::rename::set_active_text(name);
-        crate::rename::show_hint(&why);
+        crate::rename::show_hint(why);
         if extension {
             // The hint asks for one more Enter: that one takes the name.
             self.ext_change_asked = Some((item, name.trim().to_string()));
@@ -861,7 +1347,10 @@ impl App {
         // The same file in another spelling (case, trailing dots) is no other file.
         let same = ItemKey::from_path(&new.to_string_lossy())
             == ItemKey::from_path(&old.to_string_lossy());
-        let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase());
+        // A name that ends in a dot ("notes...") has no extension: `Path::extension` says "".
+        let ext = |p: &Path| {
+            (p.extension().map(|e| e.to_string_lossy().to_lowercase())).filter(|e| !e.is_empty())
+        };
         let (from, to) = (ext(&old), ext(&new));
         if same || it.is_folder || !suffix.is_empty() || from.is_none() || from == to {
             return None;
@@ -924,6 +1413,22 @@ impl App {
         item: ItemId,
         file_name: &str,
     ) -> std::result::Result<PathBuf, RenameError> {
+        let (old, new, same) = self.rename_plan(item, file_name)?;
+        // Else only trailing dots or spaces differed ("note" to "note."): nothing to rename.
+        if new != old {
+            rename_on_disk(&old, &new, same)?;
+            self.renamed(item, &old, &new, same);
+        }
+        Ok(new)
+    }
+
+    /// What renaming `item` to `file_name` means: the old path, the new one, and whether the
+    /// two are the same name in another case. Nothing on a disk is asked.
+    fn rename_plan(
+        &self,
+        item: ItemId,
+        file_name: &str,
+    ) -> std::result::Result<(PathBuf, PathBuf, bool), RenameError> {
         let Some(it) = self.state.item(item) else {
             return Err(RenameError::Unsupported);
         };
@@ -943,26 +1448,29 @@ impl App {
             return Err(RenameError::Unsupported);
         };
         let new = parent.join(file_name);
-        if new == old {
-            // Only trailing dots or spaces differed ("note" to "note."): nothing to rename.
-            return Ok(new);
-        }
-        if ItemKey::from_path(&new.to_string_lossy()) == ItemKey::from_path(&old.to_string_lossy())
-        {
+        let same = ItemKey::from_path(&new.to_string_lossy())
+            == ItemKey::from_path(&old.to_string_lossy());
+        Ok((old, new, same))
+    }
+
+    /// The file is renamed (`rename_on_disk`): the item table, the views and a folder fence's
+    /// ids follow.
+    fn renamed(&mut self, item: ItemId, old: &Path, new: &Path, same: bool) {
+        // The item table is ahead of every listing of the desktop that was read before this
+        // rename: one that is on its way (`DesktopListing::syncs`) is thrown away and the
+        // folders are listed again. Taken up, it had the file under its old name: the renamed
+        // icon left its fence and the old name came into 「桌面」 as a new file, until the next
+        // batch of changes put it right.
+        self.desktop_syncs += 1;
+        if same {
             // Same name, another case: the item keeps its key, its path and name take the new
             // spelling. (Callers already skipped unchanged names.)
-            shell::rename_no_replace(&old, &new).map_err(rename_error)?;
-            if self.state.rename_item(&old, &new) {
+            if self.state.rename_item(old, new) {
                 self.schedule_save();
             }
             self.refresh_fences_with(item);
-            return Ok(new);
+            return;
         }
-        if new.exists() {
-            return Err(RenameError::Exists);
-        }
-        // Not `std::fs::rename`: that would replace a file created at `new` since the check.
-        shell::rename_no_replace(&old, &new).map_err(rename_error)?;
         tracing::info!(from = %old.display(), to = %new.display(), "item renamed");
         if self.state.is_portal_item(item) {
             // Portal ids are path hashes. Update the old view's identity before the folder
@@ -971,15 +1479,19 @@ impl App {
             for w in self.fences.values() {
                 w.rekey_item(item, new_id);
             }
-            self.refresh_portals_in(&[parent]);
+            self.refresh_portals_in(
+                &old.parent()
+                    .map(Path::to_path_buf)
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            );
         } else {
-            self.state.forget_orphan_at(&new);
-            if self.state.rename_item(&old, &new) {
+            self.state.forget_orphan_at(new);
+            if self.state.rename_item(old, new) {
                 self.refresh_fences_with(item);
                 self.schedule_save();
             }
         }
-        Ok(new)
     }
 
     /// Re-renders every fence that lists `item`.
@@ -1007,22 +1519,13 @@ impl App {
         )
     }
 
-    /// Runs the shell's `properties` verb on the selection as if picked from Explorer's menu, or
-    /// deletes it (`delete`: the shell's file operation on a worker thread, see
-    /// [`App::start_shell_delete`]). `shift` = Shift held (permanent delete).
-    pub(super) fn shell_verb_on_items(
-        &mut self,
-        fence: FenceId,
-        items: &[ItemId],
-        verb: &str,
-        shift: bool,
-    ) -> bool {
+    /// Deletes the selection: the shell's file operation on a worker thread, see
+    /// [`App::start_shell_delete`]. `shift` = Shift held (permanent delete).
+    fn shell_delete_items(&mut self, fence: FenceId, items: &[ItemId], shift: bool) -> bool {
         let mut paths = self.shell_paths_of(items);
-        if verb == "delete" {
-            // The Recycle Bin cannot be deleted, and the other special items only pretend to
-            // (their "delete" hides the desktop icon): leave them to Windows.
-            paths.retain(|p| !shell::is_namespace_path(p));
-        }
+        // The Recycle Bin cannot be deleted, and the other special items only pretend to
+        // (their "delete" hides the desktop icon): leave them to Windows.
+        paths.retain(|p| !shell::is_namespace_path(p));
         if paths.is_empty() {
             return false;
         }
@@ -1031,30 +1534,12 @@ impl App {
             .map(|w| w.hwnd())
             .unwrap_or(self.control.hwnd());
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
-            // Properties and the delete confirmation: closing them gives the fence the
-            // keyboard back with its selection.
+            // The delete confirmation: closing it gives the fence the keyboard back with its
+            // selection.
             a.dialog_opened_from(owner);
         }
-        if verb == "delete" {
-            self.start_shell_delete(paths, owner, shift);
-            return true;
-        }
-        let refs: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
-        let started = Instant::now();
-        let _loads = pecofence_platform::shell_menu::LoadWatch::new("Properties");
-        let result = ShellContextMenu::for_paths(&refs)
-            .and_then(|m| m.invoke_verb(verb, owner, window::cursor_pos(), shift));
-        let ms = crate::share_log::millis(started.elapsed());
-        match result {
-            Ok(()) => {
-                tracing::info!(count = paths.len(), verb, shift, ms, "shell verb invoked");
-                true
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, verb, ms, "shell verb failed");
-                false
-            }
-        }
+        self.start_shell_delete(paths, owner, shift);
+        true
     }
 
     /// Delete key: the shell's own delete (Recycle Bin + its confirmation dialog);
@@ -1070,54 +1555,51 @@ impl App {
         if let Some(w) = self.window_for(fence) {
             w.expect_user_delete(&real);
         }
-        if !self.shell_verb_on_items(fence, items, "delete", permanent)
+        if !self.shell_delete_items(fence, items, permanent)
             && let Some(w) = self.window_for(fence)
         {
             w.settle_user_delete(false);
         }
     }
 
-    /// Alt+Enter / 属性: the shell's `properties` verb (multi-select gives one combined sheet).
-    pub(super) fn show_properties(&mut self, fence: FenceId, items: &[ItemId]) {
-        // The Windows part of the item menus is off after a crash in a menu extension: the
-        // verb would load every menu extension again (`ShellContextMenu::invoke_verb`). The
-        // property sheet of the first file is opened without the menu.
-        if self.windows_menu_off() {
-            let path = self.shell_paths_of(items).into_iter().next();
-            let owner = self
-                .window_for(fence)
-                .map(|w| w.hwnd())
-                .unwrap_or(self.control.hwnd());
-            let shown = path.as_deref().is_some_and(|p| {
-                !shell::is_namespace_path(p) && shell::show_properties_sheet(p, owner)
-            });
-            tracing::info!(
-                count = items.len(),
-                shown,
-                "properties without the Windows menu: its part is off"
-            );
+    /// Alt+Enter / 属性: the property sheet of the selection (several items give one combined
+    /// sheet) opens in a process of its own (`ShellHost::run_verb`), whatever the state of
+    /// the menus: the pages other programs add to it load there and never here. The fence has
+    /// the keyboard again when the sheet closes. The sheet comes up at `at`, the point of the
+    /// icon menu it was chosen from (where the right-click was, as Windows' own entry had it);
+    /// `None`, for the keys and Alt+double-click: where the pointer is.
+    pub(super) fn show_properties(
+        &mut self,
+        fence: FenceId,
+        items: &[ItemId],
+        at: Option<(i32, i32)>,
+    ) {
+        let paths = self.shell_paths_of(items);
+        if paths.is_empty() {
             return;
         }
-        if self.shell_verb_on_items(fence, items, "properties", false) {
-            return;
-        }
-        // Fallback: ShellExecuteEx "properties" on the first path.
-        if let Some(p) = items
-            .first()
-            .and_then(|id| self.state.item(*id))
-            .and_then(|it| it.path().map(PathBuf::from))
-        {
-            let owner = self
-                .window_for(fence)
-                .map(|w| w.hwnd())
-                .unwrap_or(self.control.hwnd());
-            let _ = shell::shell_execute(&p, Some("properties"), Some(owner));
-        }
+        let owner = self.window_for(fence).map(|w| w.hwnd());
+        let pointer = window::cursor_pos();
+        let (x, y) = at.unwrap_or((pointer.x, pointer.y));
+        let (count, menu) = (paths.len(), at.is_some());
+        tracing::info!(
+            count,
+            x,
+            y,
+            menu,
+            "properties: a process of its own opens the sheet"
+        );
+        let verb = pecofence_ipc::shell::VERB_PROPERTIES;
+        self.shell_host
+            .borrow_mut()
+            .run_verb(verb, &paths, (x, y), owner);
     }
 
     /// 以管理员身份运行 / Ctrl+Shift+Enter: one program, batch file or management console, or
     /// one shortcut to it, starts with Windows' own UAC prompt (the files Explorer's menu has
-    /// the entry for, `shell::can_run_as_admin`). Only that program is elevated: PecoFence stays
+    /// the entry for, `shell::can_run_as_admin_file`). A shortcut to a Store app is started by
+    /// an entry of its own menu, which a process of its own builds (`ShellHost::run_verb`): it
+    /// does nothing for an app that cannot be elevated. Only that program is elevated: PecoFence stays
     /// as it is, and nothing is recorded to run the program elevated later. A refused prompt is
     /// a cancel, not a fault.
     ///
@@ -1141,7 +1623,23 @@ impl App {
             return;
         };
         let ext = shell::log_ext(&path);
-        if shell::is_namespace_path(&path) || !shell::can_run_as_admin(&path) {
+        let file = !shell::is_namespace_path(&path) && shell::can_run_as_admin_file(&path);
+        if !file && shell::is_app_shortcut(&path) {
+            let (owner, at) = (
+                self.window_for(fence).map(|w| w.hwnd()),
+                window::cursor_pos(),
+            );
+            tracing::info!(
+                file_ext = ext.as_str(),
+                "run as administrator: a shortcut to a Store app, in a process of its own"
+            );
+            let verb = pecofence_ipc::shell::VERB_RUNAS;
+            self.shell_host
+                .borrow_mut()
+                .run_verb(verb, &[path], (at.x, at.y), owner);
+            return;
+        }
+        if !file {
             tracing::info!(
                 place = shell::path_place(&path),
                 file_ext = ext.as_str(),
@@ -1149,20 +1647,22 @@ impl App {
             );
             return;
         }
-        let owner = self.open_owner(
+        let owner = open_owner(
             self.window_for(fence)
                 .map_or(self.control.hwnd(), |w| w.hwnd()),
+            None,
         );
         let done = self.launches_done.clone();
         let control = self.control.hwnd().0 as isize;
+        let under_way = OpenUnderWay::new();
         let spawned = std::thread::Builder::new()
             .name("pecofence-run-as-admin".into())
             .spawn(move || {
+                let _under_way = under_way;
                 // The shell's verbs want an STA.
                 let _sta = pecofence_platform::com::OleGuard::init();
-                let _loads = pecofence_platform::shell_menu::LoadWatch::new("RunAsAdmin");
                 let started = Instant::now();
-                let outcome = shell::run_as_admin(&path, Some(owner.hwnd()));
+                let outcome = shell::run_as_admin_file(&path, Some(owner.hwnd()));
                 let ms = crate::share_log::millis(started.elapsed());
                 match outcome {
                     Ok(what) => tracing::info!(
@@ -1222,17 +1722,56 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        let refs: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
+        self.files_to_clipboard(paths, items.to_vec(), cut);
+    }
+
+    /// Puts the files `paths` on the clipboard as a copy or a cut. `items`: the icons a cut
+    /// dims (none for a file that is no icon: a search result).
+    pub(super) fn files_to_clipboard(
+        &mut self,
+        paths: Vec<PathBuf>,
+        items: Vec<ItemId>,
+        cut: bool,
+    ) {
         let started = Instant::now();
+        // Windows finds a file of a share by asking its server (73 s without an answer in a
+        // test): that is done on a thread of its own, and the clipboard is set when it is back.
+        if paths.iter().any(|p| crate::state::on_share(p)) {
+            let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+            std::thread::spawn(move || {
+                let _com = pecofence_platform::com::MtaGuard::init();
+                let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
+                let parsed = pecofence_platform::dragdrop::parse_files(&refs);
+                let job: super::light_host::UiJob = Box::new(move |app: &mut App| {
+                    let result = clipboard::set_parsed_files(&parsed, cut);
+                    app.clipboard_set(result, &items, paths.len(), cut, started)
+                });
+                Self::post_job(&jobs, control, job);
+            });
+            return;
+        }
+        let refs: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
         let _loads =
             pecofence_platform::shell_menu::LoadWatch::new(if cut { "Cut" } else { "Copy" });
         let result = clipboard::set_files(&refs, cut);
+        self.clipboard_set(result, &items, paths.len(), cut, started);
+    }
+
+    /// The files of `clipboard_verb` are on the clipboard, or not: cut items draw dimmed.
+    fn clipboard_set(
+        &mut self,
+        result: pecofence_platform::Result<()>,
+        items: &[ItemId],
+        count: usize,
+        cut: bool,
+        started: Instant,
+    ) {
         let ms = crate::share_log::millis(started.elapsed());
         if let Err(e) = result {
             tracing::warn!(error = %e, cut, ms, "files not put on the clipboard");
             return;
         }
-        tracing::info!(count = paths.len(), cut, ms, "files put on the clipboard");
+        tracing::info!(count, cut, ms, "files put on the clipboard");
         self.cut_items = if cut {
             items.iter().copied().collect()
         } else {
@@ -1887,20 +2426,6 @@ impl App {
         self.start_launch(Some((item, from)), path, is_folder, again);
     }
 
-    /// The owner of what Windows shows for an open or a start as administrator: a box of its
-    /// own (the shortcut's target is gone) and the UAC prompt of a program that asks for
-    /// administrator rights, which is in front only with an owner that belongs to the
-    /// foreground window or is it (`OpenOwner`).
-    fn open_owner(&self, fallback: HWND) -> window::OpenOwner {
-        let owner = window::OpenOwner::new(fallback);
-        tracing::info!(
-            of_front = owner.of_front(),
-            took_front = owner.took_front(),
-            "open: the owner of what Windows shows for it (a box of its own, the UAC prompt) is a hidden window that belongs to the foreground window (of_front) or took the foreground itself (took_front); with neither the UAC prompt may wait in the taskbar"
-        );
-        owner
-    }
-
     /// Opens `path` with the shell on a thread of its own; `drain_launches` takes the outcome
     /// (`item`: the fence item it is and the fence it was opened from). The shell's call comes
     /// back only once the program has started, and for a cloud file that is only online (a
@@ -1919,10 +2444,39 @@ impl App {
     ) {
         let done = self.launches_done.clone();
         let control = self.control.hwnd().0 as isize;
-        let owner = self.open_owner(self.control.hwnd());
+        // Enter on a Peek search result: the Peek has begun to end a moment ago and its search
+        // box, still in front while it fades, goes with it; a hidden owner that belongs to it
+        // would go along, before or after the Peek's last frame. It stands alone and takes
+        // the foreground now, so that the UAC prompt of a program that asks for administrator
+        // rights, which comes later, has an owner in front (GitHub #284: the prompt waited in
+        // the taskbar when it came after the box had gone: 5 of 5 with the prompt's program
+        // held for 0.6 s, about 1 in 10 without). Nothing gets the foreground back afterwards;
+        // the Peek fades as it did. With the Peek's window in front and the Peek not ending,
+        // the owner is remembered for its end (`peek_open_stands_alone`).
+        let front = desktop::class_name(desktop::foreground_window());
+        let of_peek = self.peek.is_some()
+            && (front == crate::peek::PEEK_CLASS || front == crate::peek_search::SEARCH_CLASS);
+        // Where the open is asked from: the Peek's window in front, else the icon's fence.
+        let from = if of_peek {
+            Some(desktop::foreground_window())
+        } else {
+            let fence = item.as_ref().map(|(_, fence)| *fence);
+            fence.and_then(|f| self.window_for(f)).map(|w| w.hwnd())
+        };
+        let owner = open_owner(self.control.hwnd(), from);
+        if of_peek && owner.of_front() {
+            let ending = self.peek.as_ref().is_some_and(|p| p.is_closing());
+            let took = ending && window::open_owner_stands_alone(owner.hwnd());
+            if !ending {
+                self.peek_open = Some(owner.hwnd());
+            }
+            tracing::info!(%front, ending, took, "open: made with the Peek's window in front; its hidden owner stands alone and takes the foreground, now when the Peek is ending (took: false, the UAC prompt may wait in the taskbar), else when it ends");
+        }
+        let under_way = OpenUnderWay::new();
         let spawned = std::thread::Builder::new()
             .name("pecofence-launch".into())
             .spawn(move || {
+                let _under_way = under_way;
                 // The shell's verbs and the programs' own handlers want an STA.
                 let _sta = pecofence_platform::com::OleGuard::init();
                 let _loads = pecofence_platform::shell_menu::LoadWatch::new("Launch");
@@ -2175,8 +2729,14 @@ impl App {
         items: &[ItemId],
         at: Option<crate::commands::DesktopDrop>,
     ) {
+        // 「桌面」, or the loose area of the monitor they were let go on (feedback #283).
+        let cursor = at.as_ref().map(|at| at.cursor);
+        let desk = match cursor {
+            Some(pt) => self.loose_area_at(pt),
+            None => self.state.inbox_id(),
+        };
         // Only as many as the desktop has free cells for: the others stay in their fences.
-        let (items, at) = self.keep_room_on_desktop(items, at);
+        let (items, at) = self.keep_room_on_desktop(items, at, desk);
         let items = &items[..];
         if items.is_empty() {
             return;
@@ -2208,12 +2768,19 @@ impl App {
                 },
             ));
         }
-        let placed = self
-            .state
-            .inbox_id()
+        let placed = desk
             .zip(at)
             .is_some_and(|(inbox, at)| self.drop_on_free_desktop(inbox, items, &at));
-        if !placed && let Some(inbox) = self.state.inbox_id() {
+        if !placed && let Some(inbox) = desk {
+            // A loose area without a window (new, or empty until now) cannot say which cells
+            // they were let go on: they land at that point as the new icons of a right-click.
+            if let Some((x, y)) = cursor
+                && !self.fences.contains_key(&inbox)
+                && self.state.inbox_id() != Some(inbox)
+            {
+                let until = Instant::now() + super::fences::MENU_PLACE_FOR;
+                self.desktop_menu_at = Some((until, POINT { x, y }));
+            }
             // 像桌面一样排列: icons of 「桌面」 itself dropped on the empty desktop beside
             // them go to the end of the columns (sorted 手动), as on a desktop that
             // arranges its icons.
@@ -2232,7 +2799,7 @@ impl App {
                 self.move_items(items, inbox);
             }
         }
-        if let Some(inbox) = self.state.inbox_id() {
+        if let Some(inbox) = desk {
             self.show_dropped(items, inbox);
         }
     }
@@ -2246,8 +2813,8 @@ impl App {
         &mut self,
         items: &[ItemId],
         at: Option<crate::commands::DesktopDrop>,
+        inbox: Option<FenceId>,
     ) -> (Vec<ItemId>, Option<crate::commands::DesktopDrop>) {
-        let inbox = self.state.inbox_id();
         let room = inbox
             .and_then(|id| self.fences.get(&id))
             .and_then(|w| w.desktop_room());

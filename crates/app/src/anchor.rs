@@ -18,6 +18,17 @@ pub const SENTINEL_CLASS: &str = "PecoFence.Sentinel";
 const TIMER_ANCHOR_CHECK: usize = 10;
 const TIMER_RETRY: usize = 11;
 const TIMER_QUICKHIDE: usize = 13;
+/// To the sentinel window: Explorer's answer which of Windows' desktop icons is under the
+/// pointer (`shell_icons::ask_desktop_icon_hovered`; wParam the question's number, lParam the
+/// icon's index, -1 for none, -2 for no answer).
+const WM_ICON_HOVERED: u32 = msg::WM_APP + 2;
+/// How long a press waits for that answer at most: the thread that asks gives up after 200 ms
+/// and says so.
+const PRESS_ANSWER_LIMIT: Duration = Duration::from_millis(500);
+/// To the sentinel window: Explorer's answer how many of Windows' desktop icons are selected
+/// (`shell_icons::ask_desktop_selected_count`; wParam the question's number, lParam the count
+/// or -1).
+const WM_ICONS_SELECTED: u32 = msg::WM_APP + 1;
 /// A foreground event came while the anchor was busy (`on_foreground` after all, see the hook).
 const TIMER_FOREGROUND_LATER: usize = 14;
 /// Windows does not always report the desktop coming to the front: on Windows 10 a click on it
@@ -45,6 +56,9 @@ const TIMER_REORDER_LATER: usize = 16;
 /// Explorer's z-order changes are checked while the desktop is in front and this long after a
 /// foreground change: show desktop raises the desktop over the fences and lowers it again then.
 const SHELL_REORDER_WATCH_MS: u128 = 1000;
+/// How long `own_window_opened` waits for Explorer to lower the desktop: 1 to 9 ms on the test
+/// boxes (Server 2025). Past it, the z-order event and the 2 s check put the fences back.
+const PARKED_LOWER_WAIT: Duration = Duration::from_millis(250);
 const QUICKHIDE_DELAY_MS: u32 = 300;
 /// While a rectangle is drawn on the desktop: Esc is looked for this often (the desktop has
 /// the keyboard, not PecoFence).
@@ -68,13 +82,15 @@ const WALLPAPER_LAYER_ANSWER: Duration = Duration::from_secs(3);
 const HIDE_ICONS_MAX_ATTEMPTS: u32 = 15;
 /// How long startup and the retries wait for Explorer to hide or show the icons. It needs
 /// about 0.3 s for 1400 icons when idle, 20 s right after sign-in: the toggle goes on without
-/// us, and the next check finds the icons hidden (`hide_desktop_icons_within`).
-const ICONS_QUICK_WAIT: Duration = Duration::from_millis(100);
-/// The same for a click in Settings or the tray, which waits for its answer.
-const ICONS_ASKED_WAIT: Duration = Duration::from_millis(1500);
-/// Showing them again (exit, the setting turned off, 「临时显示 Windows 桌面」): a toggle still out
-/// when the process ends is lost, and the icons stay hidden until the watchdog shows them.
-const ICONS_RESTORE_WAIT: Duration = Duration::from_secs(4);
+/// us, and the next check finds the icons hidden (`hide_desktop_icons`).
+/// A click in Settings or the tray, 退出 and 「临时显示 Windows 桌面」 wait no longer either:
+/// what they do with the answer follows when it comes (`App::after_icons_answer`). They held
+/// the UI thread for it, 1.5 s for a hide and 4 s for a show.
+pub(crate) const ICONS_QUICK_WAIT: Duration = Duration::from_millis(100);
+/// How long a hide of the Windows desktop icons waits on this thread for its marker to be
+/// written (`DesktopAnchor::marker_written`): a write takes under a millisecond on a disk at
+/// rest.
+const MARKER_WAIT: Duration = Duration::from_millis(30);
 
 thread_local! {
     static ANCHORING: Cell<bool> = const { Cell::new(false) };
@@ -137,24 +153,24 @@ fn rect_holds(outer: &RECT, inner: &RECT) -> bool {
         && outer.bottom >= inner.bottom
 }
 
-/// 像桌面一样排列: the fence window arranged like the desktop (0 = none). It stays under the
-/// other fences, and their snapping, overlap and push rules leave it out.
-static DESKTOP_FENCE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// 像桌面一样排列: the fence windows arranged like the desktop (「桌面」, and one per other
+/// monitor that has loose icons). They stay under the other fences, and their snapping,
+/// overlap and push rules leave them out.
+static DESKTOP_FENCES: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
 
-/// Marks or unmarks `hwnd` as the fence arranged like the desktop.
+/// Marks or unmarks `hwnd` as a fence arranged like the desktop.
 pub fn set_desktop_fence(hwnd: HWND, on: bool) {
-    use std::sync::atomic::Ordering;
     let id = hwnd.0 as isize;
+    let mut all = DESKTOP_FENCES.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|h| *h != id);
     if on {
-        DESKTOP_FENCE.store(id, Ordering::Relaxed);
-    } else {
-        let _ = DESKTOP_FENCE.compare_exchange(id, 0, Ordering::Relaxed, Ordering::Relaxed);
+        all.push(id);
     }
 }
 
 pub fn is_desktop_fence(hwnd: HWND) -> bool {
-    let id = DESKTOP_FENCE.load(std::sync::atomic::Ordering::Relaxed);
-    id != 0 && hwnd.0 as isize == id
+    let all = DESKTOP_FENCES.lock().unwrap_or_else(|e| e.into_inner());
+    all.contains(&(hwnd.0 as isize))
 }
 
 /// True while this module is repositioning windows; fence handlers let z-order changes through
@@ -182,6 +198,25 @@ pub enum ShowDesktopBehavior {
 pub type AnchorCell = Rc<RefCell<Option<DesktopAnchor>>>;
 
 /// Double-click-on-empty-desktop quick hide (plan §5.4).
+/// A left press whose place Explorer is asked about (`QuickHide::press_out`).
+struct HeldPress {
+    ask: usize,
+    pt: POINT,
+    at: Instant,
+    /// `DesktopAnchor::press_at`.
+    marquee_only: bool,
+}
+
+/// A button report that waits behind a `HeldPress`: what it said, where the pointer was and
+/// when it came.
+struct HeldReport {
+    left_down: bool,
+    left_up: bool,
+    right_up: bool,
+    pt: POINT,
+    at: Instant,
+}
+
 #[derive(Default)]
 struct QuickHide {
     fences_hidden: bool,
@@ -190,6 +225,19 @@ struct QuickHide {
     pending_click: Option<(Instant, POINT)>,
     /// Double-click confirmed; the toggle fires after a short delay unless a drag starts.
     pending_toggle: Option<POINT>,
+    /// A press on Explorer's desktop list while Windows' icons show: whether it is on an icon
+    /// is asked of Explorer on a thread (`ask_press_on_icon`); the press is carried out when
+    /// the answer is in. The button reports that come meanwhile wait behind it, in order.
+    press_out: Option<HeldPress>,
+    press_asks: usize,
+    held_reports: Vec<HeldReport>,
+    /// The number of the last question to Explorer whether one of Windows' icons is selected
+    /// (`ask_icon_selected`), and that its answer is still out.
+    icon_ask: usize,
+    icon_ask_out: bool,
+    /// The double-click's release (or its fallback timer) came while that answer was out:
+    /// the toggle is made when the answer says no icon is selected.
+    toggle_held: bool,
     /// Left button went down on the bare desktop here (marquee candidate).
     marquee_origin: Option<POINT>,
     /// The pointer left the drag threshold since that press: the marquee is being drawn.
@@ -369,13 +417,23 @@ struct DesktopIcons {
     /// The watchdog is being started on a thread of its own (`spawn_watchdog_in_background`):
     /// its process id, or None when the start failed, comes here.
     watchdog_starting: Option<std::sync::mpsc::Receiver<Option<u32>>>,
+    /// The marker of a hide is being written on a thread of its own (`marker_written`): its
+    /// word comes here, and the flag tells the thread that this thread no longer waits.
+    marker_write: Option<(
+        std::sync::mpsc::Receiver<()>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    )>,
+    /// The last removal of a marker, on a thread of its own (`remove_marker_later`): the next
+    /// removal and the marker's next write go after it.
+    marker_removal: Option<std::thread::JoinHandle<()>>,
 }
 
 impl DesktopIcons {
     fn new() -> Self {
-        let base = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
+        // In the temporary folder only when Windows names no local application data folder at
+        // all: a marker there still brings the icons back after a crash, none would not.
+        let base = pecofence_platform::shell::local_app_data()
+            .map_or_else(|_| std::env::temp_dir(), |(dir, _)| dir)
             .join("PecoFence");
         // A second (test) instance keeps its own marker so it never adopts the main one's.
         let marker = match pecofence_core::brand::var("PECOFENCE_INSTANCE") {
@@ -407,6 +465,8 @@ impl DesktopIcons {
             pending_attempts: 0,
             watchdogs: Vec::new(),
             watchdog_starting: None,
+            marker_write: None,
+            marker_removal: None,
         }
     }
 }
@@ -464,6 +524,10 @@ pub struct DesktopAnchor {
     /// The desktop came to the front: clicked, or shown with Win+D (which Windows 10 does not
     /// always report as a foreground change).
     pub on_desktop_front: Option<Box<dyn Fn()>>,
+    /// The fence window (0: none) a window of process `pid` belongs to when that process is
+    /// the shell helper or runs 属性 or 以管理员身份运行 for a fence (`ShellHost::fence_of`);
+    /// `None` for any other process.
+    pub helper_fence: Option<Box<dyn Fn(u32) -> Option<isize>>>,
     /// The last refused placement above the host (window above it, HRESULT), logged once until
     /// the cause changes or the placement works again.
     anchor_refused: Option<(isize, i32)>,
@@ -486,7 +550,8 @@ pub struct DesktopAnchor {
     /// tray icon) no foreground event says so. Until another program's window is in front or
     /// show desktop begins again, Explorer's z-order changes are checked at once
     /// (`on_shell_reorder`): the windows show desktop cannot minimize came back under the
-    /// fences and stayed there until the 2 s check (feedback #300).
+    /// fences and stayed there until the 2 s check (feedback #300). A window of ours whose
+    /// browser starts next waits for the lowering itself (`own_window_opened`).
     parked_over_raised: bool,
     /// The window the last `on_foreground` was about (the poll compares with it).
     last_foreground: isize,
@@ -544,6 +609,10 @@ pub struct WindowReport {
     pub above_windows: usize,
     /// The classes of those windows (three at most).
     pub covered_classes: Vec<String>,
+    /// The frames just outside the fences' edges (`shadow::GRAB_EDGE_CLASS`) that stand above
+    /// such a window: nothing of them shows, and they take the pointer there as a fence's
+    /// resize edge (feedback #316 and #318, where the fences themselves counted 0).
+    pub strips_above_windows: usize,
     /// On no monitor at all.
     pub off_screen: usize,
     pub quick_hidden: bool,
@@ -562,6 +631,60 @@ fn is_explorer_window(root: HWND) -> bool {
 /// a Peek, turned the desktop's double-click off, or ended show desktop.
 fn is_shell_popup(class: &str) -> bool {
     class == "XamlExplorerHostIslandWindow"
+}
+
+/// The band of ordinary windows (`desktop::window_band`).
+const ORDINARY_BAND: u32 = 1;
+
+thread_local! {
+    /// The fences that are ordinary windows for now (`follow_shell_flyout`).
+    static ORDINARY_FENCES: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The fences follow the windows of the shell's own bands: while the Start menu, Search, Quick
+/// settings or another window above the ordinary band has the foreground, the `fences` given
+/// (and the frames outside their edges, `shadow::GRAB_EDGE_CLASS`) become ordinary windows to
+/// Windows (no `WS_EX_NOACTIVATE`); once another window is in front, every window that was
+/// made one is a no-activate window again. Returns how many windows changed.
+///
+/// A press on a no-activate window leaves such a window open and in front, and from there
+/// Windows refuses the fence's SetForegroundWindow in every form (at the press, inside
+/// WM_MOUSEACTIVATE, after an injected event, with the input queues attached): the icon was
+/// selected, the Start menu stayed, and F2 and the typed name went into its search box. A
+/// press on an ordinary window ends the Start menu before the press arrives, as on Windows'
+/// own desktop, and the fence's usual SetForegroundWindow at the press is granted. Windows
+/// reads the style as the button goes down: cleared in the hit test of the press itself it
+/// comes too late. So the style follows the foreground when that changes (every fence: the
+/// foreground event and the poll of `DesktopAnchor`) and at each hit test (the fence or the
+/// frame under the pointer). What the fence answers to WM_MOUSEACTIVATE and its place among
+/// the windows stay as they are.
+pub fn follow_shell_flyout(fences: &[HWND]) -> usize {
+    let flyout = desktop::window_band(desktop::foreground_window()) > ORDINARY_BAND;
+    // The style calls send the window messages: no borrow is held across them.
+    if !flyout {
+        let back = ORDINARY_FENCES.with(|o| std::mem::take(&mut *o.borrow_mut()));
+        for &fence in &back {
+            let fence = HWND(fence as *mut core::ffi::c_void);
+            // A fence that was deleted meanwhile is gone, or its handle another window's.
+            let class = desktop::class_name(fence);
+            if class == FENCE_CLASS || class == crate::shadow::GRAB_EDGE_CLASS {
+                desktop::set_ex_style(fence, desktop::ex_style(fence) | style::EX_NOACTIVATE);
+            }
+        }
+        return back.len();
+    }
+    let mut made = 0;
+    for &fence in fences {
+        let ex = desktop::ex_style(fence);
+        // A debug build's fences for UI Automation are ordinary windows all the time.
+        if ex & style::EX_TOOLWINDOW == 0 || ex & style::EX_NOACTIVATE == 0 {
+            continue;
+        }
+        desktop::set_ex_style(fence, ex & !style::EX_NOACTIVATE);
+        ORDINARY_FENCES.with(|o| o.borrow_mut().push(fence.0 as isize));
+        made += 1;
+    }
+    made
 }
 
 thread_local! {
@@ -621,6 +744,22 @@ impl DesktopAnchor {
                         && let Some(anchor) = guard.as_mut()
                     {
                         anchor.on_timer(wparam);
+                    }
+                    Some(0)
+                }
+                WM_ICON_HOVERED => {
+                    if let Ok(mut guard) = cell.try_borrow_mut()
+                        && let Some(anchor) = guard.as_mut()
+                    {
+                        anchor.on_press_place_answer(wparam, _lparam);
+                    }
+                    Some(0)
+                }
+                WM_ICONS_SELECTED => {
+                    if let Ok(mut guard) = cell.try_borrow_mut()
+                        && let Some(anchor) = guard.as_mut()
+                    {
+                        anchor.on_icon_selected_answer(wparam, _lparam);
                     }
                     Some(0)
                 }
@@ -716,6 +855,7 @@ impl DesktopAnchor {
             on_peek_interrupted: None,
             on_foreground_changed: None,
             on_desktop_front: None,
+            helper_fence: None,
             anchor_refused: None,
             topmost_refused: false,
             band_logged: false,
@@ -827,6 +967,54 @@ impl DesktopAnchor {
         }
     }
 
+    /// The frame of a window of ours (Settings, the smart fence editor) is in front and its
+    /// browser starts next. While the fences wait over the raised desktop
+    /// (`parked_over_raised`), Explorer lowers the desktop a moment later and the windows
+    /// show desktop could not minimize come back under the fences. `on_shell_reorder` puts
+    /// the fences back when Explorer's z-order event reaches this thread, and the first start
+    /// of WebView2 in a process reads no messages for 0.1 to 0.2 s while its files are not in
+    /// memory: the fences stood over those windows that long (release test of 0.5.5: 173 ms
+    /// on a box that had just started). So the lowering is waited for here, without reading
+    /// messages, and the fences are back in their place before the browser starts.
+    pub fn own_window_opened(&mut self) {
+        if !self.parked_over_raised || self.peeking {
+            return;
+        }
+        // Explorer lowers the desktop for the window in front: a window of ours that Windows
+        // kept behind (`claim_foreground` was refused) is not waited for.
+        let front = desktop::window_pid(desktop::foreground_window()) == std::process::id();
+        let started = Instant::now();
+        let first = self.program_window_under_desktop();
+        let mut under = first;
+        while front && under.is_some() && started.elapsed() < PARKED_LOWER_WAIT {
+            std::thread::sleep(Duration::from_millis(1));
+            under = self.program_window_under_desktop();
+        }
+        // `hidden_window`: the raised desktop hid a program's window when this began (none: it
+        // was lowered already, or every window is minimized); `lowered`: none is under it now.
+        tracing::info!(
+            front,
+            hidden_window = first.is_some(),
+            lowered = under.is_none(),
+            waited_ms = started.elapsed().as_millis() as u64,
+            "a window of ours opened while the fences wait over the raised desktop"
+        );
+        self.ensure_anchored("own window opened after show desktop");
+    }
+
+    /// A window of another program that paints and stands below the desktop window: one show
+    /// desktop could not minimize, hidden by the raised desktop.
+    fn program_window_under_desktop(&self) -> Option<HWND> {
+        let host = self.host?.host;
+        let windows = desktop::top_level_windows();
+        let below = windows.iter().position(|&w| w == host)? + 1;
+        let (own, explorer) = (std::process::id(), desktop::window_pid(host));
+        windows[below..].iter().copied().find(|&w| {
+            let pid = desktop::window_pid(w);
+            pid != own && pid != explorer && desktop::has_visible_surface(w)
+        })
+    }
+
     pub fn register_fence(&mut self, hwnd: HWND, shadow: Option<HWND>) {
         if !self.fences.iter().any(|(h, _)| *h == hwnd) {
             self.fences.push((hwnd, shadow));
@@ -834,17 +1022,14 @@ impl DesktopAnchor {
         self.keep_desktop_fence_lowest();
     }
 
-    /// 像桌面一样排列: that fence lies under every other one, like the desktop's own icons.
+    /// 像桌面一样排列: those fences lie under every other one, like the desktop's own icons.
     /// Returns whether the order changed.
     fn keep_desktop_fence_lowest(&mut self) -> bool {
-        match self.fences.iter().position(|(h, _)| is_desktop_fence(*h)) {
-            Some(pos) if pos > 0 => {
-                let entry = self.fences.remove(pos);
-                self.fences.insert(0, entry);
-                true
-            }
-            _ => false,
+        let lowest = self.fences.is_sorted_by_key(|(h, _)| !is_desktop_fence(*h));
+        if !lowest {
+            self.fences.sort_by_key(|(h, _)| !is_desktop_fence(*h));
         }
+        !lowest
     }
 
     /// Re-anchors when the desktop-arranged fence is not the lowest yet.
@@ -855,6 +1040,7 @@ impl DesktopAnchor {
     }
 
     pub fn unregister_fence(&mut self, hwnd: HWND) {
+        set_desktop_fence(hwnd, false);
         self.fences.retain(|(h, _)| *h != hwnd);
         self.off_desktop.remove(&(hwnd.0 as isize));
         self.hover_raised.retain(|(h, _)| *h != hwnd);
@@ -1191,6 +1377,10 @@ impl DesktopAnchor {
         {
             tracing::warn!(error = %e, "topmost placement failed");
         }
+        // The drag shield stays directly above the raised desktop, under the floating fences.
+        if let (Some(shield), Some(host), false) = (drag_shield(), self.host, self.peeking) {
+            let _ = desktop::insert_above(shield, host.host);
+        }
         // Once per show desktop: what the fences float behind.
         if !self.peeking && !std::mem::replace(&mut self.band_logged, true) {
             match band.get(skipped) {
@@ -1413,7 +1603,7 @@ impl DesktopAnchor {
     /// One of our fences, popups (rename, notice) or menus: show desktop goes on while it is in
     /// front. Settings and the dialogs of this process (Explorer's Properties, a confirmation)
     /// end it like any app's window, or the floating fences would cover them.
-    fn is_own_overlay(&self, hwnd: HWND) -> bool {
+    pub fn is_own_overlay(&self, hwnd: HWND) -> bool {
         let root = desktop::root_ancestor(hwnd);
         let cls = desktop::class_name(root);
         ((cls.starts_with("PecoFence.") && cls != crate::settings_host::SETTINGS_CLASS)
@@ -1666,14 +1856,58 @@ impl DesktopAnchor {
         false
     }
 
+    /// Every fence's no-activate style follows the window in front (`follow_shell_flyout`).
+    pub fn fences_follow_flyout(&self, seen_by: &'static str) {
+        let fences: Vec<HWND> = self.fences.iter().map(|(fence, _)| *fence).collect();
+        let changed = follow_shell_flyout(&fences);
+        if changed > 0 {
+            let front = desktop::foreground_window();
+            tracing::info!(
+                fences = changed,
+                seen_by,
+                front_class = %desktop::class_name(front),
+                front_band = desktop::window_band(front),
+                "the foreground went to or from a window of the shell's own bands: while one is in front the fences take a press as ordinary windows"
+            );
+        }
+    }
+
+    /// Whether `on_foreground` was last told of `hwnd`, and that at or after `since`.
+    pub fn told_of_front_since(&self, hwnd: HWND, since: Instant) -> bool {
+        self.last_foreground == hwnd.0 as isize && self.last_foreground_at >= since
+    }
+
     pub fn on_foreground(&mut self, hwnd: HWND) {
         self.last_foreground = hwnd.0 as isize;
         self.last_foreground_at = Instant::now();
+        self.fences_follow_flyout("foreground event");
         if let Some(callback) = self.on_foreground_changed.as_ref() {
             callback(hwnd);
         }
         let root = desktop::root_ancestor(hwnd);
         let cls = desktop::class_name(root);
+        // A window of the shell helper or of a 属性 process is a dialog of ours, as it was when
+        // it opened inside PecoFence: no window of another program came to the front. One
+        // that shows belongs to the fence it was opened from, which takes the keyboard back
+        // when it closes; with two 属性 windows from two fences each goes back to its own. The
+        // helper's hidden window, in front while a command runs, is nobody's dialog: it has
+        // no size. (A box is in front a moment before it is visible, so that is not asked.)
+        let helper = self
+            .helper_fence
+            .as_ref()
+            .and_then(|of| of(desktop::window_pid(root)));
+        if let Some(fence) = helper {
+            let rect = window::window_rect(root);
+            let sized = rect.right > rect.left && rect.bottom > rect.top;
+            tracing::info!(%cls, sized, of_a_fence = fence != 0, "a window of a shell helper process is in front");
+            if sized && fence != 0 {
+                self.dialog_from = Some(DialogFrom {
+                    fence: HWND(fence as *mut core::ffi::c_void),
+                    dialog: Some(root),
+                });
+            }
+            return;
+        }
         // The window the user goes to from a shell popup is the real change.
         if is_shell_popup(&cls) {
             tracing::debug!(%cls, "shell popup in front; foreground change ignored");
@@ -1764,7 +1998,7 @@ impl DesktopAnchor {
             // does, unless a dialog opened from a fence just closed (the fence takes it back below).
             if held {
                 if self.quick.marquee_origin.is_none() {
-                    self.begin_marquee(pt);
+                    self.press_at(pt, Instant::now(), true);
                 }
             } else if back_to.is_none() {
                 // The event is handled a moment after it happened. A fence that took the
@@ -1996,7 +2230,7 @@ impl DesktopAnchor {
         // when the z-order is off, so the setting converges with reality without a toggle.
         if self.icons.pending && self.icons.pending_attempts < HIDE_ICONS_MAX_ATTEMPTS {
             self.icons.pending_attempts += 1;
-            if self.hide_desktop_icons_within(ICONS_QUICK_WAIT) {
+            if self.hide_desktop_icons() {
                 tracing::info!(
                     attempts = self.icons.pending_attempts,
                     "desktop icons hidden on retry"
@@ -2216,10 +2450,34 @@ impl DesktopAnchor {
         if buttons.left_down {
             self.quick.seen.presses += 1;
         }
-        if buttons.right_up {
-            self.on_desktop_menu_button_up();
+        // A press waits for Explorer's word on its place: what the buttons do meanwhile is
+        // carried out behind it, in order. Moves need nothing: the rectangle begins at the
+        // next move once the press is settled, or at the release (`on_button_report`).
+        // (An answer that never came, because this handler could not be entered when it was
+        // posted, counts as none after half a second.)
+        if let Some(press) = &self.quick.press_out
+            && press.at.elapsed() > PRESS_ANSWER_LIMIT
+        {
+            let ask = press.ask;
+            tracing::info!(
+                ask,
+                "desktop press: no word of Explorer's answer on its place came; it counts as none"
+            );
+            self.on_press_place_answer(ask, -2);
         }
-        if !buttons.left_down && !buttons.left_up {
+        if self.quick.press_out.is_some() {
+            if buttons.left_down || buttons.left_up || buttons.right_up {
+                self.quick.held_reports.push(HeldReport {
+                    left_down: buttons.left_down,
+                    left_up: buttons.left_up,
+                    right_up: buttons.right_up,
+                    pt: window::cursor_pos(),
+                    at: Instant::now(),
+                });
+            }
+            return;
+        }
+        if !buttons.left_down && !buttons.left_up && !buttons.right_up {
             // Windows hands out the raw report before it has moved the pointer: asked here,
             // the pointer is still where the report before put it, so the rectangle stands
             // one report behind. That is 1 to 8 ms with a mouse. A source that reports every
@@ -2229,8 +2487,43 @@ impl DesktopAnchor {
             self.track_marquee(buttons.moved_to.map(|(x, y)| POINT { x, y }));
             return;
         }
+        let report = HeldReport {
+            left_down: buttons.left_down,
+            left_up: buttons.left_up,
+            right_up: buttons.right_up,
+            pt: window::cursor_pos(),
+            at: Instant::now(),
+        };
+        self.on_button_report(&report, false);
+    }
+
+    /// A report of the left button going down or up, or the right one going up, on the
+    /// desktop. `held`: it waited behind a press whose place Explorer was asked about.
+    fn on_button_report(&mut self, buttons: &HeldReport, held: bool) {
+        if buttons.right_up {
+            self.on_desktop_menu_button_up();
+        }
+        if !buttons.left_down && !buttons.left_up {
+            if !held {
+                self.track_marquee(None);
+            }
+            return;
+        }
         if buttons.left_up {
-            self.on_desktop_button_up();
+            // The moves of a rectangle drawn while its press waited for Explorer were not
+            // followed: it begins here, from the press to where the button came up.
+            if held
+                && !self.quick.marquee_live
+                && let Some(origin) = self.quick.marquee_origin
+            {
+                let (sx, sy) = window::drag_threshold();
+                if (buttons.pt.x - origin.x).abs() > sx || (buttons.pt.y - origin.y).abs() > sy {
+                    tracing::debug!(?origin, pt = ?buttons.pt, "desktop marquee begins at its release: its press waited for Explorer");
+                    self.quick.marquee_live = true;
+                    self.report_marquee(origin, buttons.pt);
+                }
+            }
+            self.on_desktop_button_up(held.then_some(buttons.pt));
             // Second click of the double-click released without dragging: toggle now rather
             // than 300 ms later (TIMER_QUICKHIDE stays armed as the fallback for a lost up).
             if let Some(origin) = self.quick.pending_toggle.take() {
@@ -2238,15 +2531,93 @@ impl DesktopAnchor {
                 if self.quick_hide_drag_started(origin) {
                     tracing::debug!("quick hide cancelled (drag/marquee started)");
                 } else {
-                    self.toggle_fences_hidden();
+                    self.toggle_unless_icon();
                 }
             }
         }
         if !buttons.left_down {
             return;
         }
-        let pt = window::cursor_pos();
-        if !self.begin_marquee(pt) {
+        self.press_at(buttons.pt, buttons.at, false);
+    }
+
+    /// A left press on the desktop at `pt`: carried out now, or when Explorer has said whether
+    /// it is on one of its icons. `marquee_only`: a press found late (the desktop came to the
+    /// front with the button down, or the poll found the button down), which starts a
+    /// rectangle and is no click of a double-click.
+    fn press_at(&mut self, pt: POINT, at: Instant, marquee_only: bool) {
+        // The press is being settled already (the sink saw it, and now the desktop comes to
+        // the front with it).
+        if self.quick.press_out.is_some() {
+            return;
+        }
+        let hit = desktop::window_from_point(pt.x, pt.y);
+        // On Explorer's list of desktop icons (they show): Explorer says whether the press is
+        // on an icon. Asked on a thread: on this one the question stood for up to 200 ms at
+        // every press while Explorer's desktop thread was busy.
+        if self.press_place(hit).is_none() && desktop::class_name(hit) == "SysListView32" {
+            self.quick.press_asks += 1;
+            let ask = self.quick.press_asks;
+            if shell_icons::ask_desktop_icon_hovered(
+                hit,
+                self.sentinel.hwnd(),
+                WM_ICON_HOVERED,
+                ask,
+            ) {
+                self.quick.press_out = Some(HeldPress {
+                    ask,
+                    pt,
+                    at,
+                    marquee_only,
+                });
+                return;
+            }
+        }
+        self.press_settled(pt, at, marquee_only, on_icon(hit));
+    }
+
+    fn press_settled(&mut self, pt: POINT, at: Instant, marquee_only: bool, on_icon: bool) {
+        if !marquee_only {
+            self.press_on_desktop(pt, at, on_icon);
+        } else if self.begin_marquee(pt, on_icon) {
+            self.track_marquee(None);
+        }
+    }
+
+    /// Explorer's answer to the question of a press (`item`: the icon under the pointer, -1
+    /// for none, -2 for no answer within 200 ms, which counts as an icon, as it did when this
+    /// thread waited: nothing begins on a desktop that does not answer). The press is carried
+    /// out, then the button reports that waited behind it.
+    fn on_press_place_answer(&mut self, ask: usize, item: isize) {
+        let Some(press) = self.quick.press_out.take_if(|p| p.ask == ask) else {
+            tracing::debug!(ask, item, "an answer about a press that nothing waits for");
+            return;
+        };
+        let waited_ms = press.at.elapsed().as_millis() as u64;
+        let held = std::mem::take(&mut self.quick.held_reports);
+        if waited_ms >= 20 || !held.is_empty() {
+            tracing::info!(
+                item,
+                waited_ms,
+                held = held.len(),
+                "desktop press: Explorer's word on its place is in; the press and what waited behind it are carried out"
+            );
+        }
+        self.press_settled(press.pt, press.at, press.marquee_only, item != -1);
+        let mut held = held.into_iter();
+        while let Some(report) = held.next() {
+            self.on_button_report(&report, true);
+            // A press among them that Explorer is asked about in its turn: the rest waits on.
+            if self.quick.press_out.is_some() {
+                self.quick.held_reports.extend(held);
+                break;
+            }
+        }
+    }
+
+    /// A left press on the desktop at `pt`, `on_icon` by Explorer's word.
+    fn press_on_desktop(&mut self, pt: POINT, at: Instant, on_icon: bool) {
+        if !self.begin_marquee(pt, on_icon) {
             self.quick.pending_click = None;
             return;
         }
@@ -2256,23 +2627,16 @@ impl DesktopAnchor {
         }
         let limit = pecofence_platform::sysparams::double_click_time_ms() as u128;
         let slop = rawinput::double_click_slop_px();
-        if let Some((interval_ms, first)) =
-            self.quick.desktop_press(Instant::now(), pt, limit, slop)
-        {
-            if self.windows_icon_selected() {
-                tracing::info!(
-                    ?pt,
-                    interval_ms,
-                    "double-click on one of Windows' own desktop icons (it is selected); no quick hide"
-                );
-                return;
-            }
+        if let Some((interval_ms, first)) = self.quick.desktop_press(at, pt, limit, slop) {
+            let asked = self.ask_icon_selected();
             tracing::info!(
                 ?pt,
                 interval_ms,
                 ?first,
+                asked,
                 "double-click on empty desktop → quick hide on release"
             );
+            self.quick.toggle_held = false;
             self.quick.pending_toggle = Some(pt);
             self.sentinel.set_timer(TIMER_QUICKHIDE, QUICKHIDE_DELAY_MS);
         }
@@ -2343,38 +2707,52 @@ impl DesktopAnchor {
         }
         let pt = window::cursor_pos();
         let (history, beside) = window::pointer_history(pt);
-        let from = drag_start(&history, window::tick_count()).unwrap_or(pt);
+        let set_off = drag_start(&history, window::tick_count()).unwrap_or(pt);
+        // A pointer that came from another program's window and was pressed on the desktop
+        // right away set off over that window: no press on the desktop was there. The press
+        // is where the pointer is. (The first click of a double-click was noted at the place
+        // it had come from, 700 px away, so the second one hid no fence: 1 round in 40 of the
+        // desktop tests, in 0.5.3 as well.)
+        let hit = desktop::window_from_point(set_off.x, set_off.y);
+        let from = if self.press_place(hit).is_some() {
+            pt
+        } else {
+            set_off
+        };
         self.quick
             .desktop_activated(false, true, Instant::now(), from);
-        let taken = self.begin_marquee(from);
         tracing::info!(
             ?from,
+            ?set_off,
             ?pt,
             reports = history.len(),
             ?beside,
-            taken,
             "the button is down and no window is in front: a press the desktop took without coming to the front"
         );
-        if taken {
-            self.track_marquee(None);
-        }
+        self.press_at(from, Instant::now(), true);
     }
 
     /// The left button is down at `pt`. On the bare desktop (not over one of our windows or one
     /// of Windows' own icons) a marquee may start there while the fences show; returns false
     /// anywhere else.
-    fn begin_marquee(&mut self, pt: POINT) -> bool {
-        let hit = desktop::window_from_point(pt.x, pt.y);
+    /// Why a press on `hit` is none on the desktop, as far as this process knows by itself.
+    fn press_place(&self, hit: HWND) -> Option<PressRefused> {
         let root = desktop::root_ancestor(hit);
-        let refused = if self.all_windows().contains(&root) {
+        if self.all_windows().contains(&root) {
             Some(PressRefused::OnOurs)
         } else if !self.is_desktop_window(hit) {
             Some(PressRefused::NotDesktop)
-        } else if on_icon(hit) {
-            Some(PressRefused::OnIcon)
         } else {
             None
-        };
+        }
+    }
+
+    fn begin_marquee(&mut self, pt: POINT, on_icon: bool) -> bool {
+        let hit = desktop::window_from_point(pt.x, pt.y);
+        let root = desktop::root_ancestor(hit);
+        let refused = self
+            .press_place(hit)
+            .or(on_icon.then_some(PressRefused::OnIcon));
         if let Some(reason) = refused {
             let seen = &mut self.quick.seen;
             match reason {
@@ -2422,12 +2800,70 @@ impl DesktopAnchor {
     /// show desktop) while the pointer rests where it was. A double-click on the icon then
     /// passed as one on the bare desktop and hid every fence (measured on Windows 10 19045
     /// and Windows 11 26300).
-    fn windows_icon_selected(&self) -> bool {
-        !shell_icons::desktop_icons_hidden()
-            && self
-                .host
-                .and_then(|h| shell_icons::desktop_selected_count(h.def_view))
-                .is_some_and(|n| n > 0)
+    ///
+    /// Explorer is asked on a thread (`shell_icons::ask_desktop_selected_count`): on this one
+    /// the question stood for up to 200 ms while Explorer's desktop thread was busy. The
+    /// toggle belongs to the release of the second click, so the answer is usually in by
+    /// then; a release that comes first holds the toggle for it (`toggle_unless_icon`).
+    /// Whether the question went out: not while the icons are hidden, when none can be
+    /// selected.
+    fn ask_icon_selected(&mut self) -> bool {
+        self.quick.icon_ask_out = false;
+        if shell_icons::desktop_icons_hidden() {
+            return false;
+        }
+        let Some(host) = self.host else {
+            return false;
+        };
+        self.quick.icon_ask += 1;
+        self.quick.icon_ask_out = shell_icons::ask_desktop_selected_count(
+            host.def_view,
+            self.sentinel.hwnd(),
+            WM_ICONS_SELECTED,
+            self.quick.icon_ask,
+        );
+        self.quick.icon_ask_out
+    }
+
+    /// The double-click's toggle is due (its release, or the timer for a release that went
+    /// unseen): made now, or when Explorer has said that no icon is selected.
+    fn toggle_unless_icon(&mut self) {
+        if self.quick.icon_ask_out {
+            tracing::debug!("quick hide waits for Explorer's answer whether an icon is selected");
+            self.quick.toggle_held = true;
+        } else {
+            self.toggle_fences_hidden();
+        }
+    }
+
+    /// Explorer's answer to `ask_icon_selected` (`count` -1: none within 200 ms, which
+    /// counts as no icon selected, as it did when this thread waited for it).
+    fn on_icon_selected_answer(&mut self, ask: usize, count: isize) {
+        if ask != self.quick.icon_ask || !self.quick.icon_ask_out {
+            tracing::debug!(
+                ask,
+                count,
+                "an answer about selected icons that nothing waits for"
+            );
+            return;
+        }
+        self.quick.icon_ask_out = false;
+        let held = std::mem::take(&mut self.quick.toggle_held);
+        if count > 0 {
+            tracing::info!(
+                count,
+                held,
+                "double-click on one of Windows' own desktop icons (it is selected); no quick hide"
+            );
+            self.quick.pending_toggle = None;
+            self.sentinel.kill_timer(TIMER_QUICKHIDE);
+        } else if held {
+            tracing::info!(
+                count,
+                "no icon of Windows' is selected: the quick hide that waited for the answer is made"
+            );
+            self.toggle_fences_hidden();
+        }
     }
 
     /// The pointer moved with the button down since a press on the bare desktop: past the drag
@@ -2438,7 +2874,7 @@ impl DesktopAnchor {
         };
         if !window::primary_button_down_async() {
             // The release went unseen: finish the marquee here.
-            self.on_desktop_button_up();
+            self.on_desktop_button_up(None);
             return;
         }
         let pt = at.unwrap_or_else(window::cursor_pos);
@@ -2486,7 +2922,7 @@ impl DesktopAnchor {
     /// Left button released after a drag that started on the bare desktop: the fences the
     /// marquee touches are selected, or a large enough one that touches none offers a new
     /// fence there (the App decides).
-    fn on_desktop_button_up(&mut self) {
+    fn on_desktop_button_up(&mut self, end: Option<POINT>) {
         let Some(origin) = self.quick.marquee_origin.take() else {
             return;
         };
@@ -2494,7 +2930,8 @@ impl DesktopAnchor {
             return;
         }
         self.sentinel.kill_timer(TIMER_MARQUEE_WATCH);
-        let rect = marquee_rect(origin, window::cursor_pos());
+        // `end`: where the button came up, for a release that waited behind its press.
+        let rect = marquee_rect(origin, end.unwrap_or_else(window::cursor_pos));
         tracing::info!(?rect, "desktop marquee");
         if rect.right - rect.left >= MARQUEE_MIN_PX && rect.bottom - rect.top >= MARQUEE_MIN_PX {
             // A marquee that began with the second click of a double-click is not a quick hide.
@@ -2601,32 +3038,34 @@ impl DesktopAnchor {
         );
     }
 
-    /// Hides the real desktop icons (writing the crash-recovery marker first).
+    /// Hides the real desktop icons (writing the crash-recovery marker first), waiting
+    /// `ICONS_QUICK_WAIT` at most for Explorer. A toggle it has not answered by then stays
+    /// out with the marker: the retries (`pending`) find the icons hidden and adopt them, and
+    /// send no second toggle meanwhile.
     pub fn hide_desktop_icons(&mut self) -> bool {
-        self.hide_desktop_icons_within(ICONS_ASKED_WAIT)
-    }
-
-    /// `hide_desktop_icons`, waiting `wait` at most for Explorer. A toggle it has not answered
-    /// by then stays out with the marker: the retries (`pending`) find the icons hidden and
-    /// adopt them, and send no second toggle meanwhile.
-    fn hide_desktop_icons_within(&mut self, wait: Duration) -> bool {
+        let wait = ICONS_QUICK_WAIT;
         if self.host.is_none() {
             self.host = desktop::resolve_icon_host(self.generation);
         }
         let Some(h) = self.host else { return false };
         let kept = self.icons.kept.clone();
-        if shell_icons::desktop_icons_hidden() {
+        // A show of ours that Explorer has not answered yet: the icons still read as hidden
+        // and are about to show. Not adopted: the hide below waits for that show.
+        let showing = shell_icons::toggle_out() == Some(false);
+        if showing {
+            tracing::info!("desktop icons hide asked while a show is still out; it goes after it");
+        }
+        if shell_icons::desktop_icons_hidden() && !showing {
             if self.icons.marker.exists() || kept.exists() {
                 // Our previous run died without restoring them, or left them hidden on purpose
                 // (`release_desktop_icons`), or Explorer answered our toggle late. Taking them
                 // back lets exit restore or keep them as the setting says, and a fresh watchdog
                 // covers a crash.
-                tracing::info!("desktop icons hidden under our marker; adopting");
-                if let Some(dir) = self.icons.marker.parent() {
-                    let _ = std::fs::create_dir_all(dir);
+                if !self.marker_written() {
+                    self.icons.pending = true;
+                    return false;
                 }
-                let _ = std::fs::write(&self.icons.marker, b"pecofence hid desktop icons\n");
-                let _ = std::fs::remove_file(&kept);
+                tracing::info!("desktop icons hidden under our marker; adopting");
                 self.icons.we_hid_them = true;
                 self.spawn_watchdog();
             } else {
@@ -2634,12 +3073,12 @@ impl DesktopAnchor {
             }
             return true;
         }
-        // Shown by the user since: nothing of ours to keep.
-        let _ = std::fs::remove_file(&kept);
-        if let Some(dir) = self.icons.marker.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        // The marker first (and the kept one goes: shown by the user since, nothing of ours
+        // to keep).
+        if !self.marker_written() {
+            self.icons.pending = true;
+            return false;
         }
-        let _ = std::fs::write(&self.icons.marker, b"pecofence hid desktop icons\n");
         match shell_icons::set_desktop_icons_hidden_within(true, h.def_view, h.host, wait) {
             shell_icons::IconToggle::Done(true) => {
                 self.icons.we_hid_them = true;
@@ -2658,23 +3097,116 @@ impl DesktopAnchor {
             }
             other => {
                 tracing::warn!(?other, "hiding desktop icons failed");
-                let _ = std::fs::remove_file(&self.icons.marker);
+                self.remove_marker_later(self.icons.marker.clone(), "the hide failed");
                 false
             }
         }
     }
 
+    /// Has the crash-recovery marker of a hide written (and the kept one removed) on a thread
+    /// of its own, and says whether that is done: this thread waits `MARKER_WAIT` for it. The
+    /// write ran here, and a disk that is busy right after a sign-in kept this thread in it
+    /// for 743 ms, with the fences on screen and not answering (a Windows 10 guest; 28 bytes
+    /// into a new file). A write that takes longer stays out: the hide is not done yet, and
+    /// the thread has the sentinel run the pending hide (`TIMER_RETRY`) when it has written.
+    fn marker_written(&mut self) -> bool {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc::RecvTimeoutError;
+        let (rx, late) = match self.icons.marker_write.take() {
+            Some(out) => out,
+            None => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let late = std::sync::Arc::new(AtomicBool::new(false));
+                let (marker, kept) = (self.icons.marker.clone(), self.icons.kept.clone());
+                let (sentinel, waits) = (self.sentinel.hwnd().0 as isize, late.clone());
+                let removal = self.icons.marker_removal.take();
+                let write = move || {
+                    // A removal that is still out goes first: it must not take this marker.
+                    if let Some(removal) = removal {
+                        let _ = removal.join();
+                    }
+                    let started = Instant::now();
+                    test_slow_marker();
+                    if let Some(dir) = marker.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let written = std::fs::write(&marker, b"pecofence hid desktop icons\n");
+                    let _ = std::fs::remove_file(&kept);
+                    let ms = started.elapsed().as_millis() as u64;
+                    let _ = tx.send(());
+                    let late = waits.load(Ordering::Acquire);
+                    if late || written.is_err() {
+                        tracing::info!(
+                            ms,
+                            ok = written.is_ok(),
+                            late,
+                            "desktop icons marker written on its own thread"
+                        );
+                    }
+                    if late {
+                        window::post_message(
+                            HWND(sentinel as *mut core::ffi::c_void),
+                            msg::WM_TIMER,
+                            TIMER_RETRY,
+                            0,
+                        );
+                    }
+                };
+                let spawned = std::thread::Builder::new()
+                    .name("pecofence-icons-marker".into())
+                    .spawn(write);
+                if let Err(error) = spawned {
+                    // No thread: written here, as it was.
+                    tracing::warn!(%error, "no thread for the desktop icons marker; written here");
+                    if let Some(dir) = self.icons.marker.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let _ = std::fs::write(&self.icons.marker, b"pecofence hid desktop icons\n");
+                    let _ = std::fs::remove_file(&self.icons.kept);
+                    return true;
+                }
+                (rx, late)
+            }
+        };
+        let written = match rx.recv_timeout(MARKER_WAIT) {
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => true,
+            Err(RecvTimeoutError::Timeout) => {
+                // The thread posts the retry when it finds this set after its word; a word
+                // that came just before is taken here.
+                late.store(true, Ordering::Release);
+                rx.try_recv().is_ok()
+            }
+        };
+        if !written {
+            tracing::info!(
+                wait_ms = MARKER_WAIT.as_millis() as u64,
+                "desktop icons hide waits: its marker is not written yet"
+            );
+            self.icons.marker_write = Some((rx, late));
+        }
+        written
+    }
+
     /// Requests hiding; if it cannot be done now (Explorer not ready) keeps retrying from
     /// ensure_anchored until it works or the retry budget is spent.
     pub fn request_hide_desktop_icons(&mut self) -> bool {
-        if self.hide_desktop_icons_within(ICONS_QUICK_WAIT) {
+        // Set again by a hide that is asked and only not done within its own short waits.
+        self.icons.pending = false;
+        if self.hide_desktop_icons() {
             self.icons.pending = false;
             self.icons.pending_attempts = 0;
             return true;
         }
+        // Asked, and not done within the hide's short waits (its marker's file, 30 ms; Explorer's
+        // answer, 100 ms): the next look takes it up, a moment later. That is no desktop that
+        // is not ready, which is what the warning is for.
+        if self.icons.pending {
+            tracing::info!("desktop icons hide is on its way; the next look takes it up");
+        } else {
+            tracing::warn!("desktop icons not hidden yet; will retry when the desktop is ready");
+        }
         self.icons.pending = true;
         self.icons.pending_attempts = 0;
-        tracing::warn!("desktop icons not hidden yet; will retry when the desktop is ready");
         false
     }
 
@@ -2695,6 +3227,28 @@ impl DesktopAnchor {
         self.icons.pending = false;
         self.icons.pending_attempts = 0;
         self.icons.left_hidden = false;
+        // A marker still being written for the hide that is given up: it goes when it is
+        // there, unless the icons are ours by then.
+        if let Some((rx, _)) = self.icons.marker_write.take()
+            && !self.icons.we_hid_them
+        {
+            let marker = self.icons.marker.clone();
+            tracing::info!(
+                "desktop icons hide given up while its marker is written; the marker goes"
+            );
+            // In the removals' order: a hide asked for again writes its marker after this.
+            let earlier = self.icons.marker_removal.take();
+            self.icons.marker_removal = std::thread::Builder::new()
+                .name("pecofence-icons-marker-undo".into())
+                .spawn(move || {
+                    if let Some(earlier) = earlier {
+                        let _ = earlier.join();
+                    }
+                    let _ = rx.recv();
+                    let _ = std::fs::remove_file(&marker);
+                })
+                .ok();
+        }
     }
 
     /// Starts `pecofence-watchdog.exe` (next to our exe): after a crash it starts PecoFence
@@ -2808,7 +3362,10 @@ impl DesktopAnchor {
     }
 
     /// Restores the icons if (and only if) we hid them. Also cancels a pending retry, so turning
-    /// the setting off never hides the icons later.
+    /// the setting off never hides the icons later. Explorer has the request from the first
+    /// moment (`show_desktop_icons_within`); when it has not answered within
+    /// `ICONS_QUICK_WAIT` the icons stay ours, with the marker, until a later call finds them
+    /// shown (the caller's `App::after_icons_answer`, the exit, the next start, the watchdog).
     pub fn restore_desktop_icons(&mut self) {
         self.cancel_pending_hide();
         if !self.icons.we_hid_them {
@@ -2818,13 +3375,15 @@ impl DesktopAnchor {
             .host
             .or_else(|| desktop::resolve_icon_host(self.generation));
         if let Some(h) = host {
-            match shell_icons::set_desktop_icons_hidden_within(
-                false,
-                h.def_view,
-                h.host,
-                ICONS_RESTORE_WAIT,
-            ) {
+            match shell_icons::show_desktop_icons_within(h.def_view, h.host, ICONS_QUICK_WAIT) {
                 shell_icons::IconToggle::Done(false) => tracing::info!("desktop icons restored"),
+                shell_icons::IconToggle::Waiting => {
+                    tracing::info!(
+                        wait_ms = ICONS_QUICK_WAIT.as_millis(),
+                        "desktop icons show out; Explorer has not answered it yet"
+                    );
+                    return;
+                }
                 other => {
                     tracing::warn!(?other, "restoring desktop icons failed");
                     // Keep ownership and the crash-recovery marker until restoration
@@ -2836,7 +3395,53 @@ impl DesktopAnchor {
             return;
         }
         self.icons.we_hid_them = false;
-        let _ = std::fs::remove_file(&self.icons.marker);
+        self.remove_marker_later(self.icons.marker.clone(), "the icons are shown again");
+    }
+
+    /// Removes a marker (the crash-recovery one or the kept one) on a thread of its own: a
+    /// removal waits on a busy disk as a write does, and it ran on this thread when the icons
+    /// were shown again and at the exit. Nothing waits for it. A marker that outlives the
+    /// process (a quit while the disk is busy) says nothing wrong: the watchdog, which looks
+    /// 0.3 s after the process has gone, finds the icons shown and removes it, and so does
+    /// the next start (`forget_stale_marker`). Removals run in the order they were asked
+    /// for, and the marker's next write after them (`marker_written`).
+    fn remove_marker_later(&mut self, path: PathBuf, why: &'static str) {
+        let earlier = self.icons.marker_removal.take();
+        let gone = path.clone();
+        let remove = move || {
+            if let Some(earlier) = earlier {
+                let _ = earlier.join();
+            }
+            let started = Instant::now();
+            test_slow_marker();
+            let removed = std::fs::remove_file(&path);
+            let ms = started.elapsed().as_millis() as u64;
+            if ms >= MARKER_WAIT.as_millis() as u64 {
+                tracing::info!(
+                    ms,
+                    why,
+                    ok = removed.is_ok(),
+                    "desktop icons marker removed on its own thread"
+                );
+            }
+        };
+        match std::thread::Builder::new()
+            .name("pecofence-icons-marker".into())
+            .spawn(remove)
+        {
+            Ok(removal) => self.icons.marker_removal = Some(removal),
+            // No thread: removed here, as it was.
+            Err(_) => {
+                let _ = std::fs::remove_file(&gone);
+            }
+        }
+    }
+
+    /// The hooks on other programs' windows go (the show desktop detection, Explorer's
+    /// z-order): for an exit that leaves the process a little longer (`App::leave_the_process`).
+    pub fn end_hooks(&mut self) {
+        self._hook = None;
+        self.reorder_hook = None;
     }
 
     /// At exit and at the end of the session: restores the icons, or with `keep_icons_hidden`
@@ -2845,6 +3450,9 @@ impl DesktopAnchor {
     pub fn release_desktop_icons(&mut self) {
         if self.keep_icons_hidden && self.icons.we_hid_them {
             self.cancel_pending_hide();
+            // On this thread, and waited for: the process ends right after (at the end of a
+            // session Windows ends it), and the watchdog, 0.3 s later, shows the icons of a
+            // marker that is still there. Both files must be as they are meant to be by then.
             let _ = std::fs::write(&self.icons.kept, b"pecofence keeps desktop icons hidden\n");
             self.icons.we_hid_them = false;
             self.icons.left_hidden = true;
@@ -2881,7 +3489,7 @@ impl DesktopAnchor {
             }
             tracing::info!("desktop icons kept hidden by our previous run shown again");
         }
-        let _ = std::fs::remove_file(&kept);
+        self.remove_marker_later(kept, "the kept icons are shown");
     }
 
     /// True when a previous run left the marker behind (crashed without restoring).
@@ -2893,7 +3501,7 @@ impl DesktopAnchor {
     /// before it removed the marker. Kept, it would take a later hide by the user for ours.
     pub fn forget_stale_marker(&mut self) {
         if !self.icons.we_hid_them {
-            let _ = std::fs::remove_file(&self.icons.marker);
+            self.remove_marker_later(self.icons.marker.clone(), "a stale marker");
         }
     }
 
@@ -2925,6 +3533,8 @@ impl DesktopAnchor {
                 if front.0 as isize == self.last_foreground {
                     return;
                 }
+                // A change that came without an event: a window of our own in front, or none.
+                self.fences_follow_flyout("foreground poll");
                 if front.0.is_null() {
                     // No window in front (a window closed, nothing else was activated): the
                     // click that brings the desktop back may come without an event.
@@ -2947,6 +3557,16 @@ impl DesktopAnchor {
                     {
                         d.dialog = Some(root);
                         tracing::info!("a dialog opened from a fence is in front");
+                    }
+                    // That dialog has closed and Windows gave the keyboard to a window of
+                    // ours itself: nothing is left to take back when another window comes to
+                    // the front later.
+                    let closed = |d: &DialogFrom| d.dialog.is_some_and(|w| !desktop::is_visible(w));
+                    if self.dialog_from.as_ref().is_some_and(closed) {
+                        self.dialog_from = None;
+                        tracing::info!(
+                            "the dialog opened from a fence closed with a window of ours in front"
+                        );
                     }
                     return;
                 }
@@ -3027,7 +3647,7 @@ impl DesktopAnchor {
                     if moved || still_down {
                         tracing::debug!("quick hide cancelled (drag/marquee started)");
                     } else {
-                        self.toggle_fences_hidden();
+                        self.toggle_unless_icon();
                     }
                 }
             }
@@ -3072,6 +3692,24 @@ impl DesktopAnchor {
                     .collect()
             })
             .collect();
+        // The same for the frames outside the fences' edges, which belong to no fence here.
+        let strips_above_windows = order
+            .iter()
+            .enumerate()
+            .take(host_at.unwrap_or(order.len()))
+            .filter(|&(at, &w)| {
+                desktop::class_name(w) == crate::shadow::GRAB_EDGE_CLASS
+                    && desktop::window_pid(w) == me
+                    && desktop::has_visible_surface(w)
+                    && order[at + 1..host_at.unwrap_or(order.len())]
+                        .iter()
+                        .any(|&x| {
+                            desktop::window_pid(x) != me
+                                && !self.is_desktop_window(x)
+                                && desktop::has_visible_surface(x)
+                        })
+            })
+            .count();
         // What they are, for the report: the first three classes.
         let mut covered_classes: Vec<String> = Vec::new();
         for &w in covered.iter().flatten() {
@@ -3103,6 +3741,7 @@ impl DesktopAnchor {
             below_host: count(&below_host),
             above_windows: covered.iter().filter(|c| !c.is_empty()).count(),
             covered_classes,
+            strips_above_windows,
             off_screen: count(&off_screen),
             quick_hidden: self.quick.fences_hidden,
             peeking: self.peeking,
@@ -3140,6 +3779,19 @@ impl Drop for DesktopAnchor {
         // A clean exit released the icons already; a panic unwinding to here shows them.
         self.restore_desktop_icons();
         self.set_raw_input_sink(false);
+    }
+}
+
+/// Debug builds: `PECOFENCE_TEST_SLOW_MARKER_MS` makes the write of the desktop icons' marker
+/// and every removal of it take that long, standing in for a disk that is busy right after a
+/// sign-in (the kit's stress-perf M).
+fn test_slow_marker() {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_MARKER_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
     }
 }
 

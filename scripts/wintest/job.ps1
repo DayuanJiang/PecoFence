@@ -9,6 +9,8 @@ trap {
   continue
 }
 . C:\pf\kit\lib.ps1
+. C:\pf\kit\guard.ps1
+. C:\pf\kit\modguard.ps1
 # Shift, Ctrl and Alt are up when a job starts: steps that stopped between a key going down and
 # coming up leave it down for the session (2026-11-28: a held Shift made the next job's Delete a
 # permanent delete and its Ctrl+Z no undo).
@@ -32,6 +34,9 @@ if ($front -ne [IntPtr]::Zero -and ($frontNotice -or -not $frontShows)) {
   if ($frontNotice -and $frontShows) { ClearPfNotices; Start-Sleep -Milliseconds 500 }
   DeskClick | Out-Null
 }
+# Windows' desktop as in a session in which Win+D was never pressed: what an earlier job left
+# raised is put back, and the log says so (lib.ps1, DesktopBack).
+DesktopBack 'at the start of this job' | Out-Null
 # An EC2 box's desktop starts every job with only the two shortcuts the box came with. What an
 # earlier job left (a job that was stopped, files moved there with an older creation time, which
 # the cleanup at the end of this file does not see) shows up in this job's fences (2026-11-12:
@@ -41,6 +46,15 @@ if ($front -ne [IntPtr]::Zero -and ($frontNotice -or -not $frontShows)) {
 # cleaned there from then on, and on 2026-11-13 three files of the evening before made two lines
 # of the release suite fail).
 $onEc2 = (Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).Manufacturer -eq 'Amazon EC2'
+# Windows' UI effects: an older kit's [Anim]::Set($false) wrote them into pf's profile as off (lib.ps1), and
+# with the profile's bit off, menu animation, menu fade and drop shadows cannot be switched on. The profile is
+# read, not the session: an RDP session answers "off" at its start whatever the profile says. Only on an EC2
+# box: on a PC they are the owner's own setting.
+$uiMask = (Get-ItemProperty 'HKCU:\Control Panel\Desktop' -ErrorAction SilentlyContinue).UserPreferencesMask
+if ($onEc2 -and $uiMask -and $uiMask.Count -ge 4 -and -not ($uiMask[3] -band 0x80)) {
+  [Anim]::UiEffectsOn()
+  Log 'UI effects were off in the profile (what an earlier job left): on again'
+}
 if ($onEc2 -or (Test-Path -LiteralPath (Join-Path $PfDesk 'EC2 Feedback.url'))) {
   Get-ChildItem -LiteralPath $PfDesk -Force -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -ne 'desktop.ini' -and $_.Name -notlike 'EC2 *.url' } |
@@ -71,10 +85,30 @@ if ($onEc2 -or (Test-Path -LiteralPath (Join-Path $PfDesk 'EC2 Feedback.url'))) 
   # their columns again when 自动排列图标 is switched on for a moment.
   try {
     . C:\pf\kit\deskicons.ps1
-    $cx = [int](([DeskIcons]::Spacing() -split ',')[0])
+    # And for Windows' file change notices: a process that died inside one of Windows' file
+    # operations (shellext-crash: the shell helper, in a copy hook, while a folder on the
+    # desktop is deleted; a build from before 2026-12-08 never let them go) left them held
+    # back, once per death, for the rest of Explorer's run: Windows' desktop then lists no new
+    # file and keeps the rows of files that are gone (keys-D failed on such a box: the typed
+    # name selected another file, which Delete deleted). A resume with nothing held changes
+    # nothing, so they are resumed at every job's start; rows of files that are gone say that
+    # it was needed, and the view is refreshed.
+    [DeskIcons]::ResumeNotices(64)
+    $stale = @([DeskIcons]::List() | Where-Object { $p = ($_ -split '\|')[0]; $p -like '?:\*' -and -not (Test-Path -LiteralPath $p) })
+    if ($stale.Count) {
+      Log "desktop: Windows' desktop still listed $($stale.Count) files that are gone (its file change notices were held back by an earlier job's process that died inside a file operation): resumed and refreshed"
+      [DeskIcons]::Refresh(); Start-Sleep -Milliseconds 800
+    }
+    $cx = [int](([DeskIcons]::Spacing() -split ',')[0]); $cy = [int]((([DeskIcons]::Spacing() -split ',')[1] -split ' ')[0])
     $far = @([DeskIcons]::List() | Where-Object { [int](($_ -split '\|')[1]) -ge $cx })
-    if ($far.Count -and -not ([DeskIcons]::Flags() -band 1)) {
-      Log "desktop: Windows' icons an earlier job left out of the first column are packed again: $(($far | ForEach-Object { ($_ -split '\|')[3] }) -join ', ')"
+    # And a first column with an empty cell in it (2026-12-08: on ec2-9 the Recycle Bin stood at the
+    # column's foot, on ec2-2 the column began one cell down, and offer-rectangle's case I, which
+    # draws below the lowest of Windows' icons, failed there and passed on the image's layout).
+    $ys = @([DeskIcons]::List() | ForEach-Object { [int](($_ -split '\|')[2]) } | Sort-Object)
+    $gap = $false
+    for ($i = 0; $i -lt $ys.Count; $i++) { if ($ys[$i] - $(if ($i) { $ys[$i - 1] } else { -$cy / 2 }) -gt $cy * 1.5) { $gap = $true } }
+    if (($far.Count -or $gap) -and -not ([DeskIcons]::Flags() -band 1)) {
+      Log "desktop: Windows' icons an earlier job left out of the first column or with an empty cell between them are packed again: $(([DeskIcons]::List() | ForEach-Object { ($_ -split '\|')[3] + ' ' + ($_ -split '\|')[1] + ',' + ($_ -split '\|')[2] }) -join '; ')"
       [DeskIcons]::SetFlags(1, 1) | Out-Null; Start-Sleep -Milliseconds 700
       [DeskIcons]::SetFlags(1, 0) | Out-Null; Start-Sleep -Milliseconds 300
     }
@@ -83,6 +117,10 @@ if ($onEc2 -or (Test-Path -LiteralPath (Join-Path $PfDesk 'EC2 Feedback.url'))) 
 . $PfSteps
 Case 'end'
 if (PfAlive) { PfQuit }
+# Steps that end with [Anim]::Set($false) leave the other animation settings as they found them.
+[Anim]::Leave()
+# Steps that pressed Win+D leave the desktop as they found it (lib.ps1, DesktopBack).
+DesktopBack 'at the end of this job' | Out-Null
 # What the steps put on the desktop goes again: left there, it shows up in the next job's fences
 # (2026-11-12: a file copied by an earlier job read as "Ctrl+drag makes a copy").
 Get-ChildItem -LiteralPath $PfDesk -Force -ErrorAction SilentlyContinue |
@@ -101,4 +139,6 @@ elseif (-not $PfAllowLogErrors) {
   $errs = @(PfLogErrors)
   Check 'app log has no ERROR or panic line' ($errs.Count -eq 0) ("$(@(PfLogFiles).Count) logs; " + (($errs | Select-Object -First 3) -join ' | '))
 }
+GuardCheck
+ModGuardCheck
 Set-Content C:\pf\run\done.txt 'done'

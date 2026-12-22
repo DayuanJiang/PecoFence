@@ -14,7 +14,7 @@ use crate::settings_host::HostKind;
 use pecofence_core::smart::{SmartSpec, Template};
 
 pub(super) struct SmartEditor {
-    host: SettingsHost,
+    pub(super) host: SettingsHost,
     /// The fence edited; None while a new one is made.
     pub fence: Option<FenceId>,
     /// Where a new fence goes: the point its menu opened at.
@@ -84,36 +84,21 @@ impl App {
             Some(at),
             None,
         );
-        let opened = frame.and_then(|mut host| {
-            self.set_host_icons(&mut host);
-            host.show_frame();
-            if !self.ensure_web_env() {
-                // The tray has said why; the empty frame goes again.
-                host.close();
-                return Ok(None);
-            }
-            match host.load(self.web_env.as_ref().unwrap()) {
-                Ok(true) => Ok(Some(host)),
-                // Closed by the user meanwhile.
-                Ok(false) => Ok(None),
-                Err(e) => {
-                    host.close();
-                    Err(e)
-                }
-            }
-        });
-        match opened {
-            Ok(Some(host)) => {
+        match frame {
+            Ok(mut host) => {
+                self.set_host_icons(&mut host);
+                host.show_frame();
+                self.own_window_opened();
                 tracing::info!(by, fence = ?fence, "smart fence editor opened");
+                // The browser and the page come in by themselves (`load_hosts`).
                 self.smart_editor = Some(SmartEditor {
                     host,
                     fence,
                     at,
                     dirty: false,
                 });
+                self.load_hosts();
             }
-            Ok(None) => {}
-            Err(_) if window::quit_posted() => window::post_quit(0),
             Err(e) => tracing::error!(error = %e, "smart fence editor window failed"),
         }
     }

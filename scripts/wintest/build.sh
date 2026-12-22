@@ -25,12 +25,12 @@ fi
 # description): llvm-rc stands in for the Windows SDK's rc.exe.
 [ -z "${PECOFENCE_RC:-}" ] && [ -x /usr/bin/llvm-rc ] && export PECOFENCE_RC=/usr/bin/llvm-rc
 args=(); [ "$PROFILE" = release ] && args=(--release)
-cargo xwin build "${args[@]}" --target x86_64-pc-windows-msvc -p pecofence -p pecofence-cli -p pecofence-watchdog 2>&1 \
+cargo xwin build "${args[@]}" --target x86_64-pc-windows-msvc -p pecofence -p pecofence-cli -p pecofence-watchdog -p pecofence-shell 2>&1 \
   | grep -E '^error|Finished' | tail -5
 # cargo's own status: a failed build must not copy the previous build's exe (a test would run it).
 [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "build failed: nothing copied to $OUT" >&2; exit 1; }
 rm -rf "$OUT"; mkdir -p "$OUT"
-for e in pecofence pecofence-cli pecofence-watchdog; do
+for e in pecofence pecofence-cli pecofence-watchdog pecofence-shell; do
   cp "target/x86_64-pc-windows-msvc/$PROFILE/$e.exe" "$OUT/" || exit 2
 done
 cp third_party/webview2/WebView2Loader.x64.dll "$OUT/WebView2Loader.dll"
@@ -40,6 +40,8 @@ cargo xwin build --release --target x86_64-pc-windows-msvc --manifest-path tools
 [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "test shell extension build failed" >&2; exit 1; }
 mkdir -p target/wintest-shellext
 cp target/shellext-fault/x86_64-pc-windows-msvc/release/pf_shellext_fault.dll target/wintest-shellext/ || exit 2
+# Its menu command as a packaged program's (tests/packaged-command.ps1 registers the folder).
+cp tools/shellext-fault/package/AppxManifest.xml target/wintest-shellext/ || exit 2
 # The old-style Open / Save dialogs of tests/dialog-jump-old.ps1 (the same --extra folder).
 cargo xwin build --release --target x86_64-pc-windows-msvc --manifest-path tools/old-dialog/Cargo.toml \
   --target-dir target/old-dialog 2>&1 | grep -E '^error' | tail -5

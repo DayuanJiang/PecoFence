@@ -1130,7 +1130,7 @@ while ($true) {
             <table class="ap-table" aria-labelledby="keys-desktop">
               <tbody>
                 <tr><th scope="row">双击空白处</th><td>隐藏所有栅栏，再双击一次显示</td></tr>
-                <tr><th scope="row">在空白处拖出一个框</th><td>选中框碰到的栅栏。没碰到栅栏、框又放得下一个栅栏时，松开鼠标的那个角旁边会出现「新建栅栏」和「在此显示文件夹…」两个小按钮，几秒后自动消失</td></tr>
+                <tr><th scope="row">在空白处拖出一个框</th><td>选中框碰到的栅栏。没碰到栅栏、框又够放一行或一列图标时，松开鼠标的那个角旁边会出现「新建栅栏」和「在此显示文件夹…」两个小按钮，几秒后自动消失；框比最小的栅栏小时，留在原处的淡色框和新栅栏会长到最小栅栏的大小</td></tr>
                 <tr><th scope="row">按住 <kbd>Ctrl</kbd> 或 <kbd>Shift</kbd> 拖框</th><td>在已选的栅栏之外再加几个</td></tr>
                 <tr><th scope="row">按住其中一个的标题栏拖动</th><td>选中的栅栏一起移动</td></tr>
                 <tr><th scope="row">单击空白处</th><td>取消选择</td></tr>
@@ -1332,7 +1332,7 @@ while ($true) {
         </section>
         <section class="ap-q">
           <h3>退出或卸载以后，桌面会变成什么样？</h3>
-          <p>退出后栅栏消失，桌面图标重新显示出来，和用 PecoFence 之前一样。如果在「设置」→「常规」里打开了<b>「退出 PecoFence 时保持 Windows 桌面图标隐藏」</b>，退出后图标会保持隐藏，安装版卸载时会让它们重新显示；Microsoft Store 版和便携版不会，卸载或删除之前先关掉这个开关再退出。卸载只删除程序本身，桌面上的文件不受影响。安装版卸载后设置还留着，Microsoft Store 版会连设置一起删掉，需要的话先导出配置。便携版没有卸载程序：先在「设置」→「常规」关掉<b>「随 Windows 启动」</b>，退出后再删掉文件夹。</p>
+          <p>退出后栅栏消失，桌面图标重新显示出来，和用 PecoFence 之前一样。如果在「设置」→「常规」里打开了<b>「退出 PecoFence 时保持 Windows 桌面图标隐藏」</b>，退出后图标会保持隐藏，安装版卸载时会让它们重新显示；Microsoft Store 版和便携版不会，卸载或删除之前先关掉这个开关再退出。卸载只删除程序本身，桌面上的文件不受影响。安装版和 Microsoft Store 版卸载后设置都还留着，以后重新安装还能接着用。便携版没有卸载程序：先在「设置」→「常规」关掉<b>「随 Windows 启动」</b>，退出后再删掉文件夹。</p>
         </section>
         <section class="ap-q">
           <h3>按 <kbd>Win</kbd>+<kbd>D</kbd> 时，栅栏会消失吗？</h3>
@@ -1352,7 +1352,7 @@ while ($true) {
         </section>
         <section class="ap-q">
           <h3>配置文件在哪？便携版呢？</h3>
-          <p>打开「设置」→「布局与备份」，在「备份」下面就能看到配置文件的位置，点<b>「打开配置文件夹」</b>可以直接打开。一般在 <code>%APPDATA%\PecoFence</code>，Microsoft Store 版在 <code>%LOCALAPPDATA%\<wbr>Packages\<wbr>DayuanJiang.PecoFence_0bme5nfnaj27p\<wbr>LocalCache\<wbr>Roaming\<wbr>PecoFence</code>。便携版加上 <code>--portable</code> 参数启动时，会改用程序旁边的 <code>config</code> 文件夹。</p>
+          <p>打开「设置」→「布局与备份」，在「备份」下面就能看到配置文件的位置，点<b>「打开配置文件夹」</b>可以直接打开。安装版和 Microsoft Store 版都在 <code>%APPDATA%\PecoFence</code>。便携版加上 <code>--portable</code> 参数启动时，会改用程序旁边的 <code>config</code> 文件夹。</p>
         </section>
         <section class="ap-q">
           <h3>怎么备份？换电脑时怎么办？</h3>

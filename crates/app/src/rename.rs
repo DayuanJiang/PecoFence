@@ -629,13 +629,22 @@ fn begin_rename_at(
                 // The text changed: an icon's name box follows its lines, and the hint about
                 // the last Enter goes.
                 msg::WM_COMMAND if framed && msg::hi_u16(wparam) == edit::EN_CHANGE => {
-                    ACTIVE.with(|a| {
-                        if let Ok(mut a) = a.try_borrow_mut()
-                            && let Some(t) = a.as_mut().and_then(|s| s.hint.as_mut())
-                        {
-                            t.hide();
-                        }
-                    });
+                    // The tip is out of the session while it is taken down, as in `show_hint`:
+                    // with Windows' animations off it goes at once, inside this call, and
+                    // Windows then paints the box when it waits for a paint (after a key that
+                    // replaced selected text); the paint asks the session for the colours.
+                    // Held in the session meanwhile, that was a panic (0.4.0 to 0.5.5).
+                    let tip = ACTIVE.with(|a| a.try_borrow_mut().ok()?.as_mut()?.hint.take());
+                    if let Some(mut tip) = tip {
+                        tip.hide();
+                        ACTIVE.with(|a| {
+                            if let Ok(mut a) = a.try_borrow_mut()
+                                && let Some(s) = a.as_mut()
+                            {
+                                s.hint = Some(tip);
+                            }
+                        });
+                    }
                     ACTIVE.with(|a| {
                         if let Ok(a) = a.try_borrow()
                             && let Some(s) = a.as_ref()

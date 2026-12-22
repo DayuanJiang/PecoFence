@@ -3,6 +3,11 @@
 use super::tools::TOOL_MENU_ENTRIES;
 use super::*;
 use crate::layout::ICON_SIZE_PRESETS;
+use crate::shell_host::{
+    Asked, BUILD_LIMIT, Built, EXPAND_LIMIT, Event, MenuId, ShellHost, Without,
+};
+use pecofence_ipc::shell::Entry;
+use pecofence_platform::tray::MenuRow;
 
 // Tray / menu command ids.
 const CMD_TOGGLE_FENCES: u32 = 1;
@@ -26,7 +31,7 @@ const CMD_SHOW_FOLDER: u32 = 11;
 const CMD_NEW_SMART: u32 = 30;
 /// 「更新到 0.3.3」 while a newer version is known.
 const CMD_UPDATE: u32 = 31;
-/// 「恢复右键菜单里的 Windows 菜单项」, while they are off after a crash in a menu extension.
+/// 「恢复右键菜单里的 Windows 菜单项」, while they are off after three ends of the shell helper.
 const CMD_WINDOWS_MENU_ON: u32 = 32;
 const CMD_ITEM_OPEN: u32 = 100;
 const CMD_ITEM_LOCATION: u32 = 101;
@@ -38,7 +43,8 @@ const CMD_ITEM_PORTAL: u32 = 104;
 const CMD_ITEM_RENAME: u32 = 105;
 const CMD_ITEM_DELETE: u32 = 106;
 const CMD_ITEM_EMPTY_BIN: u32 = 107;
-/// 剪切 / 复制 of our own, in a menu without Windows' part (which has them otherwise).
+/// 剪切 / 复制 of our own: Windows' rows of these verbs choose them, and a menu without
+/// Windows' part has rows of ours for them.
 const CMD_ITEM_CUT: u32 = 111;
 const CMD_ITEM_COPY: u32 = 112;
 /// 以管理员身份运行: one program, batch file or management console, or a shortcut to it, through
@@ -54,9 +60,142 @@ const CMD_ITEM_FREE_PLACEMENT: u32 = 118;
 const CMD_ITEM_EXT_RULE: u32 = 110;
 const CMD_FENCE_OPEN_FOLDER: u32 = 332;
 const CMD_ITEM_MOVE_BASE: u32 = 200;
-/// How long Windows' menu object of the last icon menu is kept when no other icon menu
-/// follows (`App::kept_item_menu`).
-const KEPT_ITEM_MENU_FOR: Duration = Duration::from_secs(300);
+
+/// Windows' part of an icon menu or of Peek's, built by the shell helper: its name there, the
+/// verbs whose rows are PecoFence's own business (the command each chooses; 0: the row stays
+/// out, an entry of ours stands for it), and the verb of each entry of the build.
+pub(super) struct ShellPart {
+    pub id: MenuId,
+    own: Vec<(&'static str, u32)>,
+    verbs: Vec<(u32, String)>,
+}
+
+impl ShellPart {
+    /// Windows' entries for `entries` as rows of `menu`, where its next item would go.
+    pub fn add(
+        menu: &PopupMenu,
+        id: MenuId,
+        entries: &[Entry],
+        own: Vec<(&'static str, u32)>,
+    ) -> Self {
+        menu.set_rows(0, &shell_rows(entries, &own));
+        let verbs = entries.iter().map(|e| (e.id, e.verb.clone())).collect();
+        Self { id, own, verbs }
+    }
+
+    /// The canonical verb of the Windows entry `cmd`, empty when it has none.
+    pub fn verb(&self, cmd: u32) -> &str {
+        let found = self.verbs.iter().find(|(id, _)| *id == cmd);
+        found.map_or("", |(_, verb)| verb.as_str())
+    }
+}
+
+/// Windows' rows as a menu takes them. A row with a verb of `own` chooses that command of
+/// ours in Windows' place, with Windows' text and icon, or stays out (command 0). A row its
+/// extension draws itself shows its text and icon, and stays out when it has no text.
+/// Separators at the ends and doubled ones go: the part lies between separators of our own.
+fn shell_rows(entries: &[Entry], own: &[(&'static str, u32)]) -> Vec<MenuRow> {
+    let mut rows: Vec<MenuRow> = Vec::new();
+    for e in entries {
+        let ours = own
+            .iter()
+            .find(|(verb, _)| e.verb.eq_ignore_ascii_case(verb));
+        if ours.is_some_and(|(_, cmd)| *cmd == 0)
+            || (e.drawn && e.text.is_empty())
+            || (e.separator && rows.last().is_none_or(|r| r.separator))
+        {
+            continue;
+        }
+        rows.push(MenuRow {
+            id: ours.map_or(e.id, |(_, cmd)| *cmd),
+            text: e.text.clone(),
+            separator: e.separator,
+            grey: e.grey,
+            checked: e.checked,
+            radio: e.radio,
+            default: e.default,
+            icon: e.icon.as_ref().and_then(|p| Some((p.w, p.h, p.pixels()?))),
+            mark: e.mark,
+            sub: e.sub.as_ref().map(|s| (s.id, shell_rows(&s.entries, &[]))),
+        });
+    }
+    if rows.last().is_some_and(|r| r.separator) {
+        rows.pop();
+    }
+    rows
+}
+
+/// The open icon menu or Peek's menu with a Windows part. The App is busy in the menu until
+/// it closes, so what happens to that part meanwhile is done from here.
+struct LiveMenu {
+    host: Rc<RefCell<ShellHost>>,
+    popup: Rc<PopupMenu>,
+    id: MenuId,
+    own: Vec<(&'static str, u32)>,
+}
+
+thread_local! {
+    static LIVE_MENU: RefCell<Option<LiveMenu>> = const { RefCell::new(None) };
+}
+
+/// A submenu of Windows' part of the open menu opens (发送到, 打开方式): the rows the helper
+/// has for it now. One grey row when it does not answer within `EXPAND_LIMIT` (a short
+/// wait: the menu does not stand still for a slow extension), and when it has no row yet
+/// (发送到 gets its rows in the half second after): Windows does not open a submenu without a
+/// row. Rows that come later arrive through `live_menu_changes`, the late answer's too.
+fn live_submenu_opens(sub: u32) {
+    LIVE_MENU.with(|live| {
+        let Ok(live) = live.try_borrow() else { return };
+        let (Some(live), started) = (live.as_ref(), Instant::now()) else {
+            return;
+        };
+        let Ok(mut host) = live.host.try_borrow_mut() else {
+            return;
+        };
+        let entries = host.expand(live.id, sub, started + EXPAND_LIMIT);
+        let grey = MenuRow {
+            text: "…".into(),
+            grey: true,
+            ..MenuRow::default()
+        };
+        let mut rows = entries
+            .as_deref()
+            .map_or(Vec::new(), |e| shell_rows(e, &[]));
+        if rows.is_empty() {
+            rows.push(grey);
+        }
+        live.popup.set_rows(sub, &rows);
+        tracing::info!(
+            sub,
+            answered = entries.is_some(),
+            rows = rows.len(),
+            ms = crate::share_log::millis(started.elapsed()),
+            "item menu: a submenu of Windows' part opens"
+        );
+    });
+}
+
+/// Rows of Windows' part of the open menu changed in the helper after they were sent (a
+/// packaged program's command answered, 发送到 got another row): the menu takes them.
+pub(super) fn live_menu_changes() {
+    LIVE_MENU.with(|live| {
+        let Ok(live) = live.try_borrow() else { return };
+        let Some(live) = live.as_ref() else { return };
+        let Ok(mut host) = live.host.try_borrow_mut() else {
+            return;
+        };
+        for (sub, entries) in host.changes(live.id) {
+            let rows = shell_rows(&entries, if sub == 0 { &live.own } else { &[] });
+            let known = live.popup.set_rows(sub, &rows);
+            tracing::info!(
+                sub,
+                rows = rows.len(),
+                known,
+                "item menu: rows of Windows' part changed while it is open"
+            );
+        }
+    });
+}
 
 /// Says how long an icon's menu took from its command to the screen (`built`: the part
 /// until it was built). Times only: 0.5.4 also named the modules the wait was in, from a
@@ -360,7 +499,7 @@ impl App {
                 .icon(glyph::REFRESH)
                 .separator();
         }
-        // After a crash in a menu extension the item menus have no Windows part: the way back.
+        // After three ends of the shell helper the item menus have no Windows part: the way back.
         if self.windows_menu_off() {
             menu.item(
                 CMD_WINDOWS_MENU_ON,
@@ -543,15 +682,24 @@ impl App {
         fence: FenceId,
         items: Vec<ItemId>,
         lead: Option<ItemId>,
-        x: i32,
-        y: i32,
+        (x, y): (i32, i32),
+        keys: bool,
     ) {
         if items.is_empty() {
             return;
         }
-        // What the user waits for: from here to the menu on screen.
+        // What the user waits for: from here to the menu on screen. The fences' animations go on
+        // from here, while Windows' part is built, as they do while the menu is open.
         let started = Instant::now();
-        let (menu, shell_menu, paths) = self.build_item_menu(fence, &items, lead);
+        self.begin_menu_frames();
+        let asked = if keys { Asked::Keys } else { Asked::Pointer };
+        let Some((menu, part, paths)) =
+            self.build_item_menu(fence, &items, lead, Some((x, y)), asked)
+        else {
+            // The person did something else before the menu was built: no menu.
+            self.end_menu_frames("item", 0);
+            return;
+        };
         let built = started.elapsed();
         let owner = self
             .window_for(fence)
@@ -559,12 +707,12 @@ impl App {
             .unwrap_or(self.control.hwnd());
         // Saved first, as for the tray menu.
         self.state.save_if_dirty();
-        let cmd = self.track_menu("item", || menu.show_context(owner, x, y));
+        let cmd = self.track_shell_menu("item", menu, part.as_ref(), owner, x, y);
         log_item_menu_wait(started, built);
-        if let Some(sm) = shell_menu.as_ref()
-            && sm.contains(cmd)
+        if let Some(part) = part.as_ref()
+            && (CMD_SHELL_FIRST..=CMD_SHELL_LAST).contains(&cmd)
         {
-            let verb = sm.verb(cmd).unwrap_or_default();
+            let verb = part.verb(cmd);
             // The folder of the icon the menu was made for, as Explorer's view gives its own.
             let directory = paths
                 .first()
@@ -577,36 +725,35 @@ impl App {
                 in_folder = directory.is_some(),
                 "shell verb invoked"
             );
-            // Shift at the moment of choosing (Shift+click on 删除 = permanent, as in Explorer).
+            // Shift at the moment of choosing, as Explorer's verbs take it.
             let shift = window::key_down(msg::VK_SHIFT);
-            // A dialog the verb opens (Properties, a confirmation) gives the fence the keyboard
-            // back when it closes.
-            if let Some(a) = self.anchor.borrow_mut().as_mut() {
-                a.dialog_opened_from(owner);
-            }
             let location = verb.eq_ignore_ascii_case(SHELL_VERB_TARGET_LOCATION);
             let before = location.then(pecofence_platform::dialogs::explorer_windows);
-            if let Err(e) = sm.invoke(cmd, owner, POINT { x, y }, shift, directory) {
-                tracing::warn!(error = %e, %verb, "shell verb failed");
+            // The entry runs in the helper that built the menu, or not at all. A window it
+            // opens there gives the fence the keyboard back when it closes (`fence_of`).
+            let mut host = self.shell_host.borrow_mut();
+            let handed = host.invoke(part.id, cmd, (x, y), shift, directory, Some(owner));
+            host.menu_closed(part.id);
+            drop(host);
+            if !handed {
+                self.toast(pecofence_core::i18n::text("这一项没有执行，请再试一次。").to_string());
             } else if let Some(before) = before
                 && let [p] = &paths[..]
             {
                 pecofence_platform::dialogs::select_after_open(p.clone(), true, before);
             }
             // Deletions / moves are picked up by the desktop watcher. What a namespace item's
-            // verb changes (Empty Recycle Bin, hide This PC) arrives as a shell notification;
-            // a resync is requested here too in case that channel is unavailable.
-            if items
-                .iter()
-                .any(|id| self.state.item(*id).is_some_and(|it| it.is_namespace()))
-            {
-                window::post_message(self.control.hwnd(), WM_APP_FS_CHANGED, 1, 0);
-            }
-            // A Windows entry ran: this menu's object goes as before, and an older one with it.
-            self.keep_item_menu(None);
+            // verb changes (hide This PC) arrives as a shell notification; a resync is asked
+            // for when the entry has returned, in case that channel is unavailable.
+            self.shell_resync = handed
+                && items
+                    .iter()
+                    .any(|id| self.state.item(*id).is_some_and(|it| it.is_namespace()));
             return;
         }
-        self.keep_item_menu(shell_menu);
+        if let Some(part) = &part {
+            self.shell_host.borrow_mut().menu_closed(part.id);
+        }
         match cmd {
             CMD_ITEM_OPEN if !self.confirm_many_opens(fence, items.len()) => {}
             CMD_ITEM_OPEN => {
@@ -632,7 +779,7 @@ impl App {
                     pecofence_platform::dialogs::select_after_open(p.into(), false, before);
                 }
             }
-            CMD_ITEM_PROPERTIES => self.show_properties(fence, &items),
+            CMD_ITEM_PROPERTIES => self.show_properties(fence, &items, Some((x, y))),
             CMD_ITEM_CUT => self.clipboard_verb(fence, &items, true),
             CMD_ITEM_COPY => self.clipboard_verb(fence, &items, false),
             CMD_ITEM_TO_INBOX if self.state.smart_spec(fence).is_none() => {
@@ -681,35 +828,33 @@ impl App {
         }
     }
 
-    /// Keeps Windows' menu object of the icon menu that just closed (see `kept_item_menu`)
-    /// in place of the one kept before; `None` (a menu without Windows' part, or one whose
-    /// Windows entry ran) keeps nothing.
-    fn keep_item_menu(&mut self, shell_menu: Option<ShellContextMenu>) {
-        if let Some(sm) = &shell_menu {
-            sm.rest();
+    /// Shows `menu` at the pointer and returns its command. While it is open its Windows
+    /// part (`part`) is live: a submenu is filled when it opens, and rows that change late
+    /// in the helper change in the menu.
+    pub(super) fn track_shell_menu(
+        &mut self,
+        kind: &'static str,
+        menu: PopupMenu,
+        part: Option<&ShellPart>,
+        owner: HWND,
+        x: i32,
+        y: i32,
+    ) -> u32 {
+        let popup = Rc::new(menu);
+        if let Some(part) = part {
+            popup.on_submenu(live_submenu_opens);
+            let (host, popup, own) = (self.shell_host.clone(), popup.clone(), part.own.clone());
+            let live = LiveMenu {
+                host,
+                popup,
+                id: part.id,
+                own,
+            };
+            LIVE_MENU.with(|l| *l.borrow_mut() = Some(live));
         }
-        let kept = shell_menu.is_some();
-        let replaced = self.kept_item_menu.take().is_some();
-        self.kept_item_menu = shell_menu.map(|sm| (sm, Instant::now()));
-        tracing::debug!(
-            kept,
-            replaced,
-            "item menu: Windows' menu object stays until the next icon menu"
-        );
-    }
-
-    /// Lets go of the kept menu object once the last icon menu is `KEPT_ITEM_MENU_FOR` old.
-    pub(super) fn release_old_item_menu(&mut self) {
-        if let Some((_, closed)) = &self.kept_item_menu
-            && closed.elapsed() >= KEPT_ITEM_MENU_FOR
-        {
-            let s = closed.elapsed().as_secs();
-            self.kept_item_menu = None;
-            tracing::info!(
-                s,
-                "item menu: Windows' menu object of the last icon menu released, no icon menu since"
-            );
-        }
+        let cmd = self.track_menu(kind, || popup.show_context(owner, x, y));
+        LIVE_MENU.with(|l| l.borrow_mut().take());
+        cmd
     }
 
     /// The folder behind a single selected folder item (在桌面显示此文件夹).
@@ -724,35 +869,85 @@ impl App {
         }
     }
 
-    /// The path of the single selected file that Windows can start with its "runas" verb
-    /// (以管理员身份运行): a program, a batch file, a management console or a shortcut to one, as in
-    /// Explorer's own menu; None for folders, documents, installer packages and selections of
-    /// several items.
-    fn admin_path_of(&self, items: &[ItemId]) -> Option<PathBuf> {
-        let [only] = items else { return None };
-        let item = self.state.item(*only)?;
-        if item.is_namespace() {
-            return None;
+    /// What the threads of the shell helper's module left for this one (`ShellHost::events`).
+    pub(super) fn on_shell_events(&mut self) {
+        // A drop or a paste whose helper process ended before it was over: what it did is
+        // not known. One notice, and the folders are read again.
+        if super::helper_drop::take_lost() {
+            tracing::warn!(
+                "a drop's helper process ended before the drop was over: one notice, the folders are read again"
+            );
+            self.toast(pecofence_core::i18n::text("文件操作没有完成，请检查文件。").to_string());
+            window::post_message(self.control.hwnd(), WM_APP_FS_CHANGED, 1, 0);
         }
-        let path = PathBuf::from(item.path()?);
-        shell::can_run_as_admin(&path).then_some(path)
+        let events = self.shell_host.borrow_mut().events();
+        for event in events {
+            match event {
+                Event::Done { in_front, fence } => {
+                    // The entry opened no window: the fence it was chosen in has the keyboard
+                    // again. One that did is watched by the foreground hook (`fence_of`).
+                    let fence = HWND(fence as *mut core::ffi::c_void);
+                    let back = in_front && self.fences.values().any(|w| w.hwnd() == fence);
+                    let claimed = back && window::claim_foreground(fence);
+                    let resync = std::mem::take(&mut self.shell_resync);
+                    tracing::info!(in_front, claimed, resync, "a Windows entry has returned");
+                    if resync {
+                        window::post_message(self.control.hwnd(), WM_APP_FS_CHANGED, 1, 0);
+                    }
+                }
+                Event::NotRun => self
+                    .toast(pecofence_core::i18n::text("这一项没有执行，请再试一次。").to_string()),
+                Event::Died { crash, off } => self.on_shell_helper_died(crash.as_deref(), off),
+                Event::DialogLost => self.toast(
+                    pecofence_core::i18n::text("文件对话框意外关闭了，请再试一次。").to_string(),
+                ),
+                Event::VerbFailed { verb } => {
+                    let text = if verb == pecofence_ipc::shell::VERB_RUNAS {
+                        pecofence_core::i18n::text("无法以管理员身份运行。")
+                    } else {
+                        pecofence_core::i18n::text("无法打开属性。")
+                    };
+                    self.toast(text.to_string());
+                }
+            }
+        }
+    }
+
+    /// Whether the single selected file is one Windows can start with its "runas" verb
+    /// (以管理员身份运行): a program, a batch file, a management console or a shortcut to one, as in
+    /// Explorer's own menu; and whether it is a shortcut to a Store app, which has the entry
+    /// when Windows' own rows have it. Neither for folders, documents, installer packages and
+    /// selections of several items.
+    fn admin_file_of(&self, items: &[ItemId]) -> (bool, bool) {
+        let [only] = items else { return (false, false) };
+        let path = self.state.item(*only).filter(|it| !it.is_namespace());
+        let Some(path) = path.and_then(|it| it.path().map(PathBuf::from)) else {
+            return (false, false);
+        };
+        let file = shell::can_run_as_admin_file(&path);
+        (file, !file && shell::is_app_shortcut(&path))
     }
 
     /// Test dump (`--test-script item-menu`): the menu a right-click on `item` would show.
     pub(super) fn item_menu_labels(&self, fence: FenceId, item: ItemId) -> Vec<String> {
-        self.build_item_menu(fence, &[item], None).0.labels()
+        let menu = self.build_item_menu(fence, &[item], None, None, Asked::Rows);
+        menu.map_or_else(Vec::new, |(menu, ..)| menu.labels())
     }
 
     /// The item context menu: our commands, then Explorer's own menu for the same files.
     /// `lead` is the item under the pointer (or with the keyboard focus) when several are
     /// selected: Windows builds its part for the first file it is given, as Explorer builds it
-    /// for the one that was right-clicked.
+    /// for the one that was right-clicked. `at`: the screen point the menu opens at, none
+    /// for the test dump. `asked`: how (see `ShellHost::build`); `None` when the person did
+    /// something else before Windows' part was built, and no menu is to come.
     fn build_item_menu(
         &self,
         fence: FenceId,
         items: &[ItemId],
         lead: Option<ItemId>,
-    ) -> (PopupMenu, Option<ShellContextMenu>, Vec<PathBuf>) {
+        at: Option<(i32, i32)>,
+        asked: Asked,
+    ) -> Option<(PopupMenu, Option<ShellPart>, Vec<PathBuf>)> {
         let started = Instant::now();
         let menu = PopupMenu::new();
         // Namespace items (Recycle Bin, ...) have no file: rename and "open location" are off.
@@ -772,7 +967,7 @@ impl App {
                 .is_some_and(|p| shell::is_recycle_bin_path(Path::new(p)))
         );
         // The one file that Windows' "runas" verb can start (a program, a batch file, …).
-        let admin = self.admin_path_of(items).is_some();
+        let (admin_file, app_shortcut) = self.admin_file_of(items);
         // Explorer's own menu (send to / copy / delete / pin / extensions …) goes into the empty
         // menu first: Windows and the menu extensions work out where their entries go from
         // the top of the menu, and filled in below ours some landed in another group (编辑
@@ -791,45 +986,40 @@ impl App {
         let paths = self.shell_paths_of(&ordered);
         // The parts of the build, for the log: each is the time since `started` at its end.
         let paths_done = started.elapsed();
-        let _loads = pecofence_platform::shell_menu::LoadWatch::new("ItemMenu");
-        // Not after a crash in a menu extension, until the tray menu turns it back on.
-        let mut shell_menu = if self.windows_menu_off() {
-            tracing::info!("item menu: the Windows part is off");
-            None
-        } else {
-            ShellContextMenu::for_paths(&paths.iter().map(|p| p.as_path()).collect::<Vec<_>>()).ok()
+        // The shell helper builds it in its own process and sends the rows: no menu
+        // extension of another program is loaded here. The wait ends `BUILD_LIMIT` after the
+        // click at the latest, and the menu then shows with our own entries.
+        let extended = window::key_down(msg::VK_SHIFT);
+        let range = (CMD_SHELL_FIRST, CMD_SHELL_LAST);
+        let (by, limit) = ("ItemMenu", started + BUILD_LIMIT);
+        let mut host = self.shell_host.borrow_mut();
+        let built = host.build(&paths, extended, range, by, at, limit, asked);
+        drop(host);
+        let (id, entries, helper_ms, without) = match built {
+            Built::Menu { menu, entries, ms } => (Some(menu), entries, ms, None),
+            Built::Without(Without::Cancelled(_)) => return None,
+            Built::Without(without) => (None, Vec::new(), 0, Some(without)),
         };
-        let bound = started.elapsed();
-        let mut queried = bound;
-        let mut shell_items = 0;
+        // The helper's own time is `query_ms` in the log; `bind_ms` is what the way there
+        // and back took on top (a helper that had to be started first, the pipe).
+        let queried = started.elapsed();
+        let helper = Duration::from_millis(helper_ms.into()).min(queried - paths_done);
+        let bound = queried - helper;
+        let has = |verb: &str| entries.iter().any(|e| e.verb.eq_ignore_ascii_case(verb));
+        // A shortcut to a Store app may be elevated when Windows' own rows say so.
+        let admin = admin_file || (app_shortcut && has("runas"));
         // Windows' own 打开文件所在的位置 is there (a shortcut): ours stays out.
-        let mut target_location = false;
-        let mut populated = false;
-        if let Some(sm) = shell_menu.as_mut() {
-            let extended = window::key_down(msg::VK_SHIFT);
-            let asked = sm.populate(menu.handle(), 0, CMD_SHELL_FIRST, CMD_SHELL_LAST, extended);
-            queried = started.elapsed();
-            match asked {
-                Ok(n) => {
-                    shell_items = n;
-                    populated = true;
-                    // Explorer's own 打开 / 删除 (and 重命名 where it adds one, 清空回收站 for
-                    // the bin) duplicate ours.
-                    sm.remove_verbs(menu.handle(), &["open", "delete", "rename", "empty"]);
-                    // Our 以管理员身份运行 above stands for Explorer's own, which would be the
-                    // same entry a second time (taken away only when ours is there).
-                    if admin {
-                        sm.remove_verbs(menu.handle(), &["runas"]);
-                    }
-                    let verbs = sm.verbs(menu.handle());
-                    target_location = verbs
-                        .iter()
-                        .any(|v| v.eq_ignore_ascii_case(SHELL_VERB_TARGET_LOCATION));
-                    tracing::debug!(?verbs, "item menu: shell verbs");
-                }
-                Err(e) => tracing::warn!(error = %e, "shell context menu unavailable"),
-            }
-        }
+        let target_location = has(SHELL_VERB_TARGET_LOCATION);
+        // Explorer's own 打开 / 删除 (and 重命名 where it adds one, 清空回收站 for the bin)
+        // duplicate ours, and so does its 以管理员身份运行 when ours is there. Its 剪切, 复制
+        // and 属性 stay where they are and choose our commands: no clipboard data and no
+        // property sheet in a process that may be replaced, or in this one.
+        let mut own = vec![("open", 0), ("delete", 0), ("rename", 0), ("empty", 0)];
+        own.extend([("cut", CMD_ITEM_CUT), ("copy", CMD_ITEM_COPY)]);
+        own.push(("properties", CMD_ITEM_PROPERTIES));
+        own.extend(admin.then_some(("runas", 0)));
+        let part = id.map(|id| ShellPart::add(&menu, id, &entries, own));
+        let shell_items = entries.len();
         let verbs_done = started.elapsed();
         menu.insert_from(0);
         // PecoFence's own entries have a glyph each, as in the fence menu and the tray menu.
@@ -998,12 +1188,12 @@ impl App {
         }
         menu.separator();
         menu.append_again();
-        if shell_items == 0 {
-            shell_menu = None;
-            // Windows' part has 剪切 and 复制; without it they are ours, in Explorer's place
-            // (before 属性) and by the code of Ctrl+X and Ctrl+C. Not for the Recycle Bin and
-            // the other special icons, which cannot be cut or copied.
-            let no_files = paths.iter().all(|p| shell::is_namespace_path(p));
+        // 剪切, 复制 and 属性 are always ours. Windows' part has rows for them, which choose
+        // our commands; without them the rows are ours too, in Explorer's place and by the
+        // code of Ctrl+X, Ctrl+C and Alt+Enter. Not for the Recycle Bin and the other special
+        // icons, which cannot be cut or copied.
+        let no_files = paths.iter().all(|p| shell::is_namespace_path(p));
+        if !has("cut") && !(part.is_some() && no_files) {
             menu.item(
                 CMD_ITEM_CUT,
                 pecofence_core::i18n::text("剪切\tCtrl+X"),
@@ -1019,6 +1209,8 @@ impl App {
             )
             .key('C')
             .separator();
+        }
+        if !has("properties") {
             menu.item(
                 CMD_ITEM_PROPERTIES,
                 pecofence_core::i18n::text("属性\tAlt+Enter"),
@@ -1028,7 +1220,7 @@ impl App {
             .key('R');
         }
         menu.tidy_separators();
-        if populated {
+        {
             // Where the build's time went: finding the files, binding Windows' menu object,
             // Windows' and the menu extensions' entries (QueryContextMenu), reading the
             // entries' verbs, PecoFence's own entries.
@@ -1065,11 +1257,12 @@ impl App {
                     query_ms,
                     verbs_ms,
                     own_ms,
+                    reason = ?without,
                     "item menu built"
                 );
             }
         }
-        (menu, shell_menu, paths)
+        Some((menu, part, paths))
     }
 
     /// Fence background / title menu. Frequent actions only; per-fence properties (appearance,
@@ -1402,47 +1595,50 @@ impl App {
             menu.submenu(pecofence_core::i18n::text("视图"), view_menu)
                 .icon(glyph::VIEW_ALL)
                 .key('V');
+            // What the fence really shows: a folder's files and a smart fence's results have
+            // no order by hand, so 「手动」 is greyed there and the tick is on the order used.
+            let sort = self.state.shown_sort(&f);
             let sort_menu = PopupMenu::new();
             sort_menu
                 .item(
                     CMD_FENCE_SORT_MANUAL,
                     pecofence_core::i18n::text("手动"),
-                    f.view.sort == SortMode::Manual,
-                    false,
+                    sort == SortMode::Manual,
+                    !self.state.keeps_manual_order(&f),
                 )
                 .radio()
                 .item(
                     CMD_FENCE_SORT_NAME,
                     pecofence_core::i18n::text("按名称"),
-                    f.view.sort == SortMode::Name,
+                    sort == SortMode::Name,
                     false,
                 )
                 .radio()
                 .item(
                     CMD_FENCE_SORT_TYPE,
                     pecofence_core::i18n::text("按类型"),
-                    f.view.sort == SortMode::Type,
+                    sort == SortMode::Type,
                     false,
                 )
                 .radio()
                 .item(
                     CMD_FENCE_SORT_DATE,
                     pecofence_core::i18n::text("按修改日期"),
-                    f.view.sort == SortMode::Date,
+                    sort == SortMode::Date,
                     false,
                 )
                 .radio()
                 .item(
                     CMD_FENCE_SORT_SIZE,
                     pecofence_core::i18n::text("按大小"),
-                    f.view.sort == SortMode::Size,
+                    sort == SortMode::Size,
                     false,
                 )
                 .radio()
                 .item(
                     CMD_FENCE_SORT_OPENED,
                     pecofence_core::i18n::text("按打开次数"),
-                    f.view.sort == SortMode::OpenCount,
+                    sort == SortMode::OpenCount,
                     false,
                 )
                 .radio()
@@ -1832,11 +2028,17 @@ impl App {
                     .smart_spec(fence)
                     .map(|s| s.folders.clone())
                     .unwrap_or_default();
-                let opened = dirs
-                    .iter()
-                    .filter(|d| super::portals::open_folder_in_explorer(std::path::Path::new(d)))
-                    .count();
-                tracing::info!(%fence, folders = dirs.len(), opened, "smart fence: its folders opened in Explorer");
+                // On a thread of its own, one after the other (`open_detached`).
+                std::thread::spawn(move || {
+                    let _ole = pecofence_platform::com::OleGuard::init();
+                    let opened = dirs
+                        .iter()
+                        .filter(|d| {
+                            super::portals::open_folder_in_explorer(std::path::Path::new(d))
+                        })
+                        .count();
+                    tracing::info!(%fence, folders = dirs.len(), opened, "smart fence: its folders opened in Explorer");
+                });
             }
             CMD_FENCE_SMART_EVERYTHING => self.start_or_install_everything("fence menu"),
             c if (CMD_FENCE_SHOW_FOLDER..CMD_FENCE_SHOW_FOLDER + 4).contains(&c) => {

@@ -1,6 +1,7 @@
-# The shell menu prewarm: 2 s after a start PecoFence builds the Windows menu of one desktop
-# file on a worker thread and drops it, so the first right-click does not wait for the menu
-# extensions of the installed programs. It is made for a shortcut (the first in path order). A
+# The shell menu prewarm: 2 s after a start PecoFence has its shell helper (pecofence-shell.exe)
+# build the Windows menu of one desktop file unseen and drop it, so the first right-click does not
+# wait for the menu extensions of the installed programs, which load in the helper and never in
+# PecoFence. PecoFence chooses the file: a shortcut (the first in path order). A
 # shortcut's menu is built from its target's: these steps put a shortcut first in path order
 # that points to a program (the usual case), to a folder, to a file on a share that does not
 # answer, and to a file on a drive that is not there, start PecoFence each time and read what

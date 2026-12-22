@@ -29,6 +29,9 @@ pub const MEMORY_LIMIT: usize = 8 * 1024 * 1024;
 /// character is 6 characters, `\u0000`; a byte that is not UTF-8 a U+FFFD), and QuickJS keeps
 /// a string in 2 bytes a character once one is past U+00FF.
 pub const MAX_ANSWER_JSON: usize = 2 * 1024 * 1024;
+/// JavaScript time one run may take. Like [`BUDGET`] it is the time the plugin thread itself
+/// ran ([`Host::thread_time`]): on the clock, the time the thread waited for a processor on a
+/// busy PC counted as the plugin's, and a plugin was stopped for it.
 pub const CALL_LIMIT: Duration = Duration::from_millis(50);
 /// JavaScript time a plugin may use in a second: starts, timers, events, answers and the
 /// Promise jobs they queue, together.
@@ -303,7 +306,7 @@ struct Plugin {
     // The context is dropped before its runtime.
     ctx: Context,
     rt: Runtime,
-    deadline: Rc<Cell<Option<Instant>>>,
+    deadline: Rc<Cell<Option<Deadline>>>,
     shared: Rc<RefCell<Shared>>,
     shown: bool,
     sent: Option<Instant>,
@@ -336,6 +339,14 @@ struct Plugin {
 
 type Rejected = (Persistent<rquickjs::Value<'static>>, String);
 
+/// When the run under way has used up its time: on the plugin thread's own time where the
+/// host tells it, else on the clock.
+#[derive(Clone, Copy)]
+enum Deadline {
+    Ran(Duration),
+    Clock(Instant),
+}
+
 fn stopped(text: String) -> Stopped {
     if text.contains("interrupted") {
         Stopped::TooLong
@@ -361,10 +372,13 @@ impl Plugin {
         let fail = |e: rquickjs::Error| Stopped::Error(e.to_string());
         let rt = Runtime::new().map_err(fail)?;
         rt.set_memory_limit(MEMORY_LIMIT);
-        let deadline: Rc<Cell<Option<Instant>>> = Rc::default();
-        let late = deadline.clone();
-        rt.set_interrupt_handler(Some(Box::new(move || {
-            late.get().is_some_and(|d| Instant::now() > d)
+        let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
+        let (late, clock) = (deadline.clone(), host.clone());
+        rt.set_interrupt_handler(Some(Box::new(move || match late.get() {
+            // A host that stops telling in the middle of a run: the run ends.
+            Some(Deadline::Ran(end)) => clock.thread_time().is_none_or(|ran| ran > end),
+            Some(Deadline::Clock(end)) => Instant::now() > end,
+            None => false,
         })));
         let rejected: Rc<RefCell<Vec<Rejected>>> = Rc::default();
         let to = rejected.clone();
@@ -609,7 +623,11 @@ impl Plugin {
             self.second = (begun, Duration::ZERO);
         }
         let left = BUDGET.saturating_sub(self.second.1);
-        self.deadline.set(Some(begun + CALL_LIMIT.min(left)));
+        let ran = self.host.thread_time();
+        self.deadline.set(Some(match ran {
+            Some(ran) => Deadline::Ran(ran + CALL_LIMIT.min(left)),
+            None => Deadline::Clock(begun + CALL_LIMIT.min(left)),
+        }));
         let mut result = self
             .ctx
             .with(|ctx| f(&ctx).map_err(|e| CaughtError::from_error(&ctx, e).to_string()));
@@ -634,7 +652,10 @@ impl Plugin {
                 self.escaped(what, &text);
             }
         }
-        let took = begun.elapsed();
+        let took = match (ran, self.host.thread_time()) {
+            (Some(before), Some(now)) => now.saturating_sub(before),
+            _ => begun.elapsed(),
+        };
         self.second.1 += took;
         let noting = self.host.wants_notes();
         let memory = if noting || result.is_err() {
@@ -1011,10 +1032,14 @@ mod tests {
     use std::sync::mpsc::channel;
 
     /// Answers every call with its name and arguments after `delay`, and keeps the notes.
+    /// With `ticks`, the plugin thread's time is this host's own: a millisecond more at every
+    /// look, and the engine looks every so many steps of a script, so a script's time is the
+    /// work it does and nothing else (no clock, no other thread).
     #[derive(Default)]
     struct Fake {
         delay: Duration,
         notes: Mutex<Vec<Note>>,
+        ticks: Option<std::sync::atomic::AtomicU64>,
     }
 
     impl Host for Fake {
@@ -1029,6 +1054,11 @@ mod tests {
 
         fn note(&self, _: FenceId, note: Note) {
             self.notes.lock().unwrap().push(note);
+        }
+
+        fn thread_time(&self) -> Option<Duration> {
+            let ticks = self.ticks.as_ref()?;
+            Some(Duration::from_millis(ticks.fetch_add(1, Ordering::SeqCst)))
         }
     }
 
@@ -1341,12 +1371,20 @@ mod tests {
                 Command::Event(f, "submit", json!({ "id": "t" })),
             ],
         );
-        // The leave 30 ms after the enter waits for the 100 ms between them.
-        assert_eq!(
-            texts(&out).last().map(String::as_str),
-            Some(
-                r#"enter {"row":"r1"} wheel {"id":"v","steps":-2} submit {"id":"t"} leave {"row":"r1"}"#
-            ),
+        // All four reach their handlers, the enter first. The leave waits for the 100 ms after
+        // the enter: whether it comes before or after the submit, sent 90 ms after the enter,
+        // is the clock's to say (the pace itself is tested above, on times the test names).
+        let last = texts(&out).last().cloned().unwrap_or_default();
+        let told = [
+            r#"enter {"row":"r1"}"#,
+            r#"wheel {"id":"v","steps":-2}"#,
+            r#"submit {"id":"t"}"#,
+            r#"leave {"row":"r1"}"#,
+        ];
+        assert!(
+            last.starts_with(told[0])
+                && told.iter().all(|t| last.contains(t))
+                && last.len() == told.iter().map(|t| t.len() + 1).sum::<usize>() - 1,
             "{out:?}"
         );
         // While the fence is hidden the pointer and the wheel are told nothing; a submit is.
@@ -1397,13 +1435,16 @@ mod tests {
             const tryIt = (what, f) => { try { f(); out.push(what + ' ok'); } catch (e) { out.push(what + ' ' + e.name); } };
             tryIt('huge', () => pf.post('x'.repeat(1100 * 1024)));
             for (let i = 0; i < 5; i++) tryIt('big' + i, () => pf.post(big));
-            pf.after(1, () => {
+            pf.on('click', () => {
                 tryIt('later', () => pf.post(big));
                 for (let i = 0; i < 101; i++) tryIt('small' + i, () => pf.post(i));
                 pf.show({ rows: [{ text: out.join(' ') }] });
             });
         "#;
-        let out = outputs(code, true, 1100, vec![]);
+        // The later run is a click's, which comes when main.js is through whatever the clock
+        // says. It was a timer's, a second after the start, with the plugin told to quit a
+        // quarter of a second after that: a start that took longer left no later run.
+        let out = outputs(code, true, 30, vec![event("click")]);
         let text = texts(&out).join("");
         // Four of 900 KB fit into 4 MB, the fifth waits for none: refused; after the run they
         // went out and there is room again; the 101st message of one run is refused.
@@ -1446,16 +1487,85 @@ mod tests {
 
     #[test]
     fn more_than_200_ms_a_second_stops_the_plugin() {
-        // Each click takes 25 ms, half the 50 ms a run may take (a slow machine adds to it): the
-        // ninth in the same second goes over the budget, and twelve of them leave no doubt.
-        let code =
-            "pf.on('click', () => { const end = Date.now() + 25; while (Date.now() < end) {} });";
-        let clicks = (0..12).map(|_| event("click")).collect();
-        let out = outputs(code, true, 5, clicks);
-        assert_eq!(stop_of(&out), Some(Stopped::TooBusy));
-        // Spread over seconds (at most three clicks, 75 ms, in one), the same work is fine.
-        let out = outputs(code, true, 400, (0..4).map(|_| event("click")).collect());
-        assert_eq!(stop_of(&out), None);
+        // The time is the host's ([`Fake::ticks`]): on the clock, a thread kept waiting by the
+        // other tests made a click of 25 ms one of over 50 now and then, and the plugin was
+        // stopped for a run too long. Here a click costs what its loop costs, about 20 ms.
+        let code = "pf.on('click', () => { let x = 0; for (let i = 0; i < 100000; i++) x += i; });";
+        // What stopped the plugin, and the time of each of its runs (the start, the clicks).
+        let run = |clicks: usize, apart: u64| {
+            let host = Arc::new(Fake {
+                ticks: Some(Default::default()),
+                ..Default::default()
+            });
+            let clicks = (0..clicks).map(|_| event("click")).collect();
+            let out = run_with(
+                code,
+                Permissions::default(),
+                host.clone(),
+                true,
+                apart,
+                clicks,
+            );
+            let notes = host.notes.lock().unwrap();
+            let runs = notes.iter().filter_map(|n| match n {
+                Note::Ran { what, ms, .. } => Some((what == "click", ms.round() as u64)),
+                _ => None,
+            });
+            (stop_of(&out), runs.collect::<Vec<(bool, u64)>>())
+        };
+        let clicks = |runs: &[(bool, u64)]| runs.iter().filter(|r| r.0).count();
+        // Well under the 50 ms of a run, and a handful of them fill the 200 ms of a second.
+        let (stop, runs) = run(1, 0);
+        let one = runs.iter().find(|r| r.0).map(|r| r.1);
+        assert!(
+            stop.is_none() && one.is_some_and(|ms| (5..=40).contains(&ms)),
+            "{stop:?} {runs:?}"
+        );
+        // One after the other, the runs pass the 200 ms: the plugin is stopped in the click
+        // that does, and the runs before it had their time.
+        let (stop, runs) = run(40, 0);
+        println!("clicks one after the other: the runs cost {runs:?} ms of the host's time");
+        let budget = BUDGET.as_millis() as u64;
+        let before: u64 = runs[..runs.len() - 1].iter().map(|r| r.1).sum();
+        assert_eq!(stop, Some(Stopped::TooBusy), "{runs:?}");
+        assert!(
+            before <= budget && before + runs[runs.len() - 1].1 > budget,
+            "{runs:?}"
+        );
+        assert!(clicks(&runs) < 40, "{runs:?}");
+        // Spread over seconds (at most three in one), the same clicks are fine.
+        let (stop, runs) = run(4, 400);
+        assert!(stop.is_none() && clicks(&runs) == 4, "{stop:?} {runs:?}");
+    }
+
+    /// The time a run may take is the thread's own: a run that took long on the clock while
+    /// the thread's time stood (it waited for a processor) goes on.
+    #[test]
+    fn the_time_the_thread_waited_is_not_the_plugins() {
+        struct Waits;
+        impl Host for Waits {
+            fn call(&self, _: FenceId, _: &str, _: Value) -> Result<Value, String> {
+                Ok(Value::Null)
+            }
+            fn thread_time(&self) -> Option<Duration> {
+                Some(Duration::ZERO)
+            }
+        }
+        // 80 ms on the clock in one handler, over the 50 ms of a run.
+        let code = "pf.on('click', () => { const end = Date.now() + 80; while (Date.now() < end) {} pf.show({ rows: [{ text: 'done' }] }); });";
+        let host = Arc::new(Waits);
+        let out = run_with(
+            code,
+            Permissions::default(),
+            host,
+            true,
+            5,
+            vec![event("click")],
+        );
+        assert_eq!(
+            (texts(&out), stop_of(&out)),
+            (vec!["done".to_string()], None)
+        );
     }
 
     #[test]

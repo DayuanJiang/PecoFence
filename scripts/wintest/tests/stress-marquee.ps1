@@ -26,6 +26,11 @@
 #                  first frame, no other colour, the navigation and the title fade in
 #   S  perf-01, motion-12  the rectangle reaches to where the last report put the pointer: it is
 #                  drawn after one move past the drag threshold, with no report after it
+#   --var Desk=shown  the parts run while Windows shows the desktop (Win+D with a window open: the
+#                     desktop's window is raised over every window, the fences float over it);
+#   --var Desk=left   after the desktop was shown and left so before PecoFence started. The
+#                     rectangle, the new-fence buttons and 「桌面」 must work there as ever
+#                     (suite lines showdesk-marquee, showdesk-marquee-left: parts A and D).
 #   run.sh tests/stress-marquee.ps1                       all parts, about 5 minutes, release build
 #   run.sh --var Part=ACD --var Rec=after tests/...       some parts; Rec records rec-<part>-<Rec>
 #                                                         for the before / after animations
@@ -166,48 +171,60 @@ public static class OpenShot {
   //            frame's brightness (the fade in; up to a tenth of the pixels may be outside: text
   //            is drawn without ClearType while it fades, and a page's own entrance moves)
   //   done     as the last frame
-  //   other    anything else (the desktop while Windows brings the window in, a wrong colour)
+  //   arriving before the first plain frame: the pixels lie between what was on screen when the
+  //            window showed (the first frame) and the background colour, and so does the frame's
+  //            brightness: Windows brings the window in (with its animations on it fades the
+  //            window in over what was there, for about 0.15 s, and starts 0.03 to 0.18 s after
+  //            the window showed: 14 openings in the Windows 11 guests on 2026-12-07)
+  //   other    anything else (a wrong colour)
   // Returns { plain frames, fade frames, other frames later than 200 ms after the window showed,
   // ms the plain colour stood, ms the fade took, colour of the plain frames or -1 when they differ,
-  // background colour of the finished page, lowest and highest mean brightness after those 200 ms }.
+  // background colour of the finished page, lowest and highest mean brightness after those 200 ms,
+  // ms of the last frame in which Windows was still bringing the window in (-1: none),
+  // frames that show the finished page }.
   public static int[] Run(int ms, int sheet) {
     var sw = Stopwatch.StartNew(); IntPtr h = IntPtr.Zero;
     while (sw.ElapsedMilliseconds < 20000) { h = FindWindowW("PecoFence.Settings", null); if (h != IntPtr.Zero && IsWindowVisible(h)) break; h = IntPtr.Zero; Thread.Sleep(2); }
-    if (h == IntPtr.Zero) return new int[] { -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+    if (h == IntPtr.Zero) return new int[] { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
     RECT r; GetWindowRect(h, out r);
     int x = r.L + 12, y = r.T + 44, w = 178, hh = 380, n = w * hh;
     var frames = new List<int[]>(); var at = new List<long>(); sw.Restart();
     while (sw.ElapsedMilliseconds < ms) { at.Add(sw.ElapsedMilliseconds); frames.Add(Px(x, y, w, hh)); }
     var last = frames[frames.Count - 1];
     long lastSum = 0; for (int k = 0; k < n; k++) lastSum += Lum(last[k] & 0xFFFFFF);
-    int lastLum = (int)(lastSum / n), sheetLum = Lum(sheet);
-    int plain = 0, fade = 0, other = 0, colour = -2, lo = 255, hi = 0; long plainFrom = -1, plainTo = -1, fadeFrom = -1, fadeTo = -1;
+    var first = frames[0];
+    long firstSum = 0; for (int k = 0; k < n; k++) firstSum += Lum(first[k] & 0xFFFFFF);
+    int lastLum = (int)(lastSum / n), sheetLum = Lum(sheet), firstLum = (int)(firstSum / n);
+    int plain = 0, fade = 0, other = 0, colour = -2, lo = 255, hi = 0; long plainFrom = -1, plainTo = -1, fadeFrom = -1, fadeTo = -1, arrived = -1; int finished = 0;
     var sb = new StringBuilder();
     for (int f = 0; f < frames.Count; f++) {
-      var px = frames[f]; int offSheet = 0, offLast = 0, outside = 0; long sum = 0;
+      var px = frames[f]; int offSheet = 0, offLast = 0, outside = 0, outsideFirst = 0; long sum = 0;
       for (int k = 0; k < n; k++) {
-        int p = px[k] & 0xFFFFFF, q = last[k] & 0xFFFFFF; sum += Lum(p);
-        bool s = false, l = false, o = false;
+        int p = px[k] & 0xFFFFFF, q = last[k] & 0xFFFFFF, d = first[k] & 0xFFFFFF; sum += Lum(p);
+        bool s = false, l = false, o = false, a = false;
         for (int c = 0; c <= 16; c += 8) {
-          int v = (p >> c) & 255, sv = (sheet >> c) & 255, lv = (q >> c) & 255;
+          int v = (p >> c) & 255, sv = (sheet >> c) & 255, lv = (q >> c) & 255, dv = (d >> c) & 255;
           if (Math.Abs(v - sv) > 6) s = true;
           if (Math.Abs(v - lv) > 24) l = true;
           if (v < Math.Min(sv, lv) - 16 || v > Math.Max(sv, lv) + 16) o = true;
+          if (v < Math.Min(sv, dv) - 16 || v > Math.Max(sv, dv) + 16) a = true;
         }
-        if (s) offSheet++; if (l) offLast++; if (o) outside++;
+        if (s) offSheet++; if (l) offLast++; if (o) outside++; if (a) outsideFirst++;
       }
       int mean = (int)(sum / n); string kind;
       if (offSheet <= 20) { kind = "plain"; plain++; if (plainFrom < 0) plainFrom = at[f]; plainTo = at[f];
         int c0 = px[5 * w + 5] & 0xFFFFFF; colour = colour == -2 || colour == c0 ? c0 : -1; }
-      else if (offLast <= 40) kind = "done";
+      else if (offLast <= 40) { kind = "done"; finished++; }
+      else if (plainFrom < 0 && outsideFirst <= n / 10 && mean >= Math.Min(sheetLum, firstLum) - 4 && mean <= Math.Max(sheetLum, firstLum) + 4) kind = "arriving";
       else if (outside <= n / 10 && mean >= Math.Min(sheetLum, lastLum) - 4 && mean <= Math.Max(sheetLum, lastLum) + 4) { kind = "fade"; fade++; if (fadeFrom < 0) fadeFrom = at[f]; fadeTo = at[f]; }
       else { kind = "other"; if (at[f] > 200) other++; }
       if (at[f] > 200) { lo = Math.Min(lo, mean); hi = Math.Max(hi, mean); }
+      if (kind == "arriving") arrived = at[f];
       sb.Append(at[f] + ":" + kind + ":" + mean + " ");
     }
     Series = sb.ToString().Trim();
     int pageBg = last[(hh - 6) * w + 5] & 0xFFFFFF;
-    return new int[] { plain, fade, other, plainFrom < 0 ? 0 : (int)(plainTo - plainFrom), fadeFrom < 0 ? 0 : (int)(fadeTo - fadeFrom), colour, pageBg, lo, hi };
+    return new int[] { plain, fade, other, plainFrom < 0 ? 0 : (int)(plainTo - plainFrom), fadeFrom < 0 ? 0 : (int)(fadeTo - fadeFrom), colour, pageBg, lo, hi, (int)arrived, finished };
   }
 }
 '@
@@ -237,6 +254,8 @@ CloseWindows
 [Anim]::Set($true)
 $wp0 = (Get-ItemProperty 'HKCU:\Control Panel\Desktop').WallPaper
 $made = @()
+function SmNotepad() { Start-Process notepad.exe; for ($i = 0; $i -lt 60 -and -not (@([W]::Tops('Notepad')).Count); $i++) { Start-Sleep -Milliseconds 250 }; Start-Sleep -Seconds 1 }
+if ($Desk -eq 'left') { SmNotepad; Chord 0x5B 0x44; Start-Sleep -Seconds 2; Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 1 }
 PfStart -Lang 'zh-CN'
 Start-Sleep -Seconds 5
 Pf settings set featureTips false | Out-Null
@@ -253,6 +272,17 @@ $fq = FreeRect 520 400 700 300
 Check 'setup: a free 520 x 400 piece of desktop' ($null -ne $fq) "rect=$fq"
 $X0 = $fq[0] + 40; $Y0 = $fq[1] + 40
 DeskClick $X0 $Y0 | Out-Null
+if ($Desk -eq 'shown') {
+  SmNotepad; Chord 0x5B 0x44
+  # In a session driven by sent keys the minimized window may keep the foreground: the bare
+  # desktop is clicked then, as a person's hand would be there.
+  if (-not (PfWaitLog 'show desktop: floating the fences above the raised desktop' 4)) { DeskClick $X0 $Y0 | Out-Null; $null = PfWaitLog 'show desktop: floating the fences above the raised desktop' 4 }
+  Start-Sleep -Seconds 1
+}
+if ($Desk) {
+  $floats = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'show desktop: floating the fences above the raised desktop' }).Count
+  Check "setup: the desktop is ${Desk}: a window sent to the bottom of all windows stands under the desktop's window" (-not [W]::BottomIsAboveDesktop()) "PecoFence's log says that its fences float over the raised desktop: $floats time(s); in front: $([W]::Info([G]::GetForegroundWindow()))"
+}
 
 function PartA() {
   trap { PfTrap $_; continue }
@@ -273,12 +303,18 @@ function PartA() {
   Check 'A a 100 x 100 rectangle brings no buttons' ($small -lt 0) "offer after $small ms"
   Check 'A a 300 x 200 rectangle offers a new fence' ($large -ge 0) "offer after $large ms"
   $seen = @()
-  foreach ($wh in @(@(159, 200), @(200, 127), @(160, 128))) {
+  # Feedback #310: a row or a column of icons under the smallest fence (160 x 128) offers one too.
+  foreach ($wh in @(@(79, 200), @(200, 63), @(159, 127), @(159, 200), @(200, 127), @(160, 128))) {
     Marq $X0 $Y0 ($X0 + $wh[0]) ($Y0 + $wh[1]) 150
     $seen += "$($wh[0])x$($wh[1]):$([Mq]::WaitVis($OFFER, 700) -ge 0)"
     EscOffer
   }
-  Check 'A the limit is 160 x 128 at 100 %' (($seen -join ' ') -eq '159x200:False 200x127:False 160x128:True') ($seen -join ' ')
+  Check 'A the limit at 100 %: 160 one way and half the smallest fence (80 or 64) the other way' (($seen -join ' ') -eq '79x200:False 200x63:False 159x127:False 159x200:True 200x127:True 160x128:True') ($seen -join ' ')
+  # Feedback #310: the log a report carries says for each rectangle that touched nothing how
+  # large it was, how large the smallest fence is and what came of it (19 of the reporter's 28
+  # rectangles brought no buttons, and no line said why).
+  $why = @(Get-Content (ShareLog) -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match 'the fence it offers.*fence_w=160 fence_h=128.*offers=false' }).Count
+  Check 'A the shareable log says for a rectangle without buttons how large it was and how large the smallest fence is' ($why -ge 3) "lines with offers=false: $why"
 }
 if ($Part -match 'A') { PartA }
 
@@ -673,8 +709,26 @@ function PartL() {
     $sheet = if ($mode -eq 'dark') { 0x202020 } else { 0xF3F3F3 }
     # once to have the browser's files in memory, then the measured opening, then the recorded one
     Pf settings open-ui | Out-Null; WaitWin 'PecoFence.Settings' 15 | Out-Null; Start-Sleep -Seconds 3; CloseSettings; Start-Sleep -Seconds 2
-    Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
-    $o = [OpenShot]::Run(1800, $sheet)
+    # An opening in which Windows was done bringing the window in so late that the page came right after
+    # shows fewer than three plain frames, or none: nothing to judge. Two of 32 openings in the Windows 11
+    # guests on 2026-12-07 and 12-08: the desktop until 303 ms after the window showed and the page in it
+    # when it came; Windows' fade until 301 ms and two plain frames before the page's fade at 438 ms. The
+    # program had painted the frame after 5 ms and drawn the page after 409 and 453 ms both times; with
+    # Windows' animations off the frame is on screen after 15 to 51 ms. Such an opening is opened again,
+    # three times at most, and so is one whose page did not come while the frames were taken.
+    for ($try = 1; $try -le 3; $try++) {
+      Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
+      $o = [OpenShot]::Run(1800, $sheet)
+      if ($try -eq 3) { break }
+      if ($o[0] -lt 3 -and $o[9] -ge 250) {
+        Log "L-OPEN $mode try $try, Windows was still bringing the window in $($o[9]) ms after it showed and the page came right after ($($o[0]) plain frames): nothing to judge, opened again; frames: $([OpenShot]::Series)"
+      } elseif ($o[10] -eq 0) {
+        # The browser started slowly (once on a test box 11 minutes after its start, while Windows installed
+        # updates: the controller after 4.2 s where 0.3 s is usual): the plain colour stood all the time.
+        Log "L-OPEN $mode try $try, the page was not in the window 1.8 s after it showed: nothing to judge of its coming, opened again; plain frames $($o[0])"
+      } else { break }
+      CloseSettings; Start-Sleep -Seconds 2
+    }
     Log "L-OPEN $mode $Rec plain frames $($o[0]) for $($o[3]) ms, fade frames $($o[1]) over $($o[4]) ms, other frames after 200 ms $($o[2]); plain colour $('{0:X6}' -f $o[5]), page background $('{0:X6}' -f $o[6]); brightness $($o[7]) to $($o[8]); frames (ms:kind:brightness): $([OpenShot]::Series)"
     CloseSettings; Start-Sleep -Seconds 2
     Check "L $mode mode: the window has the page's own background colour until the page shows" ($o[0] -ge 3 -and $o[5] -eq $sheet -and $o[6] -eq $sheet) "plain frames $($o[0]) ($($o[3]) ms) in $('{0:X6}' -f $o[5]); the finished page's background $('{0:X6}' -f $o[6]); expected $('{0:X6}' -f $sheet)"
@@ -691,7 +745,7 @@ function PartL() {
     [Anim]::Set($false); Start-Sleep -Milliseconds 600
     Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
     $o = [OpenShot]::Run(1800, $sheet)
-    Log "L-OPEN $mode animations off: plain frames $($o[0]), fade frames $($o[1]), other $($o[2]); frames: $([OpenShot]::Series)"
+    Log "L-OPEN $mode animations off ($([Anim]::All())): plain frames $($o[0]), fade frames $($o[1]), other $($o[2]); frames: $([OpenShot]::Series)"
     CloseSettings; Start-Sleep -Seconds 2
     Check "L $mode mode, the animations of Windows off: the page comes in at once" ($o[1] -le 1 -and $o[0] -ge 3) "fade frames $($o[1]), plain frames $($o[0])"
   }
@@ -778,7 +832,7 @@ function PartM() {
 if ($Part -match 'M') { PartM }
 
 # The folder pickers PecoFence shows, and one closed with a folder typed into it.
-function Pickers() { return @(@([W]::Tops('#32770')) | Where-Object { [W]::ProcOf($_) -eq 'pecofence' }) }
+function Pickers() { return @(PfDialogs) }
 function WaitPicker($ms = 5000) {
   for ($i = 0; $i -lt $ms / 100; $i++) { $pk = Pickers; if ($pk.Count) { return $pk[0] }; Start-Sleep -Milliseconds 100 }
   return [IntPtr]::Zero

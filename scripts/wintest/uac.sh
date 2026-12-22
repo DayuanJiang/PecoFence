@@ -58,12 +58,10 @@ case "${1:-}" in
             echo "$f: consent.exe ended"; continue ;;
           uac-wait-*) sleep 4 ;;
         esac
-        # The X display of the box's RDP client: the Xvfb beside it under box.sh's xvfb-run.
+        # The X display of the box's RDP client, from the client's own environment.
         pid=$(pgrep -f "^xfreerdp3 /v:$ip " | head -1)
         [ -n "$pid" ] || { echo "no RDP client for $box"; exit 1; }
-        xv=$(ps -eo ppid=,args= | awk -v p="$(ps -o ppid= -p "$pid" | tr -d ' ')" '$1 == p && $2 == "Xvfb"' | head -1)
-        DISPLAY=$(awk '{print $3}' <<< "$xv"); XAUTHORITY=$(sed -n 's/.* -auth \([^ ]*\).*/\1/p' <<< "$xv")
-        export DISPLAY XAUTHORITY
+        while IFS= read -r v; do export "$v"; done < <(tr '\0' '\n' < "/proc/$pid/environ" | grep -E '^(DISPLAY|XAUTHORITY)=')
         [ -n "${UAC_SHOTS:-}" ] && import -window root "$UAC_SHOTS/${f%.txt}.png"
         xdotool mousemove 800 450 key "$key" && echo "$f: $key"
       done

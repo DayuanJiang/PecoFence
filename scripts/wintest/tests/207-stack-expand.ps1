@@ -150,10 +150,13 @@ $f0 = Faded 'D0' 'true'
 HoverTitle A0; Start-Sleep -Milliseconds 1400
 Check 'the peek covers D0 partly: D0 fades out' ((WinH A0) -ge 298 -and ((Faded 'D0' 'true') - $f0) -eq 1) "A0 $(WinH A0) px, D0 faded out $((Faded 'D0' 'true') - $f0) times"
 $aTop = (Win A0).T; $dTop = (Win D0).T
-[SeTop]::Track((Hw A0), (Hw D0))
+# The heights the two fences show, from the program's steps (a window keeps the larger size while its fence
+# rolls or opens).
+$ida = "$((FenceGet A0).id)"; $idd = "$((FenceGet D0).id)"; $ha = WinH A0; $hd = WinH D0
+$sp = StepPos; $u0 = [DateTime]::UtcNow
 Glide 142 58 300 300 8 25; Start-Sleep -Milliseconds 200
 Glide 300 300 420 298 6 25; [G]::MoveTo(421, 298); Start-Sleep -Milliseconds 2500
-$rows = @([SeTop]::Stop() | ForEach-Object { $s = $_ -split ' '; [pscustomobject]@{ ms = [int]$s[0]; a = [int]$s[1]; d = [int]$s[2] } })
+$rows = @(foreach ($s in StepsSince $sp) { if ($s.fence -eq $ida) { $ha = $s.h } elseif ($s.fence -eq $idd) { $hd = $s.h } else { continue }; [pscustomobject]@{ ms = [int]($s.utc - $u0).TotalMilliseconds; a = $ha; d = $hd } })
 $dOpen = @($rows | Where-Object { $_.d -gt $TitleH + 4 } | Select-Object -First 1)
 # Samples in which D0 is opening while A0's lower edge is still below D0's top.
 $under = @($rows | Where-Object { $_.d -gt $TitleH + 4 -and $aTop + $_.a -gt $dTop })

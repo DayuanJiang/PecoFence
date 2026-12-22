@@ -10,6 +10,168 @@ const LNK_HOLD_MAX: Duration = Duration::from_secs(5);
 /// (`holds_for_own_delete`): 200 files take 1.2 s on the test boxes.
 const DELETE_HOLD: Duration = Duration::from_millis(1500);
 
+/// What a thread read of the desktop for a batch of folder changes (`App::on_fs_batch`). The UI
+/// thread listed the desktop folders itself and asked the shell for the new files' names, which
+/// lists each folder once more: both stand in the disk's directory read
+/// (`NtQueryDirectoryFile`), and while Explorer brought 2,000 deleted files back that read took
+/// 0.35 to 0.5 s a batch, with every fence standing still. A batch from the folder watchers now
+/// waits for this listing, and the UI thread files what it brings.
+pub(super) struct DesktopListing {
+    /// The user's desktop folder could be read.
+    available: bool,
+    entries: Vec<shell::DesktopEntry>,
+    unread: Vec<shell::EntryOrigin>,
+    /// The names Explorer shows for what each desktop folder holds; None when they were not
+    /// asked for (a batch that brings no new file, a sync on the UI thread).
+    names: Option<HashMap<PathBuf, HashMap<String, String>>>,
+    /// How many of the pending changes it is for: the ones that were there when it began.
+    events: usize,
+    /// The batch asks for a sync of the desktop whatever folders its events name.
+    desktop: bool,
+    /// `App::desktop_syncs` when it began: a sync since then read a newer desktop, or
+    /// PecoFence renamed a file since (`App::renamed`).
+    syncs: u64,
+    took: Duration,
+}
+
+impl DesktopListing {
+    /// Lists the desktop folders: on a thread of its own for a batch of changes (with the
+    /// `names`), on the UI thread for every other sync.
+    fn read(names: bool) -> Self {
+        let started = Instant::now();
+        let available = shell::desktop_available();
+        let (entries, unread) = if available {
+            shell::enumerate_desktop_reporting()
+        } else {
+            Default::default()
+        };
+        let names = (names && available).then(desktop_names);
+        Self {
+            available,
+            entries,
+            unread,
+            names,
+            events: 0,
+            desktop: false,
+            syncs: 0,
+            took: started.elapsed(),
+        }
+    }
+}
+
+/// The names Explorer shows for what the desktop folders hold, per folder. Not on the UI thread:
+/// it lists each folder.
+fn desktop_names() -> HashMap<PathBuf, HashMap<String, String>> {
+    let _com = pecofence_platform::com::MtaGuard::init();
+    let listed = |dir: PathBuf| {
+        let names = shell::display_names_in(&dir);
+        (dir, names)
+    };
+    desktop_folders().into_iter().map(listed).collect()
+}
+
+/// The desktop as a thread reads it while the start does its other work: the listing, and for
+/// the files PecoFence has no record of (all of them at a first start) the names Explorer shows
+/// and the targets of the shortcuts among them, which the rules ask for to file a new file.
+/// The startup sync read all of that on the UI thread, before any fence showed: right after a
+/// sign-in the open of one shortcut took 0.8 s there, and the .url files of a desktop 1.3 s.
+/// The sync takes the listing when the start gets to it (`App::start_goes_on`), and finds the
+/// targets known (`lnk_targets::known`).
+/// The control window that the start's two reader threads tell when they are done, once the
+/// start waits for them with the message loop running (`App::start_goes_on`). They post the
+/// tick of `TIMER_START_READS`, so the start goes on at once; the timer itself only covers a
+/// thread that was done before the window was named here.
+#[derive(Clone, Default)]
+pub(super) struct StartWake(Arc<std::sync::atomic::AtomicIsize>);
+
+impl StartWake {
+    pub(super) fn set(&self, control: HWND) {
+        self.0
+            .store(control.0 as isize, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(super) fn ping(&self) {
+        let control = self.0.load(std::sync::atomic::Ordering::SeqCst);
+        if control != 0 {
+            window::post_message(
+                HWND(control as *mut core::ffi::c_void),
+                msg::WM_TIMER,
+                super::TIMER_START_READS,
+                0,
+            );
+        }
+    }
+}
+
+pub(super) struct StartRead {
+    /// The listing; `Some(None)` when no thread could be started for it.
+    slot: Arc<Mutex<Option<Option<DesktopListing>>>>,
+}
+
+impl StartRead {
+    pub(super) fn begin(state: &crate::state::AppState, wake: StartWake) -> Self {
+        let known = state.known_keys();
+        let slot: Arc<Mutex<Option<Option<DesktopListing>>>> = Arc::default();
+        let filled = slot.clone();
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-start-read".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let mut listing = DesktopListing::read(false);
+                let listed_ms = crate::share_log::millis(started.elapsed());
+                let new: Vec<(String, lnk_targets::Stamp)> = (listing.entries.iter())
+                    .filter(|e| e.origin != shell::EntryOrigin::Namespace)
+                    .map(|e| (e.path.to_string_lossy().into_owned(), (e.mtime, e.size)))
+                    .filter(|(path, _)| !known.contains(&ItemKey::from_path(path)))
+                    .collect();
+                let mut shortcuts = 0;
+                if !new.is_empty() {
+                    {
+                        let _sta = pecofence_platform::com::StaGuard::init();
+                        for (path, stamp) in &new {
+                            let lower = path.to_lowercase();
+                            if lower.ends_with(".lnk") || lower.ends_with(".url") {
+                                lnk_targets::read_here(path, *stamp);
+                                shortcuts += 1;
+                            }
+                        }
+                    }
+                    listing.names = Some(desktop_names());
+                }
+                listing.took = started.elapsed();
+                tracing::info!(
+                    entries = listing.entries.len(),
+                    available = listing.available,
+                    new_files = new.len(),
+                    shortcuts,
+                    listed_ms,
+                    ms = crate::share_log::millis(listing.took),
+                    "start: the desktop read off the UI thread, with the targets of its new shortcuts"
+                );
+                if let Ok(mut slot) = filled.lock() {
+                    *slot = Some(Some(listing));
+                }
+                wake.ping();
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "no thread to read the desktop at the start: the sync reads it on the UI thread");
+            if let Ok(mut slot) = slot.lock() {
+                *slot = Some(None);
+            }
+        }
+        Self { slot }
+    }
+
+    /// The read is over (or was never started).
+    pub(super) fn done(&self) -> bool {
+        self.slot.lock().is_ok_and(|slot| slot.is_some())
+    }
+
+    fn take(self) -> Option<DesktopListing> {
+        self.slot.lock().ok().and_then(|mut slot| slot.take())?
+    }
+}
+
 /// How often a gone folder shown in a fence is looked for (`check_missing_portals`).
 const PORTAL_BACK_MS: u32 = 1500;
 
@@ -17,11 +179,56 @@ const PORTAL_BACK_MS: u32 = 1500;
 /// client's directory cache): the pointer coming onto a fence again sooner asks for nothing.
 const SHARE_LISTING_KEPT: Duration = Duration::from_secs(10);
 
-/// True for a folder on a share (`\\server\share`, a mapped network drive). Its server may send
-/// no change notices at all (a scanner's or a NAS's share), and asking for it can keep the
-/// caller waiting until the network gives up.
-fn on_share(dir: &Path) -> bool {
-    matches!(shell::drive_kind(dir), "network" | "unc")
+/// How long a fence on a share waits for its first listing since the start before it says
+/// 正在读取….
+pub(super) const SHARE_WAIT_SAID: Duration = Duration::from_secs(1);
+
+pub(super) use crate::state::on_share;
+
+/// What a thread found in a folder on a share: its entries, the names Explorer shows for them,
+/// whether the folder is missing, and whether it was deleted (a subfolder that is gone while
+/// the folder its fence navigates from, `home`, answers; with the server gone both are missing).
+type ShareListing = (
+    Vec<shell::DesktopEntry>,
+    HashMap<String, String>,
+    bool,
+    bool,
+);
+
+/// Lists `folder`, a folder on a share. Never on the UI thread: every call here asks the server.
+fn list_share(folder: &Path, home: Option<PathBuf>) -> ShareListing {
+    // Debug builds: `PECOFENCE_TEST_SLOW_SHARE_MS` makes every listing of a share take that
+    // much longer, standing in for a server that is slow to answer (the kit's share-fence S).
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_SHARE_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+    let entries = shell::enumerate_folder(folder);
+    // The names come with the listing: asked for on the UI thread, they had the share's
+    // server asked once more from there.
+    let names = (!entries.is_empty()).then(|| {
+        let _com = pecofence_platform::com::MtaGuard::init();
+        shell::display_names_in(folder)
+    });
+    // As `AppState::refresh_portal` tells a folder that is gone from an empty one.
+    let missing = entries.is_empty() && !folder.is_dir();
+    let deleted = missing && home.is_some_and(|home| home.is_dir());
+    (entries, names.unwrap_or_default(), missing, deleted)
+}
+
+/// The listing of a folder on a share that `read_share_portal` last asked for.
+pub(super) struct ShareRead {
+    /// When it began.
+    began: Instant,
+    /// It is not back yet.
+    pub(super) under_way: bool,
+    /// Something changed in the folder, or the user asked, while it was under way: the folder
+    /// is listed once more when it is back, for this reason (`f5` before the others: its
+    /// listing comes behind a new watch).
+    again: Option<&'static str>,
 }
 
 /// Starts a watcher on `dir` whose batches land in `pending` and poke the control window.
@@ -183,7 +390,9 @@ impl App {
         let changed: Vec<FenceId> = stale
             .into_iter()
             .filter(|id| {
+                // A folder on a share was asked above, on a thread of its own.
                 (self.portal_watchers.contains_key(id) || moved.contains(id))
+                    && !self.state.portal_path(*id).is_some_and(|d| on_share(&d))
                     && self.state.refresh_portal(*id)
             })
             .collect();
@@ -212,29 +421,39 @@ impl App {
         }
     }
 
-    /// Lists the folder `id` shows again when it is on a share: once a minute
-    /// (`revive_watchers`), as the pointer comes onto the fence, and on F5. False when the
-    /// folder is not on a share.
+    /// Lists the folder `id` shows again when it is on a share, on a thread of its own; false
+    /// when the folder is not on a share. `by`: what asked.
     ///
     /// Windows answers every listing of a folder on a share from the copy it has, in every
     /// program, for as long as a watch that was started after that copy is under way; a server
     /// that sends no change notices (a scanner's or a NAS's share) never ends that watch. A
     /// fence on such a folder showed what was there when PecoFence started, and F5 changed
-    /// nothing (feedback #267). So the watch of ours is ended, a new one started and the folder
-    /// listed after it, which Windows asks the server for. Both happen on a thread of their
-    /// own: a share that no longer answers keeps them waiting until the network gives up, and
-    /// the fences go on meanwhile. One listing per folder at a time. `by`: what asked.
+    /// nothing (feedback #267). So once a `minute` (`revive_watchers`), as the `pointer` comes
+    /// onto the fence and on `f5` the watch of ours is ended, a new one started and the folder
+    /// listed after it, which Windows asks the server for.
+    ///
+    /// A share that no longer answers keeps whoever asks it waiting until the network gives
+    /// up, so nothing of this happens on the thread of the windows: not the watch a fence still
+    /// lacks (`watch`, from `ensure_portal_watchers`), not the listing after a `change` its
+    /// watch reported, and not the one after a watch ended or anything else that reads `all`
+    /// folders again (`refresh_portals`): Windows ends the watches of a server that is gone,
+    /// and the listing that followed here kept every fence waiting (62 s in a test). One
+    /// listing per folder at a time; a change or F5 that comes meanwhile has it listed once
+    /// more.
     pub(super) fn read_share_portal(&mut self, id: FenceId, by: &'static str) -> bool {
         let Some(dir) = self.state.portal_path(id).filter(|d| on_share(d)) else {
             return false;
         };
-        if let Some((began, under_way)) = self.share_reads.get(&dir) {
-            let waited = began.elapsed();
-            if *under_way {
+        if let Some(read) = self.share_reads.get_mut(&dir) {
+            let waited = read.began.elapsed();
+            if read.under_way {
+                if by == "f5" || (read.again.is_none() && matches!(by, "change" | "all")) {
+                    read.again = Some(by);
+                }
                 // A listing asked for a moment ago serves (another fence on the same folder);
                 // one that takes seconds gets a line.
                 if waited >= Duration::from_secs(5) {
-                    tracing::info!(%id, by, waited_s = waited.as_secs(), "folder on a share is still being read; not asked again");
+                    tracing::info!(%id, by, waited_s = waited.as_secs(), again = read.again, "folder on a share is still being read; not asked again");
                 }
                 return true;
             }
@@ -242,13 +461,23 @@ impl App {
                 return true;
             }
         }
-        // A watch that has ended (the server takes none) is left to `revive_watchers`: no
-        // watch is under way then, and the listing is the server's.
-        let watches = self.portal_watchers.len();
-        self.portal_watchers
-            .retain(|_, (d, w)| *d != dir || !w.is_running());
-        let rewatch = self.portal_watchers.len() < watches;
+        let rewatch = match by {
+            // A watch that has ended is not started again here (`ensure_portal_watchers`
+            // does, later and later): no watch is under way then, and the listing is the
+            // server's.
+            "minute" | "pointer" | "f5" => {
+                let watches = self.portal_watchers.len();
+                self.portal_watchers
+                    .retain(|_, (d, w)| *d != dir || !w.is_running());
+                self.portal_watchers.len() < watches
+            }
+            "watch" => true,
+            // The watch just reported, or has ended: it is left as it is.
+            _ => false,
+        };
         tracing::debug!(%id, by, rewatch, "folder on a share is read again");
+        // The folder the fence navigates from, when it shows a subfolder of it.
+        let home = self.state.folder_root(id).filter(|root| *root != dir);
         let started = Instant::now();
         let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
         let pending = self.fs_pending.clone();
@@ -260,22 +489,85 @@ impl App {
                 let watcher = rewatch.then(|| {
                     start_watcher(&folder, control_hwnd, pending).map_err(|e| e.to_string())
                 });
-                let entries = shell::enumerate_folder(&folder);
-                // As `AppState::refresh_portal` tells a folder that is gone from an empty one.
-                let missing = entries.is_empty() && !folder.is_dir();
+                let listing = list_share(&folder, home);
                 let job: super::light_host::UiJob = Box::new(move |app: &mut App| {
-                    app.share_portal_read(folder, watcher, entries, missing, started)
+                    app.share_portal_read(folder, watcher, listing, started)
                 });
                 Self::post_job(&jobs, control, job);
             });
         match spawned {
             Ok(_) => {
-                self.share_reads.insert(dir, (started, true));
+                let read = ShareRead {
+                    began: started,
+                    under_way: true,
+                    again: None,
+                };
+                self.share_reads.insert(dir, read);
                 self.activity.share_reads += 1;
             }
             Err(e) => tracing::warn!(error = %e, "folder on a share: no thread to read it"),
         }
         true
+    }
+
+    /// A file operation in `dir`, a folder on a share (a new file, a rename): `work` runs on a
+    /// thread of its own, since each of its calls waits for the server (73 s without an answer
+    /// in a test), the folder is listed behind it, and `done` gets both on the UI thread:
+    /// what `work` returned, and `shown`, which puts the new listing into the fences.
+    pub(super) fn on_share_thread<T: Send + 'static>(
+        &mut self,
+        dir: PathBuf,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut App, T, Box<dyn FnOnce(&mut App)>) + Send + 'static,
+    ) {
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        std::thread::spawn(move || {
+            let out = work();
+            let started = Instant::now();
+            let listing = list_share(&dir, None);
+            let job: super::light_host::UiJob = Box::new(move |app: &mut App| {
+                let shown: Box<dyn FnOnce(&mut App)> =
+                    Box::new(move |app| app.share_portal_read(dir, None, listing, started));
+                done(app, out, shown)
+            });
+            Self::post_job(&jobs, control, job);
+        });
+    }
+
+    /// `id` shows a folder on a share that is not listed yet (a subfolder was entered, the fence
+    /// was just made: `AppState::show_folder`): the listing is asked for, and a fence that
+    /// still waits after `SHARE_WAIT_SAID` says 正在读取….
+    pub(super) fn list_awaited_share(&mut self, id: FenceId) {
+        if self.state.portal_waiting_since(id).is_none() {
+            return;
+        }
+        self.read_share_portal(id, "all");
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        std::thread::spawn(move || {
+            std::thread::sleep(SHARE_WAIT_SAID);
+            let job: super::light_host::UiJob = Box::new(move |app: &mut App| {
+                if app.state.portal_waiting_since(id).is_some() {
+                    app.apply_portal_deco(app.state.host_of(id));
+                }
+            });
+            Self::post_job(&jobs, control, job);
+        });
+    }
+
+    /// `SHARE_WAIT_SAID` after the start: the fences on a share that are still not listed say
+    /// 正在读取… where they said nothing.
+    pub(super) fn say_share_waits(&mut self) {
+        self.share_waits_long = true;
+        let waiting: Vec<FenceId> = self.share_unread.iter().copied().collect();
+        if !waiting.is_empty() {
+            tracing::info!(
+                fences = waiting.len(),
+                "folders on a share are not listed yet: their fences say that they are read"
+            );
+        }
+        for id in waiting {
+            self.apply_portal_deco(self.state.host_of(id));
+        }
     }
 
     /// The watch and the listing `read_share_portal` asked for have come: every fence that
@@ -284,49 +576,102 @@ impl App {
         &mut self,
         dir: PathBuf,
         watcher: Option<std::result::Result<DirWatcher, String>>,
-        entries: Vec<shell::DesktopEntry>,
-        missing: bool,
+        (entries, names, missing, deleted): ShareListing,
         started: Instant,
     ) {
-        if let Some(read) = self.share_reads.get_mut(&dir) {
-            read.1 = false;
-        }
-        let ids: Vec<FenceId> = self
+        let again = self.share_reads.get_mut(&dir).and_then(|read| {
+            read.under_way = false;
+            read.again.take()
+        });
+        let mut ids: Vec<FenceId> = self
             .state
             .fences()
             .iter()
             .filter(|f| self.state.portal_path(f.id).as_deref() == Some(dir.as_path()))
             .map(|f| f.id)
             .collect();
+        // The first listing since the start: from now on the fence says what an empty or a
+        // missing folder's fence says.
+        let first: Vec<FenceId> = (ids.iter().copied())
+            .filter(|id| {
+                self.share_unread.remove(id) | self.state.portal_waiting_since(*id).is_some()
+            })
+            .collect();
+        // A subfolder that was deleted: its fence shows the folder it navigates from again,
+        // as `AppState::refresh_portal` does for a folder that is read here.
+        if deleted {
+            let back: Vec<FenceId> = (ids.iter().copied())
+                .filter(|id| self.state.portal_back_to_root(*id))
+                .collect();
+            ids.retain(|id| !back.contains(id));
+            for id in back {
+                self.read_share_portal(id, "all");
+            }
+        }
         match watcher {
-            Some(Ok(w)) => {
-                if let Some(first) = ids.first() {
+            Some(Ok(w)) if w.is_running() => {
+                // To a fence that has none (two fences may show the folder).
+                let lacks = ids
+                    .iter()
+                    .find(|id| !self.portal_watchers.contains_key(*id));
+                if let Some(id) = lacks {
                     self.watcher_retry.remove(&dir);
-                    self.portal_watchers.insert(*first, (dir.clone(), w));
+                    self.portal_watchers.insert(*id, (dir.clone(), w));
                 }
             }
-            Some(Err(e)) => {
-                tracing::warn!(place = shell::path_place(&dir), error = %e, "portal watcher failed");
-                // As in `ensure_portal_watchers`: a share that kept the try waiting is tried
-                // again later and later.
-                if started.elapsed() > Duration::from_secs(1) {
-                    self.back_off_watcher(dir.clone());
-                }
+            // The server takes no watch (its first read failed; the watcher said why), or the
+            // folder could not be opened. Tried again later and later, never at once: every
+            // try of a watch that ends at its start brings a re-read of all folder fences, and
+            // on a share that refuses watches that came once a minute. The folder is listed
+            // every minute meanwhile.
+            Some(failed) => {
+                let error = failed.err();
+                self.back_off_watcher(dir.clone());
+                let (failures, wait_s) = self.watcher_retry.get(&dir).map_or((0, 0), |(n, at)| {
+                    (*n, at.saturating_duration_since(Instant::now()).as_secs())
+                });
+                tracing::warn!(
+                    place = shell::path_place(&dir),
+                    error = error.as_deref(),
+                    failures,
+                    wait_s,
+                    "folder on a share has no watch: listed every minute, the watch is tried again later"
+                );
             }
             None => {}
         }
+        // The folder is there again (its server is back): its watch is tried now, however
+        // long the tries had come to wait.
+        if !missing && ids.iter().any(|id| self.state.portal_missing(*id)) {
+            let waited = self.watcher_retry.remove(&dir).is_some();
+            tracing::info!(
+                place = shell::path_place(&dir),
+                waited,
+                "folder on a share is back"
+            );
+        }
         let mut changed = Vec::new();
-        for id in ids {
-            if self
-                .state
-                .set_portal_listing(id, &dir, entries.clone(), missing, started)
-            {
-                changed.push(id);
+        for id in &ids {
+            if self.state.set_portal_listing(
+                *id,
+                &dir,
+                entries.clone(),
+                missing,
+                Some(names.clone()),
+                started,
+            ) {
+                changed.push(*id);
             }
         }
-        // Another fence on the same folder, or a watch that had ended, gets its watch here.
+        if let (Some(by), Some(id)) = (again, ids.first()) {
+            self.read_share_portal(*id, by);
+        }
+        // Another fence on the same folder, or one whose watch had ended, gets its watch here.
         self.ensure_portal_watchers();
         self.refresh_portal_fences(&changed);
+        for id in first.into_iter().filter(|id| !changed.contains(id)) {
+            self.refresh_fence(id);
+        }
     }
 
     /// While a fence shows a folder that is gone (deleted, renamed away, an undo yet to come),
@@ -396,13 +741,175 @@ impl App {
         own && self.delete_hold.get_or_insert_with(Instant::now).elapsed() < DELETE_HOLD
     }
 
+    /// The start's read of the desktop goes to the sync that follows (`sync_desktop_if_available`
+    /// with "startup"). Without one (it had no thread) that sync lists the desktop itself.
+    pub(super) fn take_start_read(&mut self, read: Option<StartRead>) {
+        self.desktop_listing = read.and_then(StartRead::take);
+        if self.desktop_listing.is_none() {
+            tracing::info!(
+                "start: the desktop's read had no thread; the sync reads the desktop on the UI thread"
+            );
+        }
+    }
+
+    /// `TIMER_FS`: a batch of folder changes from the watchers is due (`desktop` as for
+    /// `on_fs_changed`). One that touches the desktop folders has them listed off this thread
+    /// first (`DesktopListing`) and is taken up when the listing is back (`desktop_listed`);
+    /// the changes that come meanwhile make the next batch.
+    pub(super) fn on_fs_batch(&mut self, desktop: bool) {
+        if self.start_holds_fs(desktop) {
+            return;
+        }
+        if let Some((since, again)) = self.desktop_read.as_mut() {
+            *again |= desktop;
+            tracing::debug!(
+                desktop,
+                waited_ms = since.elapsed().as_millis() as u64,
+                "desktop change batch waits: the desktop folders are being listed off the UI thread"
+            );
+            return;
+        }
+        // A sync since the listing began read a newer desktop, and may have taken up the
+        // changes it was for: the batch is listed again.
+        let syncs = self.desktop_syncs;
+        let listing = self.desktop_listing.take().filter(|l| l.syncs == syncs);
+        if listing.is_none() {
+            let pending: Vec<FsEvent> = self
+                .fs_pending
+                .lock()
+                .map(|p| p.clone())
+                .unwrap_or_default();
+            let desktops = desktop_folders();
+            let touches = desktop
+                || self.delete_held_desktop
+                || pending.is_empty()
+                || pending.iter().any(|ev| match ev {
+                    FsEvent::Overflow => true,
+                    FsEvent::Added(p)
+                    | FsEvent::Removed(p)
+                    | FsEvent::Modified(p)
+                    | FsEvent::RenamedOld(p)
+                    | FsEvent::RenamedNew(p) => {
+                        p.parent().is_some_and(|d| desktops.iter().any(|x| x == d))
+                    }
+                });
+            // A batch held back for a delete of our own is listed when it is taken up.
+            if touches
+                && !self.holds_for_own_delete(&pending)
+                && self.read_desktop(&pending, desktop)
+            {
+                return;
+            }
+        }
+        self.fs_changed(desktop, listing);
+    }
+
+    /// Starts the listing of the desktop for the batch of `pending` changes. False when no
+    /// thread could be started: the batch is then listed on this thread, as every batch was.
+    fn read_desktop(&mut self, pending: &[FsEvent], desktop: bool) -> bool {
+        // The names are for new files: a batch of files that went or changed needs none.
+        let gone = |ev: &FsEvent| matches!(ev, FsEvent::Removed(_) | FsEvent::Modified(_));
+        let names = pending.is_empty() || !pending.iter().all(gone);
+        let (events, syncs) = (pending.len(), self.desktop_syncs);
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        let spawned = std::thread::Builder::new()
+            .name("pecofence-desktop-list".into())
+            .spawn(move || {
+                // Tests: a disk that answers this slowly (tests/stress-fileops.ps1, part T).
+                #[cfg(debug_assertions)]
+                if let Some(ms) = pecofence_core::brand::var("PECOFENCE_TEST_SLOW_DESKTOP_LIST_MS")
+                    .ok()
+                    .and_then(|ms| ms.parse().ok())
+                {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
+                let listing = DesktopListing {
+                    events,
+                    desktop,
+                    syncs,
+                    ..DesktopListing::read(names)
+                };
+                // Tests: a listing that is back this long after it was read, so that what
+                // PecoFence does meanwhile is newer than it (tests/rename-during-listing.ps1).
+                #[cfg(debug_assertions)]
+                if let Some(ms) = pecofence_core::brand::var("PECOFENCE_TEST_HELD_DESKTOP_LIST_MS")
+                    .ok()
+                    .and_then(|ms| ms.parse().ok())
+                {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
+                let job: light_host::UiJob =
+                    Box::new(move |app: &mut App| app.desktop_listed(listing));
+                App::post_job(&jobs, control, job);
+            });
+        match spawned {
+            Ok(_) => {
+                self.desktop_read = Some((Instant::now(), false));
+                tracing::debug!(
+                    events,
+                    names,
+                    desktop,
+                    "desktop change batch: the desktop folders are listed off the UI thread first"
+                );
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%error, "no thread to list the desktop folders: the batch is listed on the UI thread");
+                false
+            }
+        }
+    }
+
+    /// The listing a batch of changes waits for is back. `TIMER_FS` takes the batch up at once,
+    /// so that the time it takes sets the wait before the next batch, as before.
+    fn desktop_listed(&mut self, mut listing: DesktopListing) {
+        let Some((since, again)) = self.desktop_read.take() else {
+            return;
+        };
+        listing.desktop |= again;
+        let old = listing.syncs != self.desktop_syncs;
+        let pending = self.fs_pending.lock().map_or(0, |p| p.len());
+        tracing::debug!(
+            ms = crate::share_log::millis(listing.took),
+            waited_ms = since.elapsed().as_millis() as u64,
+            entries = listing.entries.len(),
+            names = listing.names.is_some(),
+            available = listing.available,
+            old,
+            pending,
+            "desktop folders listed off the UI thread for a batch of changes"
+        );
+        // Another sync took the batch up meanwhile and nothing came since: nothing is left to do.
+        if old && pending == 0 && !listing.desktop {
+            return;
+        }
+        self.desktop_listing = Some(listing);
+        window::set_timer(self.control.hwnd(), TIMER_FS, 1);
+    }
+
     /// `desktop`: the batch carries a shell notice or a menu's request, so the desktop is
-    /// synced whatever folders its events name.
+    /// synced whatever folders its events name. The desktop folders are listed here, on the UI
+    /// thread, at once: for a caller that shows what an operation of our own just did.
     pub(super) fn on_fs_changed(&mut self, desktop: bool) {
+        self.fs_changed(desktop, None);
+    }
+
+    /// Takes up the pending folder changes: all of them, or with a `listing` of the desktop
+    /// (`on_fs_batch`) the ones it was made for, which the sync then files from it.
+    fn fs_changed(&mut self, desktop: bool, listing: Option<DesktopListing>) {
+        let desktop = desktop | listing.as_ref().is_some_and(|l| l.desktop);
         let events: Vec<FsEvent> = self
             .fs_pending
             .lock()
-            .map(|mut p| p.drain(..).collect())
+            .map(|mut p| {
+                let n = listing.as_ref().map_or(p.len(), |l| {
+                    let n = l.events.min(p.len());
+                    // A rename's two halves stay in one batch.
+                    let halved = n > 0 && n < p.len() && matches!(p[n - 1], FsEvent::RenamedOld(_));
+                    n + usize::from(halved)
+                });
+                p.drain(..n).collect()
+            })
             .unwrap_or_default();
         // A delete of our own is running and this batch is nothing but its files going: the
         // fences show it when the delete is done (`drain_fileops` comes here again), all its
@@ -429,7 +936,14 @@ impl App {
             return;
         }
         let desktop = desktop | std::mem::take(&mut self.delete_held_desktop);
-        tracing::debug!(count = events.len(), "desktop change batch");
+        tracing::debug!(
+            count = events.len(),
+            listed = listing.is_some(),
+            "desktop change batch"
+        );
+        // For the sync below; a listing that came for another batch is older than this one.
+        let listed = listing.is_some();
+        self.desktop_listing = listing;
         // What a shell drop onto a virtual fence writes after the fact (a shortcut per item)
         // goes into that fence: the new shortcuts of the first batch that has any. Other files
         // that land meanwhile, and paths already routed elsewhere, are left alone.
@@ -588,10 +1102,25 @@ impl App {
             })
             .collect();
         self.route_to_menu_monitor(&added);
+        self.name_what_the_desktop_menu_made(&added);
         if all {
             self.refresh_portals();
         } else {
-            self.refresh_portals_in(&dirs);
+            // A folder on a share that the batch names is listed on a thread of its own.
+            let shares: Vec<FenceId> = (self.state.fences().iter())
+                .filter(|f| {
+                    self.state.portal_path(f.id).is_some_and(|p| {
+                        let shown = crate::state::folder_key(&p);
+                        on_share(&p) && (dirs.iter()).any(|d| crate::state::folder_key(d) == shown)
+                    })
+                })
+                .map(|f| f.id)
+                .collect();
+            for id in &shares {
+                self.read_share_portal(*id, "change");
+            }
+            let here: Vec<PathBuf> = dirs.iter().filter(|d| !on_share(d)).cloned().collect();
+            self.refresh_portals_in(&here);
         }
         let t_portals = t0.elapsed() - t_sync;
         tracing::debug!(
@@ -654,6 +1183,12 @@ impl App {
         self.push_workspace_summary();
         // A folder shown in a fence that this batch took away is looked for from now on.
         self.arm_portal_back_check();
+        self.desktop_listing = None;
+        // The changes that came while the desktop was listed: the next batch, armed as theirs
+        // was before this one was taken up.
+        if listed && self.fs_pending.lock().is_ok_and(|p| !p.is_empty()) {
+            window::post_message(self.control.hwnd(), WM_APP_FS_CHANGED, 0, 0);
+        }
     }
 
     /// TIMER_TMP_SETTLE: the `.tmp` the rules held back are old enough now.
@@ -672,7 +1207,22 @@ impl App {
         &mut self,
         reason: &'static str,
     ) -> crate::state::SyncReport {
-        if !shell::desktop_available() {
+        // A start that waits for its reads files the desktop itself when they are in.
+        if reason != "startup" && self.start_waits_for_reads() {
+            tracing::debug!(
+                reason,
+                "desktop sync left to the start, which waits for its reads"
+            );
+            return crate::state::SyncReport::default();
+        }
+        // Listed off this thread for a batch of changes (`on_fs_batch`) and at the start
+        // (`StartRead`); every other sync reads the folders here, and a listing that waits for
+        // its batch is older than this sync.
+        let listing =
+            (self.desktop_listing.take()).filter(|_| matches!(reason, "fs change" | "startup"));
+        let listing = listing.unwrap_or_else(|| DesktopListing::read(false));
+        self.desktop_syncs += 1;
+        if !listing.available {
             if !self.desktop_unavailable {
                 tracing::warn!(reason, "desktop folder unavailable; keeping item records");
                 if let Some(t) = &self.tray {
@@ -694,7 +1244,13 @@ impl App {
         }
         self.follow_moved_desktop(reason);
         let started = Instant::now();
-        let (mut entries, unread) = shell::enumerate_desktop_reporting();
+        let DesktopListing {
+            mut entries,
+            unread,
+            names,
+            took,
+            ..
+        } = listing;
         // With the real icons hidden, the Recycle Bin and the other special desktop items would
         // be unreachable: surface the ones Windows shows inside the inbox fence. When the
         // setting is off they drop out of the listing and are orphaned (hidden) at once.
@@ -706,7 +1262,8 @@ impl App {
             entries.extend(shell::enumerate_special_desktop_items());
         }
         self.hold_unread_shortcuts(reason, &mut entries);
-        let listed = started.elapsed();
+        let listed = took + started.elapsed();
+        self.state.set_names_read(names);
         // The files a paste or a drop is bringing go into their fence with this pass
         // (`route_pending_creation` then only gives them their place between its icons).
         if !self.pending_routes.is_empty() {
@@ -719,7 +1276,7 @@ impl App {
         if !self.pending_routes.is_empty() {
             self.state.set_routes_for_new(HashMap::new());
         }
-        let synced = started.elapsed() - listed;
+        let synced = (took + started.elapsed()).saturating_sub(listed);
         if let Some(at) = self.state.take_tmp_settle_at() {
             let wait_s = (at - pecofence_core::now_unix()).max(0) as u32;
             window::set_timer(self.control.hwnd(), TIMER_TMP_SETTLE, wait_s * 1000 + 500);
@@ -756,16 +1313,17 @@ impl App {
         {
             entries.retain(|e| {
                 // A shortcut of no bytes is still being written: the rules leave it out.
+                let name = e.file_name.to_lowercase();
                 if e.is_folder
                     || e.size == 0
                     || e.origin == shell::EntryOrigin::Namespace
-                    || !e.file_name.to_lowercase().ends_with(".lnk")
+                    || !(name.ends_with(".lnk") || name.ends_with(".url"))
                     || self.state.live_item_by_path(&e.path).is_some()
                 {
                     return true;
                 }
                 let path = e.path.to_string_lossy();
-                if lnk_targets::known(&path, Some(e.mtime)).is_some() {
+                if lnk_targets::known(&path, Some((e.mtime, e.size))).is_some() {
                     return true;
                 }
                 let since = before.get(&e.path).copied().unwrap_or_else(Instant::now);
@@ -773,7 +1331,7 @@ impl App {
                     waited_too_long += 1;
                     return true;
                 }
-                lnk_targets::ask(&path, Some(e.mtime));
+                lnk_targets::ask(&path, Some((e.mtime, e.size)));
                 held.insert(e.path.clone(), since);
                 false
             });

@@ -222,6 +222,14 @@ if ($Part -eq 'A') {
   Check 'the plugin got command {id: show, via: key}' ([bool](PfWaitLog 'plugin shortcut pressed.*command="?show' 3) -and [bool](PfWaitLog 'plugin event.*name=.?command' 3)) ''
   [G]::KeyDown(0x11); [G]::KeyDown(0x12); [G]::Press(0x4C); [G]::KeyUp(0x12); [G]::KeyUp(0x11); Start-Sleep -Seconds 2
   Check 'pressed again, the Peek ends and File Explorer covers the fence again' ([W]::RootClassAt($mid[0], $mid[1]) -ne 'PecoFence.Fence' -and @([W]::Tops('PecoFence.PeekDimmer')).Count -eq 0) ([W]::RootClassAt($mid[0], $mid[1]))
+  # With the Start menu in front, which keeps the keyboard against every program: it closes for the fence.
+  [G]::Press(0x5B); Start-Sleep -Milliseconds 1500
+  $sfront = Fg
+  [G]::KeyDown(0x11); [G]::KeyDown(0x12); [G]::Press(0x4C); [G]::KeyUp(0x12); [G]::KeyUp(0x11); Start-Sleep -Seconds 2
+  $pfront = Fg; $sdim = @([W]::Tops('PecoFence.PeekDimmer')).Count
+  Check 'with the Start menu in front the shortcut shows the fence, and a window of PecoFence has the keyboard' ($sfront -match 'CoreWindow' -and $sdim -ge 1 -and $pfront -match 'PecoFence') "in front before: $sfront; with the fence up: $pfront; dimmers: $sdim"
+  [G]::KeyDown(0x11); [G]::KeyDown(0x12); [G]::Press(0x4C); [G]::KeyUp(0x12); [G]::KeyUp(0x11); Start-Sleep -Seconds 2
+  if ((Fg) -match 'CoreWindow') { [G]::Press(0x1B); Start-Sleep -Milliseconds 600 }
   CloseWindows
 
   Case 'another program holds the shortcut at the next start: one tray notice'

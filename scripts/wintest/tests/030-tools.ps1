@@ -2,6 +2,10 @@
 # 显示秒 in the clock's menu, the settings page list (新建便签, 添加, examples, 写法说明), the
 # 速览与搜索 page with Peek, Everything and dialog jump, and an import that holds scripts back.
 # Needs a debug build (CDP on the settings page).
+# The job ends the session while the script of a script fence the steps made still runs (one that
+# keeps running): PecoFence gives such scripts a second to end by themselves, by design, and the guard takes
+# that wait for what it is (guard.ps1, $PfAllowEndWait). Every other stall still fails the job.
+$PfAllowEndWait = 'the session ends while a script that keeps running is still there'
 Case 'setup'
 CloseWindows
 Set-Culture en-US

@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 pecofence-core = { path = "../core" }
+# The rows of a menu as the shell helper sends them (shell_menu.rs).
+pecofence-ipc = { path = "../ipc" }
 windows-core = { workspace = true }
 windows-numerics = { workspace = true }
 # IAsyncOperation for the Microsoft Store rating dialog (store.rs).

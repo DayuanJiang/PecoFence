@@ -7,10 +7,32 @@
 
 use crate::bindings::*;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// Windows marks a window "not responding" after 5 s without messages.
+/// Windows marks a window "not responding" after 5 s without messages. `PECOFENCE_HANG_MS`
+/// sets another time: the desktop tests ask for 300, so that every stall a user would feel is
+/// written down with its stack, and the kit fails the job (scripts/wintest/guard.ps1).
+///
+/// With `PECOFENCE_HANG_MS` set the watch is also sharper in two ways, for the tests alone (a
+/// released build has the 5 s, the sent message and a look every second, and ends itself
+/// only by those):
+/// - it asks again a tenth of the time after an answer (30 ms at 300), where it waited half
+///   the time: a stall of 300 to 450 ms was written down only when a look happened to fall
+///   into its first part (one of 380 ms was not), and now every stall from about 330 ms on is;
+/// - it asks by a posted message (`answer_probe`), which the thread answers only by taking
+///   messages from its queue, as it does for input and painting. A sent message is also
+///   answered while the thread waits somewhere that serves sent messages alone (a call into
+///   another process' COM object), with the windows standing still. A menu, a dialog and a
+///   move or size loop take posted messages and answer both.
 const HANG_MS: u32 = 5000;
+/// The posted probe: its registered message (0: the watch asks by a sent message), the
+/// number of the newest one the window procedure took, and the event set at that.
+static PROBE_MESSAGE: AtomicU32 = AtomicU32::new(0);
+static PROBE_TAKEN: AtomicUsize = AtomicUsize::new(0);
+static PROBE_EVENT: AtomicUsize = AtomicUsize::new(0);
+/// `GetLastError` after a message for a window that no longer exists.
+const ERROR_INVALID_WINDOW_HANDLE: u32 = 1400;
 /// A UI thread still stuck inside another program's module after this many one-second checks
 /// in a row (after the first five seconds) ends the process. A count and no clock: a PC that
 /// slept through a check has failed one check, however long it slept.
@@ -26,12 +48,44 @@ const STACK_COPY: usize = 64 * 1024;
 /// `CONTEXT_FULL` on x64: control, integer and floating-point registers.
 const CONTEXT_FULL: u32 = 0x0010_000B;
 
+/// A command that has kept the UI thread from its messages for this long is written down
+/// with where the thread stands (`watch_slow_commands`).
+const SLOW_COMMAND_MS: u32 = 1000;
+
 /// The command the UI thread is running, if any (see [`running`]).
 static RUNNING: Mutex<Option<String>> = Mutex::new(None);
+/// When that command began, in ms on [`clock_ms`]; 0 while none runs.
+static RUNNING_SINCE: AtomicU64 = AtomicU64::new(0);
+
+/// Milliseconds on a clock of this process that never reads 0.
+fn clock_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+/// A crash is being handled (`crashlog`'s filter runs): the crashed thread answers no more
+/// and the dump's writer stops every thread, and neither is a hang.
+static CRASHING: AtomicBool = AtomicBool::new(false);
+
+/// The program ends and takes the watched window away itself (`App::leave_the_process`): an
+/// ask that is still out is no stall, and the watch ends without a word.
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+pub fn ending() {
+    ENDING.store(true, Ordering::Relaxed);
+}
+
+/// The crash filter has begun: the watch says nothing from here on. Its "UI thread not
+/// responding", written after the crash line when the dump took longer than the watch's
+/// time, made the next start's usage record read a crash as a run that stopped answering.
+pub fn crash_begun() {
+    CRASHING.store(true, Ordering::Relaxed);
+}
 
 /// Records the command the UI thread starts now, or `None` when it is done.
 pub fn running(command: Option<&str>) {
     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = command.map(str::to_string);
+    let since = if command.is_some() { clock_ms() } else { 0 };
+    RUNNING_SINCE.store(since, Ordering::Relaxed);
 }
 
 /// The command the UI thread is running, for a crash line. Never waits: a crash on the UI
@@ -53,11 +107,195 @@ pub fn start(hwnd: HWND) {
         GetCurrentThreadId()
     };
     let hwnd = hwnd.0 as usize;
+    let asked_ms = (std::env::var("PECOFENCE_HANG_MS").ok())
+        .and_then(|ms| ms.parse::<u32>().ok())
+        .filter(|ms| (50..=60_000).contains(ms));
+    let hang_ms = asked_ms.unwrap_or(HANG_MS);
+    // The posted probe: the tests' watch asks by it (see `HANG_MS`), and the browser's watch
+    // does in every run.
+    let probe = {
+        // SAFETY: plain FFI calls; the name is a wide literal.
+        let (message, event) = unsafe {
+            (
+                RegisterWindowMessageW(windows_core::w!("PecoFence.HangProbe")),
+                CreateEventW(None, false, false, windows_core::PCWSTR::null()),
+            )
+        };
+        PROBE_EVENT.store(event.0 as usize, Ordering::Relaxed);
+        PROBE_MESSAGE.store(message, Ordering::Relaxed);
+        message != 0 && !event.0.is_null()
+    };
+    let posted = asked_ms.is_some() && probe;
     let _ = std::thread::Builder::new()
         .name("hang watch".into())
-        .spawn(move || watch(HWND(hwnd as *mut _), thread, (low, high)));
+        .spawn(move || watch(HWND(hwnd as *mut _), thread, (low, high), hang_ms, posted));
+    if probe {
+        let _ = std::thread::Builder::new()
+            .name("browser watch".into())
+            .spawn(move || watch_browser(HWND(hwnd as *mut _), thread, (low, high)));
+    }
+    // With the tests' time the watch above writes every stall from that time on already.
+    if probe && asked_ms.is_none() {
+        let _ = std::thread::Builder::new()
+            .name("slow command watch".into())
+            .spawn(move || watch_slow_commands(HWND(hwnd as *mut _), thread, (low, high)));
+    }
     // Marks the log as one of a version that also writes `process exiting` when it ends.
-    tracing::info!("hang watch started");
+    tracing::info!(hang_ms, "hang watch started");
+    if posted {
+        tracing::debug!(
+            "hang watch: asks by a posted message, a tenth of the time after each answer"
+        );
+    }
+}
+
+/// How many web plugin pages there are, and the windows that have, or are getting, the
+/// browser's own window as a child (Settings, the smart fence editor): `watch_browser`.
+static BROWSER_PAGES: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static BROWSER_HOSTS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// How many checks in a row, about 0.9 s each, the browser may give no answer.
+const BROWSER_SILENT_CHECKS: u32 = 5;
+
+/// A web plugin's page was asked of WebView2 (`there`), or is gone.
+pub fn browser_page(there: bool) {
+    let by = if there { 1 } else { -1 };
+    BROWSER_PAGES.fetch_add(by, Ordering::Relaxed);
+}
+
+/// WebView2 was asked for a browser window inside `host` (`there`), or `host` is gone.
+pub fn browser_host(host: HWND, there: bool) {
+    let mut hosts = BROWSER_HOSTS.lock().unwrap_or_else(|e| e.into_inner());
+    hosts.retain(|&h| h != host.0 as usize);
+    if there {
+        hosts.push(host.0 as usize);
+    }
+}
+
+/// A window of the process `pid`, to ask whether its thread answers: a top-level one, else one
+/// of its message-only windows.
+fn browser_window(pid: u32) -> Option<HWND> {
+    let of = |w: &HWND| crate::desktop::window_pid(*w) == pid;
+    let top = crate::desktop::top_level_windows().into_iter().find(of);
+    top.or_else(|| {
+        let mut prev = None;
+        loop {
+            // SAFETY: plain FFI enumeration of the message-only windows.
+            let next = unsafe {
+                FindWindowExW(
+                    Some(HWND_MESSAGE),
+                    prev,
+                    windows_core::PCWSTR::null(),
+                    windows_core::PCWSTR::null(),
+                )
+            };
+            if next.0.is_null() || of(&next) {
+                return (!next.0.is_null()).then_some(next);
+            }
+            prev = Some(next);
+        }
+    })
+}
+
+/// Ends a browser process that gives no answer while PecoFence waits for it. In Settings and
+/// the smart fence editor the browser's window is a child of PecoFence's window and has the
+/// keyboard, so every call of Windows that changes the focus or what is shown (the hand-over
+/// of the keyboard to the page, closing or minimizing the window, a menu on a fence) waits
+/// for the browser's thread without any limit, and after a click the fences get no mouse; a
+/// web plugin fence waits when its page is closed, and WebView2's own library waits while it
+/// makes a page. The browser is the `msedgewebview2.exe` that this process started; while a
+/// page or such a window is there, it is asked every 0.4 s whether it answers within half a
+/// second. After five such checks in a row without an answer (about 4.5 s) it is ended when
+/// the UI thread takes no posted message either, or when one
+/// of those windows is open (the fences may get no mouse then, with the UI thread answering);
+/// WebView2 then tells every page, and each is made again (`Command::HostBrowserGone`,
+/// `Command::WebPageFailed`). A browser that only web plugin fences use and nobody waits for
+/// is left alone, however long it gives no answer.
+fn watch_browser(ui: HWND, thread: u32, stack: (u64, u64)) {
+    windows_core::link!("kernel32.dll" "system" fn TerminateProcess(process: HANDLE, code: u32) -> windows_core::BOOL);
+    let (mut silent, mut pid, mut window) = (0u32, 0u32, HWND::default());
+    let (mut last_end, mut no_window): (Option<Instant>, u32) = (None, 0);
+    loop {
+        std::thread::sleep(Duration::from_millis(400));
+        let host_open = !(BROWSER_HOSTS.lock().unwrap_or_else(|e| e.into_inner())).is_empty();
+        if !host_open && BROWSER_PAGES.load(Ordering::Relaxed) <= 0 {
+            silent = 0;
+            continue;
+        }
+        if !crate::desktop::is_window(window) || crate::desktop::window_pid(window) != pid {
+            pid = crate::process::child_process("msedgewebview2.exe").unwrap_or(0);
+            let found = if pid == 0 { None } else { browser_window(pid) };
+            window = found.unwrap_or_default();
+        }
+        // A browser that is starting has no window yet, and cannot be asked: nothing of
+        // PecoFence waits for it or shares a window with it at that stage.
+        if window.0.is_null() && pid != 0 && std::mem::replace(&mut no_window, pid) != pid {
+            tracing::debug!(
+                browser_pid = pid,
+                host_open,
+                "browser process has no window to ask yet"
+            );
+        }
+        if window.0.is_null() || answers(window, 500) != Some(false) {
+            // It answered, or there is none (yet, or any more).
+            if silent > 1 {
+                tracing::debug!(silent_checks = silent, "browser process answers again");
+            }
+            silent = 0;
+            continue;
+        }
+        silent += 1;
+        // For ten minutes after an ending the browser gets four times as long: one that is
+        // slow on this PC, not stuck, comes through at its next start.
+        let patient = last_end.is_some_and(|t| t.elapsed() < Duration::from_secs(600));
+        if silent < BROWSER_SILENT_CHECKS * if patient { 4 } else { 1 } {
+            continue;
+        }
+        let ui_waits = takes_posted(ui, 300) == Some(false);
+        if !ui_waits && !host_open {
+            continue;
+        }
+        let at = if ui_waits {
+            let frames = thread_stack(thread, stack);
+            frames[..frames.len().min(4)].join(" < ").replace("  ", "")
+        } else {
+            String::new()
+        };
+        const PROCESS_TERMINATE: u32 = 1;
+        // SAFETY: plain FFI calls; the handle is closed here.
+        let ended = unsafe {
+            let process = OpenProcess(PROCESS_TERMINATE, false, pid);
+            let ended = !process.0.is_null() && TerminateProcess(process, 1).as_bool();
+            let _ = CloseHandle(process);
+            ended
+        };
+        tracing::warn!(
+            browser_pid = pid,
+            pid = std::process::id(),
+            silent_checks = silent,
+            ui_waits,
+            host_open,
+            command = running_command().as_deref().unwrap_or("none"),
+            %at,
+            ended,
+            "browser process ended: it gave no answer while PecoFence waited for it; its pages are made again"
+        );
+        (silent, window, last_end) = (0, HWND::default(), Some(Instant::now()));
+    }
+}
+
+/// The window procedure's part of the posted probe: whether `msg` is the probe, which is
+/// answered by having been taken from the queue (`seq` is its number, the message's wParam).
+pub fn answer_probe(msg: u32, seq: usize) -> bool {
+    let probe = PROBE_MESSAGE.load(Ordering::Relaxed);
+    if probe == 0 || msg != probe {
+        return false;
+    }
+    PROBE_TAKEN.fetch_max(seq, Ordering::Relaxed);
+    // SAFETY: the event was made in `start` and is never closed.
+    unsafe {
+        let _ = SetEvent(HANDLE(PROBE_EVENT.load(Ordering::Relaxed) as *mut _));
+    }
+    true
 }
 
 /// Whether `hwnd` answered a WM_NULL within `ms`; `None` when the window is gone.
@@ -82,15 +320,123 @@ fn answers(hwnd: HWND, ms: u32) -> Option<bool> {
     (unsafe { GetLastError() } == ERROR_TIMEOUT as u32).then_some(false)
 }
 
-fn watch(hwnd: HWND, thread: u32, stack: (u64, u64)) {
-    let elapsed_ms = |since: Instant| since.elapsed().as_millis() as u64;
+/// Whether the thread of `hwnd` took a posted probe from its queue within `ms`; `None` when
+/// the window is gone. A probe that was not taken stays in the queue and is taken later: only
+/// the number tells whether this one was.
+fn takes_posted(hwnd: HWND, ms: u32) -> Option<bool> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed) + 1;
+    let probe = PROBE_MESSAGE.load(Ordering::Relaxed);
+    let event = HANDLE(PROBE_EVENT.load(Ordering::Relaxed) as *mut _);
+    // SAFETY: plain FFI calls.
+    unsafe {
+        if !PostMessageW(Some(hwnd), probe, WPARAM(seq), LPARAM(0)).as_bool() {
+            // A full queue (ten thousand messages not taken) is no answer either.
+            return (GetLastError() != ERROR_INVALID_WINDOW_HANDLE).then_some(false);
+        }
+    }
+    let asked = Instant::now();
     loop {
-        std::thread::sleep(Duration::from_secs(1));
-        let started = Instant::now();
-        match answers(hwnd, HANG_MS) {
+        if PROBE_TAKEN.load(Ordering::Relaxed) >= seq {
+            return Some(true);
+        }
+        let left = ms.saturating_sub(asked.elapsed().as_millis() as u32);
+        if left == 0 {
+            return Some(false);
+        }
+        // SAFETY: plain FFI call on the event made in `start`.
+        unsafe { WaitForSingleObject(event, left) };
+    }
+}
+
+/// Writes where the UI thread stands once a command has kept it from its messages for a
+/// second, one line for each such stall. The App's "slow command" line that follows says how
+/// long the command took, and nothing said where: a user's log had a command of 1.8 s
+/// (feedback #310), and the watch below writes a stack only after 5 s. While a command runs,
+/// the thread is asked by a posted message whether it takes its messages: a command that
+/// opened a menu or a dialog does and waits for the user there, which is no stall. The looks
+/// are a quarter of a second apart, so a command of 1.25 s and more is written down for sure
+/// and one between 1 and 1.25 s when a look falls into its first part. Nothing is asked
+/// while no command runs: the UI thread is not woken for this.
+fn watch_slow_commands(hwnd: HWND, thread: u32, stack: (u64, u64)) {
+    loop {
+        std::thread::sleep(Duration::from_millis(250));
+        if RUNNING_SINCE.load(Ordering::Relaxed) == 0 {
+            continue;
+        }
+        match takes_posted(hwnd, SLOW_COMMAND_MS) {
             Some(true) => continue,
             None => return,
             Some(false) => {}
+        }
+        if CRASHING.load(Ordering::Relaxed) {
+            return;
+        }
+        // The command that runs now: the one that began the second, or one handled right
+        // after it without a message taken between them.
+        let since = RUNNING_SINCE.load(Ordering::Relaxed);
+        let command = running_command();
+        if since != 0 {
+            let frames = thread_stack(thread, stack);
+            let name = command.as_deref().unwrap_or("none");
+            tracing::info!(
+                running_ms = clock_ms().saturating_sub(since),
+                command = name,
+                stack = %frames.join("\n"),
+                "UI thread took no message for a second inside a command: where it stands"
+            );
+        }
+        // One line for this stall: the next look is when the thread takes its messages again.
+        while takes_posted(hwnd, 1000) == Some(false) {}
+    }
+}
+
+fn watch(hwnd: HWND, thread: u32, stack: (u64, u64), hang_ms: u32, posted: bool) {
+    let elapsed_ms = |since: Instant| since.elapsed().as_millis() as u64;
+    let answers = |ms: u32| {
+        if posted {
+            takes_posted(hwnd, ms)
+        } else {
+            answers(hwnd, ms)
+        }
+    };
+    // Asked again within half the time (a second at most), so that a stall of that length is
+    // not missed between two asks; the tests ask a tenth of the time after an answer, so that
+    // none much over the time is (see `HANG_MS`).
+    let pause = if posted {
+        hang_ms / 10
+    } else {
+        (hang_ms / 2).min(1000)
+    };
+    loop {
+        std::thread::sleep(Duration::from_millis(u64::from(pause)));
+        let started = Instant::now();
+        // Asked in two halves, and the thread's stack is taken between them. The stack taken
+        // at the limit names what runs then: a stall that ends just over the limit is over by
+        // that time, and its record named what came after it (the desktop anchor's timer in a
+        // record of 335 ms, of which 248 ms were inside WebView2's own code and 81 ms in the
+        // hiding of Settings' window; the anchor's part was 5 ms).
+        let half = hang_ms / 2;
+        match answers(half) {
+            Some(true) => continue,
+            None => return,
+            Some(false) => {}
+        }
+        let halfway = thread_stack(thread, stack);
+        match answers(hang_ms - half) {
+            Some(true) => continue,
+            None => return,
+            Some(false) => {}
+        }
+        if CRASHING.load(Ordering::Relaxed) {
+            tracing::debug!("hang watch: a crash is being handled; nothing is written");
+            return;
+        }
+        if ENDING.load(Ordering::Relaxed) {
+            tracing::debug!(
+                "hang watch: the program ends and has taken its windows away; the watch ends"
+            );
+            return;
         }
         let command = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let name = command.as_deref().unwrap_or("none");
@@ -101,8 +447,9 @@ fn watch(hwnd: HWND, thread: u32, stack: (u64, u64)) {
         );
         let frames = thread_stack(thread, stack);
         tracing::warn!(stack = %frames.join("\n"), "UI thread stack");
+        tracing::warn!(at_ms = half, stack = %halfway.join("\n"), "UI thread stack halfway to the limit");
         let mut failed = 0u32;
-        while answers(hwnd, 1000) == Some(false) {
+        while answers(1000) == Some(false) {
             failed += 1;
             if failed.is_multiple_of(END_AFTER_CHECKS) {
                 end_if_stuck_in_other_module(thread, stack, name);

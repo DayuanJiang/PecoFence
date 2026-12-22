@@ -59,6 +59,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "base64"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+
+[[package]]
 name = "bezier_easing"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -400,7 +406,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "pecofence"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "pecofence-core",
  "pecofence-ipc",
@@ -418,7 +424,7 @@ dependencies = [
 
 [[package]]
 name = "pecofence-cli"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "clap",
  "pecofence-core",
@@ -431,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "pecofence-core"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "ed25519-dalek",
  "pinyin",
@@ -443,8 +449,9 @@ dependencies = [
 
 [[package]]
 name = "pecofence-ipc"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
+ "base64",
  "pecofence-core",
  "schemars",
  "serde",
@@ -454,9 +461,10 @@ dependencies = [
 
 [[package]]
 name = "pecofence-platform"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "pecofence-core",
+ "pecofence-ipc",
  "tracing",
  "windows-core",
  "windows-future",
@@ -467,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "pecofence-plugin-check"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "pecofence-core",
  "pecofence-plugin-host",
@@ -476,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "pecofence-plugin-host"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "pecofence-core",
  "rquickjs",
@@ -487,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "pecofence-render"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "bezier_easing",
  "pecofence-core",
@@ -504,8 +512,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pecofence-shell"
+version = "0.5.6"
+dependencies = [
+ "pecofence-ipc",
+ "pecofence-platform",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "pecofence-watchdog"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "pecofence-core",
  "pecofence-platform",

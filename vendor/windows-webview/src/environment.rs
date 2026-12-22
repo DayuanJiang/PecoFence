@@ -28,6 +28,16 @@ impl Environment {
         pump::wait(&slot)
     }
 
+    /// PecoFence: as [`Self::with_options`] without the wait: `handler` gets the environment
+    /// from the thread's message loop.
+    pub fn with_options_async<F: FnOnce(Result<Self>) + 'static>(
+        options: &EnvironmentOptions,
+        handler: F,
+    ) -> Result<()> {
+        init_com()?;
+        options.create_environment(handler)
+    }
+
     /// Creates a [`Controller`] hosted in the given window, pumping the UI thread.
     pub fn create_controller(&self, window: &windows_window::Window) -> Result<Controller> {
         // SAFETY: `window` owns a live window handle for as long as the borrow
@@ -49,7 +59,13 @@ impl Environment {
         pump::wait(&slot)
     }
 
-    unsafe fn create_controller_async<F: FnOnce(Result<Controller>) + 'static>(
+    /// PecoFence (made public): as [`Self::create_controller_for_hwnd`] without the wait:
+    /// `handler` gets the controller from the thread's message loop.
+    ///
+    /// # Safety
+    ///
+    /// `parent` must be a valid window handle.
+    pub unsafe fn create_controller_async<F: FnOnce(Result<Controller>) + 'static>(
         &self,
         parent: HWND,
         handler: F,

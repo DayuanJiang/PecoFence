@@ -13,6 +13,14 @@ public static class Px {
     using (var g = Graphics.FromImage(b)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h));
     return b;
   }
+  [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+  // A window's own picture as the window manager has it (PW_RENDERFULLCONTENT), whatever lies
+  // over the window on screen: a notification of Windows over a card, for one.
+  public static Bitmap GrabWindow(IntPtr h, int w, int ht) {
+    var b = new Bitmap(w, ht, PixelFormat.Format32bppRgb);
+    using (var g = Graphics.FromImage(b)) { IntPtr dc = g.GetHdc(); PrintWindow(h, dc, 2); g.ReleaseHdc(dc); }
+    return b;
+  }
   public static int[] Pixels(Bitmap b) {
     var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
     var a = new int[b.Width * b.Height]; Marshal.Copy(d.Scan0, a, 0, a.Length); b.UnlockBits(d); return a;
@@ -169,14 +177,14 @@ function MeanRgb($b) {
 # Text on screen by Windows' OCR (Windows.Media.Ocr), for what UI Automation cannot see: a toast
 # sits in a window band a normal program cannot read, the settings page of a release build.
 # The crop is enlarged twice first; '' when no OCR language is installed.
-function OcrRead($x, $y, $w, $h, $name = 'ocr') {
+function OcrRead($x, $y, $w, $h, $name = 'ocr', $bitmap = $null) {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime
   $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
   $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
   $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
   $asTask = @([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
   $await = { param($op, $type) $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $t.Wait(-1) | Out-Null; $t.Result }
-  $src = [Px]::Grab($x, $y, $w, $h)
+  $src = if ($bitmap) { $bitmap } else { [Px]::Grab($x, $y, $w, $h) }
   $big = New-Object Drawing.Bitmap ($w * 2), ($h * 2)
   $g = [Drawing.Graphics]::FromImage($big); $g.InterpolationMode = 'HighQualityBicubic'; $g.DrawImage($src, 0, 0, $w * 2, $h * 2); $g.Dispose()
   $path = "$PfShots\$name.png"; $big.Save($path); $big.Dispose(); $src.Dispose()
@@ -191,6 +199,14 @@ function OcrRead($x, $y, $w, $h, $name = 'ocr') {
   return $res
 }
 function OcrText($x, $y, $w, $h, $name = 'ocr') { $r = OcrRead $x $y $w $h $name; if ($r) { return "$($r.Text)" }; return '' }
+# The text of a window from the window's own picture, not from the screen: what lies over the
+# window (a notification of Windows over a card of PecoFence) is not read.
+function OcrWindow($hwnd, $name = 'ocr') {
+  $q = Rect $hwnd; $w = $q.R - $q.L; $h = $q.B - $q.T
+  if ($w -le 0 -or $h -le 0) { return '' }
+  $r = OcrRead 0 0 $w $h $name ([Px]::GrabWindow($hwnd, $w, $h))
+  if ($r) { return "$($r.Text)" }; return ''
+}
 # Where a text is on screen: the centre of the first, shortest run of OCR words in the box that
 # matches $want (a regex: anchor it, '^Fluent$', when a line may hold more), as @(x, y) in screen
 # pixels, or $null. Settings pages, dialogs and cards move their controls between builds; their

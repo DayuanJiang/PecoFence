@@ -56,8 +56,9 @@ FocusFence $Dl
 [G]::Press(0x74); Start-Sleep -Milliseconds 800
 Pf fence refresh $Dl | Out-Null; Start-Sleep -Milliseconds 800
 $log = (PfLogAll) -join "`n"
-# A run of the fence still being checked takes F5 after it (one worker per fence).
-Check 'F5 asks Everything again (at once, or right after the run in progress)' ($log -match 'smart fence: Everything asked.*why="f5"' -or ($log -match 'it runs again after them.*why="f5"' -and $log -match 'smart fence: Everything asked.*why="after the results in progress"')) ''
+# A run of the fence still being checked takes F5 after it (one worker per fence); with a search of the fence on
+# its way to Everything (the folder's own watcher asked a moment before), F5 waits for that answer and asks then.
+Check 'F5 asks Everything again (at once, or right after the run in progress)' ($log -match 'smart fence: Everything asked.*why="f5"' -or ($log -match 'it runs again after them.*why="f5"' -and $log -match 'smart fence: Everything asked.*why="after the results in progress"') -or $log -match '(?s)waits for Everything''s answer to another search[^\n]*why="f5".*smart fence: Everything asked') ''
 Check 'fence refresh asks Everything again' ($log -match 'smart fence: Everything asked.*why="cli"') ''
 
 Case 'nothing is dropped or pasted into it, nothing is moved'

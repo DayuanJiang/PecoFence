@@ -123,7 +123,7 @@ impl App {
                 );
             }
             SETUP_NO_WINGET => {
-                let _ = shell::shell_execute(Path::new(DOWNLOAD_PAGE), None, None);
+                super::items::open_detached(DOWNLOAD_PAGE, None, "Everything download", |_| ());
                 self.settings_toast(pecofence_core::i18n::text(
                     "这台电脑没有 winget，已打开 Everything 的下载页面",
                 ));
