@@ -7,12 +7,13 @@
 #   D  a file dragged onto the strip: dropped at once, and after it opened; the fence's menu, 重命名
 #   E  several docked at one edge, 自动高度 while the strip shows, the desktop's icons beside a strip
 #   F  tabs: a fence dropped on the open one, not on the strip; a tab torn off; 标签栏位置 左侧
+#   I  with 收起时缩到标题的宽度: docked from the narrow row, hover, the setting switched, a restart, undocked
 #   H  (free-placement.sh, which can change the screen) another resolution and another scale while docked
 #   G  双击隐藏, 速览, a search in it; a restart with the strip and with it open; dock-top and fence move
 # --var Scale=150 runs at 150 % (free-placement.sh --part ... --steps side-dock.ps1 --var Scale=150).
 # Not in 0.5.6: there `fence set dock` is refused and every part fails at its first check.
 if (-not $Scale) { $Scale = 100 }
-if (-not $Part) { $Part = 'ABCDEFG' }
+if (-not $Part) { $Part = 'ABCDEFGI' }
 $Zoom = [int]$Scale / 100
 function S($v) { return [int]($v * $Zoom) }
 function FWin($t) { return [G]::FindWindowW('PecoFence.Fence', $t) }
@@ -328,6 +329,37 @@ if ($Part -match 'G') {
   FreshWork; Dock 工作 right
   Pf fence set 工作 dock none | Out-Null; Start-Sleep -Milliseconds 1200
   Check 'G 不停靠 opens it where it is' (-not (FenceGet 工作).dock -and (At 工作) -eq (OpenAt right $FY $FW $FH) -and -not (FenceGet 工作).rolledUp) "window $(At 工作) dock=$((FenceGet 工作).dock)"
+}
+
+if ($Part -match 'I') {
+  Pf settings set rollUp.compactRolled true | Out-Null; Start-Sleep -Milliseconds 700
+  foreach ($side in 'left', 'right') {
+    Case "I $side with 收起时缩到标题的宽度"
+    FreshWork
+    $strip = StripAt $side $FY; $open = OpenAt $side $FY $FW $FH
+    Pf fence roll 工作 | Out-Null; Start-Sleep -Milliseconds 900
+    $w = Rect (FWin 工作); $rowW = $w.R - $w.L
+    Check "I $side not docked, it rolls up to a row as wide as its title" ($rowW -gt $StripW -and $rowW -lt $FW) "window $(At 工作)"
+    Dock 工作 $side; Away
+    Check "I $side docked from that row it is the strip, saved at its full size" ((At 工作) -eq $strip -and (Saved 工作) -eq $open) "window $(At 工作), wanted $strip; saved $(Saved 工作), wanted $open"
+    HoverStrip $side ($FY + (S 40)); $at = At 工作; Away
+    Check "I $side the pointer opens it to its full size, and it is the strip again" ($at -eq $open -and (At 工作) -eq $strip) "open $at then $(At 工作)"
+    Pf settings set rollUp.compactRolled false | Out-Null; Start-Sleep -Milliseconds 900; $off = At 工作
+    Pf settings set rollUp.compactRolled true | Out-Null; Start-Sleep -Milliseconds 900
+    Check "I $side the setting switched off and on leaves the strip alone" ($off -eq $strip -and (At 工作) -eq $strip -and (Saved 工作) -eq $open) "off $off on $(At 工作) saved $(Saved 工作)"
+    PfQuit; Start-Pf; Away
+    Check "I $side after a restart it is the strip" ((At 工作) -eq $strip -and (Saved 工作) -eq $open) "window $(At 工作) saved $(Saved 工作)"
+    HoverStrip $side ($FY + (S 40)); $at = At 工作; Away
+    Check "I $side and opens to its full size" ($at -eq $open) "open $at"
+    Pf fence set 工作 dock none | Out-Null; Start-Sleep -Milliseconds 1200; $at = At 工作
+    Pf fence roll 工作 | Out-Null; Start-Sleep -Milliseconds 900
+    $w = Rect (FWin 工作)
+    $edge = if ($side -eq 'left') { $w.L -eq 0 } else { $w.R -eq $work.Right }
+    Check "I $side no longer docked it opens there and rolls up to the row again, at the same edge" ($at -eq $open -and ($w.R - $w.L) -eq $rowW -and $edge) "open $at row $(At 工作), a row was $rowW wide"
+    Pf fence unroll 工作 | Out-Null; Start-Sleep -Milliseconds 900
+    Check "I $side and opens from the row where it was" ((At 工作) -eq $open -and (Saved 工作) -eq $open) "window $(At 工作) saved $(Saved 工作)"
+  }
+  Pf settings set rollUp.compactRolled false | Out-Null; Start-Sleep -Milliseconds 700
 }
 
 if ($Part -match 'H') {
