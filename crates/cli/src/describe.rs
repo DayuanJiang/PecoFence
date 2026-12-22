@@ -678,11 +678,22 @@ mod tests {
         assert_eq!(listed, from_schema);
     }
 
+    /// An example's command: all of it, or what follows `'<input>' | `.
+    fn command_of(example: &str) -> &str {
+        let at = example.find("pecofence-cli ").unwrap_or(0);
+        assert!(at == 0 || example[..at].ends_with("' | "), "{example}");
+        &example[at..]
+    }
+
     #[test]
     fn every_command_has_a_distinct_example_starting_with_the_binary() {
         let mut seen = BTreeSet::new();
         for e in COMMANDS {
-            assert!(e.example.starts_with("pecofence-cli "), "{}", e.command);
+            assert!(
+                command_of(e.example).starts_with("pecofence-cli "),
+                "{}",
+                e.command
+            );
             assert!(
                 e.example.contains(e.command),
                 "{} vs {}",
@@ -757,7 +768,7 @@ mod tests {
     fn every_example_parses() {
         use clap::Parser;
         for e in COMMANDS {
-            let words = shell_words(e.example);
+            let words = shell_words(command_of(e.example));
             assert_eq!(words[0], "pecofence-cli", "{}", e.example);
             crate::cli::Cli::try_parse_from(&words)
                 .unwrap_or_else(|err| panic!("{}: {err}", e.example));
