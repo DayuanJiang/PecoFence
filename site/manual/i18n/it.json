@@ -984,6 +984,8 @@
   "打开后，下次登录时桌面图标不会闪现。PecoFence 没有运行时桌面上没有图标；要恢复，右键桌面选“查看”→“显示桌面图标”": "Con questa opzione attiva le icone non compaiono per un attimo all’accesso successivo. Finché PecoFence non è in esecuzione, il desktop non mostra icone. Per mostrarle di nuovo, fai clic destro sul desktop e scegli «Visualizza» → «Mostra icone del desktop»",
   "在桌面空白处拖出矩形时显示“新建栅栏”按钮": "Mostra il pulsante «Nuovo riquadro» quando si disegna un rettangolo in un’area vuota del desktop",
   "松开鼠标后在矩形旁边显示“新建栅栏”和“在此显示文件夹…”，几秒后消失。关闭后拖出矩形只用来框选": "Al rilascio mostra «Nuovo riquadro» e «Mostra una cartella qui…» accanto al rettangolo; spariscono dopo qualche secondo. Se disattivata, il rettangolo serve solo a selezionare",
+  "在桌面右键菜单里显示“新建栅栏”": "Mostra «Nuovo riquadro» nel menu di scelta rapida del desktop",
+  "在桌面空白处点右键就能新建栅栏。Windows 11 上它在“显示更多选项”里面": "Fai clic con il pulsante destro su un punto vuoto del desktop per creare un riquadro. In Windows 11 è sotto «Mostra altre opzioni».",
   "每个虚拟桌面各用一套栅栏": "Riquadri separati per ogni desktop virtuale",
   "打开后，新建的栅栏只在当前虚拟桌面显示。已有的栅栏不变，可以在栅栏右键菜单或“栅栏”页里改": "Se attivo, un nuovo riquadro è visibile solo sul desktop virtuale corrente. I riquadri esistenti restano come sono; puoi cambiarli dal menu contestuale del riquadro o nella pagina «Riquadri»",
   "功能提示": "Suggerimenti sulle funzioni",

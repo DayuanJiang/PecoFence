@@ -984,6 +984,8 @@
   "打开后，下次登录时桌面图标不会闪现。PecoFence 没有运行时桌面上没有图标；要恢复，右键桌面选“查看”→“显示桌面图标”": "Con esta opción activada, los iconos no aparecen un instante al volver a iniciar sesión. Mientras PecoFence no se ejecuta, el escritorio no muestra iconos. Para volver a mostrarlos, haz clic derecho en el escritorio y elige «Ver» → «Mostrar iconos del escritorio»",
   "在桌面空白处拖出矩形时显示“新建栅栏”按钮": "Mostrar el botón «Nuevo grupo» al dibujar un rectángulo en el escritorio",
   "松开鼠标后在矩形旁边显示“新建栅栏”和“在此显示文件夹…”，几秒后消失。关闭后拖出矩形只用来框选": "Muestra «Nuevo grupo» y «Mostrar una carpeta aquí…» junto al rectángulo al soltar; desaparecen a los pocos segundos. Desactivado, el rectángulo solo selecciona",
+  "在桌面右键菜单里显示“新建栅栏”": "Mostrar «Nuevo grupo» en el menú contextual del escritorio",
+  "在桌面空白处点右键就能新建栅栏。Windows 11 上它在“显示更多选项”里面": "Haz clic derecho en una zona vacía del escritorio para crear un grupo. En Windows 11 está en «Mostrar más opciones».",
   "每个虚拟桌面各用一套栅栏": "Grupos propios en cada escritorio virtual",
   "打开后，新建的栅栏只在当前虚拟桌面显示。已有的栅栏不变，可以在栅栏右键菜单或“栅栏”页里改": "Si está activado, un grupo nuevo solo se muestra en el escritorio virtual actual. Los grupos que ya existen no cambian; puede cambiarlos en el menú contextual del grupo o en la página «Grupos»",
   "功能提示": "Consejos de funciones",

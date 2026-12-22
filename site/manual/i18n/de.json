@@ -984,6 +984,8 @@
   "打开后，下次登录时桌面图标不会闪现。PecoFence 没有运行时桌面上没有图标；要恢复，右键桌面选“查看”→“显示桌面图标”": "Ist die Option aktiviert, blitzen die Symbole bei der nächsten Anmeldung nicht auf. Läuft PecoFence nicht, zeigt der Desktop keine Symbole. Um sie wieder anzuzeigen, klick mit der rechten Maustaste auf den Desktop und wähle „Ansicht“ → „Desktopsymbole anzeigen“",
   "在桌面空白处拖出矩形时显示“新建栅栏”按钮": "Nach dem Aufziehen eines Rechtecks auf dem Desktop die Schaltfläche „Neuer Bereich“ zeigen",
   "松开鼠标后在矩形旁边显示“新建栅栏”和“在此显示文件夹…”，几秒后消失。关闭后拖出矩形只用来框选": "Zeigt nach dem Loslassen neben dem Rechteck „Neuer Bereich“ und „Hier einen Ordner anzeigen…“; sie verschwinden nach ein paar Sekunden. Ausgeschaltet dient das Rechteck nur zur Auswahl",
+  "在桌面右键菜单里显示“新建栅栏”": "„Neuer Bereich“ im Kontextmenü des Desktops zeigen",
+  "在桌面空白处点右键就能新建栅栏。Windows 11 上它在“显示更多选项”里面": "Rechtsklick auf eine freie Stelle des Desktops legt einen Bereich an. Unter Windows 11 steht der Eintrag unter „Weitere Optionen anzeigen“.",
   "每个虚拟桌面各用一套栅栏": "Eigene Bereiche für jeden virtuellen Desktop",
   "打开后，新建的栅栏只在当前虚拟桌面显示。已有的栅栏不变，可以在栅栏右键菜单或“栅栏”页里改": "Wenn aktiviert, wird ein neuer Bereich nur auf dem aktuellen virtuellen Desktop angezeigt. Vorhandene Bereiche bleiben, wie sie sind; ändere sie im Kontextmenü des Bereichs oder auf der Seite „Bereiche“",
   "功能提示": "Funktionstipps",
