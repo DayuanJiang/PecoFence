@@ -382,7 +382,7 @@ pub struct FenceViewState {
     /// Details columns shown (header context menu).
     pub(super) columns_visible: [bool; 3],
     pub(super) col_drag: Option<ColDrag>,
-    /// The fence shown is a folder portal (sort-only: no manual arrangement).
+    /// The fence shows the files in a folder, either at its root or after navigating there.
     pub(super) is_portal: bool,
     /// 便签与待办: the fence shown is a note with this text, drawn in place of items (None =
     /// it shows items).

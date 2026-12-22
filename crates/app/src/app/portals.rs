@@ -413,6 +413,38 @@ impl App {
         }
     }
 
+    /// Keeps folder views and undo records on the same names as the filesystem.
+    pub(super) fn track_folder_rename(
+        &mut self,
+        old: &Path,
+        new: &Path,
+        watched: bool,
+        refresh: &mut Vec<PathBuf>,
+    ) -> bool {
+        let old_id = crate::state::portal_item_id(&old.to_string_lossy());
+        let is_folder = self
+            .state
+            .item(old_id)
+            .or_else(|| {
+                self.state
+                    .item_by_path(old)
+                    .and_then(|id| self.state.item(id))
+            })
+            .is_some_and(|item| item.is_folder);
+        let Some(rename) = crate::state::FolderRename::new(old, new, watched, is_folder) else {
+            return false;
+        };
+        for step in &mut self.undo {
+            step.folder_item_renamed(&rename);
+        }
+        for path in self.portal_forward.values_mut().flatten() {
+            if let Some(new) = rename.rekey_path(path) {
+                *path = new;
+            }
+        }
+        self.state.rename_portal_item(&rename, refresh)
+    }
+
     /// Re-reads only the portals currently showing one of `dirs` (a watcher batch names the
     /// folders it saw; a file operation names its source and destination folders). Folder
     /// comparison is case-insensitive, like NTFS names.
