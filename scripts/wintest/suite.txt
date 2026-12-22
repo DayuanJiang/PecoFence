@@ -192,7 +192,7 @@ plugin-limits3     2   ec2    release plugin-limits3.ps1
 plugin-media-store 1   manual debug   plugin-media-store.ps1 --extra packaging/msix
 plugins-six        3   manual debug   plugins-six.ps1
 smart-filter       1   ec2    release smart-filter.ps1
-# PR #333 (GitHub #332): Ctrl+F and the menu row 筛选… filter an ordinary fence too (pinyin initials, a part of a name, no filter in other fences, Enter keeps it, Esc clears it), typing without Ctrl+F selects by the start of the name as before, and an icon dragged among the matches goes where it is let go.
+# PR #333 (GitHub #332): Ctrl+F and the menu row 筛选… filter an ordinary fence too (pinyin initials, a part of a name, no filter in other fences, Enter keeps it, Esc clears it), typing without Ctrl+F selects by the start of the name as before, the matches of a fence in manual order change places by a drag, and an icon of another fence let go between two matches stands between them.
 fence-search       1   ec2    release instant-fence-search.ps1
 smart-fallback     2   ec2    release smart-fallback.ps1
 smart-idle-log     1   ec2    release smart-idle-log.ps1

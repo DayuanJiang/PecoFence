@@ -4253,10 +4253,7 @@ impl App {
                 fence,
                 items,
                 index,
-            } => {
-                let index = self.unfiltered_index(fence, index);
-                self.reorder_items(fence, &items, index)
-            }
+            } => self.reorder_items(fence, &items, index),
             Command::DropIntoFolder {
                 paths,
                 folder,
