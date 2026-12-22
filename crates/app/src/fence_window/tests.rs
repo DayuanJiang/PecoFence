@@ -402,6 +402,16 @@ fn rolled_count_gives_way_to_a_strip_that_scrolls() {
     assert!(!strip_leaves_count_room(two, exact - 1.0, 0.0, count));
 }
 
+/// The view button's place in a row of tabs (GitHub #310): kept where one tab fits beside it,
+/// from 128 DIPs on, or 144 with a lock glyph. A narrower fence keeps the tab.
+#[test]
+fn a_narrow_row_of_tabs_keeps_a_tab_before_the_view_button() {
+    let keeps =
+        |width, lock_w| strip_leaves_count_room(TAB_MIN_W, width, lock_w, TitleDeco::VIEW_W);
+    assert!(keeps(128.0, 0.0) && !keeps(127.0, 0.0));
+    assert!(keeps(144.0, 16.0) && !keeps(143.0, 16.0));
+}
+
 /// A scrolled title-row strip keeps every pill at its natural width, `TAB_GAP` apart, and the
 /// merge gap opens a slot in it.
 #[test]

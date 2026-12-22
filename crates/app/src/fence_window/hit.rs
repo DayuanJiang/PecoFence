@@ -605,14 +605,19 @@ impl FenceViewState {
 
     /// The title row keeps the view button's place free (`TitleDeco::view`), whether the
     /// button shows or not: in every fence of icons, and in a row of tabs with one such tab,
-    /// so that no tab moves when a tool's tab comes to show. A left tab column has room for
-    /// the button beside its chevron; with 「隐藏数量和箭头」 there is no button.
+    /// so that no tab moves when a tool's tab comes to show. A fence too narrow for one tab
+    /// beside the place keeps the tab. A left tab column has room for the button beside its
+    /// chevron; with 「隐藏数量和箭头」 there is no button.
     fn keeps_view_place(&self) -> bool {
         !self.bare()
             && !self.tabs_on_rail()
             && !self.behavior.hide_count_and_chevron.get()
             && if self.title_row_strip() {
+                // The width the fence opens to, as for the rolled count (`tabs_leave_count_room`).
+                let width = self.expanded_w_px as f32 / self.scale();
+                let (tab, lock_w) = (TAB_MIN_W, self.deco.lock_w());
                 self.tabs.iter().any(|t| !t.tool)
+                    && super::tabs::strip_leaves_count_room(tab, width, lock_w, TitleDeco::VIEW_W)
             } else {
                 !self.shows_tool()
             }
