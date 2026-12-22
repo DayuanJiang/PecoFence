@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A plugin can offer things that a script or a coding agent asks for (pull request #316 by @LunaticGhoulPiano: `pecofence-cli` could list the fences and say which plugin runs in one, but not what that plugin can do). `plugin list` shows the installed plugins and which of them have such methods, `plugin describe <plugin>` what each method does, its arguments and its result, and `plugin call <plugin> <method> --fence <fence>` calls one and prints what the plugin answers. A plugin names its methods in `plugin.json` and answers with `pf.methods.handle` in `main.js` or its page ([PLUGIN-METHODS.md](docs/PLUGIN-METHODS.md)); a plugin without them stays as it is.
+  - A call does what the plugin's own permissions allow and counts as no click. PecoFence checks the arguments before the plugin gets them and the answer before it is printed. A rolled-up or hidden fence answers too.
+  - A handler that does not answer ends the call after `--timeout` with an error, and the fences go on meanwhile. At most four calls wait at a time, so every other command still gets through.
+  - `pecofence-plugin-check` calls each method of a light plugin once and fails when it has no handler or its answer does not fit.
+  - For the desktop tests: `plugin-methods.ps1`, the line `plugin-methods` (83 checks). Unit tests: `a_call_is_checked_and_told_where_it_is_wrong`, `a_schema_that_would_not_be_checked_is_refused`, `many_method_calls_wait_for_the_plugins_time`.
+
 ## 0.5.6
 
 - Other programs' right-click menu entries and property pages no longer run inside PecoFence (reports of an extension that ended PecoFence or froze it: GitHub #167 by @dudantas, #178 by @Jjiaoziao, feedback #97, #269, #276, #298; the TortoiseSVN crash below). Windows loads the menu extensions and property pages of the installed programs into whatever program asks for a file's right-click menu or its 属性. That program was PecoFence, so an extension that crashed ended PecoFence (the watchdog started it again, with Windows' entries off), and one that hung stopped every fence for about 35 seconds until PecoFence ended itself. A new program beside `pecofence.exe` takes them now: `pecofence-shell.exe`, the shell helper (in Task Manager: "PecoFence helper").
