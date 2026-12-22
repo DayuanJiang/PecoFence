@@ -11,7 +11,8 @@
 //! A right-click on a row highlights it and shows its actions at the pointer, as in Explorer;
 //! a right-click on the typed text gives the text box's own menu. The row or type tab under
 //! the pointer gets a hover fill (it fades in and out as a fence item's), a row also the hand:
-//! a click opens it as Enter does. The highlighted row stays where the keys put it. A
+//! a click opens it as Enter does, and a drag takes its file along, to a fence or to the window
+//! under the box, which fades away meanwhile. The highlighted row stays where the keys put it. A
 //! whole-computer row whose folder is too long for the line keeps the drive and the last
 //! folders (the middle gives way to "…"); the pointer resting on such a row shows the full
 //! path in a tip, as Explorer's infotips.
@@ -33,6 +34,7 @@
 use crate::commands::{Command, CommandQueue};
 use pecofence_core::rules::TypeCategory;
 use pecofence_core::type_filter;
+use pecofence_core::{FenceId, ItemId};
 use pecofence_platform::com::{StaGuard, StaSender, sta_channel};
 use pecofence_platform::fileinfo::{self, FileIcon};
 use pecofence_platform::paint::{self, Align, Font};
@@ -157,6 +159,26 @@ pub struct Row {
     pub shortcut: Option<u8>,
     /// An action row's glyph (Segoe Fluent), drawn in the accent where a file has its icon.
     pub glyph: Option<&'static str>,
+    /// What a drag of the row carries; None for a row without a file (an action, This PC).
+    pub file: Option<FoundFile>,
+}
+
+/// The file of a row, as a drag out of the list carries it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundFile {
+    pub path: PathBuf,
+    /// The icon of a fence's row and the fence it is in: dragged like that icon itself.
+    pub icon: Option<(FenceId, ItemId)>,
+}
+
+/// A left button held on a row: let go over it, it opens; past the drag threshold its file is
+/// dragged (feedback #306).
+struct RowPress {
+    at: (i32, i32),
+    row: usize,
+    /// The row's own: results that come in while the button is down can move it.
+    name: String,
+    file: Option<FoundFile>,
 }
 
 /// What the pointer can be over: a result row or a type tab (their indices).
@@ -379,6 +401,7 @@ struct Session {
     /// longer text needs.
     status_room: i32,
     rows: Vec<Row>,
+    press: Option<RowPress>,
     selected: Option<usize>,
     /// How many results the search has in all (more than the rows shown).
     total: usize,
@@ -471,6 +494,17 @@ impl Session {
 
     fn row_at(&self, y: i32) -> Option<usize> {
         self.row_spans.iter().position(|&(t, b)| y >= t && y < b)
+    }
+
+    /// The row to open when the button that `press` held comes up at (`x`, `y`): the pressed
+    /// one, where it is by now. None when the pointer has left it or its result is gone.
+    fn released_row(&self, press: &RowPress, x: i32, y: i32) -> Option<usize> {
+        if x < 0 || x >= self.w || self.row_at(y) != Some(press.row) {
+            return None;
+        }
+        self.rows
+            .iter()
+            .position(|r| r.name == press.name && r.file == press.file)
     }
 
     /// The highlight is on the first row of the whole list.
@@ -637,6 +671,46 @@ fn set_hover(hwnd: HWND, at: Option<(i32, i32)>) {
         }
         restart_tip(s, hwnd);
         tracing::debug!(over = ?target, left = ?left.map(|(t, _)| t), animate, "search: the pointer is over another row or tab");
+    });
+}
+
+/// The pointer, a button held on a row, is at `at`: the file to drag once it is past the drag
+/// threshold. The press is then no click any more.
+fn row_dragged(at: (i32, i32)) -> Option<FoundFile> {
+    ACTIVE.with(|a| {
+        let mut a = a.try_borrow_mut().ok()?;
+        let press = &mut a.as_mut()?.press;
+        let p = press.as_ref()?;
+        let (tx, ty) = window::drag_threshold();
+        let moved = (at.0 - p.at.0).abs() > tx || (at.1 - p.at.1).abs() > ty;
+        if !moved || p.file.is_none() {
+            return None;
+        }
+        press.take()?.file
+    })
+}
+
+/// A file is being dragged during the Peek, out of the list or out of a fence: the box fades
+/// away over what may be the drop's target, and an invisible box lets the pointer through. It
+/// is back when the drag ends in the Peek.
+pub fn set_dragging(on: bool) {
+    ACTIVE.with(|a| {
+        let Ok(mut a) = a.try_borrow_mut() else {
+            return;
+        };
+        let Some(s) = a.as_mut().filter(|s| s.revealed) else {
+            return;
+        };
+        let hwnd = s.window.hwnd();
+        s.alpha_to = if on { 0.0 } else { 1.0 };
+        if sysparams::client_area_animation() {
+            s.alpha_tick = Instant::now();
+            window::set_timer(hwnd, TIMER_FADE, 15);
+        } else {
+            s.alpha = s.alpha_to;
+            window::set_layered_alpha(hwnd, (s.alpha * 255.0) as u8);
+        }
+        tracing::debug!(on, "search box: out of the way of a drag");
     });
 }
 
@@ -951,7 +1025,15 @@ fn build(text: &str, queue: CommandQueue, dark: bool, avoid: &[RECT]) -> Option<
                         Some(0)
                     }
                     msg::WM_MOUSEMOVE => {
-                        set_hover(hwnd, Some((msg::lo_i16(lparam), msg::hi_i16(lparam))));
+                        let at = (msg::lo_i16(lparam), msg::hi_i16(lparam));
+                        if let Some(file) = row_dragged(at) {
+                            // No borrow is held: Windows' drag loop runs until the release.
+                            window::release_capture();
+                            set_hover(hwnd, None);
+                            crate::fence_window::found_file_drag_out(hwnd, &queue, &file);
+                            return Some(0);
+                        }
+                        set_hover(hwnd, Some(at));
                         window::track_mouse_leave(hwnd);
                         Some(0)
                     }
@@ -1004,10 +1086,52 @@ fn build(text: &str, queue: CommandQueue, dark: bool, avoid: &[RECT]) -> Option<
                             set_tab(t, "click");
                             return Some(0);
                         }
-                        let row = ACTIVE.with(|a| a.try_borrow().ok()?.as_ref()?.row_at(y));
+                        // The row opens at the release, so that its file can be dragged.
+                        let pressed = ACTIVE.with(|a| {
+                            let mut a = a.try_borrow_mut().ok()?;
+                            let s = a.as_mut()?;
+                            let row = s.row_at(y)?;
+                            let r = s.rows.get(row)?;
+                            s.press = Some(RowPress {
+                                at: (x, y),
+                                row,
+                                name: r.name.clone(),
+                                file: r.file.clone(),
+                            });
+                            Some(())
+                        });
+                        if pressed.is_some() {
+                            window::set_capture(hwnd);
+                        }
+                        Some(0)
+                    }
+                    msg::WM_LBUTTONUP => {
+                        let (x, y) = (msg::lo_i16(lparam), msg::hi_i16(lparam));
+                        let (pressed, row) = ACTIVE
+                            .with(|a| {
+                                let mut a = a.try_borrow_mut().ok()?;
+                                let s = a.as_mut()?;
+                                let press = s.press.take()?;
+                                Some((true, s.released_row(&press, x, y)))
+                            })
+                            .unwrap_or((false, None));
+                        if pressed {
+                            // Sends WM_CAPTURECHANGED now: the press is taken already.
+                            window::release_capture();
+                        }
                         if let Some(row) = row {
                             queue.push(Command::PeekSearchOpenRow(row));
                         }
+                        Some(0)
+                    }
+                    msg::WM_CAPTURECHANGED => {
+                        ACTIVE.with(|a| {
+                            if let Ok(mut a) = a.try_borrow_mut()
+                                && let Some(s) = a.as_mut()
+                            {
+                                s.press = None;
+                            }
+                        });
                         Some(0)
                     }
                     // DefWindowProc sends it on a right-click's button up (screen point). A row
@@ -1134,6 +1258,7 @@ fn build(text: &str, queue: CommandQueue, dark: bool, avoid: &[RECT]) -> Option<
         status: String::new(),
         status_room: px(STATUS_W),
         rows: Vec::new(),
+        press: None,
         selected: None,
         total: 0,
         row_spans: Vec::new(),

@@ -318,6 +318,7 @@ impl FenceWindow {
             expanded_w_px: bounds.right - bounds.left,
             column_collapsed: false,
             compact_collapsed: false,
+            compact_align: HorizontalAnchor::Left,
             _target: target,
             root,
             idle_layer,
@@ -387,7 +388,7 @@ impl FenceWindow {
             row_bottom,
             anim_upward: row_bottom,
             content_cut: std::cell::Cell::new(None),
-            root_anchor: std::cell::Cell::new(None),
+            root_anchor: std::cell::Cell::new((None, None)),
             steps_held: std::cell::Cell::new(0),
             once: std::cell::Cell::new(None),
             backdrop_override: None,
@@ -1059,8 +1060,12 @@ impl FenceWindow {
                 } else {
                     rect.bottom = rect.top + rolled_h;
                 }
-                if v.narrowed() {
+                if v.column_collapsed {
                     rect.right = rect.left + v.rolled_w_px();
+                } else if v.compact_collapsed {
+                    let rw = v.rolled_w_px();
+                    rect.left = left_for_width(v.compact_align, &rect, rw);
+                    rect.right = rect.left + rw;
                 }
             } else {
                 rect.bottom = rect.top + expanded_h;
@@ -2806,7 +2811,10 @@ impl FenceWindow {
                     r.top
                 };
                 let on_row = pt.y >= row_top && pt.y < row_top + v.title_h_px();
-                v.compact_hold = v.peek_blocked && on_row && v.compacts();
+                let cw = v.compact_w_px();
+                let cleft = left_for_width(v.compact_align, &r, cw);
+                let leaves_pointer = pt.x < cleft || pt.x >= cleft + cw;
+                v.compact_hold = v.peek_blocked && on_row && v.compacts() && leaves_pointer;
                 tracing::debug!(
                     fence = %v.fence_id,
                     blocked = v.peek_blocked,
@@ -2873,16 +2881,17 @@ impl FenceWindow {
         v.height_target_px().map(|h| (h, v.anim_upward))
     }
 
-    /// How far the fence reaches beyond `resting_rect` once it opens, to the right and below:
+    /// How far the fence reaches beyond `resting_rect` once it opens, to the left, right and below:
     /// a rolled-up fence whose title row is its top edge (no 向上展开) opens downward to its
-    /// expanded height, and one collapsed to its left tab column also to its expanded width.
-    /// Placement keeps that whole room inside the work area (`clearance::landing_spot`).
-    pub fn open_hang_px(&self) -> (i32, i32) {
+    /// expanded height, and one narrowed to its left tab column or compact title row opens to its
+    /// expanded width on its anchored side. Placement keeps that whole room inside the work area
+    /// (`clearance::landing_spot`).
+    pub fn open_hang_px(&self) -> crate::layout::clearance::OpenHang {
         let rest = self.resting_rect();
         self.view
             .borrow()
             .as_ref()
-            .map_or((0, 0), |v| v.open_hang_px(&rest))
+            .map_or_else(Default::default, |v| v.open_hang_px(&rest))
     }
 
     /// Title-row height and the height the window settles at: the title row while it is rolled
@@ -2924,11 +2933,12 @@ impl FenceWindow {
         })
     }
 
-    /// Window rect, as wide as the fence expands to while it is collapsed to its left tab column:
-    /// the room automatic placement keeps clear.
+    /// Window rect, as wide as the fence expands to while it is collapsed to its left tab column
+    /// or a compact title row: the room automatic placement keeps clear.
     pub fn footprint_rect(&self) -> RECT {
         let mut r = self.rect();
-        if let Some(ew) = self.collapsed_expanded_width_px() {
+        if let Some((ew, align)) = self.collapsed_expanded_span_px() {
+            r.left = left_for_width(align, &r, ew);
             r.right = r.left + ew;
         }
         r
@@ -2944,12 +2954,38 @@ impl FenceWindow {
         });
     }
 
-    /// Width the window expands to while it is collapsed to its left tab column or rolled to
-    /// a compact title row (None otherwise: the window has its expanded width).
-    pub fn collapsed_expanded_width_px(&self) -> Option<i32> {
+    /// Width the window expands to and the side edge it keeps while it is narrower: collapsed to
+    /// its left tab column (`Left`), rolled to a compact title row (`compact_align`), or on its
+    /// way back from one of them (the edge that opening keeps).
+    pub fn collapsed_expanded_span_px(&self) -> Option<(i32, HorizontalAnchor)> {
         let guard = self.view.try_borrow().ok()?;
         let v = guard.as_ref()?;
-        v.narrowed().then_some(v.expanded_w_px)
+        if v.column_collapsed {
+            Some((v.expanded_w_px, HorizontalAnchor::Left))
+        } else if v.compact_collapsed {
+            Some((v.expanded_w_px, v.compact_align))
+        } else {
+            let opening = v.roll_anim.as_ref().and_then(|a| a.width);
+            opening.map(|a| (v.expanded_w_px, a.align))
+        }
+    }
+
+    /// Width the window expands to while it is narrower (None otherwise: it has that width).
+    pub fn collapsed_expanded_width_px(&self) -> Option<i32> {
+        self.collapsed_expanded_span_px().map(|(ew, _)| ew)
+    }
+
+    /// Rolled to its title row's natural width (`rollUp.compactRolled`), not a left tab column.
+    pub fn is_compact_collapsed(&self) -> bool {
+        self.view
+            .try_borrow()
+            .ok()
+            .is_some_and(|g| g.as_ref().is_some_and(|v| v.compact_collapsed))
+    }
+
+    /// The side edge the row keeps with `rollUp.compactRolled`, as saved (`AppState::fence_side`).
+    pub fn set_compact_align(&self, align: HorizontalAnchor) {
+        self.with_view(|v| v.compact_align = align);
     }
 
     /// A rolled fence whose tabs changed (added, removed, renamed, or 标签栏位置 switched), or
@@ -2957,13 +2993,20 @@ impl FenceWindow {
     /// left tab column it is collapsed to, its title row as wide as it needs, or its title row
     /// at the expanded width. Returns the new window rect when it changed.
     pub fn settle_rolled_size(&self) -> Option<RECT> {
-        let (w, h, upward) = {
+        let (w, h, upward, prev_span, now_column, now_compact, align) = {
             let mut guard = self.view.borrow_mut();
             let v = guard.as_mut()?;
             if !v.rolled_up || v.peeking || v.roll_anim.is_some() || v.retired {
                 return None;
             }
             let (cur_w, _) = window::window_rect_size(v.hwnd);
+            let prev_span = if v.column_collapsed {
+                Some((v.expanded_w_px, HorizontalAnchor::Left, true))
+            } else if v.compact_collapsed {
+                Some((v.expanded_w_px, v.compact_align, false))
+            } else {
+                None
+            };
             let w = if v.tabs_on_rail() {
                 v.rail_dip = v.measure_rail_w();
                 v.rail_px()
@@ -2974,32 +3017,65 @@ impl FenceWindow {
             } else {
                 cur_w
             };
-            v.column_collapsed = v.tabs_on_rail();
-            v.compact_collapsed = v.compacts();
-            (w, v.rolled_h_px(), v.row_bottom)
+            let now_column = v.tabs_on_rail();
+            let now_compact = v.compacts();
+            v.column_collapsed = now_column;
+            v.compact_collapsed = now_compact;
+            (
+                w,
+                v.rolled_h_px(),
+                v.row_bottom,
+                prev_span,
+                now_column,
+                now_compact,
+                v.compact_align,
+            )
         };
         let r = self.rect();
-        if (r.right - r.left, r.bottom - r.top) == (w, h) {
+        // Its open rect, and the new row in it.
+        let mut open = r;
+        if let Some((ew, prev_align, _)) = prev_span {
+            open.left = left_for_width(prev_align, &r, ew);
+            open.right = open.left + ew;
+        }
+        let left = if now_compact && !now_column {
+            left_for_width(align, &open, w)
+        } else {
+            open.left
+        };
+        let top = top_for_height(upward, &r, h);
+        if (r.left, r.top, r.right - r.left, r.bottom - r.top) == (left, top, w, h) {
             return None;
         }
-        let top = top_for_height(upward, &r, h);
+        let was_column = prev_span.is_some_and(|(_, _, col)| col);
+        let anim_align = if now_column {
+            HorizontalAnchor::Left
+        } else {
+            align
+        };
         // Only the width changes (the row narrows to its title once the pointer has left it, a
         // name got longer): the row travels there as it does when the fence rolls up, where
         // it took its new width in one frame. The rect it is on its way to is the one to keep.
-        if r.bottom - r.top == h {
+        // Switching between a left tab column and a non-left compact row jumps across the
+        // expanded span, so snap directly instead of tweening against one edge.
+        if r.bottom - r.top == h
+            && (was_column == now_column || anim_align == HorizontalAnchor::Left)
+        {
             let mut travels = false;
-            self.with_view(|v| travels = v.start_rolled_width_anim(r.right - r.left, w));
+            self.with_view(|v| {
+                travels = v.start_rolled_width_anim(r.right - r.left, w, anim_align);
+            });
             if travels {
                 return Some(RECT {
-                    left: r.left,
+                    left,
                     top,
-                    right: r.left + w,
+                    right: left + w,
                     bottom: top + h,
                 });
             }
         }
         // No borrow held: WM_SIZE lays the panels out at the new size.
-        let _ = self.window.set_bounds(r.left, top, w, h);
+        let _ = self.window.set_bounds(left, top, w, h);
         self.with_view(|v| v.update_shadow_now());
         Some(window::window_rect(self.hwnd()))
     }
@@ -3028,7 +3104,8 @@ impl FenceWindow {
     /// Moves the window to `to` with a glide from where it is now (167 ms, decelerate): a
     /// fence let go a little over another one arrives at its free spot instead of jumping
     /// there. False when the caller should place it at once: animations off, a hidden window,
-    /// another size, or 2 px or less to go.
+    /// another size, 2 px or less to go, or a roll that moves its left edge at every step (a row at
+    /// the right opens or closes): both would set where the window is.
     pub fn glide_to(&self, to: RECT) -> bool {
         self.end_zoom();
         self.start_glide(to, motion::FAST, Curve::Decelerate, true)
@@ -3042,13 +3119,21 @@ impl FenceWindow {
             r.right - r.left == to.right - to.left && r.bottom - r.top == to.bottom - to.top;
         let far = (to.left - r.left).abs() > 2 || (to.top - r.top).abs() > 2;
         self.view.borrow_mut().as_mut().is_some_and(|v| {
-            let glide =
-                same_size && far && v.motion.enabled() && !v.retired && desktop::is_visible(hwnd);
+            let left_moves = (v.roll_anim.as_ref())
+                .and_then(|a| a.width)
+                .is_some_and(|w| w.align != HorizontalAnchor::Left);
+            let glide = same_size
+                && far
+                && !left_moves
+                && v.motion.enabled()
+                && !v.retired
+                && desktop::is_visible(hwnd);
             tracing::debug!(
                 fence = %v.fence_id,
                 from = ?(r.left, r.top),
                 to = ?(to.left, to.top),
                 same_size,
+                left_moves,
                 glide,
                 by_user = notify,
                 "fence goes to its landing place"

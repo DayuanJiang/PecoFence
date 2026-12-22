@@ -4,6 +4,10 @@
 # to scroll: every tab is where it is in the open fence. Tabs that fit keep the count beside them.
 # With rollUp.compactRolled (a rolled row only as wide as it needs) on and off.
 trap { PfTrap $_; continue }
+# A strip that fills its row ends 24 DIPs before the chevron's room: the row keeps a handle to
+# move the fence by (feedback #286 point 7). --var Handle=0 for a build without the handle.
+if (-not (Get-Variable Handle -ErrorAction SilentlyContinue)) { $Handle = 24 }
+$Handle = [int]$Handle
 
 function RtRects($d) { return (@($d.rects) | ForEach-Object { "$([math]::Round($_[0]))+$([math]::Round($_[1]))" }) -join ' ' }
 function RtCount($d) { return ($d.raw -match ' rolled_count=true') }
@@ -43,7 +47,7 @@ RtLastTab 'Alpha'
 $open = DumpOf 'Alpha'
 $last = $open.rects[4][0] + $open.rects[4][1]
 # 28 for the view button's place (GitHub #310) and 44 for the chevron's.
-Check 'open: the strip is longer than its room and ends 72 px before the right edge' ($open.ntabs -eq 5 -and $open.rects[0][0] -lt 8 -and [math]::Abs($last - ($open.cw - 72)) -lt 1.5) "rects=$(RtRects $open) cw=$($open.cw)"
+Check "open: the strip is longer than its room and ends $(72 + $Handle) px before the right edge" ($open.ntabs -eq 5 -and $open.rects[0][0] -lt 8 -and [math]::Abs($last - ($open.cw - 72 - $Handle)) -lt 1.5) "rects=$(RtRects $open) cw=$($open.cw)"
 RtRow $open 'crowded-open' | Out-Null
 RtRoll 'Alpha' $true
 $rolled = DumpOf 'Alpha'
@@ -75,6 +79,7 @@ Pf settings set rollUp.compactRolled true | Out-Null
 Start-Sleep -Milliseconds 1200
 $wcompact = DumpOf 'Wide'
 RtRow $wcompact 'fits-rolled-compact' | Out-Null
-$need = 8 + $wopen.rects[1][0] + $wopen.rects[1][1] - 8 + 44 + 64
-Check 'compactRolled: the row is as wide as the tabs, the count and the chevron' ((RtCount $wcompact) -and [math]::Abs($wcompact.cw - $need) -le 2) "cw=$($wcompact.cw) tabs + count + chevron=$need"
+$need = 8 + $wopen.rects[1][0] + $wopen.rects[1][1] - 8 + 44 + 64 + $Handle
+Check 'compactRolled: the row is as wide as the tabs, the handle after them, the count and the chevron' ((RtCount $wcompact) -and [math]::Abs($wcompact.cw - $need) -le 2) "cw=$($wcompact.cw) tabs + handle + count + chevron=$need"
+Check 'compactRolled: both tabs are where they are in the open fence, none is cut' ((RtRects $wcompact) -eq (RtRects $wopen)) "rolled=$(RtRects $wcompact) open=$(RtRects $wopen)"
 Pf settings set rollUp.compactRolled false | Out-Null

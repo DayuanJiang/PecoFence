@@ -1093,6 +1093,8 @@ impl App {
             "titleOnHover": title_on_hover,
             "transparentOnHover": h.appearance.as_ref().is_some_and(|a| a.transparent_on_hover),
             "hideWhenEmpty": f.hide_when_empty,
+            // 新栅栏也用这些设置: new fences look like this one now.
+            "likeNewFences": self.state.config.settings.is_like_new_fences(f, h),
             "desktopLayout": f.desktop_layout,
             "freePlacement": f.free_placement,
             "openFoldersInside": f.open_folders_inside,
@@ -1255,7 +1257,7 @@ impl App {
         self.fits_at_once = false;
         let placed = put_back.len();
         for (id, rect) in put_back {
-            self.put_fence_at(id, rect);
+            self.put_fence_at(id, rect, None);
         }
         if placed > 0 {
             self.reflow_pushed();
@@ -1285,6 +1287,40 @@ impl App {
         {
             pecofence_core::usage::event_named("settings.fence", option);
         }
+        self.push_settings_state();
+    }
+
+    /// `{"type":"setNewFences","id":…}` from the page: fences made from now on take the 外观 and
+    /// 布局 of that fence (新栅栏也用这些设置); `id` null (恢复默认): the built-in ones again. The
+    /// fences that exist keep theirs.
+    pub(super) fn on_set_new_fences(&mut self, v: &serde_json::Value) {
+        let id = v.get("id").and_then(|i| i.as_str());
+        let mut settings = self.state.config.settings.clone();
+        let what = match id.map(uuid::Uuid::parse_str) {
+            None => {
+                settings.drop_new_fences();
+                "new_fences_default"
+            }
+            Some(id) => {
+                let fence = id.ok().and_then(|id| self.state.fence(id));
+                let Some(fence) = fence else {
+                    tracing::warn!("settings: new fences like a fence that is gone");
+                    return;
+                };
+                let window = self.state.fence(self.state.host_of(fence.id));
+                settings.take_new_fences(fence, window.unwrap_or(fence));
+                "new_fences"
+            }
+        };
+        tracing::info!(
+            what,
+            fence = id,
+            look = ?settings.new_fences.as_ref().map(|n| &n.appearance),
+            view = ?settings.new_fence_view(),
+            "settings: what new fences look like"
+        );
+        self.apply_settings(settings, "settings");
+        pecofence_core::usage::event_named("settings.fence", what);
         self.push_settings_state();
     }
 

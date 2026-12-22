@@ -254,17 +254,18 @@ impl Motion {
         v.set_scale(Vector3::new(s, s, 1.0));
     }
 
-    /// Glues `v` to the lower edge of its parent: its origin stands `height` px above that edge,
-    /// whatever height the parent has when the compositor draws it (for a window's root visual:
-    /// the window's height of that refresh). A window that grows or shrinks at its top edge
-    /// keeps a picture drawn for another height where it was on the screen, also when the
-    /// window's new size reaches the screen before the next picture does. `None`: back at the
-    /// parent's top edge.
-    pub fn anchor_bottom(&self, v: &Visual, height: Option<f32>) -> Result<()> {
+    /// Glues `v` to the lower edge of its parent (`height`) or to its right one (`width`): its
+    /// origin stands that many px above or left of the edge, whatever size the parent has when
+    /// the compositor draws it (for a window's root visual: the window's size of that refresh). A
+    /// window that grows or shrinks at its top or left edge keeps a picture drawn for another
+    /// size where it was on the screen, also when the window's new size reaches the screen before
+    /// the next picture does. `None`: back at the parent's top or left edge.
+    pub fn anchor_far(&self, v: &Visual, width: Option<f32>, height: Option<f32>) -> Result<()> {
         let visual = raw_visual(v)?;
-        let (rel, y) = height.map_or((0.0, 0.0), |h| (1.0, -h));
-        visual.SetRelativeOffsetAdjustment(Vector3::new(0.0, rel, 0.0))?;
-        visual.SetOffset(Vector3::new(0.0, y, 0.0))
+        let far = |size: Option<f32>| size.map_or((0.0, 0.0), |s| (1.0, -s));
+        let ((rel_x, x), (rel_y, y)) = (far(width), far(height));
+        visual.SetRelativeOffsetAdjustment(Vector3::new(rel_x, rel_y, 0.0))?;
+        visual.SetOffset(Vector3::new(x, y, 0.0))
     }
 
     pub fn clear_clip(&self, v: &Visual) -> Result<()> {

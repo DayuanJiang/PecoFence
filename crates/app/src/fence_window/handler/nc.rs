@@ -1371,7 +1371,7 @@ pub(super) fn on_moving(
             g.as_ref()
                 .map(|v| (v.theme.corner_radius, v.open_hang_px(rect)))
         })
-        .unwrap_or((8.0, (0, 0)));
+        .unwrap_or((8.0, crate::layout::clearance::OpenHang::default()));
     update_drag_feedback(behavior, hwnd, rect, hang, merge, &guides, radius);
     // Over another fence's title the drop makes this fence a tab there, where a few pixels
     // lower it lands beside it: both showed the same white outline. Now the dragged fence

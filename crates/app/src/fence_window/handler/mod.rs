@@ -9,6 +9,8 @@ mod mouse_move;
 mod nc;
 mod timers;
 
+pub(crate) use mouse_move::found_file_drag_out;
+
 /// Grants the fence the focus session (SetForegroundWindow) and reconciles the optimistic
 /// accent the click already painted: a WS_EX_NOACTIVATE tool window the system refuses to
 /// activate never receives WM_ACTIVATE, so without this check its selection would stay in

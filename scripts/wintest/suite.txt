@@ -33,6 +33,13 @@ tools-030          2   ec2    debug   030-tools.ps1
 everything-15      2   manual debug   030-everything15.ps1
 tabs               4   ec2    release holdout-tabs.ps1
 tabs-compact       2   ec2    release tabs-column-compact.ps1
+# GitHub #344 (pull request #351): with 收起时缩到标题的宽度 on, a rolled-up fence at the right of the screen keeps its right edge, one at the left or in the middle its left edge. A: every step of the roll-up, the opening under the pointer, 向上展开 on the taskbar, a column of names of different lengths, the arrow and a double click, in both styles; B: the row dragged to nine places from the left to the right, opened and rolled up, and a restart; C: a longer name, the switch, the command line, Ctrl+Z (also while the fence opens under the pointer), two rows dragged together, a fence dragged while the pointer holds it open, tabs in a column on the left.
+compact-side-A     3   ec2    release gh344-compact-side.ps1         --var Part=A
+compact-side-B     3   ec2    release gh344-compact-side.ps1         --var Part=B
+compact-side-C     2   ec2    release gh344-compact-side.ps1         --var Part=C
+# D: the right end of such a fence in every frame on the screen while it rolls up and opens, also with the first six pictures left out (the picture stands on the window's right edge).
+compact-side-D     2   ec2    release gh344-compact-side.ps1         --var Part=D
+compact-side-150   4   resize release free-placement.ps1             --part A --steps gh344-compact-side.ps1 --var Scale=150
 # Feedback #221: a rolled strip that scrolls takes the item count's room; tabs that fit keep it.
 fb221-rolled-tabs  1   ec2    release fb221-rolled-tabs.ps1
 users-day          4   signed release holdout-day.ps1                --extra @installers
@@ -371,10 +378,18 @@ polish-push-room   2   ec2    release polish-fence-motion.ps1        --var Part=
 polish-drop-glide  1   ec2    release polish-fence-motion.ps1        --var Part=C
 stack-expand-207   2   ec2    release 207-stack-expand.ps1
 tab-fit-208        1   ec2    release 208-tab-fit.ps1
+# Feedback #286 point 7: six tabs in a fence 280 DIPs wide. The title row keeps 24 DIPs before the chevron that move the fence (a real drag from there moves it and tears no tab off), a click on a tab still shows it, the tab shown is whole before the handle, and two tabs that fit in a wide fence stand where they stood. Three checks fail on a build without the change (no caption before the chevron; the drag tears a tab off).
+tab-row-handle     2   ec2    release fb286-tab-row-handle.ps1
+# The same at 150 % (a session of 2400x1350).
+tab-row-handle-150 3   resize release free-placement.ps1             --part C --steps fb286-tab-row-handle.ps1 --var Scale=150
 # Feedback #385: 标签页颜色 on 「跟随色调」 is the window's 色调 for every tab, also when it is chosen on another tab's page; a tab's own colour and the tint a fence brings into the window stay. Tabs along the top, and in a left column.
 tab-colour         1   ec2    release fb385-tab-colour.ps1
 tab-colour-left    1   ec2    release fb385-tab-colour.ps1           --var Bar=left
 polish-lock-edges  2   ec2    release polish-lock-edges.ps1
+# Feedback #143 point 1: 「锁定位置和大小」 also holds the tabs. Not locked, a drag along the row moves a tab and a drag down tears it off, as before; locked, both leave the tabs where they are and the pressed tab is the one shown, and the tab menu's entry still splits a tab out. The tab of a tool, the fence rolled up, the tabs in a column on the left and another fence dropped on the locked fence's title too. Eight checks fail on a build without the change (the drags reorder and tear off in a locked fence too).
+locked-tabs        2   ec2    release fb143-locked-tabs.ps1
+# The same at 150 % (a session of 2400x1350).
+locked-tabs-150    3   resize release free-placement.ps1             --part C --steps fb143-locked-tabs.ps1 --var Scale=150
 polish-metrics     2   ec2    release polish-metrics.ps1
 polish-quit-name   1   ec2    release polish-quit-namebox.ps1
 # PecoFence is asked to close (what Windows sends at the end of the session, or when an installer or a package update wants it closed) while a box that takes typing is open: a fence title's name box, an icon's name box, a light plugin's one-line box, box of several lines and number box (typed in on the fence itself, and as the popup with tools.ownEditor off), date picker and colour dialog, a note's editor, a fence's filter box. It ends within 5 s with exit code 0 (with the filter box, 0.4.0 to 0.5.6 stayed for 90 s without a window, ended with 0xC0000409 and the watchdog started it again; the builds of 0.5.7 did the same with every name box and plugin box).
@@ -1022,3 +1037,18 @@ fence-page-batch   6   ec2    debug   fence-page-batch.ps1
 settings-lists     4   ec2    debug   gh350-drop-down.ps1
 # The same at 150 %.
 fence-page-batch-150 7 resize debug   free-placement.ps1             --part C --steps fence-page-batch.ps1 --var Scale=150
+# 新栅栏也用这些设置 (feedback #286 point 1, #293, #279 point 2): the look and layout of one fence are kept for the fences made later. The row on Settings › 栅栏 over CDP, every way a fence is made, a tab torn off, 默认图标大小, a restart, an export and an import, several fences edited together, 恢复默认. A build before it has no such row (A2 on fail).
+new-fences         4   ec2    debug   fb286-new-fences.ps1
+# The same at 150 % (a session of 2400x1350).
+new-fences-150     5   resize debug   free-placement.ps1             --part A --steps fb286-new-fences.ps1 --var Scale=150
+# The kept settings in the released 0.5.6 and back: run.sh --extra <the files of its portable zip>, debug build.
+new-fences-056     2   manual debug   fb286-new-fences.ps1           --var Part=O
+# GitHub #269 point 5, #310 point 3: 栅栏间距 0.5 px is one screen pixel at every scale: dragged beside, under and to the screen's edge, made with --right-of, after a restart, pushed; a gap of 1 is two pixels at 150 %.
+one-pixel-gap      2   ec2    release gh269-one-pixel-gap.ps1
+one-pixel-gap-150  3   resize release free-placement.ps1             --part A --steps gh269-one-pixel-gap.ps1 --var Scale=150
+# The setting in the released 0.5.6 (run.sh --extra <the files of its portable zip>): it reads the file as a gap of 1, and refuses one with gapPx 0.5.
+one-pixel-gap-056  1   manual release gh269-one-pixel-gap.ps1        --var Part=O
+# Feedback #306 point 1: a file is dragged straight out of the Peek's search list, onto a folder window under the box, another fence and the desktop, from a fence, a folder fence and the whole computer; Esc and a drop on the taskbar; a row opens at the release; the box is away during any drag of a Peek. Needs Everything. A build before it opens the row at the press (A1 on fail).
+search-drag        4   ec2    release fb306-search-drag.ps1
+search-drag-ctrl   4   ec2    release fb306-search-drag.ps1          --var Open=ctrl
+search-drag-150    5   resize release free-placement.ps1             --part A --steps fb306-search-drag.ps1 --var Scale=150

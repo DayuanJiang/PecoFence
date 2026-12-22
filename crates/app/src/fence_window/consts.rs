@@ -169,6 +169,9 @@ pub(super) const TAB_GAP: f32 = 4.0;
 pub(super) const TAB_LEFT: f32 = 8.0;
 /// Right-hand title space reserved for the chevron / rolled item count.
 pub(super) const TAB_RIGHT_RESERVE: f32 = 44.0;
+/// The part of a title row filled by its tabs that stays free before the chevron's room (DIPs):
+/// a handle to move the fence by, as the left tab column keeps one (feedback #286 point 7).
+pub(super) const TAB_HANDLE_W: f32 = 24.0;
 /// Room a scrolled tab strip keeps beside the active tab where more tabs lie behind the strip's
 /// end: 16 DIP of the next tab, then the fade.
 pub(super) const TAB_SCROLL_MARGIN: f32 = 16.0 + pecofence_render::fence_chrome::STRIP_FADE_W;

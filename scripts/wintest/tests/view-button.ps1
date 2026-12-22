@@ -217,6 +217,18 @@ if ($Part -match 'D') {
   [G]::MoveTo($b[0] + 1, $b[1]); Start-Sleep -Milliseconds 700
   [G]::Click($b[0], $b[1]); Start-Sleep -Milliseconds 1000
   Away
+  # A narrow fence with tabs: no button either, the tab keeps the room.
+  Pf fence create --title 甲 --rect "$(S 80),$(S 620),$(S 110),$(S 160)" | Out-Null; Start-Sleep -Milliseconds 400
+  Pf fence create --title 乙 --rect "$(S 1200),$(S 240),$(S 200),$(S 120)" | Out-Null; Start-Sleep -Milliseconds 400
+  Pf fence merge 乙 --into 甲 | Out-Null; Start-Sleep -Milliseconds 700
+  [G]::Click(((Rect (FWin '甲')).L + (S 20)), ((Rect (FWin '甲')).T + (S 18))); Start-Sleep -Milliseconds 900
+  $nar = Rect (FWin '甲')
+  $two = @(PfDump | Where-Object { $_.ntabs -eq 2 -and $_.tabs -contains '甲' })[0]
+  Over ($nar.L + (S 48)) ($nar.T + (S 18)); FenceCrop 'd7-narrow-tabs' '甲'
+  [G]::Click(($nar.L + (S 48)), ($nar.T + (S 18))); Start-Sleep -Milliseconds 1000
+  Check 'D a narrow fence with tabs has no button: a click at the end of the first tab changes no view' (($nar.R - $nar.L) -le (S 116) -and (Layout '甲') -eq 'icons' -and (Layout '乙') -eq 'icons') "width=$($nar.R - $nar.L) tabs=$($two.rects | ForEach-Object { $_ -join ',' }) 甲=$(Layout '甲') 乙=$(Layout '乙')"
+  Away
+  Pf fence delete 乙 | Out-Null; Pf fence delete 甲 | Out-Null; Start-Sleep -Milliseconds 600
 }
 
 if ($Part -match 'E') {

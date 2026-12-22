@@ -91,7 +91,7 @@ pub(super) fn update_drag_feedback(
     behavior: &Behavior,
     hwnd: HWND,
     rect: &RECT,
-    hang: (i32, i32),
+    hang: crate::layout::clearance::OpenHang,
     merge: Option<HWND>,
     guides: &[GuideLine],
     radius_dip: f32,
@@ -120,10 +120,14 @@ pub(super) fn update_drag_feedback(
                     x >= w.left && x < w.right && y >= w.top && y < w.bottom
                 })
             };
-            let (right, bottom) = (rect.right + hang.0, rect.bottom + hang.1);
-            let on_screen = in_work(rect.left, rect.top)
+            let (left, right, bottom) = (
+                rect.left - hang.left,
+                rect.right + hang.right,
+                rect.bottom + hang.below,
+            );
+            let on_screen = in_work(left, rect.top)
                 && in_work(right - 1, rect.top)
-                && in_work(rect.left, bottom - 1)
+                && in_work(left, bottom - 1)
                 && in_work(right - 1, bottom - 1);
             if covers || !on_screen {
                 let spot = work_area_under(rect).and_then(|work| {

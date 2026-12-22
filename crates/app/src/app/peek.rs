@@ -664,12 +664,13 @@ impl App {
     }
 
     /// A file drag out of a fence started (`true`) or came back to a fence, the desktop or Esc
-    /// (`false`) during the Peek: the dimmer fades out while it runs, so the window the file
-    /// goes to shows as it is, and fades in again after it (the pointer passes through it
-    /// meanwhile, see `peek::set_drag_click_through`).
+    /// (`false`) during the Peek: the dimmer and the search box fade out while it runs, so the
+    /// window the file goes to shows as it is, and fade in again after it (the pointer passes
+    /// through them meanwhile, see `peek::set_drag_click_through`).
     pub(super) fn peek_drag(&mut self, dragging: bool) {
         if let Some(p) = self.peek.as_mut() {
             p.set_dragging(dragging, Instant::now());
+            crate::peek_search::set_dragging(dragging);
             self.ctx.frames.request();
         }
     }
