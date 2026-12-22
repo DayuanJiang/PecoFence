@@ -365,6 +365,8 @@ owner-script-rows  2   ec2    release owner-script-rows.ps1          --extra scr
 script-pictures    2   ec2    release script-pictures.ps1
 script-cells       1   ec2    release pr223-cells.ps1
 script-cell-gate   1   ec2    release pr223-cell-gate.ps1
+# Text boxes in a script fence (GitHub #308): a row or a cell with `input=`; a new text by Enter and by a click elsewhere, nothing after Esc or for the same text, two boxes in one row, quotes, signs, Chinese and a long text there and back, screens printed while a box is open; the theme and size notices of a streaming script, the hidden footer and its return after a failure, a script that ends after every run.
+script-inputs      2   ec2    release script-inputs.ps1
 plugin-api         2   ec2    release plugin-api.ps1
 owner-hover-tabs   2   ec2    release owner-small.ps1                --var Part=HT
 owner-right-drag   2   ec2    release owner-small.ps1                --var Part=RD

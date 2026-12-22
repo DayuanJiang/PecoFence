@@ -129,8 +129,8 @@ pub struct RunEnv {
     pub theme: &'static str,
     /// `PECOFENCE_FENCE`: the fence's id.
     pub fence: String,
-    /// `PECOFENCE_WIDTH`: the content width in DIPs.
-    pub width: u32,
+    /// `PECOFENCE_WIDTH` and `PECOFENCE_HEIGHT`: the content's size in DIPs.
+    pub size: (u32, u32),
     /// `PECOFENCE_LANGUAGE`: PecoFence's display language (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`,
     /// `de`, `fr`, `es`, `pt-BR`, `ru`, `it` or `tr`).
     pub language: &'static str,
@@ -157,7 +157,8 @@ fn spawn(path: &Path, env: &RunEnv, stdin: bool) -> Result<std::process::Child, 
             .env("PECOFENCE_DATA", &env.data_dir)
             .env("PECOFENCE_THEME", env.theme)
             .env("PECOFENCE_FENCE", &env.fence)
-            .env("PECOFENCE_WIDTH", env.width.to_string())
+            .env("PECOFENCE_WIDTH", env.size.0.to_string())
+            .env("PECOFENCE_HEIGHT", env.size.1.to_string())
             .env("PECOFENCE_LANGUAGE", env.language)
             // A streaming Python script's lines would wait in its buffer otherwise.
             .env("PYTHONUNBUFFERED", "1");
@@ -293,19 +294,9 @@ pub fn is_streamable(path: &Path) -> bool {
     pecofence_core::script_output::is_streamable(&header(path))
 }
 
-/// A streaming script can opt into colour mode change messages.
-pub fn notifies_theme(path: &Path) -> bool {
-    header(path).contains("<pecofence.theme>notify</pecofence.theme>")
-}
-
-/// A streaming script can opt into content width change messages.
-pub fn notifies_size(path: &Path) -> bool {
-    header(path).contains("<pecofence.size>notify</pecofence.size>")
-}
-
-/// A streaming script may hide its normal status footer, while failures remain visible.
-pub fn hides_footer(path: &Path) -> bool {
-    header(path).contains("<pecofence.footer>hidden</pecofence.footer>")
+/// What the header of `path` asks for: notices of the theme and the size, no footer.
+pub fn wants(path: &Path) -> pecofence_core::script_output::Wants {
+    pecofence_core::script_output::wants(&header(path))
 }
 
 /// The first 8 KB of `path` allow its rows to start programs
@@ -751,7 +742,11 @@ fn clean_to(text: &str, max_lines: usize) -> String {
         .map(|l| {
             let l = strip_escapes(l.trim_end_matches('\r'));
             let l = l.trim_end();
-            let limit = if pecofence_core::script_output::is_cells_line(l) {
+            // (A text box's value is written back with the next change: a line that holds one
+            // is never cut inside it. The output as a whole has its limit.)
+            let limit = if l.contains("input=") {
+                MAX_BYTES
+            } else if pecofence_core::script_output::is_cells_line(l) {
                 MAX_CELL_LINE_CHARS
             } else {
                 MAX_LINE_CHARS

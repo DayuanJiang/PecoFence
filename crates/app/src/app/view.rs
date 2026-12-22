@@ -26,20 +26,35 @@ pub(super) struct Held {
     starts: HashMap<FenceId, Option<(String, PathBuf)>>,
     notes: HashMap<FenceId, Option<String>>,
     lines: HashMap<(FenceId, usize), (Option<String>, bool, usize)>,
-    script_lines: HashMap<(FenceId, usize), String>,
+    /// The text box open in a script fence, by its fence and [`script_box_key`]: its action and
+    /// the text it opened with.
+    script_lines: HashMap<(FenceId, usize), (String, String)>,
+}
+
+/// The most a script's text box takes (UTF-16 units): the script prints it back in its output,
+/// up to nine characters for one when it is percent-encoded, and the output has a limit.
+const MAX_SCRIPT_INPUT: usize = 500;
+
+/// What the text box at `row`, `cell` of a script's rows is told apart by while it is open: a
+/// second box of the same row can be clicked while the first one still closes.
+fn script_box_key(row: usize, cell: usize) -> usize {
+    (row << 16) | cell
 }
 
 impl App {
-    /// Opens a script row's inline editor in the same place as a plugin input.
+    /// Opens the text box of a script's row (or cell) over it, as a plugin's: `value` is its
+    /// text, `hint` what it shows while it is empty.
     pub(super) fn open_script_line(
         &mut self,
         fence: FenceId,
-        index: usize,
-        cell: usize,
-        value: String,
-        placeholder: String,
+        (index, cell): (usize, usize),
+        (mut value, hint): (String, String),
         action: String,
     ) {
+        // Typed a moment ago, and the script has not printed since.
+        if let Some(typed) = self.script_typed(fence, &action) {
+            value = typed.clone();
+        }
         let Some(w) = self.window_for(fence) else {
             return;
         };
@@ -48,17 +63,36 @@ impl App {
         };
         let text_size = self.state.fence(fence).map_or(1, super::text_size_index);
         let font_dip = pecofence_render::fence_chrome::TOOL_TEXT_SIZES[usize::from(text_size)];
+        let key = (fence, script_box_key(index, cell));
+        tracing::info!(%fence, index, cell, chars = value.chars().count(), font_dip, "script fence: its text box opens");
+        let was = value.clone();
         crate::rename::begin_line_input(
             w.hwnd(),
             rect,
-            (fence, index),
-            (value, placeholder),
-            (1, 4096),
+            key,
+            (value, hint),
+            (1, MAX_SCRIPT_INPUT),
             self.queue.clone(),
             w.label_ink(self.theme_mode),
             font_dip,
         );
-        self.held.script_lines.insert((fence, index), action);
+        self.held.script_lines.insert(key, (action, was));
+    }
+
+    /// A script's text box closed: a new text (Enter, a click elsewhere) shows in the box and
+    /// goes to the script as `action:"text"`; the text it had already, or Esc, sends nothing.
+    fn script_line_closed(
+        &mut self,
+        fence: FenceId,
+        (action, was): (String, String),
+        text: Option<String>,
+    ) {
+        let sends = text.as_ref().is_some_and(|t| *t != was);
+        let chars = text.as_ref().map(|t| t.chars().count());
+        tracing::info!(%fence, ?chars, sends, "script fence: its text box closed (chars: none after Esc; sends: the script gets the new text)");
+        if let Some(text) = text.filter(|_| sends) {
+            self.script_text_typed(fence, action, text);
+        }
     }
 
     /// The rows fence `fence`'s plugin `view` turns into. A picture is a file in the plugin's
@@ -140,6 +174,7 @@ impl App {
                     blur: c.blur,
                     hover: c.hover,
                     wheel: c.wheel,
+                    field: None,
                 });
                 ScriptRowView {
                     drag: drag(r.id.as_ref(), r.drag),
@@ -363,12 +398,8 @@ impl App {
         text: Option<String>,
         submit: bool,
     ) {
-        if let Some(action) = self.held.script_lines.remove(&(fence, index)) {
-            if let Some(text) = text {
-                let text = serde_json::to_string(&text).unwrap_or_default();
-                self.start_script_with(fence, Some(format!("{action}:{text}")));
-            }
-            return;
+        if let Some(open) = self.held.script_lines.remove(&(fence, index)) {
+            return self.script_line_closed(fence, open, text);
         }
         // The input the box opened for, by its id (the row at `index` may be another by now).
         let open = self.held.lines.remove(&(fence, index));

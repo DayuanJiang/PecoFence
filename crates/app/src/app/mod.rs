@@ -4209,7 +4209,6 @@ impl App {
                 }
                 self.schedule_save();
                 self.apply_auto_height(fence);
-                self.notify_script_size(fence);
                 // Another fence moved or resized: the desktop-arranged one flows around it.
                 self.arrange_desktop_fence();
                 self.sync_light();
@@ -4814,6 +4813,7 @@ impl App {
             }
             Command::ScriptPicturesReady { fence, serial } => self.rows_ready(fence, serial),
             Command::FenceInkChanged { fence, light_text } => {
+                self.script_ink_changed(fence, light_text);
                 self.plugin_ink_changed(fence, light_text)
             }
             Command::PluginLineClosed {

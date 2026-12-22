@@ -35,7 +35,8 @@ pub struct ScriptRow {
     pub icon: Option<String>,
     pub tooltip: Option<String>,
     pub action: Option<RowAction>,
-    /// `input=`: the initial UTF-8 value of a one-line input, percent-encoded.
+    /// `input=` with `action=`: the row (or cell) is a one-line text box that holds this, its text
+    /// the hint of an empty box. What the user types goes to the script as `action:"text"`.
     pub input: Option<String>,
     /// `refresh=true`: run the script again after the click (and after the action).
     pub refresh: bool,
@@ -223,8 +224,11 @@ fn parse_row(line: &str) -> ScriptRow {
         tooltip: get("tooltip")
             .filter(|c| !c.is_empty())
             .map(|t| t.replace("\\n", "\n")),
+        // Without an action of the script's own there is nobody to hand the text to.
+        input: get("input")
+            .filter(|_| matches!(action, Some(RowAction::Script(_))))
+            .map(|v| decode_input(&v)),
         action,
-        input: get("input").and_then(|s| decode_input(&s)),
         refresh: truthy(get("refresh")),
         slider: get("slider")
             .and_then(|v| v.parse::<f32>().ok())
@@ -260,19 +264,28 @@ fn parse_row(line: &str) -> ScriptRow {
     }
 }
 
-/// Decodes the percent-encoded UTF-8 value of a script input.
-fn decode_input(value: &str) -> Option<String> {
-    let mut decoded = Vec::with_capacity(value.len());
-    let mut bytes = value.as_bytes().iter().copied();
-    while let Some(byte) = bytes.next() {
-        if byte == b'%' {
-            let digit = |b: u8| (b as char).to_digit(16).map(|n| n as u8);
-            decoded.push(digit(bytes.next()?)? * 16 + digit(bytes.next()?)?);
-        } else {
-            decoded.push(byte);
-        }
+/// The value of `input=`: percent-encoded UTF-8, on one line. A `%` that starts no escape is a
+/// percent sign, so a value a script did not encode (`input="50% off"`) shows as written.
+fn decode_input(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let digit = |i: usize| (*bytes.get(i)? as char).to_digit(16);
+        let escaped = match bytes[at] {
+            b'%' => digit(at + 1).zip(digit(at + 2)),
+            _ => None,
+        };
+        decoded.push(escaped.map_or(bytes[at], |(high, low)| (high * 16 + low) as u8));
+        at += if escaped.is_some() { 3 } else { 1 };
     }
-    String::from_utf8(decoded).ok()
+    String::from_utf8_lossy(&decoded).replace(['\r', '\n'], " ")
+}
+
+/// What a clicked text box hands the script: its action and the text as a JSON string, which
+/// keeps quotes, backslashes and characters of any language apart from the action.
+pub fn typed_action(action: &str, text: &str) -> String {
+    format!("{action}:{}", serde_json::Value::from(text))
 }
 
 /// `key=value` pairs separated by spaces; a value may be quoted with `"` or `'`. None when
@@ -372,6 +385,27 @@ pub fn is_streamable(source: &str) -> bool {
         || source.contains("<pecofence.type>streamable</pecofence.type>")
 }
 
+/// What a script asks for in its header beside its kind, each a comment as the title's below.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wants {
+    /// `<pecofence.theme>notify</pecofence.theme>`: a streaming script hears when its fence
+    /// draws light text from now on, or dark.
+    pub theme: bool,
+    /// `<pecofence.size>notify</pecofence.size>`: a streaming script hears its content's new
+    /// size.
+    pub size: bool,
+    /// `<pecofence.footer>hidden</pecofence.footer>`: no footer while all is well.
+    pub no_footer: bool,
+}
+
+pub fn wants(source: &str) -> Wants {
+    Wants {
+        theme: source.contains("<pecofence.theme>notify</pecofence.theme>"),
+        size: source.contains("<pecofence.size>notify</pecofence.size>"),
+        no_footer: source.contains("<pecofence.footer>hidden</pecofence.footer>"),
+    }
+}
+
 /// The title a script asks for its fence in a comment of its header
 /// (`<pecofence.title>Clipboard History</pecofence.title>`): what a fence made from it is called
 /// instead of the file name. None for no tag, an empty one or one of more than one line.
@@ -452,11 +486,45 @@ mod tests {
         };
         assert_eq!(cells[0].input.as_deref(), Some("项目 | ::"));
         assert_eq!(cells[0].action, Some(RowAction::Script("name".into())));
-        let parsed = parse("Name | action=name input=%GG");
-        let ScriptLine::Row(row) = &parsed[0] else {
-            panic!("expected row")
-        };
-        assert!(row.input.is_none());
+        // A `%` that starts no escape is a percent sign; a line break cannot be typed.
+        let input = |line: &str| row(line).input;
+        assert_eq!(
+            input("Name | action=name input=\"50% off\"").as_deref(),
+            Some("50% off")
+        );
+        assert_eq!(
+            input("Name | action=name input=%GG%4").as_deref(),
+            Some("%GG%4")
+        );
+        assert_eq!(
+            input("Name | action=name input=a%0Ab").as_deref(),
+            Some("a b")
+        );
+        assert_eq!(input("Name | action=name input=").as_deref(), Some(""));
+        // A text box needs an action of the script's own.
+        assert_eq!(input("Name | input=abc"), None);
+        assert_eq!(input("Name | href=https://a.b input=abc"), None);
+        assert_eq!(
+            typed_action("name3", "a \"b\" \\ 项目"),
+            r#"name3:"a \"b\" \\ 项目""#
+        );
+    }
+
+    #[test]
+    fn a_header_asks_for_theme_and_size_notices_and_for_no_footer() {
+        let all = "# <pecofence.theme>notify</pecofence.theme>\n# <pecofence.size>notify</pecofence.size>\n# <pecofence.footer>hidden</pecofence.footer>";
+        assert_eq!(
+            wants(all),
+            Wants {
+                theme: true,
+                size: true,
+                no_footer: true
+            }
+        );
+        assert_eq!(
+            wants("# <pecofence.type>streamable</pecofence.type>"),
+            Wants::default()
+        );
     }
 
     fn row(line: &str) -> ScriptRow {

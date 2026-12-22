@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A script fence can have text boxes (GitHub #308 by @0794xiaobaozi). A row, or a cell of a `::` row, with `input=` and `action=` is a box of one line: a click opens it, and Enter or a click elsewhere hands the new text to the script as `name:"text"`, so a project's name or date, a sum or a search word is changed in the fence itself. Esc and an unchanged text send nothing. `docs/CLI.md` has the format and an example of 20 lines.
+  - Three lines a script can have in its header: `<pecofence.theme>notify</pecofence.theme>` and `<pecofence.size>notify</pecofence.size>` tell a streaming script when its fence draws light text or dark and when its content has another size, and `<pecofence.footer>hidden</pecofence.footer>` leaves out the line at the bottom until a run fails. Every script finds the size of its content in `PECOFENCE_WIDTH` and `PECOFENCE_HEIGHT`.
+  - For the desktop tests: the new steps file `script-inputs.ps1` (the line `script-inputs`).
+
 ## 0.5.6
 
 - Other programs' right-click menu entries and property pages no longer run inside PecoFence (reports of an extension that ended PecoFence or froze it: GitHub #167 by @dudantas, #178 by @Jjiaoziao, feedback #97, #269, #276, #298; the TortoiseSVN crash below). Windows loads the menu extensions and property pages of the installed programs into whatever program asks for a file's right-click menu or its 属性. That program was PecoFence, so an extension that crashed ended PecoFence (the watchdog started it again, with Windows' entries off), and one that hung stopped every fence for about 35 seconds until PecoFence ended itself. A new program beside `pecofence.exe` takes them now: `pecofence-shell.exe`, the shell helper (in Task Manager: "PecoFence helper").
