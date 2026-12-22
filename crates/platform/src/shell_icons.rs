@@ -25,6 +25,7 @@ const LVM_GETHOTITEM: u32 = 0x1000 + 61; // LVM_FIRST + 61
 const LVM_GETITEMCOUNT: u32 = 0x1000 + 4; // LVM_FIRST + 4
 const LVM_GETITEMSTATE: u32 = 0x1000 + 44; // LVM_FIRST + 44
 const LVIS_DROPHILITED: isize = 0x0008;
+const LVM_EDITLABELW: u32 = 0x1000 + 118; // LVM_FIRST + 118
 const LVM_CANCELEDITLABEL: u32 = 0x1000 + 179; // LVM_FIRST + 179
 
 /// The shell's `SHELLSTATE`, with the flags in `mask` filled in.
@@ -483,6 +484,41 @@ fn hand_over_show(target: HWND) -> bool {
         }
         handed
     }
+}
+
+/// The icons were shown again by something else, Windows' own menu for one: a name edit of the
+/// last icon (the newest file) opened and ended in one go, before Explorer draws it. Once such
+/// an edit has ended the regular way, Explorer knows again that none is open (see
+/// [`hand_over_show`]).
+pub fn end_lost_name_edit(def_view: HWND) {
+    let class = to_wide("SysListView32");
+    let mut count: usize = 0;
+    // SAFETY: plain FFI calls, the only one that waits with a timeout; the string outlives the
+    // call and Explorer owns the windows.
+    unsafe {
+        let list = FindWindowExW(Some(def_view), None, PCWSTR(class.as_ptr()), PCWSTR::null());
+        if list.0.is_null() {
+            return;
+        }
+        let (none, flags) = ((WPARAM(0), LPARAM(0)), SMTO_ABORTIFHUNG as u32);
+        let got = SendMessageTimeoutW(
+            list,
+            LVM_GETITEMCOUNT,
+            none.0,
+            none.1,
+            flags,
+            100,
+            Some(&mut count),
+        );
+        if got.0 != 0 && count > 0 {
+            let _ = SendNotifyMessageW(list, LVM_EDITLABELW, WPARAM(count - 1), LPARAM(0));
+            let _ = SendNotifyMessageW(list, LVM_CANCELEDITLABEL, WPARAM(0), LPARAM(0));
+        }
+    }
+    tracing::info!(
+        icons = count,
+        "desktop icons shown again: a name edit Explorer lost is ended"
+    );
 }
 
 /// `ahead`: the toggle goes to Explorer before the worker starts (see

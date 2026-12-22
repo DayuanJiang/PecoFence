@@ -265,6 +265,7 @@ impl App {
                 );
                 self.desktop_menu_at = Some((Instant::now() + super::fences::MENU_PLACE_FOR, pt));
                 self.name_after_menu = Some(Instant::now() + super::fences::MENU_PLACE_FOR);
+                self.name_edit_waits = pecofence_platform::shell_icons::desktop_icons_hidden();
             }
         }
     }
