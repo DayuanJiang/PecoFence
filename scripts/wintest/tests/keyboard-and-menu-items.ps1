@@ -449,7 +449,7 @@ Pf settings set rollUp.hoverSpeed normal | Out-Null
 Pf fence unroll Beta | Out-Null
 # The card shows while one of the two hovers it times is on: a rolled fence that expands on hover,
 # or 「鼠标悬停时切换标签页」 (on in a new install).
-Case 'U18 Expand speed on the settings page, with On hover or Switch tabs on hover'
+Case 'U18 Hover delay on the settings page, with On hover or Switch tabs on hover'
 # The settings window reopens on the page and at the scroll position it was closed with, for as
 # long as the app runs: a fresh start opens it on the first page, and each round scrolls to
 # the top before it looks for the heading.
@@ -471,11 +471,11 @@ foreach ($mode in 'hover', 'click', 'click-tabs') {
   $txt += ' ' + (OcrText ($o.X + 260) $o.Y ($sr.R - $sr.L - 280) ($sr.B - $o.Y - 8) "u18-settings-$mode-2")
   Shot "u18-settings-$mode"
   if ($mode -eq 'hover') {
-    Check 'On hover: Expand speed sits under How rolled-up fences expand' ($txt -match 'How rolled-up fences expand' -and $txt -match 'Expand speed') "ocr: $txt"
+    Check 'On hover: Hover delay sits under How rolled-up fences expand' ($txt -match 'How rolled-up fences expand' -and $txt -match 'Hover delay') "ocr: $txt"
   } elseif ($mode -eq 'click') {
-    Check 'On a title click, tabs not switched on hover: no Expand speed' ($txt -match 'How rolled-up fences expand' -and $txt -notmatch 'Expand speed') "ocr: $txt"
+    Check 'On a title click, tabs not switched on hover: no Hover delay' ($txt -match 'How rolled-up fences expand' -and $txt -notmatch 'Hover delay') "ocr: $txt"
   } else {
-    Check 'On a title click with Switch tabs on hover: Expand speed shows' ($txt -match 'How rolled-up fences expand' -and $txt -match 'Expand speed') "ocr: $txt"
+    Check 'On a title click with Switch tabs on hover: Hover delay shows' ($txt -match 'How rolled-up fences expand' -and $txt -match 'Hover delay') "ocr: $txt"
   }
   [L]::PostMessageW($sw, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Seconds 1
 }

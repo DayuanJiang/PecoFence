@@ -250,8 +250,8 @@ Start-Sleep -Seconds 120
   $held = Get-Content "$env:TEMP\pf-hold-key.txt" -ErrorAction SilentlyContinue
   $t0 = LogCount 'plugin shortcut taken by Windows'
   PfStart -Lang zh-CN
-  # Each line is in the app log and in its shareable copy (a few µs apart): count them once.
-  function Told() { return @(PfLogAll | Where-Object { $_ -match 'plugin shortcut taken: tray notice shown' } | ForEach-Object { $_.Substring(0, 22) } | Sort-Object -Unique).Count }
+  # Each line is in the app log and in its shareable copy: two lines for each notice.
+  function Told() { return @(PfLogAll | Where-Object { $_ -match 'plugin shortcut taken: tray notice shown' }).Count / 2 }
   $told = PfWaitLog 'plugin shortcut taken: tray notice shown' 20
   Start-Sleep -Milliseconds 800; Shot 'shortcut-taken-notice'
   $toast = ToastOcr 'PecoFence' 6

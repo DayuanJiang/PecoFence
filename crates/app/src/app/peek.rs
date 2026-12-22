@@ -516,9 +516,8 @@ impl App {
         if self.peek.as_ref().is_none_or(|p| p.is_closing()) || crate::peek_search::is_open() {
             return;
         }
-        let fences = self.fence_plates(|_| true);
         let dark = self.theme_mode == ThemeMode::Dark;
-        crate::peek_search::prepare(self.queue.clone(), dark, &fences);
+        crate::peek_search::prepare(self.queue.clone(), dark, &self.in_sight());
     }
 
     /// The fences another program's window hides completely do not pop up over it: each is made
@@ -864,9 +863,15 @@ impl App {
     }
 
     /// 打开速览时显示搜索框: the Peek that starts brings its empty search box. Not a Peek of one
-    /// plugin's window (its shortcut), whose keys are the plugin's. False when it brings none.
+    /// plugin's window (its shortcut), whose keys are the plugin's, and not one opened while a
+    /// file of another program is held: it is to go into a fence, which the box might cover.
+    /// False when it brings none.
     fn show_search_with_peek(&mut self) -> bool {
         if !self.state.config.settings.peek.show_search || self.peek_only.is_some() {
+            return false;
+        }
+        if window::primary_button_down_async() {
+            tracing::info!("peek: a mouse button is held, no search box until something is typed");
             return false;
         }
         tracing::info!("peek: the search box shows before anything is typed");
@@ -885,9 +890,19 @@ impl App {
     /// Opens the search box with `text`: in the upper middle of the screen, or beside the
     /// fences in sight when it would cover one there.
     pub(super) fn open_peek_search(&mut self, text: &str) {
-        let fences = self.fence_plates(|_| true);
         let dark = self.theme_mode == ThemeMode::Dark;
-        crate::peek_search::open(text, self.queue.clone(), dark, &fences);
+        crate::peek_search::open(text, self.queue.clone(), dark, &self.in_sight());
+    }
+
+    /// What the search box keeps clear of as it opens.
+    fn in_sight(&self) -> crate::peek_search::InSight {
+        crate::peek_search::InSight {
+            fences: self.fence_plates(|_| true),
+            icons: (self.fences.values())
+                .filter(|w| desktop::is_visible(w.hwnd()) && w.is_desktop_arranged())
+                .flat_map(|w| w.icon_rects())
+                .collect(),
+        }
     }
 
     /// Screen rectangles of the fences in sight that `pick` takes, for the search box to keep
@@ -1224,12 +1239,16 @@ impl App {
             // The search box that Esc closed still has the keyboard while it fades out; when
             // it is gone the keyboard goes to the next window in line all the same.
             let search = class == "PecoFence.PeekSearch";
-            let taskbar = front.0.is_null() || card || search || class == "Shell_TrayWnd";
+            // Explorer keeps the window of Windows 11's desktop menu, empty, once that menu was
+            // open: it can be the next in line, too.
+            let menu = crate::anchor::is_desktop_menu_host(front);
+            let taskbar = front.0.is_null() || card || search || menu || class == "Shell_TrayWnd";
             let given = taskbar && window::claim_foreground(back);
             tracing::debug!(
                 taskbar,
                 card,
                 search,
+                menu,
                 given,
                 "peek ended: the keyboard goes back to where it was"
             );

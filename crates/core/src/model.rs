@@ -571,8 +571,8 @@ pub struct PeekSettings {
     #[serde(default)]
     pub double_ctrl: bool,
     /// 打开速览时显示搜索框 (linux.do 3135080): every Peek opens with the empty search box, as
-    /// one by `doubleCtrl` does. Off: the box comes with the first letter typed.
-    #[serde(default)]
+    /// one by `doubleCtrl` does. Off, as up to 0.5.6: the box comes with the first letter typed.
+    #[serde(default = "default_true")]
     pub show_search: bool,
 }
 
@@ -584,7 +584,7 @@ impl Default for PeekSettings {
             hotkey: PeekHotkey::CtrlAltSpace,
             custom_hotkey: None,
             double_ctrl: false,
-            show_search: false,
+            show_search: true,
         }
     }
 }

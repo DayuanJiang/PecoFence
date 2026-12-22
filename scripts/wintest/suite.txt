@@ -404,6 +404,8 @@ polish-quit-name   1   ec2    release polish-quit-namebox.ps1
 # PecoFence is asked to close (what Windows sends at the end of the session, or when an installer or a package update wants it closed) while a box that takes typing is open: a fence title's name box, an icon's name box, a light plugin's one-line box, box of several lines and number box (typed in on the fence itself, and as the popup with tools.ownEditor off), date picker and colour dialog, a note's editor, a fence's filter box. It ends within 5 s with exit code 0 (with the filter box, 0.4.0 to 0.5.6 stayed for 90 s without a window, ended with 0xC0000409 and the watchdog started it again; the builds of 0.5.7 did the same with every name box and plugin box).
 quit-open-box      3   ec2    release quit-open-box.ps1
 polish-peek        3   ec2    release polish-peek.ps1
+# The same fade and every way a Peek ends, with the search box that comes with a Peek by default.
+polish-peek-box    3   ec2    release polish-peek.ps1                --var Part=AB --var PeekBox=1
 polish-ink-AD      3   ec2    release polish-ink.ps1                 --var Part=AD
 polish-ink-BC      4   ec2    release polish-ink.ps1                 --var Part=BC
 polish-tool-place  2   ec2    release polish-tool-place.ps1
@@ -669,6 +671,7 @@ dialog-jump-autodesk 2 manual release dialog-jump-autodesk.ps1
 restore-autoheight 1   ec2    release restore-auto-height.ps1
 # Issues round 2026-11-20: a Peek drop into an Explorer name clash, new icons under a desktop right-click, 自定义… by mouse.
 i1120-peek-drop    2   ec2    release issues1120-peek.ps1           --var Part=AB
+i1120-drop-box     1   ec2    release issues1120-peek.ps1           --var Part=A --var PeekBox=1
 i1120-peek-key     1   ec2    debug   issues1120-peek.ps1           --var Part=C
 # GitHub #241: processor time at rest and with a moving pointer; the busy line in the log; the reporter layout at 200 % (manual: needs a 200 % session, WINTEST_SCALE=200).
 cpu-rest           2   ec2    release 241-cpu.ps1
@@ -710,8 +713,8 @@ index3-old         2   manual release plugin-index3.ps1             --var Part=o
 # Round 2026-11-27: the wheel over a note that is a plugin's (feedback #233) and over one without a plugin, in every state; the Peek's shortcuts for a clicked file under every way of opening it (feedback #240); a key right after Delete (Windows' hidden progress window took it, Esc ended PecoFence).
 fb-note-wheel      1   ec2    release fb-note-wheel.ps1
 fb-note-wheel-old  1   ec2    release fb-note-wheel.ps1              --var Kind=builtin
-fb-peek-keys-A     3   ec2    release fb-peek-keys.ps1               --var Part=h,ht,d
-fb-peek-keys-B     2   ec2    release fb-peek-keys.ps1               --var Part=dt,da
+fb-peek-keys-A     3   ec2    release fb-peek-keys.ps1               --var Part=h,ht,s
+fb-peek-keys-B     3   ec2    release fb-peek-keys.ps1               --var Part=d,dt,da
 fb-peek-keys-ime   1   ec2    release fb-peek-keys-ime.ps1
 delete-then-key    1   ec2    release delete-then-key.ps1
 # Round 2026-11-27. The rectangle drawn on the desktop: its wash and its border in every frame of a drag in four directions (feedback #216).
@@ -928,8 +931,14 @@ config-one-place-cards-2  5   manual release config-one-place.ps1           --va
 start-menu-press   2   ec2    release start-menu-press.ps1
 # Round 2026-12-07: a Peek opened with a key (its shortcut, Ctrl twice) while the Start menu, Search, the notification center or Quick settings is in front: that window closes and the Peek has the keyboard (Esc closes the Peek, typed letters are in the search box); the press with nothing clicked on a box just signed in, Notepad in front as the control, the shortcut's keys held, the tray menu and Settings with the Start menu open (18 of 41 checks fail on the program before). On Windows 11 preview build 26300 the session's first Start menu keeps the keyboard after it has closed: the case checks that state (the Start menu closed, the shortcut closes the Peek, a click on a fence gives it the keyboard) and runs once more.
 peek-shell-front   3   ec2    release peek-shell-front.ps1
-# 打开速览时显示搜索框 (linux.do 3135080): off, the box comes with the first letter; on, a Peek by the shortcut and by the command line opens with the empty box, which has the keyboard; Esc, the shortcut again and a click beside end it. While nothing is typed the arrows and Tab go into the fences (also in the empty box of double Ctrl) and the box stays; a letter goes into it; pinyin is composed in it from the first letter.
+# 打开速览时显示搜索框 (linux.do 3135080): a configuration without the setting has it on; off, the box comes with the first letter; on, a Peek by the shortcut and by the command line opens with the empty box, which has the keyboard; Esc, the shortcut again and a click beside end it. While nothing is typed the arrows and Tab go into the fences (also in the empty box of double Ctrl) and the box stays; a letter goes into it; pinyin is composed in it from the first letter.
 peek-search-shown  2   ec2    release peek-search-shown.ps1
+# Where that box stands on crowded desktops: a fence in the upper middle, a row along the top and two fences under it, fences over the whole screen, loose icons of 「桌面」 up to the middle; at 100 %, at 150 % (1920 x 1080) and on 1366 x 768. It covers nothing wherever the steps find room for it themselves; on a full screen it stands in the upper middle.
+peek-box-place     3   ec2    release peek-box-place.ps1
+peek-box-place-150 4   resize release free-placement.ps1             --part NURFL --steps peek-box-place.ps1 --var Size=1920x1080@150
+peek-box-place-768 4   resize release free-placement.ps1             --part NURFL --steps peek-box-place.ps1 --var Size=1366x768
+# The same on a second monitor of another scale. Manual: two monitors on a console session (the steps file's head).
+peek-box-mon2      1   manual release peek-box-mon2.ps1
 # Feedback #306: another program that answers Ctrl twice as well (Listary 6.3, its launcher's default hot key). Its window takes the foreground about 30 ms after the Peek began: the Peek ends, as in 0.5.5, and is never left on under that window; a request for the foreground that Windows refuses leaves the Peek its keyboard; the shareable log names the window (a WPF class has ';'). Manual: Listary must be installed on the box (the file's header).
 peek-listary       2   manual release peek-listary.ps1
 # GitHub #323: with 双击桌面空白处隐藏或显示栅栏 off, a double-click on the bare desktop goes on to Windows' hidden icon view, where other programs listen for it (Listary's menu: 0 of 3 on 0.5.6, with the view hidden by Windows' own switch too). The file under a hidden icon of Windows is not opened, the view does not keep the mouse; with the switch on the fences hide and nothing is handed on; with Windows' icons shown Explorer gets the double-click itself. Manual: Listary must be installed on the box.
@@ -1063,4 +1072,5 @@ one-pixel-gap-056  1   manual release gh269-one-pixel-gap.ps1        --var Part=
 # Feedback #306 point 1: a file is dragged straight out of the Peek's search list, onto a folder window under the box, another fence and the desktop, from a fence, a folder fence and the whole computer; Esc and a drop on the taskbar; a row opens at the release; the box is away during any drag of a Peek. Needs Everything. A build before it opens the row at the press (A1 on fail).
 search-drag        4   ec2    release fb306-search-drag.ps1
 search-drag-ctrl   4   ec2    release fb306-search-drag.ps1          --var Open=ctrl
+search-drag-box    4   ec2    release fb306-search-drag.ps1          --var PeekBox=1
 search-drag-150    5   resize release free-placement.ps1             --part A --steps fb306-search-drag.ps1 --var Scale=150

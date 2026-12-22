@@ -1,6 +1,6 @@
-# 打开速览时显示搜索框 (settings set peek.showSearch true; linux.do 3135080): Peek opens with its empty search box.
-#   O  off, the default: no box until a letter is typed.
-#   S  on, opened by Ctrl+Alt+Space and by the command line: the box is there,
+# 打开速览时显示搜索框 (settings set peek.showSearch; linux.do 3135080): Peek opens with its empty search box.
+#   O  off: no box until a letter is typed.
+#   S  on, the default, opened by Ctrl+Alt+Space and by the command line: the box is there,
 #      empty, with the keyboard; Esc, the shortcut again and a click beside end the Peek; opened again while it
 #      still fades out it has the box.
 #   K  the keys while nothing is typed: Right, Down, Tab go into the first fence and Shift+Tab into the last
@@ -10,6 +10,7 @@
 #   C  Chinese input: the first letter is composed in the box, no key is typed again.
 # run.sh --var Part=OSK picks some (default OSKC).
 if (-not $Part) { $Part = 'OSKC' }
+$PeekBox = 1
 trap { PfTrap $_; continue }
 function Peeking() { $h = [G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value); return ($h -ne [IntPtr]::Zero -and [G]::IsWindowVisible($h)) }
 function EndPeek() { for ($i = 0; $i -lt 4 -and (Peeking); $i++) { [G]::Press(0x1B); Start-Sleep -Milliseconds 700 } }
@@ -55,8 +56,12 @@ function Open($how) {
   Start-Sleep -Milliseconds 1300
 }
 
+Case 'the default'
+$v = "$(Pf settings get peek.showSearch)".Trim()
+Check 'a configuration that has nothing about it shows the box' ($v -match 'true') "peek.showSearch=$v"
 if ($Part -match 'O') {
   Case 'O off: the box comes with the first letter'
+  Pf settings set peek.showSearch false | Out-Null
   $v = "$(Pf settings get peek.showSearch)".Trim()
   Open 'shortcut'
   $a = BoxTxt
@@ -157,7 +162,6 @@ if ($Part -match 'C') {
 
 Case 'end'
 EndPeek
-Pf settings set peek.showSearch false | Out-Null
 Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
 PfQuit
 Mine | Remove-Item -Force -ErrorAction SilentlyContinue
