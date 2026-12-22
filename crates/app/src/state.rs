@@ -3811,7 +3811,16 @@ impl AppState {
                 mon_right: 1920,
                 mon_bottom: 1040,
             });
-        geometry::denormalize(&fence.geometry, &work)
+        let mut r = geometry::denormalize(&fence.geometry, &work);
+        // A docked fence lies on its edge, also at the place another set of monitors saved
+        // for it while it was not docked.
+        if let Some(side) = fence.dock {
+            let w = r.width();
+            let right = side == pecofence_core::HorizontalAnchor::Right;
+            r.left = if right { work.right - w } else { work.left };
+            r.right = r.left + w;
+        }
+        r
     }
 
     pub fn rename_fence(&mut self, id: FenceId, title: &str) {
@@ -3958,6 +3967,10 @@ impl AppState {
 
     pub fn set_expand_upward(&mut self, id: FenceId, on: bool) {
         self.set_fence_field(id, |f| &mut f.expand_upward, on);
+    }
+
+    pub fn set_dock(&mut self, id: FenceId, side: Option<pecofence_core::HorizontalAnchor>) {
+        self.set_fence_field(id, |f| &mut f.dock, side);
     }
 
     pub fn set_raise_on_hover(&mut self, id: FenceId, on: bool) {
@@ -5473,6 +5486,30 @@ mod tests {
         );
         set(&mut state, 230, 420, true);
         assert_eq!(anchor(&state), Anchor::HCenterTop);
+    }
+
+    /// A docked fence lies flush with its edge wherever its saved rect was: also at a place it
+    /// had on these monitors before it was docked on others. Its width and height stay.
+    #[test]
+    fn a_docked_fence_lies_on_its_edge() {
+        use pecofence_core::HorizontalAnchor;
+        let mut state = test_state(); // work area 0..1920 x 0..1040
+        let id = state.fences()[0].id;
+        state.set_fence_bounds(id, rect(500, 100, 300, 200), false, 200, false, false);
+        let at = |s: &AppState| {
+            let r = s.fence_px_rect(s.fence(id).unwrap());
+            (r.left, r.top, r.right, r.bottom)
+        };
+        state.set_dock(id, Some(HorizontalAnchor::Left));
+        assert_eq!(at(&state), (0, 100, 300, 300));
+        state.set_dock(id, Some(HorizontalAnchor::Right));
+        assert_eq!(at(&state), (1620, 100, 1920, 300));
+        // 向上展开 waits while the fence is docked, and the choice is kept.
+        state.set_expand_upward(id, true);
+        assert!(!state.fence(id).unwrap().opens_upward());
+        state.set_dock(id, None);
+        assert!(state.fence(id).unwrap().opens_upward());
+        assert_eq!(at(&state), (500, 100, 800, 300));
     }
 
     /// The same monitor at 4K / 200 % and at 1080p / 100 %: each keeps its own spots.

@@ -304,7 +304,7 @@ impl FenceViewState {
             if self.on_filter_tag(x, y) {
                 return false;
             }
-            let width = self.chrome_panel.size_px().0 as f32 / scale;
+            let width = self.row_w_px() as f32 / scale;
             let reserve = if self.roll_target()
                 && !self.behavior.hide_count_and_chevron.get()
                 && self.filter_tag.is_none()
@@ -347,7 +347,7 @@ impl FenceViewState {
         }
         let scale = self.scale();
         let (x, y) = (x_px as f32 / scale, self.row_y(y_px) as f32 / scale);
-        let width = self.chrome_panel.size_px().0 as f32 / scale;
+        let width = self.row_w_px() as f32 / scale;
         if self.on_filter_tag(x, y) {
             return false;
         }
@@ -384,7 +384,7 @@ impl FenceViewState {
     /// The row a single title is laid out in, as drawn (see `desktop_glyph_at`): its width in
     /// DIPs and the rolled count's room at the right.
     fn lone_title_row(&self) -> (f32, f32) {
-        let width = self.chrome_panel.size_px().0 as f32 / self.scale();
+        let width = self.row_w_px() as f32 / self.scale();
         // As drawn (`render`, `FenceChrome::draw`): a note, a clock and a script fence show
         // no count, and a left-aligned title leaves only the count's text free. With the
         // whole box always kept, a title shown whole got a tip that repeated it, and the name
@@ -491,7 +491,7 @@ impl FenceViewState {
             return None;
         }
         // As drawn: before the view button's place and a locked fence's lock glyph's slot.
-        let width = self.chrome_panel.size_px().0 as f32 / self.scale() - self.laid_deco().end_w();
+        let width = self.row_w_px() as f32 / self.scale() - self.laid_deco().end_w();
         self.chrome.filter_tag_fit(
             width,
             self.theme.title_height,
@@ -663,7 +663,7 @@ impl FenceViewState {
         let (x, y) = (x_px as f32 / scale, self.row_y(y_px) as f32 / scale);
         // Asked at every move of the pointer: the box needs the name measured, so a point far
         // from the row's end is answered before that.
-        let width = self.chrome_panel.size_px().0 as f32 / scale;
+        let width = self.row_w_px() as f32 / scale;
         let near = x >= width - 96.0 && y < self.theme.title_height;
         if !near && !self.tabs_on_rail() {
             return false;
@@ -699,7 +699,7 @@ impl FenceViewState {
         if !(deco.locked || deco.view) || self.title_row_strip() || self.tabs_on_rail() {
             return deco;
         }
-        let width = self.chrome_panel.size_px().0 as f32 / self.scale();
+        let width = self.row_w_px() as f32 / self.scale();
         self.chrome.lone_deco_in(
             &self.title,
             self.title_count.as_deref(),
@@ -760,7 +760,7 @@ impl FenceViewState {
         {
             return None;
         }
-        let width = self.chrome_panel.size_px().0 as f32 / self.scale() - self.laid_deco().end_w();
+        let width = self.row_w_px() as f32 / self.scale() - self.laid_deco().end_w();
         Some(
             self.chrome
                 .count_capsule_box(count, width, self.theme.title_height),
@@ -1008,12 +1008,12 @@ impl FenceViewState {
     }
 
     /// The item layout at the content surface's current width. A fence collapsed (or
-    /// collapsing) to its left tab column uses the width it expands to. While the icons make
+    /// collapsing) to its left tab column, or to its strip, uses the width it expands to. While the icons make
     /// room for dragged icons of another fence (`DropGap`) it is the layout they stand in: an
     /// auto-height fence is then as tall as it will be after the drop.
     fn current_layout(&self) -> ItemLayout {
         let (mut cw, _) = self.content_size_px();
-        if self.tabs_on_rail() && (self.rolled_up || self.roll_anim.is_some()) {
+        if self.rolls_sideways() && (self.rolled_up || self.roll_anim.is_some()) {
             cw = (self.expanded_w_px - self.rail_px()).max(1);
         }
         let width = cw as f32 / self.scale();
@@ -1078,7 +1078,7 @@ impl FenceViewState {
     /// at its top when the title row is at the bottom: the room on the side the fence grows
     /// into, with 向上展开 also only as far as the fences there can make room. The edge that stays
     /// put is the one measured from, so the cap does not grow as the fence does.
-    fn bounded_height_px(&self, desired: i32) -> i32 {
+    pub(super) fn bounded_height_px(&self, desired: i32) -> i32 {
         let rect = window::window_rect(self.hwnd);
         monitors::query(monitors::monitor_from_window(self.hwnd)).map_or(desired, |monitor| {
             let (above, below) = if self.expand_upward {

@@ -342,6 +342,11 @@ the gap is 1 px. The first save of 0.5.6 drops both, so they are to be set again
 version. (Run on a test PC with the released 0.5.6: fb286-new-fences.ps1 and
 gh269-one-pixel-gap.ps1, Part=O.)
 
+A fence docked at the left or right edge of the screen comes with 0.5.7. In 0.5.6 it is a
+rolled-up title row at that edge, which opens downward; once 0.5.6 has saved the
+configuration, the fence is no longer docked in 0.5.7 either. (Run on a test PC with the released
+0.5.6.)
+
 ## Going back to an earlier version from a later one
 
 Versions after 0.3.1 record at every save which version made it (`savedBy` in

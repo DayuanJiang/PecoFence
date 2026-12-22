@@ -119,6 +119,7 @@ mod box_edit;
 mod consts;
 mod desktop_layout;
 mod dnd;
+mod dock;
 mod frame;
 mod group;
 mod handler;

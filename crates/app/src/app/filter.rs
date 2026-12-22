@@ -200,6 +200,7 @@ impl App {
             tracing::info!(%fence, why, "filter: this fence shows no icons of its own to filter");
             return;
         }
+        self.open_strip_now(fence);
         let host = self.state.host_of(fence);
         let Some(w) = self.fences.get(&host) else {
             return;

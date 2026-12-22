@@ -214,7 +214,7 @@ pub enum Method {
     /// Per-fence option; `prop` and `value` use the same names and values as [`FenceDto`]
     /// (`iconSize` 24 to 128 in steps of 4, `spacing` compact|normal|loose, `spacingPx` -12 to 32
     /// in steps of 4, `iconAlign` left|center|right, `autoHeight`, `locked`, `expandUpward`, `raiseOnHover`,
-    /// `excludeFromQuickHide`, `opacity` default|clear|solid|transparent, `tint` "#RRGGBB"|null,
+    /// `dock` left|right|none, `excludeFromQuickHide`, `opacity` default|clear|solid|transparent, `tint` "#RRGGBB"|null,
     /// `tintTitleOnly`, `tabColor` "#RRGGBB"|null, `titleColor`, `titleSize`
     /// small|normal|large|extraLarge, `textSize` (note and script fences, same values),
     /// `titleOnHover` default|hover|always|never, `transparentOnHover`, `layout`

@@ -945,6 +945,7 @@ impl FenceViewState {
     pub(super) fn title_focus(&self) -> bool {
         self.focus_visible
             && self.search.is_none()
+            && !self.strip_shows()
             && (self.roll_target() || self.focus_index().is_none())
     }
 
@@ -1389,6 +1390,7 @@ impl FenceViewState {
             hide_count_and_chevron: self.behavior.hide_count_and_chevron.get(),
             rail_chevron_first: self.rail_chevron_first(),
             title_below: self.title_below(),
+            dock: self.dock_look(roll_t, state.hover),
             title_color: on_band(self.style.title_color),
             ..self.style
         };
@@ -1495,7 +1497,12 @@ impl FenceViewState {
 
     /// Also accepts a pending pure move, so the GPU surface is prepared before Windows
     /// changes the HWND position. Only a tiny contrast sample is computed on the CPU.
-    pub(super) fn update_backdrop_at(&mut self, r: RECT) -> bool {
+    pub(super) fn update_backdrop_at(&mut self, mut r: RECT) -> bool {
+        // A fence that opens from the right edge: its left edge moves at every step. The crop
+        // is cut once for the open fence, and drawn where that one lies (`DockLook::row_x`).
+        if !self.theme.liquid_glass {
+            r.left += self.row_x_px(r.right - r.left);
+        }
         let mut w = r.right - r.left;
         let mut h = r.bottom - r.top;
         // Liquid Glass's displacement field is rebuilt by the GPU renderer only on
@@ -1643,10 +1650,17 @@ impl FenceViewState {
         // A row at the bottom is folded away there: the shape ends above it.
         let below = self.title_below();
         let top = if below { -up } else { inset - up };
+        // The same at the side edge a docked fence lies on.
+        let side = if self.edge_side && !self.theme.liquid_glass {
+            (self.theme.corner_radius * self.scale()).ceil() as i32
+        } else {
+            0
+        };
+        let left = if self.keeps_right() { 0 } else { -side };
         self.motion.clip_rounded_at(
             &self.root,
-            top as f32,
-            w as f32,
+            (left as f32, top as f32),
+            (w + side) as f32,
             (h - inset + up) as f32,
             self.theme.corner_radius * self.scale(),
         )?;
@@ -1658,7 +1672,7 @@ impl FenceViewState {
             match cut {
                 Some((wide, tall)) => self.motion.clip_rounded_at(
                     &self.content_layer,
-                    0.0,
+                    (0.0, 0.0),
                     wide as f32,
                     tall as f32,
                     0.0,
@@ -1708,11 +1722,11 @@ impl FenceViewState {
 
     /// Updates the top-edge state before drawing or after a move.
     pub(super) fn note_edge_top(&mut self) -> bool {
-        let at_edge = self.at_edge_top();
-        if at_edge == self.edge_top {
+        let at_edge = (self.at_edge_top(), self.at_edge_side());
+        if at_edge == (self.edge_top, self.edge_side) {
             return false;
         }
-        self.edge_top = at_edge;
+        (self.edge_top, self.edge_side) = at_edge;
         true
     }
 

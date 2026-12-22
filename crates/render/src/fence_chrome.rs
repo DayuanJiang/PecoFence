@@ -477,6 +477,32 @@ pub struct FenceStyle {
     /// that opened upward): the row is drawn as at the top, shifted down ([`title_row_dy`]),
     /// a folded row is cut off at the bottom, and the chevron points the other way.
     pub title_below: bool,
+    /// The fence is docked at the left or right edge of the screen.
+    pub dock: Option<DockLook>,
+}
+
+/// Width (DIPs) of the strip that shows of a rolled-up fence docked at a side edge: the least
+/// Windows gives a window with sizing edges (14 px at 100 %, 20 px at 150 %).
+pub const DOCK_STRIP_W: f32 = 14.0;
+/// Its height: room for its grip line, and for many strips along one edge.
+pub const DOCK_STRIP_H: f32 = 64.0;
+
+/// How a fence docked at a side edge is drawn while its width moves between the open fence and
+/// the strip (DIPs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DockLook {
+    /// 0 = the open fence .. 1 = the strip: the title row and the strip's grip line cross-fade.
+    pub strip: f32,
+    /// The strip's grip line is under the pointer (0 ..= 1).
+    pub hover: f32,
+    /// The width the title row is laid out for (the open fence's), and where that row starts:
+    /// 0, or left of the surface at the right edge, where the fence's right end stays. The
+    /// wallpaper crop starts there too.
+    pub row_w: f32,
+    pub row_x: f32,
+    /// The edge of the screen is the right one, and the plate's corners there are square.
+    pub right: bool,
+    pub square: bool,
 }
 
 /// How far down a title row at the bottom is drawn, in DIPs: a whole number of device pixels,
@@ -489,17 +515,18 @@ pub fn title_row_dy(style: FenceStyle, theme: &Theme, scale: f32, height: f32) -
     ((height * scale).round() - (theme.title_height * scale).round()).max(0.0) / scale
 }
 
-/// The session's transform moved down for a title row at the bottom, put back when this goes.
+/// The session's transform moved for a title row at the bottom (`dy`) or of a fence that opens
+/// from the right edge of the screen (`dx`), put back when this goes.
 struct RowShift<'a, 'b> {
     session: &'a DrawingSession<'b>,
     saved: Matrix3x2,
 }
 
 impl<'a, 'b> RowShift<'a, 'b> {
-    fn new(session: &'a DrawingSession<'b>, dy: f32) -> Option<Self> {
-        (dy != 0.0).then(|| {
+    fn new(session: &'a DrawingSession<'b>, dx: f32, dy: f32) -> Option<Self> {
+        (dx != 0.0 || dy != 0.0).then(|| {
             let saved = session.transform();
-            session.set_transform(&(Matrix3x2::translation(0.0, dy) * saved));
+            session.set_transform(&(Matrix3x2::translation(dx, dy) * saved));
             Self { session, saved }
         })
     }
@@ -1363,10 +1390,14 @@ fn draw_plate(
     } else {
         outer
     };
+    let (shape, crop_x) = match style.dock {
+        Some(d) => (d.squared(shape, radius), d.row_x),
+        None => (shape, 0.0),
+    };
     // The crop is anchored at the window's top left and may cover more than the surface (size
     // animation): the surface clips it, and the compositor clip cuts it at a folded top.
     let crop_rect = |crop: &BackdropCrop<'_>| {
-        Rect::from_xywh(0.0, 0.0, crop.width.max(width), crop.height.max(height))
+        Rect::from_xywh(crop_x, 0.0, crop.width.max(width), crop.height.max(height))
     };
     match *backdrop {
         Backdrop::GpuGlass {
@@ -1440,8 +1471,12 @@ fn draw_plate(
             } else {
                 bitmaps.get_or_upload(session, crop.key, crop.image)?
             };
+            // A docked fence opens over the desktop icons at the edge of the screen: they do not
+            // show through it, only the wallpaper does.
             let alpha = if theme.liquid_glass {
                 opacity.min(1.0)
+            } else if style.dock.is_some() {
+                1.0
             } else {
                 glass_alpha(opacity)
             };
@@ -1608,6 +1643,36 @@ fn draw_plate(
         let stroke = session.create_solid_brush(with_alpha(theme.stroke, plate_a))?;
         session.draw_rounded_rect(&rim_rect, &stroke, px.hair());
     }
+    Ok(())
+}
+
+impl DockLook {
+    /// `r` with its square corners `by` beyond the screen's edge, where the surface cuts them.
+    fn squared(&self, r: Rect, by: f32) -> Rect {
+        let by = if self.square { by } else { 0.0 };
+        let left = if self.right { 0.0 } else { by };
+        Rect::from_xywh(r.left - left, r.top, r.width() + by, r.height())
+    }
+}
+
+/// The grip line in the middle of a docked fence's strip, in the ink of its title. The strip is
+/// the corner of the fence it opens from: the line stays there while the fence grows.
+fn draw_grip(
+    session: &DrawingSession<'_>,
+    theme: &Theme,
+    width: f32,
+    height: f32,
+    style: FenceStyle,
+    dock: DockLook,
+) -> Result<()> {
+    let (w, h) = (3.0, 28.0);
+    let (strip, tall) = (width.min(DOCK_STRIP_W), height.min(DOCK_STRIP_H));
+    let x = if dock.right { width - strip } else { 0.0 };
+    let line = Rect::from_xywh(x + (strip - w) * 0.5, (tall - h) * 0.5, w, h);
+    let ink = style.title_color.unwrap_or(theme.text_primary);
+    let alpha = (0.6 + 0.4 * dock.hover.clamp(0.0, 1.0)) * dock.strip;
+    let brush = session.create_solid_brush(with_alpha(ink, alpha))?;
+    session.fill_rounded_rect(&RoundedRect::uniform(line, w * 0.5), &brush);
     Ok(())
 }
 
@@ -3640,7 +3705,7 @@ impl FenceChrome {
         tabs: &[TabDraw<'_>],
         style: FenceStyle,
     ) -> Result<()> {
-        let _shift = RowShift::new(session, title_row_dy(style, theme, scale, height));
+        let _shift = RowShift::new(session, 0.0, title_row_dy(style, theme, scale, height));
         let title_h = theme.title_height.min(height);
         let rail_tab = tabs
             .iter()
@@ -3715,12 +3780,20 @@ impl FenceChrome {
         } else {
             Rect::from_xywh(0.0, plate_top, width, height - plate_top)
         };
+        // (A square corner takes no width: the strip of a docked fence has room for whole ones.)
+        let round_w = match style.dock {
+            Some(d) => d.squared(outer, theme.corner_radius).width(),
+            None => width,
+        };
         let radius = theme
             .corner_radius
-            .min(width.min(outer.height()) * 0.5)
+            .min(round_w.min(outer.height()) * 0.5)
             .max(0.0);
-        // Title-row reveal ("title on hover"); a rolled fence always shows its title row.
-        let title_a = if rolled_up {
+        // Title-row reveal ("title on hover"); a rolled fence always shows its title row, a
+        // docked one its strip.
+        let title_a = if let Some(d) = style.dock {
+            state.title.clamp(0.0, 1.0) * (1.0 - d.strip)
+        } else if rolled_up {
             1.0
         } else {
             state.title.clamp(0.0, 1.0)
@@ -3755,9 +3828,20 @@ impl FenceChrome {
         // rectangle of the fence on the screen for what samples the wallpaper under a control
         // (`header_foreground`).
         let row_dy = title_row_dy(style, theme, scale, height);
-        let _shift = RowShift::new(session, row_dy);
+        if let Some(d) = style.dock
+            && d.strip > 0.0
+        {
+            draw_grip(session, theme, width, height, style, d)?;
+            if d.strip >= 1.0 {
+                return Ok(());
+            }
+        }
+        let row_dx = style.dock.map_or(0.0, |d| d.row_x);
+        let width = style.dock.map_or(width, |d| d.row_w);
+        let _shift = RowShift::new(session, row_dx, row_dy);
         let mut backdrop = backdrop;
         if let Backdrop::GpuGlass { rect, .. } = &mut backdrop {
+            rect[0] += (row_dx * scale).round() as i32;
             rect[1] += (row_dy * scale).round() as i32;
         }
 
@@ -4389,11 +4473,13 @@ impl FenceChrome {
         let chevron_a = chevron_shown * title_a;
         let box_r = TitleDeco::chevron_box(width, title_h);
         // A row at the bottom opens the fence upward: ChevronDown (E70D) through the same
-        // half turn, so it points up once rolled and down, where it rolls to, while open.
-        let glyph = if style.title_below {
-            "\u{E70D}"
-        } else {
-            "\u{E70E}"
+        // half turn, so it points up once rolled and down, where it rolls to, while open. A
+        // docked fence rolls to its edge of the screen: ChevronLeft or ChevronRight.
+        let glyph = match style.dock {
+            Some(d) if d.right => "\u{E76C}",
+            Some(_) => "\u{E76B}",
+            None if style.title_below => "\u{E70D}",
+            None => "\u{E70E}",
         };
         self.draw_chevron(
             session, &backdrop, theme, scale, opacity, style.tint, box_r, glyph, chevron_a, state,

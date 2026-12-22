@@ -140,6 +140,10 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
         return msg::HTCLIENT;
     }
     let rolled = v.rolled_up;
+    // The strip of a docked fence: a press opens the fence (`on_nclbuttondown`).
+    if v.strip_shows() {
+        return msg::HTCAPTION;
+    }
     // Tab headers and the title bar's buttons take clicks (switch / drag out,
     // up, roll); the rest of the title row moves the window, and so does the
     // free part of a left tab column. A fence collapsed to its column has no
@@ -199,8 +203,14 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
         border
     };
     let corner = (RESIZE_CORNER_DIP * scale).round() as i32;
+    // A docked fence is not resized at the edge of the screen it lies on.
+    let (from_left, from_right) = match v.dock {
+        Some(HorizontalAnchor::Left) => (w, right),
+        Some(HorizontalAnchor::Right) => (left, w),
+        None => (left, right),
+    };
     match resize_edge_at(
-        (left, top, right, bottom),
+        (from_left, top, from_right, bottom),
         (w, h),
         border,
         right_border,
@@ -433,6 +443,14 @@ pub(super) fn on_nclbuttondown(
         let custom = {
             let mut guard = view.borrow_mut();
             if let Some(v) = guard.as_mut() {
+                // The strip of a docked fence is no title to drag by: the press opens the
+                // fence and keeps it open, as a click on the arrow of a rolled title row does.
+                if v.strip_shows() {
+                    v.suppress_dblclk = true;
+                    tracing::info!(fence = %h.fence_id, "docked strip pressed: the fence opens");
+                    queue.push(Command::ToggleRollUp(h.fence_id));
+                    return Some(0);
+                }
                 if v.locked {
                     // No drag, but with 「单击标题时展开」 a click on the title still expands it,
                     // or rolls it up again (the drag handed over on a move is refused by
@@ -755,6 +773,7 @@ pub(super) fn on_size(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize) 
             FenceViewState::trace_height_step(v.fence_id, w, h);
             // Frame-clock resize: the content surface is frozen at its
             // expanded size; only the chrome (backdrop, rim) follows.
+            v.place_docked_content(w);
             let clipped = v.update_shape_clip(w, h);
             clip_us = crop_done.elapsed().as_micros();
             let resized = clipped.and_then(|_| v.chrome_panel.resize(w, h));

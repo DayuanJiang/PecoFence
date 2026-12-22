@@ -669,6 +669,10 @@ pub struct FenceViewState {
     /// The side edge that stays where it is when `rollUp.compactRolled` narrows or widens this
     /// fence, as in `Fence::geometry.anchor` (a left tab column always stays on the left).
     pub(super) compact_align: pecofence_core::HorizontalAnchor,
+    /// The side edge of the screen the fence is docked at (`dock.rs`).
+    pub(super) dock: Option<HorizontalAnchor>,
+    /// Rolled (or rolling) to the strip of a docked fence: `expanded_w_px` keeps its width.
+    pub(super) dock_collapsed: bool,
     pub(super) _target: DesktopWindowTarget,
     /// Root of the window's visual tree: whole-window fades / scales animate this.
     pub(super) root: ContainerVisual,
@@ -948,6 +952,8 @@ pub struct FenceViewState {
     /// top, or dragged there): the top corners of the plate and of its shadow are square
     /// there and round again when the fence leaves (`sync_edge_top`).
     pub(super) edge_top: bool,
+    /// A docked fence lies on its side edge: the same for its corners there.
+    pub(super) edge_side: bool,
     /// Temporarily expanded by hovering a rolled fence (state stays "rolled" for persistence).
     pub(super) peeking: bool,
     /// The current temporary expansion came from pointer hover, rather than a drag or search.
@@ -1976,7 +1982,7 @@ impl FenceViewState {
     /// title row is the strip, and each pill keeps its fence's name. Asked rolled or not: the
     /// compact rolled width measures it before a roll-up starts.
     pub(super) fn caption_when_rolled(&self) -> Option<String> {
-        if self.tabs.len() > 1 {
+        if self.tabs.len() > 1 || self.dock.is_some() {
             return None;
         }
         let time = (self.clock)
@@ -2001,6 +2007,7 @@ impl FenceViewState {
     /// strip only where every tab fits before it (`tabs_leave_count_room`).
     pub(super) fn shows_rolled_count(&self) -> bool {
         !self.shows_tool()
+            && self.dock.is_none()
             && self.title_count.is_none()
             && self.filter_tag.is_none()
             && self.tabs_leave_count_room()

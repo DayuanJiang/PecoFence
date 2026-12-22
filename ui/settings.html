@@ -1072,6 +1072,8 @@
       <div class="card" id="fenceDesktopLayout"><div class="l"><span class="ic">&#xE80A;</span><div><div class="t">像桌面一样排列</div><div class="s">图标像 Windows 桌面上一样从屏幕左上角一列一列往下排，绕开其他栅栏。关闭后“桌面”变回普通栅栏，可以移动和调整大小</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="desktopLayout"></div></div>
       <div class="card" id="fenceFreePlacement"><div class="l"><span class="ic" data-alt="&#xE759;">&#xE7C2;</span><div><div class="t">自由摆放</div><div class="s">图标拖到桌面上哪里，就停在哪个格子里，像 Windows 桌面关闭“自动排列图标”时一样。关闭后图标按顺序排列</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="freePlacement"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE74A;</span><div><div class="t">停靠到屏幕顶部</div><div class="s">贴到屏幕顶边并收起，鼠标悬停时展开，像一个下拉抽屉</div></div></div><button id="fenceDock">停靠</button></div>
+      <div class="card" id="fenceDockSide"><div class="l"><span class="ic">&#xE90C;</span><div><div class="t">停靠到屏幕两侧</div><div class="s">收起时只在屏幕边缘露出一个细条，鼠标停在上面或点一下就展开。把展开的栅栏拖离边缘，就不再停靠</div></div></div>
+        <select id="fenceDockSideSel" data-fence="dock"><option value="none">不停靠</option><option value="left">左侧</option><option value="right">右侧</option></select></div>
       <div class="card" id="fenceRaiseOnHover"><div class="l"><span class="ic">&#xE74A;</span><div><div class="t">悬停展开时显示在窗口前面</div><div class="s">收起的栅栏被鼠标悬停展开时，临时显示在普通窗口前面，鼠标移开后回到窗口下面；键盘焦点留在原窗口</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="raiseOnHover"></div></div>
       <div class="card" id="fenceOpenFolders"><div class="l"><span class="ic">&#xE838;</span><div><div class="t">双击文件夹或文件夹快捷方式时在此栅栏内打开</div><div class="s">在栅栏里显示文件夹的内容，点向上箭头或按 Backspace 回到原来的图标</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="openFoldersInside"></div></div>
       <div id="fencePortalGroup">
@@ -3230,6 +3232,7 @@
     use.onclick = () => { send({ type: 'setNewFences', id: f.id }); toast(t("以后新建的栅栏会用这些设置")); };
     clear.hidden = !kept;
     clear.onclick = () => { send({ type: 'setNewFences', id: null }); toast(t("以后新建的栅栏恢复为默认的外观和布局")); };
+    document.getElementById('fenceDockSide').hidden = deskLike;
     document.getElementById('fenceDock').onclick = () => { setFence(f.id, 'dockTop', null); toast(t("已停靠到屏幕顶部")); };
     // 在哪个虚拟桌面显示: once there is more than one desktop; 「桌面」 shows on every one.
     const desktops = state.virtualDesktops || [];

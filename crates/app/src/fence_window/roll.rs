@@ -722,7 +722,8 @@ impl FenceViewState {
     /// How far the fence reaches beyond its window rect `rest` once it opens, to the left,
     /// to the right, and below (see `FenceWindow::open_hang_px`).
     pub(super) fn open_hang_px(&self, rest: &RECT) -> crate::layout::clearance::OpenHang {
-        if !(self.roll_target() || self.peeking) {
+        // A docked fence opens over what is there and takes no room for it.
+        if !(self.roll_target() || self.peeking) || self.dock.is_some() {
             return crate::layout::clearance::OpenHang::default();
         }
         let extra = if self.narrowed() {
@@ -1197,7 +1198,7 @@ impl FenceViewState {
         let side = match self.roll_anim.as_ref().and_then(|a| a.width) {
             Some(width) => width.align,
             None if self.compact_collapsed => self.compact_align,
-            None => HorizontalAnchor::Left,
+            None => self.dock.unwrap_or_default(),
         };
         side == HorizontalAnchor::Right
     }
@@ -1460,19 +1461,24 @@ impl FenceViewState {
         // A fence with a left tab column collapses to the column (its title bar) rather than
         // to a title row, and with `rollUp.compactRolled` the title row is only as wide as it
         // needs: the width moves with the height. Opening goes back to the width it keeps.
-        let to_w = (self.tabs_on_rail() || self.compacts() || self.narrowed()).then(|| {
+        // A docked fence goes to its strip and comes back from it.
+        let docked = self.dock.is_some();
+        let to_w = (self.rolls_sideways() || self.compacts() || self.narrowed()).then(|| {
             if rolled {
                 self.rolled_w_px()
             } else {
                 self.expanded_w_px
             }
         });
-        let width_align = if self.tabs_on_rail() || self.column_collapsed {
+        let width_align = if let Some(side) = self.dock {
+            side
+        } else if self.tabs_on_rail() || self.column_collapsed {
             HorizontalAnchor::Left
         } else {
             self.compact_align
         };
-        self.column_collapsed = rolled && self.tabs_on_rail();
+        self.dock_collapsed = rolled && docked;
+        self.column_collapsed = rolled && self.tabs_on_rail() && !docked;
         self.compact_collapsed = rolled && self.compacts();
         self.capped_h_px = None;
         let to_h = if rolled {
@@ -1496,10 +1502,14 @@ impl FenceViewState {
             // A hover peek opens in full, above the fences it cannot push (#197): it is gone
             // again when the pointer leaves.
             let floor = self.title_h_px() + 40;
-            let full = self.expanded_h_px.max(floor);
+            let mut full = self.expanded_h_px.max(floor);
+            // The push would lift another fence that reaches below the screen.
+            if docked {
+                full = self.bounded_height_px(full);
+            }
             let h = self
                 .kept_room_below_px()
-                .filter(|_| !self.peeking)
+                .filter(|_| !self.peeking && self.dock.is_none())
                 .map_or(full, |room| full.min(room.max(floor)));
             if h < full {
                 tracing::debug!(
@@ -1552,6 +1562,7 @@ impl FenceViewState {
             // Under a row at the bottom (`title_below`) it starts at the window's top edge and
             // is cut where the row begins at every step (`update_shape_clip`).
             let w = to_w.unwrap_or_else(|| self.chrome_panel.size_px().0);
+            self.content_x = self.rail_px();
             self.content_y = self.content_top_px();
             let top = self.content_y;
             let head = self.head_px();
@@ -1601,6 +1612,7 @@ impl FenceViewState {
         if to_w.is_some() {
             self.anchor_for_width_anim();
         }
+        self.place_docked_content(cur_w);
         // A fence that gets smaller: its shadow sets out a frame before the plate does
         // (`shadow_step_rect`), so the first step finds no shadow standing below the plate.
         // Where the animation sizes its windows once (`height_once`) the first step does it:
@@ -1618,7 +1630,8 @@ impl FenceViewState {
             .retarget(rolled as u8 as f32, self.anim_dur(dur), curve, now);
         // A left tab column keeps its pills where they are (it has no item count to make room
         // for, and it is hidden while rolled).
-        if self.tabs.len() > 1 && self.tab_drag.is_none() && !self.tabs_on_rail() {
+        // Nor has a docked fence, whose tabs stay where they are in the open fence.
+        if self.tabs.len() > 1 && self.tab_drag.is_none() && !self.tabs_on_rail() && !docked {
             self.sync_tab_slides(&prev, now);
         }
         // 时钟与日期 or a plugin with a caption (feedback #175), alone in its window: the title

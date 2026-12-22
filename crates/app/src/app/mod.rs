@@ -60,6 +60,7 @@ mod arrange;
 mod busy;
 mod desktop_import;
 mod dnd;
+mod dock;
 mod everything_setup;
 mod ext_rule;
 mod feedback;
@@ -904,6 +905,11 @@ pub struct App {
     /// The auto-height fence whose window is as tall as a room for dragged icons made it
     /// (`follow_drop_room`): that height is not in the layout.
     drop_room_height: Option<FenceId>,
+    /// `set_fence_dock` sent these fences on their way (`dock_arrived`).
+    docking: HashSet<FenceId>,
+    /// Fences dragged off the side edge they were docked at: which edge, the open rect there and
+    /// whether they were rolled up, for Ctrl+Z.
+    undocked: HashMap<FenceId, (pecofence_core::HorizontalAnchor, RECT, bool)>,
     /// Animation runs and slow commands since the last `activity` line; see `log_memory`.
     activity: Activity,
     /// GitHub #241: the processor time of the last minute, for the busy line (`check_busy`).
@@ -3126,6 +3132,8 @@ impl App {
             last_display_change: None,
             placing_layout: false,
             drop_room_height: None,
+            docking: HashSet::new(),
+            undocked: HashMap::new(),
             activity: Activity::default(),
             busy: busy::BusyWatch::default(),
             cut_items: HashSet::new(),
@@ -4321,11 +4329,6 @@ impl App {
                 if let Some(w) = self.fences.get(&fence) {
                     w.redraw_after_move();
                 }
-                let (rolled, expanded) = self
-                    .fences
-                    .get(&fence)
-                    .map(|w| (w.is_rolled(), w.expanded_height_px()))
-                    .unwrap_or((false, rect.bottom - rect.top));
                 let saved = |s: &crate::state::AppState| {
                     s.fence(fence).map(|f| {
                         let r = s.fence_px_rect(f);
@@ -4339,6 +4342,12 @@ impl App {
                     })
                 };
                 let before = saved(&self.state);
+                let rect = self.dock_follows_drop(fence, rect);
+                let (rolled, expanded) = self
+                    .fences
+                    .get(&fence)
+                    .map(|w| (w.is_rolled(), w.expanded_height_px()))
+                    .unwrap_or((false, rect.bottom - rect.top));
                 self.record_bounds(fence, rect, rolled, expanded, "user");
                 // A move or resize (a roll keeps the expanded rect): Ctrl+Z puts it back.
                 if let Some((before, side)) = before
@@ -4353,6 +4362,7 @@ impl App {
                 // Another fence moved or resized: the desktop-arranged one flows around it.
                 self.arrange_desktop_fence();
                 self.sync_light();
+                self.dock_arrived(fence);
             }
             Command::ToolShownChanged => {
                 self.sync_light();

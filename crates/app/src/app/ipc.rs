@@ -1088,8 +1088,10 @@ impl App {
                 // Icon size, spacing, layout and label lines snap the window to whole cells
                 // (snapping.sizeToCells) or fit it to the content: report it instead of letting the caller find out from
                 // a changed rect.
+                // (A dock moves the fence because it was asked to.)
                 let host = self.state.host_of(id);
-                let before = self.expanded_rect(host);
+                let docks = matches!(prop, fence_options::FenceProp::Dock(_));
+                let before = self.expanded_rect(host).filter(|_| !docks);
                 let changed = self.apply_fence_prop(id, prop);
                 self.push_settings_state();
                 let reason = if self.state.fence(host).is_some_and(|f| f.view.auto_height) {
@@ -1872,6 +1874,7 @@ impl App {
             locked: host.locked,
             expand_upward: host.expand_upward,
             raise_on_hover: host.raise_on_hover,
+            dock: host.dock,
             bottom_anchored: host.bottom_anchored,
             item_count: self.state.unsorted_held_items_of(f).count(),
             tab_host: f.tab_host,
@@ -2491,9 +2494,6 @@ impl App {
             return Err(self.tab_unsupported(&before, host));
         }
         let work = validate_rect(rect, &self.state.work_areas)?;
-        let Some(w) = self.fences.get(&id) else {
-            return Err(IpcError::internal("the fence has no window"));
-        };
         // The saved geometry keeps a fence inside its work area (`geometry::denormalize`), so
         // the window goes to that same rect, the one the reply's `adjusted` names.
         let placed = clamp_to_work(rect, &work);
@@ -2509,6 +2509,10 @@ impl App {
         // window first, then the state with the expanded height. Rolled up, only the title bar
         // shows; `h` becomes the height it unrolls to.
         let full = rect_to_win(placed);
+        self.dock_for_place(id, full);
+        let Some(w) = self.fences.get(&id) else {
+            return Err(IpcError::internal("the fence has no window"));
+        };
         // Rolled by the fence's state: a roll-up still in flight (`fence roll` just before)
         // has not set the window's flag yet, and taking that flag opened the fence again.
         let rolled = self
@@ -2519,7 +2523,7 @@ impl App {
         self.ctx.behavior.release_push(w.hwnd());
         // Rolled with 向上展开, the title row goes to the bottom of the rect, where it opens
         // upward into it (the rect is on the screen, so it fits above the row).
-        if rolled && self.state.fence(id).is_some_and(|f| f.expand_upward) {
+        if rolled && self.state.fence(id).is_some_and(|f| f.opens_upward()) {
             w.set_row_at_bottom(true);
         }
         let cur = w.rect();

@@ -943,6 +943,7 @@ impl App {
         if self.state.fence(fence).is_none_or(|f| f.tab_host.is_some()) {
             return false;
         }
+        self.dock_for_place(fence, rect);
         let Some(w) = self.fences.get(&fence) else {
             return false;
         };
@@ -954,7 +955,7 @@ impl App {
             .fence(fence)
             .map_or_else(|| w.is_rolled(), |f| f.rolled_up || w.is_rolled());
         self.ctx.behavior.release_push(w.hwnd());
-        if rolled && self.state.fence(fence).is_some_and(|f| f.expand_upward) {
+        if rolled && self.state.fence(fence).is_some_and(|f| f.opens_upward()) {
             w.set_row_at_bottom(true);
         }
         let h = rect.bottom - rect.top;
@@ -982,6 +983,7 @@ impl App {
         // A rolled fence shows its title row (as wide as its title with 收起时缩到标题的宽度):
         // its own size is the one it opens to.
         let only_moved = !upward
+            && w.dock().is_none()
             && (if rolled {
                 w.expanded_height_px() == h && w.expanded_width_px() == rect.right - rect.left
             } else {

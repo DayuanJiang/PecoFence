@@ -204,7 +204,7 @@ impl App {
                 &fence.title,
                 shown.kind == FenceKind::Inbox,
                 fence.rolled_up,
-                fence.expand_upward,
+                fence.opens_upward(),
                 fence.bottom_anchored,
                 shown.view.icon_size,
                 shown.view.label_lines,
@@ -395,7 +395,8 @@ impl App {
         w.set_locked(f.locked);
         // The flag only: a window rolled up at rest is where its saved rect says (the callers
         // that change it place the window from the state afterwards).
-        w.set_expand_upward(f.expand_upward);
+        w.set_expand_upward(f.opens_upward());
+        w.set_dock(f.dock);
         let (bd, op) = f
             .appearance
             .as_ref()
@@ -533,7 +534,8 @@ impl App {
         }
         let r = w.rect();
         // Collapsed to its left tab column, the window is as wide as the column.
-        if !steps.cells || w.collapsed_expanded_width_px().is_some() {
+        // (A docked one keeps its width: it lies flush with the edge of the screen.)
+        if !steps.cells || w.collapsed_expanded_width_px().is_some() || w.dock().is_some() {
             return;
         }
         let mut width = r.right - r.left;
@@ -730,6 +732,9 @@ impl App {
             .fences
             .iter()
             .filter(|(fid, _)| !spread.contains(fid) && self.on_current_desktop(**fid))
+            // A docked fence opens over the icons, and its strip lies in the margin of the first
+            // or last column: counted, it would send them to other cells for good.
+            .filter(|(_, o)| o.dock().is_none())
             .map(|(_, o)| {
                 let r = o.resting_rect();
                 let hwnd = o.hwnd();
@@ -1394,6 +1399,7 @@ impl App {
     }
 
     pub(super) fn begin_rename(&mut self, fence: FenceId) {
+        self.open_strip_now(fence);
         // Inline rename lands with the FocusSession task; until then use the tray notification
         // to explain. Kept as a queue command so the UI is already wired.
         if let Some(w) = self.window_for(fence) {
@@ -1862,6 +1868,7 @@ impl App {
     /// work area, rolls up and expands on hover — a pull-down shelf. Its title row is the top
     /// of it from now on (with 向上展开 there is no room above it either, so it opens downward).
     pub(super) fn dock_to_top(&mut self, fence: FenceId) {
+        self.leave_side_dock(fence);
         let Some(w) = self.fences.get(&fence) else {
             return;
         };
@@ -2203,6 +2210,10 @@ impl App {
             self.open_without_push(fence);
         }
         if let Some(w) = self.fences.get(&fence) {
+            // A docked fence opens over what is there.
+            if !rolled && w.dock().is_some() {
+                w.raise_while_open();
+            }
             w.set_rolled(rolled);
             if let Some(f) = self.state.fence_mut(fence) {
                 f.rolled_up = rolled;
