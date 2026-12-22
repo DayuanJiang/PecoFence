@@ -17,7 +17,7 @@ const fixture = {
   locale: 'zh-CN', translations: {},
   settings: {
     language: 'zh-CN', idleOpacity: 1, newFences: null,
-    autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, desktopMenuNewFence: false, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
+    autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, desktopMenuNewFence: true, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
     showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 'followTheme', labelSize: 'normal', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
@@ -2326,9 +2326,9 @@ async function runTests() {
     assert(current().settings.offerNewFence === false, 'New fence offer switch did not post');
     offer.click(); await settle();
     const menu = doc.querySelector('[data-bind=desktopMenuNewFence]');
-    assert(menu.getAttribute('aria-checked') === 'false' && !doc.getElementById('desktopMenuCard').hidden, 'The desktop menu switch is not there, off');
+    assert(menu.getAttribute('aria-checked') === 'true' && !doc.getElementById('desktopMenuCard').hidden, 'The desktop menu switch is not there, on');
     menu.click(); await settle();
-    assert(current().settings.desktopMenuNewFence === true, 'The desktop menu switch did not post');
+    assert(current().settings.desktopMenuNewFence === false, 'The desktop menu switch did not post');
     menu.click(); await settle();
     const tips = doc.querySelector('[data-bind=featureTips]');
     assert(tips.getAttribute('aria-checked') === 'true', 'Feature tips not shown on');
