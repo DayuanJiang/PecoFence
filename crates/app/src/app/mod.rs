@@ -316,6 +316,9 @@ const TIMER_WINDOWS_DESKTOP_FADE: usize = 87;
 /// How long the fences stay after File Explorer was asked for its icons, at 退出 and for
 /// 「临时显示 Windows 桌面」.
 const ICONS_BACK_HOLD_MS: u32 = 400;
+/// The desktop icons show again, with Windows' own menu for one: Explorer's name edit is ended
+/// a moment later (one shot; `App::end_lost_name_edit`).
+const TIMER_NAME_EDIT: usize = 174;
 /// Looks whether Explorer has answered the show or hide of its desktop icons that something
 /// waits for (`App::after_icons_answer`), every 30 ms until it has.
 const TIMER_ICONS_ANSWER: usize = 171;
@@ -586,6 +589,9 @@ pub struct App {
     /// due: from a right-click on the bare desktop until the first new desktop items or
     /// another program's window in front (`name_what_the_desktop_menu_made`, GitHub #314).
     name_after_menu: Option<Instant>,
+    /// The desktop's menu was open while the desktop icons were hidden: Explorer may keep the
+    /// name edit of a new file for the moment they show (`end_lost_name_edit`).
+    name_edit_waits: bool,
     /// An item the desktop menu's 新建 made in 「桌面」 with free places (its fence, since
     /// when): its name box opens once its cell is placed (`name_what_the_desktop_menu_made`).
     name_box_due: Option<(FenceId, ItemId, Instant)>,
@@ -2050,6 +2056,14 @@ impl App {
                                         app.check_undone_delete();
                                     }
                                 }
+                                TIMER_NAME_EDIT => {
+                                    if let Ok(mut guard) = cell.try_borrow_mut()
+                                        && let Some(app) = guard.as_mut()
+                                    {
+                                        window::kill_timer(hwnd, TIMER_NAME_EDIT);
+                                        app.end_lost_name_edit();
+                                    }
+                                }
                                 TIMER_QUIT_FADE => {
                                     if let Ok(mut guard) = cell.try_borrow_mut()
                                         && let Some(app) = guard.as_mut()
@@ -3101,6 +3115,7 @@ impl App {
             desktop_menu_at: None,
             desktop_menu_entry: None,
             name_after_menu: None,
+            name_edit_waits: false,
             name_box_due: None,
             desktop_had_cells: HashSet::new(),
             marquee_band: None,
