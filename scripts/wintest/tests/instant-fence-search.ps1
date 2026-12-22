@@ -57,8 +57,8 @@ Check 'Esc clears the filter' (WaitFilterGone LocalSearch) (FilterOf LocalSearch
 Case 'icons dragged among the matches go where they are let go'
 # 报告 A, another file, 报告 B in this order: the filter leaves the two reports. The first one
 # dragged behind the second changes places with it (the hidden file keeps its place). Then an
-# icon of another fence let go between the two matches stands between them among all the icons
-# too, once the filter is gone (the place the window counts is among the shown icons).
+# icon of another fence let go between the two matches ends the filter, which would hide it, and
+# stands between them among all the icons (the place the window counts is among the shown ones).
 CloseWindows
 $ra = DeskFile 'zz 报告 A.txt'
 $rx = DeskFile 'zz other.txt'
@@ -87,8 +87,5 @@ Check 'the two reports changed places, the hidden file kept its own' ((DragOrder
 $from = CellPt DragFrom 0
 DragTo $from[0] $from[1] ($b[0] - 40) $b[1]
 Start-Sleep -Milliseconds 1200
-Check 'the icon of the other fence is in this fence now, and the filter still shows the two reports' ((FenceGet DragSearch).itemCount -eq 4 -and (FilterOf DragSearch).shown -eq 2) "items $((FenceGet DragSearch).itemCount) $(FilterOf DragSearch)"
-FocusFence DragSearch
-[G]::Press(0x1B)
-Check 'Esc clears the filter' (WaitFilterGone DragSearch) (FilterOf DragSearch)
+Check 'the icon of the other fence is in this fence now and in sight: the filter, which would hide it, is gone' ((FenceGet DragSearch).itemCount -eq 4 -and (WaitFilterGone DragSearch)) "items $((FenceGet DragSearch).itemCount) $(FilterOf DragSearch)"
 Check 'it stands between the two reports, where it was let go' ((DragOrder) -eq 'zz 报告 B | zz other | zz in | zz 报告 A') "now $(DragOrder)"

@@ -249,6 +249,17 @@ impl App {
         if !self.state.tabs_of(host).contains(&tab) {
             return;
         }
+        // The filter box stands over the title row: it closes before another fence shows there.
+        // A filter typed without Ctrl+F goes with the fence that goes out of sight.
+        let shown = self.fences.get(&host).map(|w| w.active_fence());
+        if let Some(outgoing) = shown.filter(|f| *f != tab) {
+            if crate::filter_box::active_fence() == Some(outgoing) {
+                crate::filter_box::close();
+            }
+            if self.typed_filter == Some(outgoing) {
+                self.queue.push(Command::ClearFenceFilter(outgoing));
+            }
+        }
         self.state.set_active_tab(host, tab);
         self.refresh_fence(tab);
         // The host's frame belongs to all tabs. Snapping it to each tab's different row

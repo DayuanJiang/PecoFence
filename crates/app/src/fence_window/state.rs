@@ -480,6 +480,7 @@ pub struct FenceViewState {
     pub(super) count_tip: Option<String>,
     /// 筛选: the fence is filtered right now (Esc clears it).
     pub(super) filter_active: bool,
+    pub(super) filter_typed: bool,
     /// 筛选: the tag of a filtered single title once its box closed: the type (「类型：PDF」, or
     /// empty), the text and the count (empty when the count capsule shows it).
     pub(super) filter_tag: Option<(String, String, String)>,

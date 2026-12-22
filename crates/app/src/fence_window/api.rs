@@ -245,6 +245,7 @@ impl FenceWindow {
             title_count: None,
             count_tip: None,
             filter_active: false,
+            filter_typed: false,
             filter_tag: None,
             refuses_drops: false,
             plugin_drop: None,
@@ -1111,8 +1112,15 @@ impl FenceWindow {
     /// The filter box changed this window's filter: if the `set_items` that follows replaces
     /// most of the list (the first letter typed, the filter cleared), the old page fades out
     /// under the new one instead of being cut. A change that keeps most items glides as usual.
-    pub fn fade_next_refill(&self) {
-        self.with_view(|v| v.fade_next_refill = true);
+    /// `from_top`: the matches show from the first one, wherever the fence was scrolled to.
+    pub fn fade_next_refill(&self, from_top: bool) {
+        self.with_view(|v| {
+            v.fade_next_refill = true;
+            if from_top {
+                v.scroll_anim = None;
+                v.scroll_y = 0.0;
+            }
+        });
     }
 
     /// Portal navigation, before the new folder's items arrive: the page swaps like a tab
@@ -1962,9 +1970,10 @@ impl FenceWindow {
         });
     }
 
-    /// 筛选: whether the fence is filtered (Esc in it then clears the filter).
-    pub fn set_filtered(&self, active: bool) {
-        self.with_view(|v| v.filter_active = active);
+    /// 筛选: whether the fence is filtered (Esc in it then clears the filter), and whether the
+    /// filter was typed without Ctrl+F (Backspace then goes on in its box).
+    pub fn set_filtered(&self, active: bool, typed: bool) {
+        self.with_view(|v| (v.filter_active, v.filter_typed) = (active, typed));
     }
 
     /// 筛选: the tag in the title row (`tag`: the type, the text and the count; None: no tag).
@@ -3579,21 +3588,64 @@ impl FenceWindow {
         ring
     }
 
-    /// Direct input selects the first match, up/down move one result at a time.
-    pub fn select_filter_match(&self, step: isize) {
+    /// The icons on show, in their order.
+    pub fn item_ids(&self) -> Vec<ItemId> {
+        (self.view.borrow().as_ref())
+            .map(|v| v.items.iter().map(|it| it.id).collect())
+            .unwrap_or_default()
+    }
+
+    /// A filter typed into the fence: selects the first icon of `among`, or (`next`) the one
+    /// after the selected icon, the first again behind the last.
+    pub fn select_match(&self, among: &HashSet<ItemId>, next: bool) {
         self.with_view(|v| {
-            if v.items.is_empty() || v.roll_target() {
-                return;
+            let after = v.anchor_index.filter(|_| next);
+            let mut at = (0..v.items.len()).filter(|i| among.contains(&v.items[*i].id));
+            let first = at.next();
+            let found = first
+                .into_iter()
+                .chain(at)
+                .find(|i| after.is_none_or(|a| *i > a))
+                .or(first);
+            if let Some(i) = found.filter(|_| !v.roll_target()) {
+                v.cursor_to(i, CursorMode::Select);
+                let _ = v.redraw_content();
             }
-            let next = match (step, v.anchor_index) {
-                (0, _) | (_, None) => 0,
-                (_, Some(i)) => i.saturating_add_signed(step).min(v.items.len() - 1),
-            };
-            v.cursor_to(next, CursorMode::Select);
-            let _ = v.redraw_content();
         });
     }
 
+    /// The filter is gone: the icon picked among the matches stays in view among all of them.
+    pub fn show_selected(&self) {
+        self.with_view(|v| {
+            if !v.rolled_up && v.reveal_selection() {
+                let _ = v.redraw_content();
+            }
+        });
+    }
+
+    /// The tab Ctrl+Tab shows next (`back`: with Shift); None without tabs.
+    pub fn next_tab(&self, back: bool) -> Option<FenceId> {
+        let mut view = self.view.borrow_mut();
+        let v = view.as_mut().filter(|v| v.tabs.len() > 1)?;
+        Some(v.next_tab(back))
+    }
+
+    /// A key the filter box over the title row got and has no use for, as if pressed here
+    /// (its codes are those of `edit::EditControl`'s key handler; 0: none).
+    pub fn press_key(&self, key: u32) {
+        let hwnd = self.hwnd();
+        let vk = (key & 0xFFFF) as usize;
+        if key == pecofence_platform::edit::KEY_CONTEXT_MENU {
+            window::post_message(hwnd, msg::WM_CONTEXTMENU, hwnd.0 as usize, -1);
+        } else if key & pecofence_platform::edit::KEY_ALT != 0 {
+            // Bit 29: Alt is down.
+            window::post_message(hwnd, msg::WM_SYSKEYDOWN, vk, (1 << 29) | 1);
+        } else if key != 0 {
+            window::post_message(hwnd, msg::WM_KEYDOWN, vk, 1);
+        }
+    }
+
+    /// Enter in a box opened by typing: the selected match opens. False with none.
     pub fn open_filter_match(&self, queue: &CommandQueue) -> bool {
         let view = self.view.borrow();
         let Some(v) = view.as_ref().filter(|v| !v.roll_target()) else {

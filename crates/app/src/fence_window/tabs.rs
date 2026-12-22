@@ -1411,6 +1411,15 @@ impl FenceViewState {
         self.frames.request();
     }
 
+    /// The tab that Ctrl+Tab (`back`: Ctrl+Shift+Tab) shows next. By keyboard: the new tab shows
+    /// where the keyboard is (`focus_after_tab_keys`).
+    pub(super) fn next_tab(&mut self, back: bool) -> FenceId {
+        let n = self.tabs.len();
+        let next = (self.active_index() + if back { n - 1 } else { 1 }) % n;
+        self.tab_switch_by_keys = true;
+        self.tabs[next].id
+    }
+
     pub(super) fn active_index(&self) -> usize {
         self.tabs
             .iter()

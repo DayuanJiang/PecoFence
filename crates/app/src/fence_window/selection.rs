@@ -269,8 +269,12 @@ impl FenceViewState {
             }
         };
         // Rows step to the nearest column of the row above / below, across "按时间分组"
-        // headers; no wrap between rows.
-        let next = layout.neighbour(cur, dx, dy, n).unwrap_or(cur);
+        // headers; no wrap between rows. In a filtered fence, where the matches often stand in
+        // one row, Up and Down go on to the match before / after when there is no such row.
+        let next = layout.neighbour(cur, dx, dy, n).unwrap_or_else(|| {
+            let step = if self.filter_active { dy as isize } else { 0 };
+            cur.saturating_add_signed(step).min(n - 1)
+        });
         self.cursor_to(next, mode);
     }
 
