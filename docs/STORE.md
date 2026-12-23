@@ -110,8 +110,14 @@ PecoFence first; both builds share the single-instance mutex.
   the last menu) at a right-click on the desktop, never in a folder window. The command shows
   its row while PecoFence keeps a hidden window of the class `PecoFence.DesktopMenu`, whose
   title is the row's text; a click posts to that window. The log has `「新建栅栏」 offered to
-  Windows' desktop menu`. After an install Windows knows the command some seconds later; an
-  uninstall takes it along. Steps: `scripts/wintest/tests/store-desktop-menu.ps1`.
+  Windows' desktop menu`. An uninstall takes the row along. Steps:
+  `scripts/wintest/tests/store-desktop-menu.ps1`.
+  - Windows 11 shows its menu without waiting for the command: a DLL that answered 4 s late had
+    its row added 4 s after the menu was up. Starting the helper process takes too little time to
+    be seen (the row was there with the menu in 18 of 18 first right-clicks).
+  - The first right-click after an install or an update can lack the row (6 of 11 updates from a
+    package without the command, build 26100): Windows does not ask the command at that one. The
+    next right-click has it.
   - Windows knows the item type (`desktop10:ItemType`) from Windows 11 22H2 (build 22621) on.
     An older one leaves the entry out and installs the package all the same (tried on build
     20348): there the Store edition has no row, and Settings does not show the switch.
