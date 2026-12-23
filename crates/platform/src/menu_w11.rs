@@ -980,6 +980,8 @@ pub(crate) fn expect_rows(hmenu: H, rows: i32, separators: i32, icons: bool) {
         return;
     };
     let row_h = row_height(&[(rows, separators)], style.scale, style.max_height).min(style.row_h);
+    // Windows draws the frame again when an open menu gets another height.
+    OUTLINED.with(|o| o.set(0));
     LEVELS.with(|l| {
         let mut levels = l.borrow_mut();
         match levels.iter_mut().find(|l| l.hmenu == hmenu as usize) {
@@ -1230,6 +1232,11 @@ impl Band {
         let level = LEVELS.with(|l| l.borrow().first().copied())?;
         let (at, n) = level.band;
         let hmenu = level.hmenu as H;
+        // At the bottom of the menu the row stays its last one: rows of Windows' part that
+        // come or go while the menu is open move it.
+        // SAFETY: plain FFI call on the open menu.
+        let last = unsafe { GetMenuItemCount(hmenu) } - n;
+        let at = if at == 0 { 0 } else { last };
         let place = |pos: i32| {
             let mut rc = Rect::default();
             // SAFETY: plain FFI call with an out-pointer to a local, on the open menu.
@@ -1260,21 +1267,38 @@ impl Band {
         if !over || menu_of(unsafe { WindowFromPoint(Point(x, y)) }) != self.hmenu {
             return None;
         }
-        // Voice control and other programs choose an item with a click in the middle of its
-        // place, which for all of them is the middle of the row (half a pixel is rounded either
-        // way): that click means the item. A hand is over the button in the middle before it
-        // gets to such a point.
+        let drawn = (x - r.left) * self.n / (r.right - r.left).max(1);
+        // A program that works a menu by its items (Windows' own UI Automation for one) clicks
+        // in the middle of the item's place, half a pixel rounded either way. For all five
+        // that is the middle of the row, the button in the middle for a hand: such a click
+        // means the item only when no mouse, finger or pen made it.
+        let middle = |from: i32, to: i32, at: i32| (2 * at - from - to).abs() <= 1;
         let now = highlighted(self.hmenu, self.at..self.at + self.n);
         let meant = (0..self.n).find(|i| {
             let (top, height) = slice(r.bottom - r.top, self.n, *i);
-            (2 * x - r.left - r.right).abs() <= 1
-                && (r.top + top + height / 2 - y).abs() <= 1
+            middle(r.left, r.right, x)
+                && middle(r.top + top, r.top + top + height, y)
                 && now.is_none_or(|now| now == self.at + i)
         });
-        let drawn = (x - r.left) * self.n / (r.right - r.left).max(1);
-        Some(self.at + meant.unwrap_or(drawn))
+        let button = meant.filter(|_| input_source() == (MOUSE, INJECTED));
+        Some(self.at + button.unwrap_or(drawn))
     }
 }
+
+/// The device of the input message this thread is handling and where it comes from
+/// (`INPUT_MESSAGE_SOURCE`).
+fn input_source() -> (u32, u32) {
+    #[repr(C)]
+    struct Source(u32, u32);
+    windows_core::link!("user32.dll" "system" fn GetCurrentInputMessageSource(source: *mut Source) -> i32);
+    let mut source = Source(0, 0);
+    // SAFETY: plain FFI call with an out-pointer to a local.
+    let _ = unsafe { GetCurrentInputMessageSource(&mut source) };
+    (source.0, source.1)
+}
+/// `IMDT_MOUSE` and `IMO_INJECTED`: a program sent the mouse message with `SendInput`.
+const MOUSE: u32 = 2;
+const INJECTED: u32 = 2;
 
 /// The place on the screen of the button at `pos` of `hmenu`, for its tooltip: its left edge,
 /// the row's top and bottom, and whether the row is the menu's first.
@@ -1300,6 +1324,15 @@ fn band_mouse(m: &Msg) -> bool {
         return false;
     };
     if up && PRESSED.with(|p| p.get()) && item_state(band.hmenu, pos) & MF_GRAYED == 0 {
+        let (device, origin) = input_source();
+        tracing::debug!(
+            button = pos - band.at,
+            device,
+            origin,
+            x = m.x - band.rc.left,
+            y = m.y - band.rc.top,
+            "popup menu: a button of its row was chosen with the pointer"
+        );
         // SAFETY: plain FFI calls: the button's command, and the end of this thread's menu.
         unsafe {
             CHOSEN.with(|c| c.set(GetMenuItemID(band.hmenu, pos)));

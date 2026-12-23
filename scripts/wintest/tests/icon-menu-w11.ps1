@@ -151,7 +151,19 @@ foreach ($dev in 'mouse', 'right button', 'touch', 'pen') {
   } }
 }
 
-# Voice control and other programs click in the middle of an item's place, half a pixel rounded either way.
+# The items lie one under the other, and the middle of each is in the middle of the row, on Rename: a finger or a pen that comes down there means Rename, at every height.
+foreach ($dev in 'touch', 'pen') {
+  $did = @(); $m = OpenOn 'report.docx'; $five = @(MenuRows $m | Where-Object { $_.text -match '^(Cut|Copy|Rename|Share|Delete)( ~|$)' }); CloseMenus
+  foreach ($r in $five) {
+    $m = OpenOn 'report.docx'; [Windows.Forms.Clipboard]::Clear(); $e = [Ptr]::Press($dev -eq 'pen', [int][math]::Floor(($r.L + $r.R) / 2), [int](($r.T + $r.B) / 2), 60); Start-Sleep -Milliseconds 900
+    $one = @(); if ($e) { $one += $e }; if ((ClipEffect) -ge 0) { $one += "effect $(ClipEffect)" }
+    if ((WaitWin 'PecoFence.Rename' 1) -ne [IntPtr]::Zero) { $one += 'Rename'; [G]::Press(0x1B); Start-Sleep -Milliseconds 400 }
+    if (-not (Test-Path (Join-Path $PfDesk 'report.docx'))) { $one += 'Delete'; Put 'report.docx' }
+    $did += $one -join ' and '
+  }
+  Check "$dev in the middle of the button Rename, at five heights" (($did -join ',') -eq 'Rename,Rename,Rename,Rename,Rename') ($did -join ',')
+}
+# Voice control and other programs click in the middle of an item's place, half a pixel rounded either way: that click means the item.
 foreach ($name in 'Cut', 'Delete') { foreach ($round in 'Floor', 'Ceiling') {
   $m = OpenOn 'report.docx'; $r = @(MenuRows $m | Where-Object { $_.text -match "^$name" }) | Select-Object -First 1; [Windows.Forms.Clipboard]::Clear()
   [G]::Click([int][math]::$round(($r.L + $r.R) / 2), [int](($r.T + $r.B) / 2)); Start-Sleep -Milliseconds 900
