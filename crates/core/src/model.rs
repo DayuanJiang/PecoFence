@@ -334,8 +334,7 @@ pub struct Settings {
     /// 「在此显示文件夹…」 buttons at its corner.
     #[serde(default = "default_true")]
     pub offer_new_fence: bool,
-    /// 「新建栅栏」 stands in the menu of Windows' bare desktop while PecoFence runs (not in the
-    /// Store edition).
+    /// 「新建栅栏」 stands in the menu of Windows' bare desktop while PecoFence runs.
     #[serde(default = "default_true")]
     pub desktop_menu_new_fence: bool,
     /// 预览桌面 (Win+逗号) 时保持栅栏可见: the fences stay while Windows' desktop peek hides the

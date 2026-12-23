@@ -502,6 +502,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pecofence-menu"
+version = "0.5.6"
+dependencies = [
+ "windows-core",
+]
+
+[[package]]
 name = "pecofence-platform"
 version = "0.5.6"
 dependencies = [

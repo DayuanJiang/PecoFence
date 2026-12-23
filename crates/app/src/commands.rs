@@ -488,6 +488,8 @@ pub enum Command {
     /// and not the taskbar.
     FocusFence(FenceId),
     DeleteFence(FenceId),
+    /// 「新建栅栏」 in Windows' desktop menu, chosen in the Store edition (`crates/deskmenu`).
+    NewFenceFromDesktopMenu,
     NewFence {
         x: i32,
         y: i32,

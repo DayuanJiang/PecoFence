@@ -60,7 +60,7 @@
   "新栅栏的标题会自己变成输入框，直接输入名字，再按 <kbd>Enter</kbd>。": "Der Titel des neuen Bereichs wird von selbst zum Eingabefeld. Gib einen Namen ein und drück <kbd>Enter</kbd>.",
   "把图标拖进新栅栏。": "Zieh Symbole in den neuen Bereich.",
   "也可以右键某个栅栏的标题栏，在「添加到桌面」里选「新建栅栏」，新栅栏会放在它旁边的空位上。托盘菜单里也有「新建栅栏」。": "Du kannst auch mit der rechten Maustaste auf die Titelleiste eines Bereichs klicken und unter „Zum Desktop hinzufügen“ „Neuer Bereich“ wählen. Der neue Bereich erscheint dann auf dem freien Platz daneben. Das Menü des Taskleistensymbols hat „Neuer Bereich“ auch.",
-  "在桌面空白处点右键，菜单里也有「新建栅栏」；Windows 11 上要先点「显示更多选项」。微软商店版没有这一项。": "Im Rechtsklickmenü einer freien Stelle des Desktops gibt es „Neuer Bereich“ ebenfalls. Unter Windows 11 musst du zuerst auf „Weitere Optionen anzeigen“ klicken. Die Version aus dem Microsoft Store hat diesen Eintrag nicht.",
+  "在桌面空白处点右键，菜单里也有「新建栅栏」；Windows 11 上要先点「显示更多选项」，微软商店版可以直接看到它。": "Im Rechtsklickmenü einer freien Stelle des Desktops gibt es „Neuer Bereich“ ebenfalls. Unter Windows 11 musst du zuerst auf „Weitere Optionen anzeigen“ klicken. In der Version aus dem Microsoft Store steht der Eintrag direkt im Menü.",
   "以后想改名，就右键栅栏的标题栏，选「重命名」；或者点一下标题，鼠标留在标题上按 <kbd>F2</kbd>。": "Willst du einen Bereich später umbenennen, klick mit der rechten Maustaste auf seine Titelleiste und wähle „Umbenennen“. Oder klick auf den Titel, lass den Mauszeiger darauf und drück <kbd>F2</kbd>.",
   "刚建的栅栏不想要了，趁它还空着按 <kbd>Ctrl</kbd>+<kbd>Z</kbd>，它就没了。": "Willst du den neuen Bereich doch nicht, drück <kbd>Ctrl</kbd>+<kbd>Z</kbd>, solange er noch leer ist: Er ist wieder weg.",
   "1.3 · 上手": "1.3 · Erste Schritte",

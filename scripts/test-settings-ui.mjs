@@ -3080,11 +3080,13 @@ async function runTests() {
     const rate = doc.getElementById('rateStore'), rateCard = doc.getElementById('rateCard'), star = doc.getElementById('starRepo'), manual = doc.getElementById('openManual');
     current().storeEdition = false;
     frame.contentWindow.testRefresh(); await settle();
+    const menuHelp = doc.querySelector('#desktopMenuCard .s');
+    assert(!menuHelp.hidden && menuHelp.textContent.includes('显示更多选项'), 'The desktop menu switch does not say where Windows 11 has the entry');
     assert(rateCard.hidden && rate.offsetWidth === 0 && !star.hidden, 'Rating offered outside the Store edition');
     current().storeEdition = true;
     frame.contentWindow.testRefresh(); await settle();
     assert(!rate.hidden && rate.offsetWidth > 0, 'Rating button missing in the Store edition');
-    assert(doc.getElementById('desktopMenuCard').hidden, 'The desktop menu switch shows in the Store edition, which cannot have the entry');
+    assert(!doc.getElementById('desktopMenuCard').hidden && menuHelp.hidden, 'The desktop menu switch is not there in the Store edition, or sends its reader to 显示更多选项');
     const actions = () => frame.contentWindow.testMessages.filter(m => m.type === 'action').map(m => m.name);
     manual.click(); rate.click(); star.click(); await settle();
     assert(actions().slice(-3).join() === 'openManual,rateInStore,openRepository', 'About buttons did not post their actions');

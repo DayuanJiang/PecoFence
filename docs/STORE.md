@@ -8,7 +8,9 @@ package after certification, so no code-signing certificate is needed.
 - `packaging/msix/AppxManifest.xml`: manifest template. `runFullTrust` (desktop hooks,
   icon host, tray), Windows 10 2004 minimum (`10.0.19041.0`), x64, a `windows.startupTask`
   for run-at-logon, the execution aliases of `pecofence.exe` (for the sign-in task, see below)
-  and `pecofence-cli.exe` (an Application entry of its own), tile assets under `Assets\`.
+  and `pecofence-cli.exe` (an Application entry of its own), 「新建栅栏」 in Windows' desktop
+  menu (`windows.comServer` and `windows.fileExplorerContextMenus`), tile assets under
+  `Assets\`.
 - `packaging/msix/identity.json`: the identity Partner Center assigned
   (Product management > Product identity). These values are not secret and must match
   the manifest exactly or the upload is rejected.
@@ -35,7 +37,10 @@ version is `<Cargo.toml version>.0`; the Store requires the fourth part to be 0.
 
 With `-SkipBuild` the script takes four exes from `<TargetDir>/release`: `pecofence.exe`,
 `pecofence-watchdog.exe`, `pecofence-shell.exe` (the shell helper, from 0.5.6 on) and
-`pecofence-cli.exe`; without one of them it stops at the copy. `-TestSign` needs an
+`pecofence-cli.exe`, and from 0.5.7 on `pecofence_menu.dll`; without one of them it stops at
+the copy. The DLL is in no other edition's files: the Release workflow keeps the tag's build of
+it as the artifact `pecofence-store-menu` of its run (90 days; `gh run download <run> -n
+pecofence-store-menu`). `-TestSign` needs an
 interactive session: over ssh `New-SelfSignedCertificate` and `signtool` with a `.pfx` are
 refused (NTE_PERM). The release workflow on GitHub makes the ZIP and the setup only, never
 this package.
@@ -97,6 +102,20 @@ PecoFence first; both builds share the single-instance mutex.
   `PecoFence` and the alias of `pecofence-cli.exe` is on a second entry,
   `PecoFenceSettings`; started through its alias, PecoFence is the application
   `…!PecoFence`, as from the Start menu.
+- 「新建栅栏」 in Windows' desktop menu (from 0.5.7 on): the registry key that the other
+  editions write would stay inside the package, so the manifest declares a command for
+  `Directory\Background` (`crates/deskmenu`, `pecofence_menu.dll`). Windows 11 shows such a
+  command in the menu itself, the registry's entries only under "Show more options". Windows
+  loads the DLL into a helper process of its own (`dllhost.exe`, which ends some seconds after
+  the last menu) and asks it at every right-click beside the files of a folder, folder windows
+  included. The command shows its row on the desktop alone (the window in front belongs to the
+  desktop's thread) and while PecoFence keeps a hidden window of the class
+  `PecoFence.DesktopMenu`, whose title is the row's text; a click posts to that window. There is
+  no item type for the desktop alone. The log has `「新建栅栏」 offered to Windows' desktop menu`.
+  Measured on Windows Server 2025 (the menu of Windows 11): a right-click shows its menu after 128
+  to 142 ms with the package and after 127 to 158 ms without. After an install Windows knows
+  the command some seconds later; an uninstall takes it along. Steps:
+  `scripts/wintest/tests/store-desktop-menu.ps1`.
 - The second Start menu entry: `PecoFenceSettings` is `pecofence.exe --open-settings`,
   and the Start menu shows it under the settings window's title in the display language
   (「PecoFence 设置」, "PecoFence Settings"; `ms-resource:SettingsEntry`, written by
@@ -196,7 +215,7 @@ flight's submission, and a tester account signed in to the Store app on each tes
 The route (decided 2026-12-09):
 
 - The flight's package is the release's own package: made after the tag, from the four exes
-  of the released ZIP on the release page (the build GitHub's Release workflow made for the
+  of the released ZIP on the release page and `pecofence_menu.dll` of the same Release run (the build GitHub's Release workflow made for the
   tag, so the Store's exes are the published ones, byte for byte, and their hashes match the
   release page), with `scripts/make-msix.ps1` (docs/RELEASING.md). Never from a test build
   and never from a CI run of the release's pull request: each build gives other bytes. The

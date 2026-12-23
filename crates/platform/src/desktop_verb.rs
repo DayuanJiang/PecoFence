@@ -3,7 +3,8 @@
 //! Its key is volatile: Windows drops it at the end of the session at the latest, so a copy that
 //! was ended by force and whose folder was deleted leaves no dead row for good.
 //! Windows 10 shows it in the menu itself, Windows 11 under 「显示更多选项」. A packaged
-//! program's writes to this key stay in its package, so the Store edition cannot have it.
+//! program's writes to this key stay in its package: the Store edition has a command of its
+//! package instead (`crates/deskmenu`).
 
 use crate::bindings::*;
 use crate::wide::to_wide;
