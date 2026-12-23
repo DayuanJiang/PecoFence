@@ -1,10 +1,12 @@
 # The cards in the corner that tell of a release and ask for a Store rating (round 2026-11-27).
 # Chinese interface; a 1600x900 box at 100 %.
 #   run.sh --var Part=W ...  what's new: a new install gets the first-run tips and no what's-new
-#                            card; an install that updated (its notices.json names card 1, as
-#                            0.3.0 to 0.5.1 leave it) gets 「PecoFence 0.5 的新功能」 once; its
-#                            button opens Settings › 小工具 at the list of plugins; the next
-#                            start shows nothing.
+#                            card; an install that updated (its notices.json names card 2, as
+#                            0.5.2 to 0.5.6 leave it) gets 「右键菜单可以换成 Windows 11 样式」
+#                            once; its button switches 菜单样式 at once, with no window opened,
+#                            and the next right-click shows the look; the next start shows
+#                            nothing. No card where the menus have the look already or cannot
+#                            have it (PECOFENCE_CLASSIC_MENUS stands for Windows 10 here).
 #   run.sh --var Part=U --extra <dir> ...  the same with real older releases: every folder
 #                            <dir>\old-<version> holds that release's portable files (0.4.0,
 #                            0.5.0, 0.5.1). Each runs once on fresh data, then this build starts
@@ -21,7 +23,7 @@
 #                            only, and its button (a debug build: the page over CDP).
 # Without --var: W and R, and A on a debug build.
 if (-not $Part) { $Part = if ($PfDebugBuild) { 'WRA' } else { 'WR' } }
-$TNew = 'PecoFence 0.5 的新功能'
+$TNew = '右键菜单可以换成 Windows 11 样式'
 $TRate = '喜欢 PecoFence 吗？'
 function NoticeWin() {
   $n = [G]::FindWindowW('PecoFence.Notice', [NullString]::Value)
@@ -116,37 +118,52 @@ function PartW() {
   $n = WaitNotice 12
   $script:CfgDir = Split-Path ((PfJson paths).config)
   Check 'a first start shows a tip, not the what''s-new card' ((NoticeTitle) -match '^(Tip|小技巧) 1/') "title='$(NoticeTitle)'"
-  Check 'notices.json: the card of this build counts as seen (whatsNew 2)' ((ReadJson 'notices.json').whatsNew -eq 2) (JsonText 'notices.json')
+  Check 'notices.json: the card of this build counts as seen (whatsNew 3)' ((ReadJson 'notices.json').whatsNew -eq 3) (JsonText 'notices.json')
   CardCross
   Pf settings set language zh-CN | Out-Null
   Pf settings set featureTips false | Out-Null
+  ClearFences | Out-Null
+  Pf fence create --title Cards --rect '300,120,360,220' | Out-Null
+  DeskFile 'cards-menu.txt' | Out-Null
+  Start-Sleep -Seconds 2
+  Pf item move "$PfDesk\cards-menu.txt" --to Cards | Out-Null
   Start-Sleep -Seconds 1
+  # What a menu of the icon looks like: the log's word for it.
+  function MenuLook() {
+    $p = ItemPt 'Cards' 'cards-menu'; [G]::RClick($p[0], $p[1]); $m = MenuWin 8; Start-Sleep -Milliseconds 700
+    if ($args[0]) { Crop $args[0] 280 100 700 750 | Out-Null }
+    CloseMenus; ParkMouse 700 450
+    return "$(PfLogAll | Where-Object { $_ -match 'popup menu look look="([^"]*)"' } | Sort-Object | Select-Object -Last 1)" -replace '^.*popup menu look look="([^"]*)".*$', '$1'
+  }
+
+  Case 'whats-new: no card where there is nothing to offer'
+  foreach ($why in 'the menus are Windows'' to draw', 'the menus have the look already') {
+    PfQuit
+    $rec = ReadJson 'notices.json'; $rec.whatsNew = 2; WriteJson 'notices.json' $rec
+    if ($why -match 'draw') { $env:PECOFENCE_CLASSIC_MENUS = '1' }
+    PfStartPlain
+    Remove-Item Env:\PECOFENCE_CLASSIC_MENUS -ErrorAction SilentlyContinue
+    $n = WaitNotice 8
+    Check "no card: $why" ($n -eq [IntPtr]::Zero) "title='$(NoticeTitle)' menuStyle $(Pf settings get menuStyle)"
+    Pf settings set menuStyle $(if ($why -match 'draw') { 'windows11' } else { 'compact' }) | Out-Null
+  }
 
   Case 'whats-new: an install that updated'
   PfQuit
-  $rec = ReadJson 'notices.json'; $rec.whatsNew = 1; WriteJson 'notices.json' $rec
-  if ($PfDebugBuild) { $env:PECOFENCE_WEBVIEW_ARGS = '--remote-debugging-port=9352' }
+  $rec = ReadJson 'notices.json'; $rec.whatsNew = 2; WriteJson 'notices.json' $rec
   PfStartPlain
   ParkMouse 700 450
   $n = WaitNotice 12
   $r = if ($n -ne [IntPtr]::Zero) { Rect $n } else { @{ L = 0; T = 0; R = 0; B = 0 } }
-  Check 'the start after the update shows 「PecoFence 0.5 的新功能」' ((NoticeTitle) -eq $TNew) "title='$(NoticeTitle)' card $($r.R - $r.L)x$($r.B - $r.T)"
+  Check 'the start after the update shows 「右键菜单可以换成 Windows 11 样式」' ((NoticeTitle) -eq $TNew) "title='$(NoticeTitle)' card $($r.R - $r.L)x$($r.B - $r.T)"
   ShotCorner 'w-updated'
-  Check 'notices.json: seen (whatsNew 2)' ((ReadJson 'notices.json').whatsNew -eq 2) (JsonText 'notices.json')
+  Check 'notices.json: seen (whatsNew 3)' ((ReadJson 'notices.json').whatsNew -eq 3) (JsonText 'notices.json')
+  $was = MenuLook
   if ($n -ne [IntPtr]::Zero) { CardButton }
-  $s = WaitWin 'PecoFence.Settings' 30
-  $line = PfWaitLog 'settings page asked to show a page.*tools.*plugins' 20
-  Check 'the card''s button opens Settings on 小工具 at the list of plugins' ($s -ne [IntPtr]::Zero -and $line) "settings=$s $line"
-  if ($PfDebugBuild -and $s -ne [IntPtr]::Zero -and (CdpOpen)) {
-    JsWait "document.documentElement.classList.contains('ready')" 20 | Out-Null
-    Start-Sleep -Seconds 2
-    $v = Js "(() => { const h = document.getElementById('plugins').getBoundingClientRect(); return { page: document.querySelector('nav a.sel').dataset.page, top: Math.round(h.top), view: innerHeight }; })()"
-    Check 'the page is 小工具 and the heading 插件 is in view' ($v.page -eq 'tools' -and $v.top -ge 0 -and $v.top -lt $v.view) "page=$($v.page) heading top=$($v.top) of $($v.view)"
-  }
-  Start-Sleep -Seconds 3
-  Shot 'w-settings'
-  CloseHost 'PecoFence.Settings'
   Check 'the card is gone after its button' (WaitNoNotice 5) "title='$(NoticeTitle)'"
+  $style = "$(Pf settings get menuStyle)"; $now = MenuLook 'w-menu-after'
+  Check 'the button switches 菜单样式 at once: the next right-click shows the look' ($was -eq 'classic' -and $style -match 'windows11' -and $now -eq 'windows 11') "menu before '$was'; menuStyle $style; menu after '$now'"
+  Check 'and no window opens' ([G]::FindWindowW('PecoFence.Settings', [NullString]::Value) -eq [IntPtr]::Zero) ''
 
   Case 'whats-new: the next start'
   PfStartPlain
@@ -177,7 +194,7 @@ function PartU() {
     Start-Sleep -Seconds 1
     PfQuit
     $left = JsonText 'notices.json'
-    Check "$ver ran first on fresh data and left its record" ($first -match '^(Tip|小技巧) 1/' -and (ReadJson 'notices.json').whatsNew -eq 1) "first card='$first' $left"
+    Check "$ver ran first on fresh data and left its record" ($first -match '^(Tip|小技巧) 1/' -and (ReadJson 'notices.json').whatsNew -lt 3) "first card='$first' $left"
     Copy-Item "$PfBin\*" $PfApp -Force
     PfStartPlain
     ParkMouse 700 450

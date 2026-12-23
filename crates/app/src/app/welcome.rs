@@ -2,8 +2,9 @@
 //! - the first start shows a few tips one after another (making, hiding and peeking at fences,
 //!   tabs); 「下一条」 shows the next, the last one's button opens the online manual (also on
 //!   Settings › 「关于」), × or the timeout ends them;
-//! - a start after an update to a release with a what's-new notice shows that once; its button
-//!   opens Settings › 「小工具」 at the list of plugins;
+//! - a start after an update to a release with a what's-new notice shows that once. The one of
+//!   0.5.7 offers 菜单样式 Windows 11, and its button switches to it; it stays away where the
+//!   menus have that look already or cannot have it (Windows 10, a high-contrast theme);
 //! - while 对话框跳转 is off, the first file dialog that comes up while File Explorer shows
 //!   another folder is offered a jump there (`dialog_jump::set_offering`), once; taking it jumps
 //!   the dialog and switches the tool on;
@@ -40,17 +41,14 @@ use super::*;
 /// Kept beside config.json, so each test instance has its own.
 const FILE: &str = "notices.json";
 /// The what's-new notice of this build: bumped when a release brings one of its own
-/// (1: 0.3.0, 2: 0.5.2). A first start records it as seen, so new users get the tips instead.
-const WHATS_NEW: u32 = 2;
-/// The release the what's-new notice is about, as its title names it: major.minor, since
-/// people come to it from several versions (0.4.0, 0.5.0, 0.5.1). The test
-/// `the_whats_new_card_is_about_this_release` fails once the workspace version is past it.
-const WHATS_NEW_RELEASE: &str = "0.5";
-/// The what's-new notice's lines (at most three, the most useful first) and its button.
-const WHATS_NEW_LINES: &str = "· 小工具现在从插件商店安装：便签、时钟、天气、待办等，也可以自己写\n· 图标的右键菜单里多了“以管理员身份运行”\n· “电脑状态”现在也显示显卡";
-const WHATS_NEW_BUTTON: &str = "看看小工具";
-/// The settings page element the what's-new notice scrolls to: the heading of the plugin list.
-const PLUGIN_LIST: &str = "plugins";
+/// (1: 0.3.0, 2: 0.5.2, 3: 0.5.7). A first start records it as seen, so new users get the tips
+/// instead. The test `the_whats_new_card_is_about_this_release` fails once the workspace version
+/// is past the release it is about.
+const WHATS_NEW: u32 = 3;
+/// The what's-new notice: its title, its text and its button.
+const WHATS_NEW_TITLE: &str = "右键菜单可以换成 Windows 11 样式";
+const WHATS_NEW_TEXT: &str = "剪切、复制、重命名、共享、删除变成一排按钮，图标和 Windows 11 自己的菜单一样。不喜欢的话，可以在“设置”→“常规”→“菜单样式”里换回来。";
+const WHATS_NEW_BUTTON: &str = "换成 Windows 11 样式";
 /// The settings page element the 对话框跳转 notice scrolls to.
 const DIALOG_JUMP_DEMO: &str = "dialogJumpDemo";
 
@@ -389,11 +387,14 @@ impl App {
         let mut saved = self.load_notices();
         let first_run = self.state.first_run;
         let found = self.found_layout.take();
+        // What the what's-new notice offers is new to this user and possible on this PC.
+        let compact = self.state.config.settings.menu_style == pecofence_core::MenuStyle::Compact;
+        let forced = pecofence_platform::menu_w11::forced_classic().is_some();
         let offer = if let Some(found) = found {
             Some(Welcome::FoundLayout(found))
         } else if first_run {
             Some(Welcome::Tip(0))
-        } else if saved.whats_new < WHATS_NEW {
+        } else if saved.whats_new < WHATS_NEW && compact && !forced {
             Some(Welcome::WhatsNew)
         } else {
             None
@@ -402,6 +403,8 @@ impl App {
             first_run,
             seen = saved.whats_new,
             current = WHATS_NEW,
+            compact_menus = compact,
+            forced,
             show = self.notices,
             offer = ?offer,
             "welcome notices"
@@ -487,8 +490,8 @@ impl App {
         use pecofence_core::i18n::{format, text};
         Some(match which {
             Welcome::WhatsNew => (
-                format("PecoFence {0} 的新功能", &[WHATS_NEW_RELEASE.to_string()]),
-                text(WHATS_NEW_LINES).to_string(),
+                text(WHATS_NEW_TITLE).to_string(),
+                text(WHATS_NEW_TEXT).to_string(),
                 text(WHATS_NEW_BUTTON),
             ),
             Welcome::DialogJump { dir, .. } => {
@@ -843,7 +846,11 @@ impl App {
         match which {
             Welcome::Tip(i) if i + 1 < self.tips().len() => self.show_welcome(Welcome::Tip(i + 1)),
             Welcome::Tip(_) => self.open_manual(),
-            Welcome::WhatsNew => self.open_settings_page("tools", Some(PLUGIN_LIST)),
+            Welcome::WhatsNew => {
+                let mut new = self.state.config.settings.clone();
+                new.menu_style = pecofence_core::MenuStyle::Windows11;
+                self.apply_settings(new, "what's-new card");
+            }
             Welcome::DialogJumpOn => self.open_settings_page("peek", Some(DIALOG_JUMP_DEMO)),
             Welcome::RuleAdded { .. } => self.open_settings_page("rules", None),
             Welcome::DialogJump { dialog, dir } => {
@@ -1285,38 +1292,32 @@ fn welcome_kind(which: &Welcome) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{WHATS_NEW_BUTTON, WHATS_NEW_LINES, WHATS_NEW_RELEASE, rule_added_while_off};
+    use super::{WHATS_NEW_BUTTON, WHATS_NEW_TEXT, WHATS_NEW_TITLE, rule_added_while_off};
     use pecofence_core::i18n::{Language, SUPPORTED, catalog};
 
     /// A release with a new minor version (0.6.0) brings new features, and the people who
     /// update to it should hear of them once. When this fails, write that release's card in
-    /// this file: `WHATS_NEW_LINES` (the most useful first, short plain Chinese) and
-    /// `WHATS_NEW_BUTTON` with their translations in the locale files, where the button goes
-    /// in `on_welcome_notice`, `WHATS_NEW_RELEASE`, and `WHATS_NEW` plus one so that the card
-    /// shows. A release without anything to tell only moves `WHATS_NEW_RELEASE`.
+    /// this file: `WHATS_NEW_TITLE`, `WHATS_NEW_TEXT` (short plain Chinese) and
+    /// `WHATS_NEW_BUTTON` with their translations in the locale files, what the button does in
+    /// `on_welcome_notice`, when it is offered in `offer_welcome`, the release here, and
+    /// `WHATS_NEW` plus one so that the card shows. A release without anything to tell only
+    /// moves the release here.
     #[test]
     fn the_whats_new_card_is_about_this_release() {
+        const ABOUT: &str = "0.5";
         let version = env!("CARGO_PKG_VERSION");
         let release = version
             .rsplit_once('.')
             .map_or(version, |(release, _patch)| release);
-        assert_eq!(
-            release, WHATS_NEW_RELEASE,
-            "the what's-new card still tells of {WHATS_NEW_RELEASE}"
-        );
-        // The card's texts in every language (the locale check does not read this file), three
-        // lines at most.
-        assert!(WHATS_NEW_LINES.lines().count() <= 3);
+        assert_eq!(release, ABOUT, "the what's-new card still tells of {ABOUT}");
+        // The card's texts in every language (the locale check does not read this file).
         for &language in SUPPORTED {
             if language == Language::SimplifiedChinese {
                 continue;
             }
             let texts = catalog(language);
-            for key in [WHATS_NEW_LINES, WHATS_NEW_BUTTON] {
-                let text = texts
-                    .get(key)
-                    .unwrap_or_else(|| panic!("{}: {key}", language.tag()));
-                assert!(text.lines().count() <= 3, "{}: {text}", language.tag());
+            for key in [WHATS_NEW_TITLE, WHATS_NEW_TEXT, WHATS_NEW_BUTTON] {
+                assert!(texts.contains_key(key), "{}: {key}", language.tag());
             }
         }
     }
