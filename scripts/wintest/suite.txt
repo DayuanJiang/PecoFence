@@ -196,6 +196,12 @@ plugin-limits3     2   ec2    release plugin-limits3.ps1
 plugin-media-store 1   manual debug   plugin-media-store.ps1 --extra packaging/msix
 plugins-six        3   manual debug   plugins-six.ps1
 smart-filter       1   ec2    release smart-filter.ps1
+# PR #333 (GitHub #332): Ctrl+F and the menu row 筛选… filter an ordinary fence too (pinyin initials, a part of a name, no filter in other fences, Enter keeps it, Esc clears it), typing without Ctrl+F filters from the first letter, the matches of a fence in manual order change places by a drag, and an icon of another fence let go between two matches stands between them.
+fence-search       1   ec2    release instant-fence-search.ps1
+# Typing in a fence without Ctrl+F (PR #333). A: the keys in the filter box and with the icons, no file goes by a Delete in the box, the same letter again goes to the next name. B: leaving the fence ends the filter, what comes into a filtered fence is seen, a rolled-up fence opened by the pointer, tabs, a folder fence, notes, the desktop's icons, a Peek. ime: Microsoft Pinyin from the first letter.
+typing-filter-A    2   ec2    release typing-filter.ps1              --var Part=A
+typing-filter-B    2   ec2    release typing-filter.ps1              --var Part=B
+typing-filter-ime  1   ec2    release typing-filter.ps1              --var Part=C
 smart-fallback     2   ec2    release smart-fallback.ps1
 smart-idle-log     1   ec2    release smart-idle-log.ps1
 smart-perf         1   ec2    release smart-perf.ps1

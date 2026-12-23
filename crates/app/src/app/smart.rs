@@ -696,7 +696,7 @@ impl App {
             if self.state.active_tab_of(host) == id
                 && let Some(w) = self.fences.get(&host)
             {
-                w.fade_next_refill();
+                w.fade_next_refill(false);
             }
             self.refresh_fence(id);
         } else if source_changed {

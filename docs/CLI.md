@@ -926,8 +926,8 @@ In the app, 新建智能栅栏… (tray menu, fence menu › 添加到桌面) an
 栅栏) open the smart fence editor, a small window with the same search in rows and a live count; the
 CLI does not open it.
 
-A fence that shows a folder (a folder fence, a folder opened in a fence, a smart fence) can be
-filtered with Ctrl+F or its menu's 筛选…; `fence get` then has `filter` (`text`, `shown`). The filter
+A fence that shows icons in a frame (an ordinary fence, a folder fence, a folder opened in a
+fence, a smart fence) can be filtered by typing in it, with Ctrl+F or its menu's 筛选…; `fence get` then has `filter` (`text`, `shown`). The filter
 is not saved and the CLI does not set it.
 
 ## Watching for changes

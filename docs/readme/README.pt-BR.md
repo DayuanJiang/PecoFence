@@ -88,6 +88,9 @@ pode escolher como atalho nas Configurações.
 
 ![Tocar duas vezes em Ctrl espia os grupos com a caixa de pesquisa aberta; ao digitar “meet”, aparecem Meeting notes.docx de um grupo e dois arquivos que o Everything achou no computador; a seta escolhe um e Enter o abre.](../assets/search.gif)
 
+Para procurar em um só grupo, clique nele e digite: só ficam os ícones que correspondem. **Enter**
+abre o selecionado, **↓** vai para os ícones e **Esc** mostra todos de novo.
+
 ### A pasta certa nas caixas Abrir e Salvar.
 
 Em uma caixa Abrir ou Salvar, vá ao Explorador de Arquivos e volte: a caixa vai para a pasta aberta lá.
@@ -141,7 +144,7 @@ Mais no manual: [grupos separados para cada área de trabalho virtual](https://p
 | :--- | :--- |
 | **IA + CLI** | `pecofence-cli`: **Configure com suas próprias palavras.** Altere temas, transparência, tamanho dos ícones e configurações globais, ou ajuste todos os grupos de uma vez. |
 | **Menos arrumação** | Regras por tipo de arquivo, extensão, nome, curinga, destino do atalho, horário e tamanho. Arquivos novos encontram seu grupo sozinhos. |
-| **Grupos inteligentes** | Um grupo que mostra sempre atualizado o resultado de uma pesquisa, como os downloads dos últimos 7 dias ou todos os arquivos com mais de 1 GB. Os arquivos ficam onde estão. Ctrl+F filtra um grupo de pasta ou um grupo inteligente enquanto você digita. |
+| **Grupos inteligentes** | Um grupo que mostra sempre atualizado o resultado de uma pesquisa, como os downloads dos últimos 7 dias ou todos os arquivos com mais de 1 GB. Os arquivos ficam onde estão. Ctrl+F filtra um grupo enquanto você digita. |
 | **Grupos para cada área de trabalho virtual** | Cada área de trabalho virtual do Windows pode ter seus próprios grupos. Ao trocar de área de trabalho, os grupos dela aparecem aos poucos. |
 | **Vidro que combina com sua área de trabalho** | Temas Fluent e Liquid Glass, modos claro e escuro, cor por grupo, opacidade e cor dos ícones. |
 | **Arquivos do jeito que você conhece** | Menus de contexto do Explorador de Arquivos, arrastar e soltar, copiar e colar, seleção múltipla, miniaturas e exibição em ícones, lista ou detalhes. |

@@ -1,10 +1,24 @@
 //! Keyboard, char, context-menu key and activation / focus messages.
 
 use super::*;
-use pecofence_platform::{quicklook, seer};
+use pecofence_platform::{ime, quicklook, seer};
+
+// Whether a letter typed here filters the fence. 「桌面」 arranged like the desktop keeps
+// Explorer's jump by name, and during a Peek the letters are the Peek's search. A fence without
+// icons has nothing to look for.
+fn quick_search(v: &FenceViewState) -> bool {
+    !v.bare()
+        && (!v.items.is_empty() || v.filter_active)
+        && !v.shows_tool()
+        && !v.roll_target()
+        && !v.behavior.floating.get()
+        && v.renaming.is_none()
+        && v.drag.is_none()
+        && v.marquee.is_none()
+}
 
 // Selection colour follows activation (Explorer: accent only in the active
-// view). Our own rename popup and a context menu keep the fence "active".
+// view). Our own rename popup, the filter box and a context menu keep the fence "active".
 // Another window keeps the selection in grey; a press on the desktop or in
 // another fence ends it (`Command::EndItemSelection`).
 pub(super) fn on_activate(
@@ -27,7 +41,12 @@ pub(super) fn on_activate(
         other = %other_class,
         "fence activation message: the window on the other side"
     );
-    let mut stays = inactive && (other_class == "PecoFence.Rename" || other_class == "#32768");
+    let mut stays = inactive
+        && matches!(
+            other_class.as_str(),
+            "PecoFence.Rename" | "PecoFence.Filter" | "#32768"
+        );
+    h.queue.push(Command::WatchTypedFilter);
     // A paste, a delete or a move of our own is running: the shell takes the activation for
     // its length and gives it back. The selection keeps its colour; a timer reads the real
     // state when the operation is over (the user may have gone to another program meanwhile).
@@ -90,6 +109,27 @@ pub(super) fn on_keydown(
     let mut release = false;
     let shift = window::key_down(msg::VK_SHIFT);
     let ctrl = window::key_down(msg::VK_CONTROL);
+    // Like Peek, move the first composition to the native edit. Replay only when
+    // it actually has focus, so a failed popup cannot send a key to another app.
+    if vk == ime::VK_PROCESSKEY
+        && !ctrl
+        && !window::key_down(msg::VK_MENU)
+        && !ime::typed_again()
+        && quick_search(v)
+    {
+        let key = ime::key_taken(hwnd, lparam);
+        if !crate::peek::typing_key(key) {
+            return None;
+        }
+        let fence = v.active;
+        drop(guard);
+        ime::cancel_composition(hwnd);
+        queue.push_now(Command::TypeFenceFilter(fence, String::new()));
+        if crate::filter_box::has_focus(fence) {
+            ime::type_again(key, lparam);
+        }
+        return Some(0);
+    }
     // Any other key ends the wait of an earlier Delete for its icons to go (`UserDelete`);
     // Shift, Ctrl and Alt alone may be the start of the next Delete, whose repeats count too.
     let deletes = vk == msg::VK_DELETE || (vk == VK_D && ctrl && !shift);
@@ -218,18 +258,10 @@ pub(super) fn on_keydown(
         VK_N if ctrl && shift => queue.push(Command::NewFolder { fence: v.active }),
         VK_TAB if ctrl && v.tabs.len() > 1 => {
             // Ctrl+Tab / Ctrl+Shift+Tab cycle the tabs (Explorer).
-            let n = v.tabs.len();
-            let cur = v.active_index();
-            let next = if shift {
-                (cur + n - 1) % n
-            } else {
-                (cur + 1) % n
-            };
-            // By keyboard: the new tab shows where the keyboard is (`focus_after_tab_keys`).
-            v.tab_switch_by_keys = true;
+            let tab = v.next_tab(shift);
             queue.push(Command::SwitchTab {
                 host: fence_id,
-                tab: v.tabs[next].id,
+                tab,
             });
         }
         // Tab / Shift+Tab: the keyboard moves to the next / previous fence in reading order
@@ -292,7 +324,20 @@ pub(super) fn on_keydown(
                 }
             }
         }
-        k if k == msg::VK_RETURN => open_items(v, queue, ids),
+        // A held key opens once: the Enter that opened a match from the filter box is still
+        // down when the fence has the keyboard again.
+        k if k == msg::VK_RETURN => {
+            if lparam & (1 << 30) == 0 {
+                open_items(v, queue, ids);
+            }
+        }
+        // The keyboard went from the filter box to the icons: Backspace goes back to the text.
+        VK_BACK if v.filter_typed => {
+            queue.push(Command::TypeFenceFilter(
+                v.active,
+                crate::commands::BACKSPACE.to_string(),
+            ));
+        }
         VK_BACK if v.deco.up_button => {
             // Keyboard navigation: the folder it returns to shows the focus ring.
             v.focus_visible = true;
@@ -410,7 +455,12 @@ pub(super) fn on_char(h: &HandlerCtx, _hwnd: HWND, wparam: usize, lparam: isize)
     if code == 0x20 && window::key_down(msg::VK_CONTROL) {
         return Some(0);
     }
-    let Some(ch) = char::from_u32(code) else {
+    if (0xD800..0xDC00).contains(&code) {
+        h.high_surrogate.set(Some(code as u16));
+        return Some(0);
+    }
+    let units = h.high_surrogate.take().into_iter().chain([code as u16]);
+    let Some(Ok(ch)) = char::decode_utf16(units).last() else {
         return Some(0);
     };
     let mut guard = view.borrow_mut();
@@ -434,6 +484,14 @@ pub(super) fn on_char(h: &HandlerCtx, _hwnd: HWND, wparam: usize, lparam: isize)
         {
             quicklook::toggle(path);
         }
+        return Some(0);
+    }
+    // (A character comes with Ctrl or Alt down only from AltGr.)
+    if quick_search(v) && !ch.is_control() && !ch.is_whitespace() {
+        let fence = v.active;
+        drop(guard);
+        h.queue
+            .push_now(Command::TypeFenceFilter(fence, ch.to_string()));
         return Some(0);
     }
     if v.type_ahead_char(ch) {

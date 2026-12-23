@@ -264,6 +264,11 @@ impl EditControl {
         }
     }
 
+    /// The control's window.
+    pub fn window(&self) -> HWND {
+        self.hwnd
+    }
+
     /// Whether the control has the keyboard.
     pub fn has_focus(&self) -> bool {
         // SAFETY: plain FFI call.

@@ -88,6 +88,10 @@ scorciatoia nelle Impostazioni.
 
 ![Premere Ctrl due volte apre la vista rapida con la casella di ricerca; scrivendo «meet» compaiono Meeting notes.docx da un riquadro e due file trovati da Everything sul computer; la freccia ne sceglie uno e Invio lo apre.](../assets/search.gif)
 
+Per cercare in un solo riquadro, fai clic su di esso e scrivi: restano solo le icone che
+corrispondono. **Invio** apre quella selezionata, **↓** passa alle icone ed **Esc** le mostra di
+nuovo tutte.
+
 ### La cartella giusta nelle finestre Apri e Salva.
 
 In una finestra Apri o Salva, passa a Esplora file e torna indietro: la finestra va alla cartella
@@ -142,7 +146,7 @@ Nel manuale trovi anche: [riquadri per ogni desktop virtuale](https://pecofence.
 | :--- | :--- |
 | **IA + CLI** | `pecofence-cli`: **Configuralo con parole tue.** Cambia temi, trasparenza, dimensioni delle icone e impostazioni globali, oppure modifica tutti i riquadri contemporaneamente. |
 | **Meno ordine manuale** | Regole per tipo di file, estensione, nome, caratteri jolly, destinazione dei collegamenti, data e dimensione. I nuovi file trovano da soli il loro riquadro. |
-| **Riquadri intelligenti** | Un riquadro che mostra sempre aggiornato il risultato di una ricerca, come i download degli ultimi 7 giorni o tutti i file oltre 1 GB. I file restano dove sono. Ctrl+F filtra un riquadro cartella o un riquadro intelligente mentre scrivi. |
+| **Riquadri intelligenti** | Un riquadro che mostra sempre aggiornato il risultato di una ricerca, come i download degli ultimi 7 giorni o tutti i file oltre 1 GB. I file restano dove sono. Ctrl+F filtra un riquadro mentre scrivi. |
 | **Riquadri per ogni desktop virtuale** | Ogni desktop virtuale di Windows può avere i suoi riquadri. Quando cambi desktop, compaiono in dissolvenza i riquadri di quel desktop. |
 | **Un vetro che si adatta al desktop** | Temi Fluent e Liquid Glass, modalità chiara e scura, colori, opacità e colorazione delle icone per ogni riquadro. |
 | **Gestione dei file familiare** | Menu contestuali di Esplora file, trascinamento, copia e incolla, selezione multipla, miniature e viste a icone, elenco o dettagli. |
