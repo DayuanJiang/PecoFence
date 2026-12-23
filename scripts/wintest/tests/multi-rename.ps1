@@ -232,14 +232,14 @@ Start-Sleep -Seconds 2
 $list = @(PfJson item list --fence $inbox.id)
 Log "on the desktop: $(@($list | ForEach-Object { $_.name }) -join ', ')"
 # From the Recycle Bin on: This PC and Edge's shortcut on the public desktop stay out.
-function MrCell($name) {
+function MrCell($file) {
   $f = PfJson fence get $inbox.id; if ($f.fence) { $f = $f.fence }
-  $c = $f.desktopCells."$((@($list) | Where-Object { $_.name -eq $name } | Select-Object -First 1).id)"
+  $c = $f.desktopCells."$((@($list) | Where-Object { $_.fileName -eq $file } | Select-Object -First 1).id)"
   return @([int]($f.windowRect.x + (S 4) + $c[0] * (S 80) + (S 40)), [int]($f.windowRect.y + (S 4) + $c[1] * (S 96) + (S 30)))
 }
-$bin = MrCell (@($list | Where-Object { $_.kind -eq 'namespace' })[0].name)
+$bin = MrCell (@($list | Where-Object { $_.kind -eq 'namespace' })[0].fileName)
 [G]::Click($bin[0], $bin[1]); Start-Sleep -Milliseconds 700
-foreach ($n in '山路', '海边', '夜景', '合影') { $pt = MrCell $n; [G]::KeyDown(0x11); Start-Sleep -Milliseconds 60; [G]::Click($pt[0], $pt[1]); Start-Sleep -Milliseconds 60; [G]::KeyUp(0x11); Start-Sleep -Milliseconds 700 }
+foreach ($n in '山路.jpg', '海边.jpg', '夜景.jpg', '合影.jpg') { $pt = MrCell $n; [G]::KeyDown(0x11); Start-Sleep -Milliseconds 60; [G]::Click($pt[0], $pt[1]); Start-Sleep -Milliseconds 60; [G]::KeyUp(0x11); Start-Sleep -Milliseconds 700 }
 [G]::Press(0x71); $box = MrBox; Start-Sleep -Milliseconds 300
 Shot 'desktop-box'
 [G]::Type('旅行'); [G]::Press(0x0D); Start-Sleep -Seconds 2
