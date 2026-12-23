@@ -555,6 +555,10 @@ impl FenceViewState {
 
     /// The text for what is behind the fence now.
     fn picked_ink(&self) -> Theme {
+        let look = Theme {
+            page: self.web.is_some(),
+            ..self.theme
+        };
         // Over a live wallpaper's frames the text follows the picture as it is now.
         let live = self.live_crop();
         match live.as_ref().or(self.backdrop_crop.as_ref()) {
@@ -573,10 +577,9 @@ impl FenceViewState {
                 };
                 let previous = memory.get();
                 let foreground = if on_plate {
-                    self.theme
-                        .over_clear_plate(image, self.style.tint, previous)
+                    look.over_clear_plate(image, self.style.tint, previous)
                 } else {
-                    self.theme.over_bare_wallpaper(image, previous)
+                    look.over_bare_wallpaper(image, previous)
                 };
                 let dark_text = foreground.text_primary.r < 0.5;
                 if previous != Some(dark_text) {
@@ -596,7 +599,7 @@ impl FenceViewState {
                 // The GPU renders a complete wallpaper-backed material, so floating
                 // fences do not expose application text through a transparent centre.
                 let previous = self.glass_dark_text.get();
-                let foreground = self.theme.over_glass_with_previous_ink(
+                let foreground = look.over_glass_with_previous_ink(
                     image,
                     self.material_opacity(),
                     self.style.tint,
@@ -622,7 +625,7 @@ impl FenceViewState {
                 let opacity = self.material_opacity();
                 let tint = self.plate_tint();
                 let previous = self.glass_dark_text.get();
-                let mut foreground = self.theme.over_acrylic(image, opacity, tint, previous);
+                let mut foreground = look.over_acrylic(image, opacity, tint, previous);
                 let dark_text = foreground.text_primary.r < 0.5;
                 // In a Peek the fence floats over other windows, not over the wallpaper the
                 // text was picked for. Light text needs a dark plate and the windows behind may
