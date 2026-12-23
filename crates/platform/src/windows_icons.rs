@@ -85,9 +85,12 @@ fn ask(px: i32, dark: bool) {
             tracing::info!(
                 px,
                 dark,
-                wanted = files.len(),
+                icons = files.len(),
                 files = svgs.len(),
-                error = ?drawn.as_ref().err(),
+                error = format_args!(
+                    "0x{:08X}",
+                    drawn.as_ref().map_or_else(|e| e.code().0, |_| 0)
+                ),
                 drawn = drawn.as_ref().map_or(0, HashMap::len),
                 ms = started.elapsed().as_millis() as u64,
                 "menu icons: Windows' own files drawn; a row without one has the icon font's glyph"
@@ -100,6 +103,11 @@ fn ask(px: i32, dark: bool) {
 
 fn folder(dark: bool) -> PathBuf {
     let theme = if dark { "theme-dark" } else { "theme-light" };
+    // Another folder for the desktop test of a Windows without the files (icon-menu-no-files).
+    #[cfg(debug_assertions)]
+    if let Some(folder) = std::env::var_os("PECOFENCE_TEST_MENU_ICONS") {
+        return PathBuf::from(folder).join(theme);
+    }
     PathBuf::from(crate::crashlog::windows_dir())
         .join(r"SystemApps\MicrosoftWindows.Client.FileExp_cw5n1h2txyewy")
         .join(r"FileExplorerExtensions\Assets\images\contrast-standard")
