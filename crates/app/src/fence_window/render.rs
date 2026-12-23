@@ -2178,7 +2178,7 @@ impl FenceViewState {
             .iter()
             .copied()
             .find(|top| (top - self.scroll_y).abs() <= near)
-            .unwrap_or(self.scroll_y);
+            .unwrap_or(snap_offset(self.scroll_y, self.scale()));
         (scroll, self.scrollbar_draw_in(&layout, view_h))
     }
 
@@ -2621,7 +2621,7 @@ impl FenceViewState {
         let scale = self.scale();
         let scroll = ScriptScroll {
             pinned_rows,
-            offset: self.scroll_y,
+            offset: snap_offset(self.scroll_y, scale),
             follow_row,
             bar: &bar,
             old_sizes: script.old_sizes,
@@ -3784,7 +3784,9 @@ impl FenceViewState {
         }
         let cols = self.columns_at(width_dip, scrolls);
         let text_w = (cols.name_w - metrics.icon - 8.0 - 4.0).max(20.0);
-        let scroll = self.scroll_y;
+        // On whole pixels while a glide runs too: a text's shadow is kept for the part of a
+        // pixel it starts at.
+        let scroll = snap_offset(self.scroll_y, self.scale());
         // The rows in view plus one viewport above and below, and the same around where a
         // running glide ends (as in `redraw_content`).
         let target = self.scroll_target();

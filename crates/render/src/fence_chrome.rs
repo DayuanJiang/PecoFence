@@ -14,6 +14,7 @@ use crate::text_shadow::{TextShadow, TextShadows};
 use crate::theme::{TextFx, Theme, font_display, font_small, font_text, lerp, with_alpha};
 use pecofence_platform::shell::CloudMark;
 use pecofence_plugin_host::view::{Canvas, Chart, Span};
+use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell};
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
@@ -4961,7 +4962,7 @@ impl FenceChrome {
     /// header (if any) is fixed at the top; `rows` are already offset by the scroll position
     /// and positioned below the header.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_rows(
+    pub fn draw_rows<'a>(
         &self,
         session: &DrawingSession<'_>,
         clip: Option<&Clip<'_>>,
@@ -4970,7 +4971,7 @@ impl FenceChrome {
         bitmaps: &mut BitmapCache,
         width: f32,
         height: f32,
-        rows: &RowsDraw<'_>,
+        rows: &'a RowsDraw<'a>,
     ) -> Result<()> {
         session.clear(ColorF::TRANSPARENT);
         let px = Px::new(scale);
@@ -5007,6 +5008,32 @@ impl FenceChrome {
                     None => paint(),
                 }
             };
+
+        // A row's texts: the name, then its columns, which are clipped.
+        let texts_of = |row: &'a RowCell<'a>| {
+            let text_x = cols.name_x + rows.icon_size + 8.0;
+            let name_w = (cols.name_x + cols.name_w - text_x).max(0.0);
+            let place = |x, w| Rect::from_xywh(x, row.y, w, row.h);
+            let column =
+                |text, format, at: Option<(f32, f32)>| at.map(|(x, w)| (text, format, place(x, w)));
+            let columns = [
+                column(row.date, row_format, cols.date),
+                column(row.type_name, row_format, cols.type_),
+                column(row.size, row_format_right, cols.size),
+            ];
+            ((row.name, row_format, place(text_x, name_w)), columns)
+        };
+        if let Some(shadow) = text_edge(theme, theme.text_primary, 1.0, true).shadow {
+            let in_view = (rows.rows.iter())
+                .filter(|r| r.y + r.h > header_h && r.y <= height)
+                .flat_map(|r| {
+                    let ((name, format, rect), columns) = texts_of(r);
+                    let columns = (columns.into_iter().flatten())
+                        .map(|(t, f, r)| (Cow::Owned(self.fit_width(t, f, r.width())), f, r));
+                    std::iter::once((Cow::Borrowed(name), format, rect)).chain(columns)
+                });
+            self.prepare_shadows(session, shadow, in_view);
+        }
 
         let mut paint_rows = || -> Result<()> {
             // Section headers scroll with the rows, under the fixed column header. The caption
@@ -5078,38 +5105,10 @@ impl FenceChrome {
                     row.cloud,
                     px,
                 )?;
-                let text_x = icon_x + rows.icon_size + 8.0;
-                let name_w = (cols.name_x + cols.name_w - text_x).max(0.0);
-                paint_text(
-                    row.name,
-                    row_format,
-                    Rect::from_xywh(text_x, row.y, name_w, row.h),
-                    row.dimmed,
-                    alpha,
-                );
-                if let Some((x, w)) = cols.date {
-                    paint_clipped(
-                        row.date,
-                        row_format,
-                        Rect::from_xywh(x, row.y, w, row.h),
-                        alpha,
-                    )?;
-                }
-                if let Some((x, w)) = cols.type_ {
-                    paint_clipped(
-                        row.type_name,
-                        row_format,
-                        Rect::from_xywh(x, row.y, w, row.h),
-                        alpha,
-                    )?;
-                }
-                if let Some((x, w)) = cols.size {
-                    paint_clipped(
-                        row.size,
-                        row_format_right,
-                        Rect::from_xywh(x, row.y, w, row.h),
-                        alpha,
-                    )?;
+                let ((name, format, rect), columns) = texts_of(row);
+                paint_text(name, format, rect, row.dimmed, alpha);
+                for (text, format, rect) in columns.into_iter().flatten() {
+                    paint_clipped(text, format, rect, alpha)?;
                 }
             }
             Ok(())
@@ -7815,25 +7814,39 @@ impl FenceChrome {
         };
         shadow.moving = content.gliding;
         let fonts = self.label_font.borrow();
-        let names: Vec<(TextLayout, &str, Vector2)> = (content.items.iter())
+        let names = (content.items.iter())
             .filter(|c| c.y + c.h >= 0.0 && c.y <= height && c.full_label.is_none())
-            .filter_map(|c| {
-                let rect = content.label_rect(c, 0);
-                let layout = self.layout(c.label, &fonts.format, &rect).ok()?;
-                Some((layout, c.label, Vector2::new(rect.left, rect.top)))
+            .map(|c| {
+                (
+                    Cow::Borrowed(c.label),
+                    &fonts.format,
+                    content.label_rect(c, 0),
+                )
+            });
+        self.prepare_shadows(session, shadow, names);
+    }
+
+    /// Makes the shadows `texts` (each with its format and box) still lack, all in one go.
+    fn prepare_shadows<'a>(
+        &self,
+        session: &DrawingSession<'_>,
+        shadow: TextShadow,
+        texts: impl Iterator<Item = (Cow<'a, str>, &'a TextFormat, Rect)>,
+    ) {
+        let texts: Vec<_> = texts
+            .filter_map(|(text, format, rect)| {
+                let layout = self.layout(&text, format, &rect).ok()?;
+                Some((layout, text, format, Vector2::new(rect.left, rect.top)))
             })
             .collect();
-        let captions: Vec<(NameText<'_>, Vector2)> = (names.iter())
-            .map(|(layout, text, at)| {
-                let format = &fonts.format;
-                (
-                    NameText {
-                        layout,
-                        text,
-                        format,
-                    },
-                    *at,
-                )
+        let captions: Vec<(NameText<'_>, Vector2)> = (texts.iter())
+            .map(|(layout, text, format, at)| {
+                let caption = NameText {
+                    layout,
+                    text,
+                    format,
+                };
+                (caption, *at)
             })
             .collect();
         if let Ok(mut shadows) = self.text_shadows.try_borrow_mut() {
