@@ -231,6 +231,28 @@ if ($Part -match 'P' -and $registered) {
   Check 'P 发送到 opens with the places Windows lists there' ($send -and @($sub | Where-Object { $_.text }).Count -ge 2) "entries: $(RowsText $sub)"
   CloseMenus
   PfQuit
+
+  # Windows runs the command in a process of its own, which ends 5 s after the last menu object that used it. With the menu
+  # built at the start let go at once (until 0.5.6), the first right-click started it again: 1.1 s with ten such programs.
+  Case 'P the command''s process waits for the first right-click after a start'
+  function CmdProcs() { return @(Get-CimInstance Win32_Process -Filter "Name='dllhost.exe'" | Where-Object { $_.CommandLine -match '7C0F1E5B-51B6-4E0C' } | ForEach-Object { $_.ProcessId }) }
+  function CmdProcsGone($sec) { for ($i = 0; $i -lt $sec * 2 -and @(CmdProcs).Count; $i++) { Start-Sleep -Milliseconds 500 }; return (@(CmdProcs).Count -eq 0) }
+  $before = CmdProcsGone 20
+  PfStart
+  $warm = PfWaitLog 'shell menu prewarmed|shell menu prewarm failed|shell menu not prewarmed' 60
+  Start-Sleep -Seconds 12
+  $kept = @(CmdProcs)
+  IconMenu 'pc 文本'; Start-Sleep -Milliseconds 600
+  $row = CmdRow $script:Menu; $used = @(CmdProcs)
+  CloseMenus
+  Check 'P 12 s after the menu of the start its process is there, and the first right-click uses it' ($before -and $kept.Count -eq 1 -and "$used" -eq "$kept" -and $row -eq 'enabled') "gone before the start: $before; kept: $kept; at the right-click: $used; row: $row; $($warm -replace '^\S+\s+', '')"
+  PfQuit
+  PfStart
+  $null = PfWaitLog 'shell menu prewarmed|shell menu prewarm failed|shell menu not prewarmed' 60
+  Start-Sleep -Seconds 2
+  $kept = @(CmdProcs)
+  PfQuit
+  Check 'P PecoFence ends before any right-click: the process ends too' ($kept.Count -eq 1 -and (CmdProcsGone 15)) "kept: $kept; left: $(@(CmdProcs))"
 }
 
 Case 'cleanup'

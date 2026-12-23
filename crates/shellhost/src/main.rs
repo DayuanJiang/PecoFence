@@ -372,7 +372,17 @@ impl Helper {
                 let (ms, modules) = (millis(started), watch.names());
                 let loaded = modules.len();
                 match result {
-                    Ok(ids) => tracing::info!(id, ms, ids, loaded, "prewarm: menu built unseen"),
+                    // Kept like the menu of a right-click, until the next one or [`KEEP_MENU`].
+                    Ok(data) => {
+                        let kept = data.is_some();
+                        self.menu = data.map(|data| Kept {
+                            id,
+                            data,
+                            sent: Vec::new(),
+                            used: Instant::now(),
+                        });
+                        tracing::info!(id, ms, kept, loaded, "prewarm: menu built unseen");
+                    }
                     Err(e) => tracing::warn!(id, ms, loaded, error = %e, "prewarm: no menu"),
                 }
                 self.out.send(&Line::Prewarmed { id, ms, modules });
