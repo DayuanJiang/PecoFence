@@ -170,6 +170,8 @@ foreach ($e in @('top left', 0, 0), @('top', ([int]($sw / 2)), 0), @('top right'
     # Also a little nearer to the edge, on the icon's name side.
     $q = @([int]($p[0] + $(if ($e[0] -match 'right') { $off * $Z } elseif ($e[0] -match 'left') { -$off * $Z } else { 0 })), $p[1])
     CloseMenus; [G]::RClick($q[0], $q[1]); $m = MenuWin 8; Start-Sleep -Milliseconds 350; $r = Rect $m; $b = @(Buttons $m)
+    # Where the pointer really is: the click's place is rounded on its way.
+    $q = @([Windows.Forms.Cursor]::Position.X, [Windows.Forms.Cursor]::Position.Y)
     $in = $q[0] -ge $r.L -and $q[0] -lt $r.R -and $q[1] -ge $r.T -and $q[1] -lt $r.B
     $near = if ($b.Count) { [math]::Min([math]::Abs($b[0].T - $q[1]), [math]::Abs($b[0].B - $q[1])) } else { -1 }
     $mid = ($r.T + $r.B) / 2; $right = ($q[1] -lt $mid) -eq ($b.Count -and $b[0].T -lt $mid)
