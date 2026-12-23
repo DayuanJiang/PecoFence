@@ -385,6 +385,8 @@ pub struct RowsDraw<'a> {
     /// Hover and selection plates end here (surface DIPs): a fence that scrolls keeps
     /// `SCROLL_STRIP` clear for the thumb. `f32::INFINITY` = no limit.
     pub plates_right: f32,
+    /// Rows are gliding to other places (as in `ContentDraw`).
+    pub gliding: bool,
 }
 
 /// Pixel snapping for hairlines. The panel applies a uniform DIP→px scale, so a 1 DIP stroke
@@ -4991,7 +4993,10 @@ impl FenceChrome {
                 theme.text_primary
             };
             let brush = state.a(with_alpha(color, alpha));
-            let edge = text_edge(theme, color, alpha, true);
+            let mut edge = text_edge(theme, color, alpha, true);
+            if let Some(shadow) = &mut edge.shadow {
+                shadow.moving = rows.gliding;
+            }
             self.draw_row_text(session, text, format, &rect, brush, edge, below);
         };
         // Dates, types, sizes and the column captions end in an ellipsis when their column is
@@ -5023,7 +5028,8 @@ impl FenceChrome {
             ];
             ((row.name, row_format, place(text_x, name_w)), columns)
         };
-        if let Some(shadow) = text_edge(theme, theme.text_primary, 1.0, true).shadow {
+        if let Some(mut shadow) = text_edge(theme, theme.text_primary, 1.0, true).shadow {
+            shadow.moving = rows.gliding;
             let in_view = (rows.rows.iter())
                 .filter(|r| r.y + r.h > header_h && r.y <= height)
                 .flat_map(|r| {

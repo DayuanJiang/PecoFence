@@ -19,6 +19,7 @@
 #   --var Part=G  launch-15: while icons glide to other places (a file of the folder leaves and comes
 #                 back) their names are drawn as text: no page of name pictures is made
 #                 --var N=150 (the box keeps the glide for up to 200 icons); writes shots\glide.tsv
+#                 --var View=list|details --var Wall=dark: the rows of those views, in white
 #   --var Part=B  the scrollbar that widens under the pointer and narrows again draws its strip, not
 #                 every icon, and the picture is the one a whole draw gives
 #   --var Part=E  a wheel notch at the end of the content, where nothing can move, draws nothing
@@ -47,6 +48,8 @@ if ($Part -eq 'R' -and $Wall -ne 'photo') {
   $gr.Dispose(); $bmp.Save("$PfRun\wall-bands.bmp", [Drawing.Imaging.ImageFormat]::Bmp); $bmp.Dispose()
   [G]::SystemParametersInfoW(0x14, 0, "$PfRun\wall-bands.bmp", 3) | Out-Null; Start-Sleep -Seconds 2
 }
+# --var Wall=dark: white names with shadows in the list and details views too.
+if ($Wall -eq 'dark') { [G]::SystemParametersInfoW(0x14, 0, 'C:\Windows\Web\Wallpaper\Windows\img19.jpg', 3) | Out-Null; Start-Sleep -Seconds 2 }
 # Files with Chinese names of mixed length.
 $words = '季度预算', '客户往来', '合同', '最终版', '会议纪要', '图', '项目计划书', '发票', '报价单修订稿', '照片', '说明', '备份', '设计稿', '第三季度销售数据汇总', '清单'
 $dir = 'C:\pf\run\many'; New-Item -ItemType Directory -Force $dir | Out-Null
@@ -125,11 +128,14 @@ if ($Part -eq 'G') {
     if ($way -eq 'leaves') { Move-Item -LiteralPath $first 'C:\pf\run\st-glide.txt' } else { Move-Item -LiteralPath 'C:\pf\run\st-glide.txt' $first }
     Start-Sleep -Milliseconds 1800
     $draws = Draws $from; $ms = @($draws | ForEach-Object { Num $_ 'ms' })
-    $rows += [pscustomobject]@{ way = $way; draws = $draws.Count; ms = (Mean $ms); worst = ($ms | Measure-Object -Maximum).Maximum; pages = (Pages $from) }
+    $made = 0; foreach ($l in (LogLines | Select-Object -Skip $from | Where-Object { $_ -match 'shadow masks made' })) { $made += Num $l 'new' }
+    $rows += [pscustomobject]@{ way = $way; draws = $draws.Count; ms = (Mean $ms); worst = ($ms | Measure-Object -Maximum).Maximum; pages = (Pages $from); made = $made }
   }
   if (-not (Test-Path "$PfShots\glide.tsv")) { Add-Content "$PfShots\glide.tsv" ("style" + [char]9 + "files" + [char]9 + "a file" + [char]9 + "content draws" + [char]9 + "mean ms" + [char]9 + "worst ms" + [char]9 + "pages of name pictures made or given up") -Encoding UTF8 }
   foreach ($r in $rows) { Add-Content "$PfShots\glide.tsv" ("$Style" + [char]9 + $N + [char]9 + $r.way + [char]9 + $r.draws + [char]9 + $r.ms + [char]9 + $r.worst + [char]9 + $r.pages) -Encoding UTF8 }
-  $said = ($rows | ForEach-Object { "a file $($_.way): $($_.draws) draws, $($_.ms) ms each, worst $($_.worst) ms, $($_.pages) pages" }) -join '; '
+  $said = ($rows | ForEach-Object { "a file $($_.way): $($_.draws) draws, $($_.ms) ms each, worst $($_.worst) ms, $($_.pages) pages, $($_.made) shadows made" }) -join '; '
+  # (0.5.7 before its release: all 128 in view at the first frame, 45 to 131 ms on a box.)
+  Check 'G the names keep their shadows while the icons glide' ($rows[0].made -le 32 -and $rows[1].made -le 32) $said
   Check 'G the icons glided when the first file left and when it came back' ($rows[0].draws -ge 10 -and $rows[1].draws -ge 10) $said
   Check 'G no page of name pictures is made or given up while the icons glide' (($rows[0].pages + $rows[1].pages) -eq 0) $said
 }
@@ -366,4 +372,5 @@ if ($Part -eq 'R') {
   }
   if ($Wall -ne 'photo') { [G]::SystemParametersInfoW(0x14, 0, $wallWas, 3) | Out-Null }
 }
+if ($Wall -eq 'dark') { [G]::SystemParametersInfoW(0x14, 0, $wallWas, 3) | Out-Null }
 [Anim]::Set($animWas)
