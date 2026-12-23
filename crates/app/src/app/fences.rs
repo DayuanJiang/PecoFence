@@ -397,7 +397,10 @@ impl App {
         // The flag only: a window rolled up at rest is where its saved rect says (the callers
         // that change it place the window from the state afterwards).
         w.set_expand_upward(f.opens_upward());
-        if w.dock() != f.dock {
+        // (No longer docked, its window is still the strip until it has opened: `dock_arrived`.
+        // Taken for an ordinary one before, it stayed as narrow as the strip.)
+        let opens = f.dock.is_none() && self.docking.contains(&id);
+        if w.dock() != f.dock && !opens {
             w.set_dock(&self.ctx, f.dock);
             // Its strip, or its place beside the strips.
             if f.dock.is_some() {
