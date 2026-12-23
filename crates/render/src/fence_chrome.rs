@@ -1675,6 +1675,7 @@ fn text_edge(theme: &Theme, ink: ColorF, alpha: f32, soft: bool) -> NameEdge {
                 fx.shadow_offset.unwrap_or(TextFx::SHADOW_OFFSET),
             )),
             passing: false,
+            moving: false,
         }),
     }
 }
@@ -1806,6 +1807,8 @@ pub struct ContentDraw<'a> {
     /// one part of a pixel, and a name in motion stands at another one in every frame, so
     /// each frame made new pictures and none was used twice (`name_pictures`).
     pub names_as_text: bool,
+    /// Icons are gliding: the shadows of the names go by whole pixels (`TextShadow::moving`).
+    pub gliding: bool,
 }
 
 impl ContentDraw<'_> {
@@ -6150,15 +6153,16 @@ impl FenceChrome {
         if let Some(shadow) = halo.and_then(|h| h.0.shadow)
             && let Ok(mut masks) = self.text_shadows.try_borrow_mut()
         {
-            let lines: Vec<NameText<'_>> = (rows.iter().zip(lines).enumerate())
-                .filter(|(i, (row, _))| {
-                    let y = top_of(*i, row);
-                    y < height && y + row.h > 0.0
-                })
-                .map(|(_, (row, line))| NameText {
-                    layout: &row.layout,
-                    text: line.text,
-                    format: &tt.body,
+            let lines: Vec<(NameText<'_>, Vector2)> = (rows.iter().zip(lines).enumerate())
+                .map(|(i, (row, line))| (row, line, top_of(i, row)))
+                .filter(|(row, _, y)| *y < height && y + row.h > 0.0)
+                .map(|(row, line, y)| {
+                    let caption = NameText {
+                        layout: &row.layout,
+                        text: line.text,
+                        format: &tt.body,
+                    };
+                    (caption, Vector2::new(row.x, y))
                 })
                 .collect();
             masks.prepare(session, &lines, shadow);
@@ -7290,6 +7294,7 @@ impl FenceChrome {
                     color: blurred,
                     soft: Some((PLUGIN_BLUR_DIP, 0.0)),
                     passing: true,
+                    moving: false,
                 };
                 masks.draw(session, caption, at, shape);
             }
@@ -7805,22 +7810,30 @@ impl FenceChrome {
         height: f32,
     ) {
         let edge = text_edge(theme, theme.text_primary, 1.0, false);
-        let Some(shadow) = edge.shadow.filter(|_| content.label_lines > 0) else {
+        let Some(mut shadow) = edge.shadow.filter(|_| content.label_lines > 0) else {
             return;
         };
+        shadow.moving = content.gliding;
         let fonts = self.label_font.borrow();
-        let names: Vec<(TextLayout, &str)> = (content.items.iter())
+        let names: Vec<(TextLayout, &str, Vector2)> = (content.items.iter())
             .filter(|c| c.y + c.h >= 0.0 && c.y <= height && c.full_label.is_none())
             .filter_map(|c| {
                 let rect = content.label_rect(c, 0);
-                Some((self.layout(c.label, &fonts.format, &rect).ok()?, c.label))
+                let layout = self.layout(c.label, &fonts.format, &rect).ok()?;
+                Some((layout, c.label, Vector2::new(rect.left, rect.top)))
             })
             .collect();
-        let captions: Vec<NameText<'_>> = (names.iter())
-            .map(|(layout, text)| NameText {
-                layout,
-                text,
-                format: &fonts.format,
+        let captions: Vec<(NameText<'_>, Vector2)> = (names.iter())
+            .map(|(layout, text, at)| {
+                let format = &fonts.format;
+                (
+                    NameText {
+                        layout,
+                        text,
+                        format,
+                    },
+                    *at,
+                )
             })
             .collect();
         if let Ok(mut shadows) = self.text_shadows.try_borrow_mut() {
@@ -7861,7 +7874,10 @@ impl FenceChrome {
         } else {
             resting
         };
-        let edge = text_edge(theme, theme.text_primary, alpha, false);
+        let mut edge = text_edge(theme, theme.text_primary, alpha, false);
+        if let Some(shadow) = &mut edge.shadow {
+            shadow.moving = content.gliding;
+        }
         let fonts = self.label_font.borrow();
         // Nothing under the name (no state plate, no drop wash) and full strength: the picture is
         // the same pixels as the text drawn again.

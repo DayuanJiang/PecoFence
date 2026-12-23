@@ -2514,6 +2514,7 @@ impl FenceViewState {
                     corner_mark: None,
                     // A picture drawn once, for the drag: no kept pictures of names for it.
                     names_as_text: true,
+                    gliding: false,
                 };
                 rt.draw(|session| {
                     session.set_transform(&transform);

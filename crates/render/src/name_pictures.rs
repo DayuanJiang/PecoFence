@@ -38,7 +38,7 @@ const PAGE_H: u32 = 256;
 /// Pages kept for all fences together (8 MB).
 const MAX_PAGES: usize = 16;
 /// A name's place within a pixel is told apart in steps of this many to a pixel.
-const PHASES: f32 = 64.0;
+pub const PHASES: f32 = 64.0;
 /// New pictures a content draw makes at most.
 const MAX_NEW: usize = 32;
 

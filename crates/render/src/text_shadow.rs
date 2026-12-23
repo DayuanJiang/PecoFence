@@ -7,7 +7,7 @@
 //! ([`TextShadows::prepare`]): one by one each pays for its own begin and end of drawing.
 
 use crate::gpu_bindings as b;
-use crate::name_pictures::NameText;
+use crate::name_pictures::{NameText, PHASES};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -33,6 +33,8 @@ pub struct TextShadow {
     pub soft: Option<(f32, f32)>,
     /// The text changes by itself (`PASSING`).
     pub passing: bool,
+    /// The text is on its way to another place: one mask serves it on every part of a pixel.
+    pub moving: bool,
 }
 
 /// How a mask is made of the text's pixels: copies of them moved across and then down, each with
@@ -54,6 +56,7 @@ impl TextShadow {
             color: ColorF::new(0.0, 0.0, 0.0, alpha),
             soft: None,
             passing: false,
+            moving: false,
         }
     }
 
@@ -128,11 +131,11 @@ struct Mask {
     text: String,
     /// Holds the format, so its address stays its name while the mask lives.
     format: TextFormat,
-    size: [u32; 4],
+    size: [u32; 6],
     /// The page holding the mask and its pixels there; None: no glyphs to shadow.
     bitmap: Option<(Rc<Page>, b::D2D_RECT_F)>,
-    /// From the text's top left to the mask's, in pixels.
-    offset: Vector2,
+    /// The room round the text in the mask, in pixels.
+    pad: f32,
     used: u64,
     passing: bool,
     drawn: Instant,
@@ -162,16 +165,27 @@ impl Place {
         }
     }
 
-    /// `p` moved to the nearest whole pixel, where the text is not turned.
-    fn on_pixel(&self, p: Vector2) -> Vector2 {
-        let t = &self.transform;
+    /// The pixel `caption`'s text starts in when its layout box has its top left at `origin`, and
+    /// how far into it (in `PHASES`): text that starts at another part of a pixel touches other
+    /// pixels. (Turned text has no pixel: None.)
+    fn start(
+        &self,
+        caption: NameText<'_>,
+        origin: Vector2,
+        shadow: TextShadow,
+    ) -> (Option<Vector2>, Vector2) {
+        let (t, m) = (&self.transform, caption.layout.metrics());
         if t.m12 != 0.0 || t.m21 != 0.0 || t.m11 == 0.0 || t.m22 == 0.0 {
-            return p;
+            return (None, Vector2::zero());
         }
-        let snap = |v: f32, by: f32, plus: f32| {
-            (((v * by + plus) * self.unit).round() / self.unit - plus) / by
+        let steps = if shadow.moving { 1.0 } else { PHASES };
+        let split = |v: f32| {
+            let at = (v * self.unit * steps).round() / steps;
+            (at.floor(), at - at.floor())
         };
-        Vector2::new(snap(p.x, t.m11, t.m31), snap(p.y, t.m22, t.m32))
+        let x = split((origin.x + m.left) * t.m11 + t.m31);
+        let y = split((origin.y + m.top) * t.m22 + t.m32);
+        (Some(Vector2::new(x.0, y.0)), Vector2::new(x.1, y.1))
     }
 }
 
@@ -388,10 +402,10 @@ fn gaussian(sigma: f32) -> Vec<(f32, f32)> {
 }
 
 /// The name of `caption`'s mask, and what else tells it from others: its layout box (0 x 0 for
-/// one line that fits it), scale and blur, as bits. One line that fits its box has
+/// one line that fits it), scale, blur and the part of a pixel it starts at, as bits. One line that fits its box has
 /// the same glyphs in any box it fits: only where they sit changes (alignment), so a tab or
 /// title that widens or narrows keeps its mask.
-fn name(caption: NameText<'_>, scale: f32, shadow: TextShadow) -> (u64, [u32; 4]) {
+fn name(caption: NameText<'_>, scale: f32, part: Vector2, shadow: TextShadow) -> (u64, [u32; 6]) {
     let m = caption.layout.metrics();
     let fits = m.line_count <= 1
         && m.width_including_trailing_whitespace <= m.layout_width
@@ -400,7 +414,8 @@ fn name(caption: NameText<'_>, scale: f32, shadow: TextShadow) -> (u64, [u32; 4]
         true => (0.0, 0.0),
         false => (m.layout_width, m.layout_height),
     };
-    let size = [w, h, scale, shadow.soft.map_or(-1.0, |s| s.0)].map(f32::to_bits);
+    let blur = shadow.soft.map_or(-1.0, |s| s.0);
+    let size = [w, h, scale, blur, part.x, part.y].map(f32::to_bits);
     let mut hasher = DefaultHasher::new();
     (caption.text, caption.format.raw().as_raw() as usize, size).hash(&mut hasher);
     (hasher.finish(), size)
@@ -434,17 +449,16 @@ impl TextShadows {
         }
     }
 
-    /// Makes the masks `captions` still lack for `shadow`, all in one go.
+    /// Makes the masks `captions` (with the top left of their layout boxes) still lack for
+    /// `shadow`, all in one go.
     pub fn prepare(
         &mut self,
         session: &DrawingSession<'_>,
-        captions: &[NameText<'_>],
+        captions: &[(NameText<'_>, Vector2)],
         shadow: TextShadow,
     ) {
         if let Ok(context) = session.raw().cast() {
-            self.on_device(&context, |s| {
-                s.make(captions, Place::of(&context).scale, shadow)
-            });
+            self.on_device(&context, |s| s.make(captions, &Place::of(&context), shadow));
         }
     }
 
@@ -481,7 +495,7 @@ impl TextShadows {
         }
     }
 
-    fn has(&self, key: u64, caption: NameText<'_>, size: [u32; 4]) -> bool {
+    fn has(&self, key: u64, caption: NameText<'_>, size: [u32; 6]) -> bool {
         self.masks.get(&key).is_some_and(|mask| {
             mask.text == caption.text
                 && mask.format.raw().as_raw() == caption.format.raw().as_raw()
@@ -497,11 +511,11 @@ impl TextShadows {
         shadow: TextShadow,
     ) -> Result<()> {
         let place = Place::of(context);
-        let scale = place.scale;
-        let (key, size) = name(caption, scale, shadow);
+        let (pixel, part) = place.start(caption, origin, shadow);
+        let (key, size) = name(caption, place.scale, part, shadow);
         self.clock += 1;
         if !self.has(key, caption, size) {
-            self.make(&[caption], scale, shadow)?;
+            self.make(&[(caption, origin)], &place, shadow)?;
         }
         let Some(mask) = self.masks.get_mut(&key) else {
             return Ok(());
@@ -510,12 +524,19 @@ impl TextShadows {
         let (Some((page, source)), Some(device)) = (&mask.bitmap, &self.device) else {
             return Ok(());
         };
-        let m = caption.layout.metrics();
-        let down = shadow.soft.map_or(0.0, |(_, offset)| offset);
-        let at = place.on_pixel(Vector2::new(
-            origin.x + m.left + mask.offset.x / scale,
-            origin.y + m.top + mask.offset.y / scale + down,
-        ));
+        let (scale, t, m) = (place.scale, &place.transform, caption.layout.metrics());
+        let down = shadow.soft.map_or(0.0, |(_, offset)| offset * scale);
+        let at = match pixel {
+            // Whole pixels onto whole pixels.
+            Some(p) => Vector2::new(
+                ((p.x - mask.pad) / place.unit - t.m31) / t.m11,
+                ((p.y - mask.pad + down.round()) / place.unit - t.m32) / t.m22,
+            ),
+            None => Vector2::new(
+                origin.x + m.left - mask.pad / scale,
+                origin.y + m.top + (down - mask.pad) / scale,
+            ),
+        };
         let dest = b::D2D_RECT_F {
             left: at.x,
             top: at.y,
@@ -533,25 +554,27 @@ impl TextShadows {
         Ok(())
     }
 
-    fn make(&mut self, captions: &[NameText<'_>], scale: f32, shadow: TextShadow) -> Result<()> {
+    fn make(
+        &mut self,
+        captions: &[(NameText<'_>, Vector2)],
+        place: &Place,
+        shadow: TextShadow,
+    ) -> Result<()> {
         let started = Instant::now();
+        let scale = place.scale;
         let kernel = shadow.kernel(scale);
         let mut new: Vec<New<'_>> = Vec::new();
-        for &caption in captions {
-            let (key, size) = name(caption, scale, shadow);
+        for &(caption, origin) in captions {
+            let part = place.start(caption, origin, shadow).1;
+            let (key, size) = name(caption, scale, part, shadow);
             if self.has(key, caption, size) || new.iter().any(|n| n.key == key) {
                 continue;
             }
             let m = caption.layout.metrics();
-            // In pixels from the layout box's corner, which stands on a whole one. A little more
-            // than the shadow's reach holds glyph overhangs.
+            // A little more room than the shadow's reach holds glyph overhangs.
             let pad = kernel.reach + (2.0 * scale).ceil();
-            let (text_x, text_y) = (m.left * scale, m.top * scale);
-            let (left, top) = (text_x.floor() - pad, text_y.floor() - pad);
-            let (w, h) = (
-                (text_x + m.width * scale).ceil() + pad - left,
-                (text_y + m.height * scale).ceil() + pad - top,
-            );
+            let w = (part.x + m.width * scale).ceil() + 2.0 * pad;
+            let h = (part.y + m.height * scale).ceil() + 2.0 * pad;
             let bitmap = match &mut self.device {
                 Some(device) if !caption.text.trim().is_empty() && m.width > 0.0 => {
                     Some(device.place((w as u32, h as u32))?)
@@ -562,13 +585,16 @@ impl TextShadows {
             new.push(New {
                 key,
                 caption,
-                at: Vector2::new(corner.0 - left, corner.1 - top),
+                at: Vector2::new(
+                    corner.0 + pad + part.x - m.left * scale,
+                    corner.1 + pad + part.y - m.top * scale,
+                ),
                 mask: Mask {
                     text: caption.text.to_string(),
                     format: caption.format.clone(),
                     size,
                     bitmap,
-                    offset: Vector2::new(left - text_x, top - text_y),
+                    pad,
                     used: self.clock,
                     passing: shadow.passing,
                     drawn: started,
@@ -810,11 +836,15 @@ mod tests {
         let format = TextFormat::new("Segoe UI", 12.0).unwrap();
         let texts = ["Report", "季度预算 final", "Holiday photos of 2026", "a"];
         let layouts = texts.map(|t| TextLayout::new(t, &format, 80.0, 40.0).unwrap());
-        let captions: Vec<NameText<'_>> = (texts.iter().zip(&layouts))
-            .map(|(text, layout)| NameText {
-                layout,
-                text,
-                format: &format,
+        let captions: Vec<(NameText<'_>, Vector2)> = (texts.iter().zip(&layouts).enumerate())
+            .map(|(i, (text, layout))| {
+                let caption = NameText {
+                    layout,
+                    text,
+                    format: &format,
+                };
+                let at = Vector2::new(20.3 + 110.0 * (i % 2) as f32, 50.0 * (i / 2) as f32);
+                (caption, at)
             })
             .collect();
         let draw = |together: bool, kind: TextShadow| {
@@ -826,9 +856,8 @@ mod tests {
                         shadows.prepare(s, &captions, kind);
                         assert_eq!(shadows.len(), texts.len());
                     }
-                    for (i, caption) in captions.iter().enumerate() {
-                        let at = Vector2::new(20.0 + 110.0 * (i % 2) as f32, 50.0 * (i / 2) as f32);
-                        shadows.draw(s, *caption, at, kind);
+                    for (caption, at) in &captions {
+                        shadows.draw(s, *caption, *at, kind);
                     }
                     assert_eq!(shadows.len(), texts.len());
                     Ok(())
@@ -857,14 +886,14 @@ mod tests {
             text,
             format: &format,
         };
-        for zoom in [1.0, 1.5] {
+        for (zoom, x) in [(1.0, 10.0), (1.0, 10.5), (1.5, 10.0), (1.25, 10.2)] {
             let draw = |shadow: bool| {
                 let mut shadows = TextShadows::default();
                 target
                     .draw(|s| {
                         s.clear(ColorF::TRANSPARENT);
                         s.set_transform(&Matrix3x2::scale(zoom, zoom));
-                        let at = Vector2::new(10.0, 8.0);
+                        let at = Vector2::new(x, 8.0);
                         if shadow {
                             shadows.draw(s, caption, at, TextShadow::windows(1.0));
                         } else {

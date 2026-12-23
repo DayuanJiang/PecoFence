@@ -3508,6 +3508,7 @@ impl FenceViewState {
             // without the pictures), and their pages were graphics memory that the idle trim
             // did not give back.
             names_as_text: !self.item_motion.is_empty() || !self.behavior.software_rendering.get(),
+            gliding: !self.item_motion.is_empty(),
         };
         let theme = self
             .material_foreground()
