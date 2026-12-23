@@ -1890,10 +1890,8 @@ pub fn pump_while(more: impl Fn() -> bool, limit: std::time::Duration) {
     }
 }
 
-/// Destroys the calling thread's top-level windows whose class name begins with `prefix`
-/// (their child windows go with them); how many went. What Windows keeps for a window goes
-/// with it: its hotkeys, timers, raw input and notifications.
-pub fn destroy_thread_windows(prefix: &str) -> usize {
+/// The calling thread's top-level windows, hidden ones too.
+pub fn thread_windows() -> Vec<HWND> {
     windows_core::link!("user32.dll" "system" fn EnumThreadWindows(thread: u32, each: WNDENUMPROC, lparam: LPARAM) -> windows_core::BOOL);
     unsafe extern "system" fn each(hwnd: HWND, list: LPARAM) -> windows_core::BOOL {
         // SAFETY: `list` is the Vec of the call below, which outlives the enumeration.
@@ -1909,7 +1907,15 @@ pub fn destroy_thread_windows(prefix: &str) -> usize {
             LPARAM(&mut all as *mut Vec<HWND> as isize),
         );
     }
-    all.into_iter()
+    all
+}
+
+/// Destroys the calling thread's top-level windows whose class name begins with `prefix`
+/// (their child windows go with them); how many went. What Windows keeps for a window goes
+/// with it: its hotkeys, timers, raw input and notifications.
+pub fn destroy_thread_windows(prefix: &str) -> usize {
+    thread_windows()
+        .into_iter()
         .filter(|&hwnd| crate::desktop::class_name(hwnd).starts_with(prefix))
         // SAFETY: a window of this thread; one that went with its owner a moment ago is
         // refused by Windows.
