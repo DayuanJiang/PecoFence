@@ -14,9 +14,6 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = ROOT / "extras/pecofence-promo/public"
 OUT = ROOT / "site/assets"
-# Not in the lists: peek.mp4 and peek.jpg, recorded with 0.5.7 on a test box. The promo project's
-# Peek is older and has no search box.
-CLIPS = ["portal", "tabs"]
 # Covers that are a scene of the Store revision, with its crop.
 STILLS = {
     "groups": ("overview", None),
@@ -25,12 +22,13 @@ STILLS = {
     "portal": ("portal", (540, 215, 2476, 1304)),
 }
 REVISION = ROOT / ".cache/store-v2"
-# The other features use their manual lesson instead: the Store trailer
+# The features' clips are their manual lessons: the Store trailer
 # renderer's caption-free English render (.cache/store-trailers/render.py en <lesson>
 # --no-captions --out .cache/store-trailers/out/en/<lesson>-bare.mp4, which also writes the
-# poster frame as <lesson>-bare.png), cropped to the 1600x900 stage.
-LESSONS = {"groups": "create", "search": "search", "dialog": "dialog-jump", "hide": "hide", "rules": "rules",
-           "smart": "smart", "vdesk": "vdesk", "place": "free-place", "undo": "undo"}
+# poster frame as <lesson>-bare.png), cropped to the 1600x900 stage. Peek's are not made here:
+# peek.mp4 and peek.jpg were recorded with 0.5.7 on a test box.
+LESSONS = {"groups": "create", "search": "search", "dialog": "dialog-jump", "tabs": "tabs", "portal": "portal",
+           "hide": "hide", "rules": "rules", "smart": "smart", "vdesk": "vdesk", "place": "free-place", "undo": "undo"}
 # The tools block shows a still (tools.jpg, a frame of the manual's tools lesson) and no recording.
 LESSON_RENDERS = ROOT / ".cache/store-trailers/out/en"
 STAGE = (160, 22, 1760, 922)
@@ -142,15 +140,6 @@ def main():
         panel.resize((640, round(640 * panel.height / panel.width)), Image.Resampling.LANCZOS)
         panel.thumbnail((640, 640), Image.Resampling.LANCZOS)
         panel.save(OUT / f"panel-{index}.png", optimize=True)
-    for clip in CLIPS:
-        source = PUBLIC / f"features/{clip}.mp4"
-        if not usable(source, f"{clip}.mp4"):
-            continue
-        subprocess.run([
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
-            "-an", "-vf", "scale=1290:-2", "-c:v", "libx264", "-preset", "slow", "-crf", "24",
-            "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(OUT / f"{clip}.mp4"),
-        ], check=True)
     lesson_clips()
     promo()
     presentation_stills()
