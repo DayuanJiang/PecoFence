@@ -523,28 +523,31 @@ pub fn prepare_handler_cache() {
     }
 }
 
-/// Builds Windows' menu for `paths` once on the calling thread and lets go of it unseen: the
-/// first item menu after a start loads every menu extension of the installed programs, which
-/// took 0.5 to 0.9 s on a PC with many of them (the later menus 60 to 180 ms), and that
-/// loading is done here instead. For the shell helper, on the thread that builds its menus:
-/// what is loaded stays in that thread's apartment, which lasts as long as the process. Only
-/// once `prepare_handler_cache` got the handler cache started (`Ok(0)` otherwise). The
+/// Builds Windows' menu for `paths` once on the calling thread, unseen: the first item menu
+/// after a start loads every menu extension of the installed programs, which took 0.5 to 0.9 s
+/// on a PC with many of them (the later menus 60 to 180 ms), and that loading is done here
+/// instead. For the shell helper, on the thread that builds its menus: what is loaded stays in
+/// that thread's apartment, which lasts as long as the process. The caller keeps the menu: the
+/// processes that Windows starts for some programs' entries (dllhost.exe, one after the other,
+/// 55 to 90 ms each) end 5 s after it is let go, and the first right-click would start them
+/// all again (1.1 s with ten of them, 0.2 s while they run). Only
+/// once `prepare_handler_cache` got the handler cache started (`Ok(None)` otherwise). The
 /// caller chooses `paths`: PecoFence sends one file and never a folder, whose menu runs
 /// Windows' 「包含到库中」 helper, where the 0.2.4 freeze started (see there), and one file and
 /// no more, since a kind's own handlers would run without the user having touched a file of
 /// that kind (AutoCAD's property handler for its drawings, feedback #269).
-pub fn prewarm_now(paths: &[&Path], window: Option<HWND>) -> Result<u32> {
+pub fn prewarm_now(paths: &[&Path], window: Option<HWND>) -> Result<Option<MenuData>> {
     wait_for_handler_cache();
     if !CACHE_READY.load(Ordering::Acquire) {
         tracing::info!("shell menu not prewarmed: the handler cache is not prepared");
-        return Ok(0);
+        return Ok(None);
     }
     // SAFETY: plain FFI call.
     PREWARM_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
     // Ids as the item menu hands out.
     let built = MenuData::build(paths, 0x1000, 0x6FFF, false, window);
     PREWARM_THREAD.store(0, Ordering::Relaxed);
-    built.map(|menu| menu.shell.end - menu.shell.first)
+    built.map(Some)
 }
 
 /// Says in the log which modules of other programs an operation brought into this process:
