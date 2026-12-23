@@ -1349,14 +1349,14 @@ impl DesktopAnchor {
         let started = Instant::now();
         let mut raised = Ok(());
         self.with_anchoring(|_| {
-            for (f, shadow) in group.iter().copied().chain([(hwnd, shadow)]) {
-                raised = desktop::raise_below_topmost_windows(f).and_then(|()| {
-                    // The shadow enters the band like the fence, then goes below it.
-                    shadow.map_or(Ok(()), |sh| {
-                        desktop::set_topmost(sh, true).and_then(|()| desktop::insert_after(sh, f))
-                    })
-                });
-            }
+            let all: Vec<_> = group.iter().copied().chain([(hwnd, shadow)]).collect();
+            let fences: Vec<HWND> = all.iter().map(|(f, _)| *f).collect();
+            raised = desktop::raise_below_topmost_windows(&fences).and_then(|()| {
+                // A shadow enters the band like its fence, then goes below it.
+                (all.iter().filter_map(|(f, sh)| Some((*f, (*sh)?)))).try_for_each(|(f, sh)| {
+                    desktop::set_topmost(sh, true).and_then(|()| desktop::insert_after(sh, f))
+                })
+            });
         });
         self.hover_front = [(hwnd, shadow)].into_iter().chain(group).collect();
         if let Err(error) = raised {

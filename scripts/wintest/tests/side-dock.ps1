@@ -10,15 +10,17 @@
 #   I  with 收起时缩到标题的宽度: docked from the narrow row, hover, the setting switched, a restart, undocked
 #   J  long and Latin names, strips that move apart, from one strip to the next, the strip of an open fence
 #   K  a maximised window over the edge: opened from there, presses, the switch, a full-screen program, a file
-#   P  the waits (悬停等待时间 短, 默认, 长), and what opens nothing: a pointer that passes along the strips or
-#      goes to the edge and back, slowly and fast, in sight and under a window; the window's scroll bar
+#   P  the two times of docked fences (鼠标停多久滑出, 滑出用多久) at the default and at other values, and what
+#      opens nothing: a pointer that passes along the strips or goes to the edge and back, slowly and fast, or
+#      leaves before the wait is over, in sight and under a window; the scroll bar of that window
+#   R  the first opening after a start: the icons of 60 pictures are there; a folder on another drive, and gone
 #   L  show desktop, virtual desktops, a group dragged with a strip in it, a taskbar that hides itself
 #   H  (free-placement.sh, which can change the screen) another resolution and another scale while docked
 #   G  双击隐藏, 速览, a search in it; a restart with the strip and with it open; dock-top and fence move
 # --var Scale=150 runs at 150 % (free-placement.sh --part ... --steps side-dock.ps1 --var Scale=150).
 # Not in 0.5.6: there `fence set dock` is refused and every part fails at its first check.
 if (-not $Scale) { $Scale = 100 }
-if (-not $Part) { $Part = 'ABCDEFGIJKLP' }
+if (-not $Part) { $Part = 'ABCDEFGIJKLPR' }
 $Zoom = [int]$Scale / 100
 function S($v) { return [int]($v * $Zoom) }
 Add-Type -Namespace '' -Name Sdp -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string t); [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);'
@@ -466,6 +468,8 @@ if ($Part -match 'K') {
   Check 'K along the strips the next one opens, in front too' ((At 照片) -match "^$(S 22)," -and (ClassAt (S 100) ($b.T + (S 100))) -match 'PecoFence.Fence' -and (ClassAt (S 8) $y) -match 'PecoFence.Fence') "$(At 照片), over it $(ClassAt (S 100) ($b.T + (S 100))), first strip $(ClassAt (S 8) $y)"
   Away
   Check 'K the pointer gone, all are under the window again' ((ClassAt (S 8) $y) -notmatch 'PecoFence' -and (ClassAt (S 8) $y2) -notmatch 'PecoFence' -and (At 照片) -match '^0,') "$(ClassAt (S 8) $y), $(ClassAt (S 8) $y2)"
+  # (The next checks with 0.4 s: at the default of 0.1 s the fence is there before a hand presses.)
+  Pf settings set rollUp.dockWaitMs 400 | Out-Null; Start-Sleep -Milliseconds 500
   Case 'K presses at the edge'
   $fg = [L]::GetForegroundWindow()
   [G]::Click([int]($work.Right / 2), $work.Bottom + (S 10)); Start-Sleep -Milliseconds 500
@@ -473,7 +477,7 @@ if ($Part -match 'K') {
   Check 'K a click at the edge is the window''s, and opens nothing' ([L]::GetForegroundWindow() -eq $fg -and (At 工作) -match '^0,') "front $([L]::GetForegroundWindow()), the window $fg, $(At 工作)"
   [G]::MoveTo((S 500), (S 500)); Start-Sleep -Milliseconds 200; MDown; Glide (S 500) (S 500) 0 $y 10 14; Start-Sleep -Milliseconds 1200; $held = At 工作; MUp; Start-Sleep -Milliseconds 300
   Check 'K a pointer that comes with the button down opens nothing' ($held -match '^0,') $held
-  Away
+  Pf settings set rollUp.dockWaitMs 100 | Out-Null; Away
   Case 'K switched off'
   Pf fence set 工作 raiseOnHover false | Out-Null
   ToEdge $y
@@ -526,6 +530,20 @@ public static class Ps {
     for (long e = w.ElapsedMilliseconds + after; w.ElapsedMilliseconds < e;) { foreach (var h in hs) seen |= Wide(h) > strip + 1; Thread.Sleep(5); }
     return seen;
   }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(long p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+  static IntPtr Over(int x, int y) { return GetAncestor(WindowFromPoint(((long)y << 32) | (uint)x), 2); }
+  // The pointer comes to x, y, stays so many ms and goes to ax, ay: whether the fence opened meanwhile or in the
+  // 500 ms after, or another window came to the place sx, sy.
+  public static bool Leave(IntPtr h, int strip, int x, int y, int stay, int ax, int ay, int sx, int sy) {
+    timeBeginPeriod(1); Put(ax, ay); Thread.Sleep(400); IntPtr was = Over(sx, sy); bool seen = false, gone = false;
+    Put(x, y); var w = Stopwatch.StartNew();
+    while (w.ElapsedMilliseconds < stay + 500) {
+      if (!gone && w.ElapsedMilliseconds >= stay) { Put(ax, ay); gone = true; }
+      seen |= Wide(h) > strip + 1 || Over(sx, sy) != was; Thread.Sleep(1);
+    }
+    return seen;
+  }
   // The pointer comes to x, y and rests: ms until the window is wider than a strip, -1 when it is not within the time.
   public static int Opens(IntPtr h, int strip, int x, int y, int within) {
     timeBeginPeriod(1); Put(x, y); var w = Stopwatch.StartNew();
@@ -539,13 +557,20 @@ public static class Ps {
   FreshWork; Dock 工作 left
   Pf fence move 照片 --x (S 950) --y $FY | Out-Null; Dock 照片 right; Away
   $y = $FY + (S 24); $h1 = FWin 工作; $h2 = FWin 照片; $r = $work.Right
-  foreach ($w in @('fast', 50), @('normal', 150), @('slow', 1000)) {
-    Pf settings set rollUp.hoverSpeed $w[0] | Out-Null; Away
+  # (From the program's log: ms from the end of the rest to the first and to the last frame of the slide.)
+  function Frames() { if (@(PfLogAll | Where-Object { $_ -match 'docked fence open' })[-1] -match 'first_frame_ms=(\d+) last_frame_ms=(\d+)') { return @([int]$Matches[1], [int]$Matches[2]) }; return @(-1, -1) }
+  foreach ($w in @(100, 100), @(400, 300), @(1000, 200)) {
+    if ($w[0] -ne 100) { Pf settings set rollUp.dockWaitMs $w[0] | Out-Null; Pf settings set rollUp.dockSlideMs $w[1] | Out-Null; Away }
     [G]::MoveTo((S 300), $y); Start-Sleep -Milliseconds 1300
-    $ms = [Ps]::Opens($h1, $StripW, (S 8), $y, 2500); Away
-    Check "P $($w[0]): the fence begins to open $($w[1]) ms after the pointer came to rest" ($ms -ge $w[1] - 15 -and $ms -le $w[1] + 200) "$ms ms"
+    $ms = [Ps]::Opens($h1, $StripW, (S 8), $y, 2500); Start-Sleep -Milliseconds 500; $f = Frames; Away
+    Check "P the fence comes $($w[0]) ms after the pointer stopped, and slides for $($w[1]) ms" ($ms -ge $w[0] - 25 -and $ms -le $w[0] + 90 -and [Math]::Abs($f[1] - $f[0] - $w[1] - 25) -le 45) "$ms ms; first frame $($f[0]) ms and last frame $($f[1]) ms after the rest"
   }
-  Pf settings set rollUp.hoverSpeed normal | Out-Null; Away
+  Pf settings set rollUp.dockWaitMs 100 | Out-Null; Pf settings set rollUp.dockSlideMs 100 | Out-Null; Away
+  # What was seen of a pointer that leaves in the last frames of the wait: 'at 60 ms, ...', '' when nothing.
+  function Left($h, $x, $ax, $sx, $sy) { return (@(foreach ($s in 60, 75, 90, 97) { foreach ($i in 1..3) { if ([Ps]::Leave($h, $StripW, $x, $y, $s, $ax, ($y + (S 40)), $sx, $sy)) { "$s ms" } } }) -join ', ') }
+  Case 'P leaving before the wait is over, the strips in sight'
+  $a = Left $h1 (S 8) (S 480) (S 120) ($FY + (S 100)); $b = Left $h2 ($r - (S 8)) ($r - (S 480)) ($r - (S 120)) ($FY + (S 100)); Away
+  Check 'P a pointer that leaves 60 to 97 ms after it came sees nothing of the fence, at both edges' (-not $a -and -not $b -and -not (StandIns)) "left '$a', right '$b', strips beside a fence '$(StandIns)'"
   Case 'P passing by, the strips in sight'
   foreach ($v in 300, 900, 2500) {
     Start-Sleep -Milliseconds 1200
@@ -567,17 +592,52 @@ public static class Ps {
     $c = [Ps]::Pass(@($h2), $StripW, (S $v), 500, ($r - (S 500)), $y, ($r - 1), $y, ($r - (S 500)), ($y + (S 60))); Away
     Check "P at $v px a second nothing opens under a window either" (-not $a -and -not $b -and -not $c) "along the left $a, along the right $b, there and back $c"
   }
+  Case 'P leaving before the wait is over, a window over them'
+  $a = Left $h1 0 (S 480) (S 8) $y; $b = Left $h2 ($r - 1) ($r - (S 480)) ($r - (S 8)) $y; Away
+  Check 'P under a window neither the fence nor a strip is seen then, at both edges' (-not $a -and -not $b) "left '$a', right '$b'"
+  $a = [Ps]::Opens($h1, $StripW, 0, $y, 2500); Away; $b = [Ps]::Opens($h2, $StripW, ($r - 1), $y, 2500); Away
+  Check 'P under a window the fence comes after the same 100 ms at the left edge, after 250 ms at the right one' ($a -ge 75 -and $a -le 200 -and $b -ge 245 -and $b -le 370) "left $a ms, right $b ms"
   Case 'P the scroll bar under the edge'
   # The pointer is thrown to the edge at the height of the strip, waits, and presses there.
-  foreach ($p in 60, 120, 180, 240, 300, 400) {
+  foreach ($p in 60, 120, 180) {
     [void][Sdp]::SendMessageW($ed, 0xB6, [IntPtr]::Zero, [IntPtr](-5000)); Away
     $came = [Ps]::Pass(@($h2), $StripW, (S 3000), $p, ($r - (S 400)), ($y + (S 200)), ($r - 1), $y)
     MDown; Nap 60; MUp; Start-Sleep -Milliseconds 700; $l = Line0; $o = At 照片
-    if ($p -le 180) { Check "P pressed $p ms after it came, the scroll bar scrolls and nothing opens" ($l -gt 0 -and -not $came -and $o -match "^$($r - $StripW),") "first line $l, 照片 $o" }
-    else { Log "pressed $p ms after it came: opened before the press $came, first line $l, 照片 $o" }
+    Check "P pressed $p ms after it came: the scroll bar scrolls and nothing opens" ($l -gt 0 -and -not $came -and $o -match "^$($r - $StripW),") "first line $l, 照片 $o"
     Away; if (-not ((At 照片) -match "^$($r - $StripW),")) { Pf fence roll 照片 | Out-Null; Start-Sleep -Milliseconds 700 }
   }
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 1; Remove-Item -LiteralPath $long -ErrorAction SilentlyContinue
+}
+
+if ($Part -match 'R') {
+  Case 'R sixty pictures and a folder on another drive'
+  $many = 'C:\pf\run\side-dock-60'; $few = 'C:\pf\run\side-dock-few'; New-Item -ItemType Directory -Force $many, $few | Out-Null
+  Add-Type -AssemblyName System.Drawing
+  function Pic($p, $k) { $b = New-Object Drawing.Bitmap 160, 120; $g = [Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::FromArgb(40 + ($k * 53) % 200, 40 + ($k * 31) % 200, 40 + ($k * 71) % 200)); $g.Dispose(); $b.Save($p, [Drawing.Imaging.ImageFormat]::Png); $b.Dispose() }
+  1..60 | ForEach-Object { Pic "$many\picture $_.png" $_ }; 1..5 | ForEach-Object { Pic "$few\far $_.png" ($_ + 100) }
+  # (Q: stands for a drive that goes. PecoFence knows the folder behind it, on C:. --var Far=R:\ takes a real other
+  # drive, one that an administrator attached to the box, and checks that nothing is read from it before.)
+  if ($Far) { Copy-Item "$few\*.png" $Far; $FarDir = $Far } else { cmd /c "subst Q: $few"; $FarDir = 'Q:\' }
+  FreshWork; Pf fence set 照片 dock none 2>$null | Out-Null; Pf fence unroll 照片 2>$null | Out-Null
+  Pf fence create --portal $many --title 很多 --rect "$(S 400),$(S 60),$(S 800),$(S 680)" | Out-Null; Pf fence create --portal $FarDir --title 远处 --rect "$(S 900),$(S 500),$(S 340),$(S 200)" | Out-Null; Start-Sleep -Seconds 1
+  Dock 很多 left; Dock 远处 right; Away
+  # How many icons were read since the start, from the log. How the fence of that name opens the first time: that number before and after.
+  function IconsRead() { $n = 0; PfLogAll | ForEach-Object { if ($_ -match 'icons extracted.* ok=(\d+)') { $n += [int]$Matches[1] } }; return $n }
+  function First($t, $side) {
+    $w = Rect (FWin $t); $a = IconsRead; [G]::MoveTo((EdgeX $side), [int](($w.T + $w.B) / 2)); Start-Sleep -Milliseconds 260; Shot "R-$side-open"; Start-Sleep -Milliseconds 1200
+    $r = @($a, (IconsRead), (At $t)); Away; return $r
+  }
+  function Again() { PfQuit; Start-Pf; Start-Sleep -Seconds 2; $p = @(Get-Process pecofence)[0]; Log "5 s after the start: $([int]($p.PrivateMemorySize64 / 1kb)) KB private, $(IconsRead) icons read" }
+  $before = IconsRead; Again; $a = First 很多 left; $p = @(Get-Process pecofence)[0]; Log "after the first opening: $([int]($p.PrivateMemorySize64 / 1kb)) KB private, $(IconsRead) icons read"
+  Check 'R opened for the first time 5 s after a start, a fence of 60 pictures has all icons: none is read then' ($a[0] - $before -ge 50 -and $a[1] -eq $a[0] -and $a[2] -match "^$(S 22),") "read $($a[0] - $before) before it opened, $($a[1] - $a[0]) after; $($a[2])"
+  $b = First 远处 right
+  if ($Far) { Check 'R the icons of a folder on another drive are read when it opens, not before' ($b[1] - $b[0] -eq 5) "read $($b[1] - $b[0]) when it opened" }
+  Case 'R the other drive is gone'
+  if ($Far) { Remove-Item "$($Far)far *.png" } else { cmd /c 'subst Q: /d' }; $before = IconsRead; Again; $a = First 很多 left; $b = First 远处 right
+  Check 'R with that drive gone the other fence has its icons all the same' ($a[0] - $before -ge 50 -and $a[1] -eq $a[0] -and $a[2] -match "^$(S 22),") "read $($a[0] - $before) before it opened, $($a[1] - $a[0]) after"
+  Check 'R and the fence of the drive that is gone opens and closes' ($b[2] -notmatch "^$($work.Right - $StripW)," -and (At 远处) -match "^$($work.Right - $StripW),") "$($b[2]), then $(At 远处)"
+  Pf fence delete 很多 2>$null | Out-Null; Pf fence delete 远处 2>$null | Out-Null; Start-Sleep -Milliseconds 800
+  Remove-Item $many, $few -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($Part -match 'L') {

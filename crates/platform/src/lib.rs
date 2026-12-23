@@ -122,6 +122,7 @@ pub mod wallpaper;
 pub mod watcher;
 pub mod wide;
 pub mod window;
+pub mod windows_icons;
 pub mod winevent;
 
 pub use bindings::{HWND, POINT, RECT};

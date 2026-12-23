@@ -6,7 +6,7 @@
 # height of the row; a press on its icon and on its label runs its own command and no other
 # (剪切 and 复制 by the clipboard, 重命名 by the name box, 删除 by the file); a press let go
 # elsewhere, Esc and a click beside the menu run none; with a submenu open the row still answers;
-# the letters, the arrow keys, Enter; the row is at the bottom of a menu that comes up over the
+# the letters, the arrow keys, Enter; the icons are File Explorer's own; the row is at the bottom of a menu that comes up over the
 # icon; the Recycle Bin has no buttons and a folder no Share; more rows than the screen is tall and
 # a screen reader get plain rows; no row of the compact menu is missing.
 trap { PfTrap $_; continue }
@@ -151,6 +151,15 @@ foreach ($dev in 'mouse', 'right button', 'touch', 'pen') {
   } }
 }
 
+# Voice control and other programs click in the middle of an item's place, half a pixel rounded either way.
+foreach ($name in 'Cut', 'Delete') { foreach ($round in 'Floor', 'Ceiling') {
+  $m = OpenOn 'report.docx'; $r = @(MenuRows $m | Where-Object { $_.text -match "^$name" }) | Select-Object -First 1; [Windows.Forms.Clipboard]::Clear()
+  [G]::Click([int][math]::$round(($r.L + $r.R) / 2), [int](($r.T + $r.B) / 2)); Start-Sleep -Milliseconds 900
+  $box = (WaitWin 'PecoFence.Rename' 1) -ne [IntPtr]::Zero; if ($box) { [G]::Press(0x1B); Start-Sleep -Milliseconds 400 }
+  $gone = -not (Test-Path (Join-Path $PfDesk 'report.docx')); if ($gone) { Put 'report.docx' }
+  Check "a click in the middle of the item $name ($round)" (-not $box -and $(if ($name -eq 'Cut') { (ClipEffect) -eq 2 } else { $gone })) "item $($r.L),$($r.T),$($r.R),$($r.B); effect $(ClipEffect), deleted $gone, name box $box"
+} }
+
 Case 'what runs nothing'
 $m = OpenOn 'report.docx'; [Windows.Forms.Clipboard]::Clear()
 $b = @(Buttons $m)[0]; $r = Rect $m
@@ -184,6 +193,19 @@ $b = $b[1]; [Windows.Forms.Clipboard]::Clear(); [G]::Click([int](($b.L + $b.R) /
 Check 'and they work there' ((ClipEffect) -eq 5) "effect $(ClipEffect)"
 Check 'the look is said in the log' ((Look) -match 'buttons=5' -and (Look) -match 'fits=true') (Look)
 FenceTo 300 120
+
+Case 'the icons are File Explorer''s own'
+# Its files have a part in blue (#0078D4 in a light menu): the icon of the button Cut and the one of the fence
+# menu's Rename have it, and a Windows without the files has the font's grey glyph.
+function Blue($x, $y, $r) { $n = 0; $b = [Px]::Grab($x - $r, $y - $r, 2 * $r, 2 * $r); for ($i = 0; $i -lt 2 * $r; $i++) { for ($j = 0; $j -lt 2 * $r; $j++) { $c = $b.GetPixel($i, $j); if ($c.B - $c.R -gt 60) { $n++ } } }; $b.Dispose(); return $n }
+$said = "$(PfLogAll | Where-Object { $_ -match 'menu icons:' } | Select-Object -Last 1)"
+$found = if ($said -match ' files=(\d+)') { [int]$Matches[1] } else { -1 }
+$m = OpenOn 'report.docx'; [G]::MoveTo([int](1300 * $Z), [int](700 * $Z)); Start-Sleep -Milliseconds 300
+$b = @(Buttons $m)[0]; $cut = Blue ([int](($b.L + $b.R) / 2)) ([int]($b.T + 17 * $Z)) ([int](8 * $Z)); CloseMenus
+$f = FenceGet BM; [G]::RClick([int]($f.windowRect.x + $f.windowRect.w - 60 * $Z), [int]($f.windowRect.y + $f.windowRect.h - 40 * $Z)); $m = MenuWin 8; Start-Sleep -Milliseconds 400
+$row = @(MenuRows $m | Where-Object { $_.text -match '^Rename' }) | Select-Object -First 1; [G]::MoveTo([int](1300 * $Z), [int](700 * $Z)); Start-Sleep -Milliseconds 300
+$ren = Blue ([int]($row.L + 20 * $Z)) ([int](($row.T + $row.B) / 2)) ([int](8 * $Z)); CloseMenus
+Check 'the buttons and the fence menu have them' ($found -ge 0 -and $(if ($found) { $cut -gt 5 -and $ren -gt 5 } else { $cut -eq 0 -and $ren -eq 0 })) "files $found; blue pixels: Cut $cut, Rename $ren; $said"
 
 Case 'where there are no buttons'
 # A row as tall as the others is no button.

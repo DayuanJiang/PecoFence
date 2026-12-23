@@ -2914,6 +2914,8 @@ impl App {
                 ),
                 hover_speed: std::cell::Cell::new(state.config.settings.roll_up.hover_speed),
                 roll_speed: std::cell::Cell::new(state.config.settings.roll_up.roll_speed),
+                dock_wait_ms: std::cell::Cell::new(state.config.settings.roll_up.dock_wait_ms),
+                dock_slide_ms: std::cell::Cell::new(state.config.settings.roll_up.dock_slide_ms),
                 idle_opacity: std::cell::Cell::new(state.config.settings.idle_opacity),
                 title_on_hover: std::cell::Cell::new(state.config.settings.roll_up.title_on_hover),
                 title_align: std::cell::Cell::new(state.config.settings.title_align),
@@ -4023,7 +4025,11 @@ impl App {
         // thread, and not at the first fence menu.
         if let Err(e) = std::thread::Builder::new()
             .name("new kinds".into())
-            .spawn(pecofence_platform::shell_new::warm)
+            .spawn(|| {
+                pecofence_platform::shell_new::warm();
+                // And the icons of the menus in Windows 11's look.
+                pecofence_platform::windows_icons::start(menus::glyph::FILES);
+            })
         {
             tracing::warn!(error = %e, "new kinds: no thread to read the registry's classes at the start");
         }

@@ -76,6 +76,7 @@ pub fn set_dark_menus(dark: bool) {
     const FORCE_LIGHT: i32 = 3;
     if set_app_mode(if dark { FORCE_DARK } else { FORCE_LIGHT }) {
         DARK_MENUS.store(dark, Ordering::Relaxed);
+        crate::windows_icons::prepare();
     }
 }
 
@@ -629,20 +630,32 @@ fn menu_icon_px() -> i32 {
     }
 }
 
-/// `glyph` in the menu's text colour, for a menu that opens at the pointer.
+/// The icon `glyph` for a menu that opens at the pointer. In Windows 11's look it is the picture
+/// File Explorer's own menu has for it, where there is one, else the glyph in the grey of those
+/// pictures' lines; in Windows' classic menus it has the menu's text colour.
 fn menu_glyph(glyph: char, disabled: bool) -> Option<HBITMAP> {
+    let (px, dark) = (menu_icon_px(), DARK_MENUS.load(Ordering::Relaxed));
+    let w11 = windows_11_menus();
+    if w11 && let Some(mut picture) = crate::windows_icons::picture(glyph, px) {
+        if disabled {
+            picture.2.iter_mut().for_each(|v| *v = *v / 5 * 2);
+        }
+        return picture_bitmap(&picture);
+    }
     // A dark menu's text is white, its disabled text grey; the system colours stay the light
     // menu's.
     // SAFETY: plain FFI calls.
     let color = unsafe {
-        match (DARK_MENUS.load(Ordering::Relaxed), disabled) {
+        match (dark, disabled) {
+            (true, false) if w11 => 0xDF_DFE0,
+            (false, false) if w11 => 0x55_5555,
             (true, false) => 0xFF_FFFF,
             (true, true) => 0x6D_6D6D,
             (false, true) => GetSysColor(COLOR_GRAYTEXT),
             (false, false) => GetSysColor(COLOR_MENUTEXT),
         }
     };
-    glyph_bitmap(glyph, menu_icon_px(), color)
+    glyph_bitmap(glyph, px, color)
 }
 
 /// Whether a menu with [`PopupMenu::windows_11_look`] opens in that look now: the setting

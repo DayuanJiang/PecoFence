@@ -918,7 +918,7 @@ impl App {
                 false,
                 false,
             )
-            .icon(super::menus::glyph::COPY)
+            .icon(super::menus::glyph::COPY_PATH)
             .separator()
             .append_again();
         menu.tidy_separators();
