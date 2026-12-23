@@ -13,13 +13,14 @@
 #   P  the two times of docked fences (鼠标停多久滑出, 滑出用多久) at the default and at other values, and what
 #      opens nothing: a pointer that passes along the strips or goes to the edge and back, slowly and fast, or
 #      leaves before the wait is over, in sight and under a window; the scroll bar of that window
+#   R  the first opening after a start: the icons of 60 pictures are there; a folder on another drive, and gone
 #   L  show desktop, virtual desktops, a group dragged with a strip in it, a taskbar that hides itself
 #   H  (free-placement.sh, which can change the screen) another resolution and another scale while docked
 #   G  双击隐藏, 速览, a search in it; a restart with the strip and with it open; dock-top and fence move
 # --var Scale=150 runs at 150 % (free-placement.sh --part ... --steps side-dock.ps1 --var Scale=150).
 # Not in 0.5.6: there `fence set dock` is refused and every part fails at its first check.
 if (-not $Scale) { $Scale = 100 }
-if (-not $Part) { $Part = 'ABCDEFGIJKLP' }
+if (-not $Part) { $Part = 'ABCDEFGIJKLPR' }
 $Zoom = [int]$Scale / 100
 function S($v) { return [int]($v * $Zoom) }
 Add-Type -Namespace '' -Name Sdp -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string t); [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);'
@@ -606,6 +607,37 @@ public static class Ps {
     Away; if (-not ((At 照片) -match "^$($r - $StripW),")) { Pf fence roll 照片 | Out-Null; Start-Sleep -Milliseconds 700 }
   }
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 1; Remove-Item -LiteralPath $long -ErrorAction SilentlyContinue
+}
+
+if ($Part -match 'R') {
+  Case 'R sixty pictures and a folder on another drive'
+  $many = 'C:\pf\run\side-dock-60'; $few = 'C:\pf\run\side-dock-few'; New-Item -ItemType Directory -Force $many, $few | Out-Null
+  Add-Type -AssemblyName System.Drawing
+  function Pic($p, $k) { $b = New-Object Drawing.Bitmap 160, 120; $g = [Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::FromArgb(40 + ($k * 53) % 200, 40 + ($k * 31) % 200, 40 + ($k * 71) % 200)); $g.Dispose(); $b.Save($p, [Drawing.Imaging.ImageFormat]::Png); $b.Dispose() }
+  1..60 | ForEach-Object { Pic "$many\picture $_.png" $_ }; 1..5 | ForEach-Object { Pic "$few\far $_.png" ($_ + 100) }
+  # (Q: stands for a drive that goes. PecoFence knows the folder behind it, on C:. --var Far=R:\ takes a real other
+  # drive, one that an administrator attached to the box, and checks that nothing is read from it before.)
+  if ($Far) { Copy-Item "$few\*.png" $Far; $FarDir = $Far } else { cmd /c "subst Q: $few"; $FarDir = 'Q:\' }
+  FreshWork; Pf fence set 照片 dock none 2>$null | Out-Null; Pf fence unroll 照片 2>$null | Out-Null
+  Pf fence create --portal $many --title 很多 --rect "$(S 400),$(S 60),$(S 800),$(S 680)" | Out-Null; Pf fence create --portal $FarDir --title 远处 --rect "$(S 900),$(S 500),$(S 340),$(S 200)" | Out-Null; Start-Sleep -Seconds 1
+  Dock 很多 left; Dock 远处 right; Away
+  # How many icons were read since the start, from the log. How the fence of that name opens the first time: that number before and after.
+  function IconsRead() { $n = 0; PfLogAll | ForEach-Object { if ($_ -match 'icons extracted.* ok=(\d+)') { $n += [int]$Matches[1] } }; return $n }
+  function First($t, $side) {
+    $w = Rect (FWin $t); $a = IconsRead; [G]::MoveTo((EdgeX $side), [int](($w.T + $w.B) / 2)); Start-Sleep -Milliseconds 260; Shot "R-$side-open"; Start-Sleep -Milliseconds 1200
+    $r = @($a, (IconsRead), (At $t)); Away; return $r
+  }
+  function Again() { PfQuit; Start-Pf; Start-Sleep -Seconds 2; $p = @(Get-Process pecofence)[0]; Log "5 s after the start: $([int]($p.PrivateMemorySize64 / 1kb)) KB private, $(IconsRead) icons read" }
+  $before = IconsRead; Again; $a = First 很多 left; $p = @(Get-Process pecofence)[0]; Log "after the first opening: $([int]($p.PrivateMemorySize64 / 1kb)) KB private, $(IconsRead) icons read"
+  Check 'R opened for the first time 5 s after a start, a fence of 60 pictures has all icons: none is read then' ($a[0] - $before -ge 50 -and $a[1] -eq $a[0] -and $a[2] -match "^$(S 22),") "read $($a[0] - $before) before it opened, $($a[1] - $a[0]) after; $($a[2])"
+  $b = First 远处 right
+  if ($Far) { Check 'R the icons of a folder on another drive are read when it opens, not before' ($b[1] - $b[0] -eq 5) "read $($b[1] - $b[0]) when it opened" }
+  Case 'R the other drive is gone'
+  if ($Far) { Remove-Item "$($Far)far *.png" } else { cmd /c 'subst Q: /d' }; $before = IconsRead; Again; $a = First 很多 left; $b = First 远处 right
+  Check 'R with that drive gone the other fence has its icons all the same' ($a[0] - $before -ge 50 -and $a[1] -eq $a[0] -and $a[2] -match "^$(S 22),") "read $($a[0] - $before) before it opened, $($a[1] - $a[0]) after"
+  Check 'R and the fence of the drive that is gone opens and closes' ($b[2] -notmatch "^$($work.Right - $StripW)," -and (At 远处) -match "^$($work.Right - $StripW),") "$($b[2]), then $(At 远处)"
+  Pf fence delete 很多 2>$null | Out-Null; Pf fence delete 远处 2>$null | Out-Null; Start-Sleep -Milliseconds 800
+  Remove-Item $many, $few -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($Part -match 'L') {
