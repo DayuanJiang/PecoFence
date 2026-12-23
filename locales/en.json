@@ -780,7 +780,7 @@
   "收起与展开": "Roll up and expand",
   "标题栏与标签页": "Title bar and tabs",
   "文字颜色": "Text color",
-  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸的栅栏用白字，和 Windows 桌面图标一样；有底色的栅栏按底色选深色或浅色": "Icon names, and the titles and tabs of fences whose title color is Match theme. Automatic: white text, as Windows writes its desktop icons, where the wallpaper shows through; dark or light text on a fence with a background of its own",
+  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸时，图标的名称用白字，和 Windows 桌面图标一样；列表、详细信息和有底色的栅栏按背后的明暗选深色或浅色": "Icon names, and the titles and tabs of fences whose title color is Match theme. Automatic: where the wallpaper shows through, icon names are white, as Windows writes its desktop icons; the List and Details views and fences with a background of their own take dark or light text by what is behind it",
   "隐藏（推荐）": "Hidden (recommended)",
   "显示，也显示“桌面”栅栏": "Shown, with the Desktop fence",
   "显示，不显示“桌面”栅栏": "Shown, without the Desktop fence",

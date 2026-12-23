@@ -2,8 +2,9 @@
 # light sky, on the left with dark trees below it, on the right all dark. A fence of two rows of icons
 # stands with its first names on the sky and the second ones on the trees, then on the sky alone, then on
 # the dark part.
-#   G  Liquid Glass: white names with Windows' shadow everywhere, in the icon, list and details view, with
-#      a white title; a row under the pointer and a selected one show over the sky; 文字颜色 黑色 is black
+#   G  Liquid Glass: white names with Windows' shadow under icons everywhere, with a white title; the list
+#      and the details view are dark over the sky and white over the dark and over both, title included,
+#      also scrolled and after another view; a row under the pointer and a selected one show; 文字颜色 黑色 is black
 #      without anything around it; a theme file's textHalo is drawn as it says; 更厚实 and 磨砂玻璃 have a
 #      plate of their own and dark names over the sky. (0.5.6: dark names with a white line.)
 #   F  Fluent in light and in dark mode over the same places: dark names plain, white ones with the shadow.
@@ -84,6 +85,8 @@ $few = 60 * $Q * $Q
 function White($r) { return $r[0] -gt $few }
 function Shadowed($r) { return $r[0] -gt $few -and $r[2] -gt 4 * $few }
 function Plain($r) { return $r[4] -lt 70 -and $r[1] -lt 8 }
+# On a row's own fill (the strip that is read holds a little of the ground above and below it too).
+function DarkOnFill($r) { return $r[4] -lt 70 -and $r[0] -eq 0 }
 
 if ($Part -match 'G') {
   Case 'G Liquid Glass: white names on every ground'
@@ -103,7 +106,7 @@ if ($Part -match 'G') {
   To 'dark'; $c = Names 0
   Check 'over the dark white' (White $c) (Told $c)
 
-  Case 'G a row under the pointer and a selected one over the sky'
+  Case 'G list and details: dark over the sky, a row under the pointer and a selected one too'
   Style 'liquidGlass' 'light'
   foreach ($view in 'list', 'details') {
     Pf fence set 资料 layout $view | Out-Null; To 'sky'
@@ -113,18 +116,34 @@ if ($Part -match 'G') {
     $end = { param($i) $m = MeanRgb ([Px]::Grab($f.x + (S 318), $f.y + (S ($first + 14 + 28 * $i)) - 3, 6, 6)); return ($m[0] + $m[1] + $m[2]) / 3 }
     $text = { param($i) $b = [Px]::Grab($f.x + (S 44), $f.y + (S ($first + 28 * $i)), (S 90), (S 26)); $r = [Nh]::Read($b); $b.Dispose(); return $r }
     $rest = & $text 1
-    Check "$($view): white names with a shadow" (Shadowed $rest) (Told $rest)
+    Check "$($view): dark names without anything around them" (Plain $rest) (Told $rest)
+    $b = [Px]::Grab($f.x + (S 12), $f.y + (S 8), (S 60), (S 22)); $title = [Nh]::Read($b); $b.Dispose()
+    Check "$($view): the title too" (Plain $title) (Told $title)
     $plain = & $end 1
     [G]::MoveTo([int]($f.x + (S 100)), [int]($f.y + (S ($first + 14 + 28)))); Start-Sleep -Milliseconds 700
     $hot = & $end 1; $name = & $text 1
-    Check "$($view): the row under the pointer shows and its name reads" ([math]::Abs($hot - $plain) -ge 3 -and (Shadowed $name)) "row $([math]::Round($plain, 1)) -> $([math]::Round($hot, 1)); $(Told $name)"
+    Check "$($view): the row under the pointer shows and its name reads" ([math]::Abs($hot - $plain) -ge 3 -and (DarkOnFill $name)) "row $([math]::Round($plain, 1)) -> $([math]::Round($hot, 1)); $(Told $name)"
     [G]::Click([int]($f.x + (S 100)), [int]($f.y + (S ($first + 14 + 28)))); Away
     $picked = & $end 1; $name = & $text 1
-    Check "$($view): the selected row shows and its name reads" ([math]::Abs($picked - $plain) -ge 8 -and (Shadowed $name)) "row $([math]::Round($plain, 1)) -> $([math]::Round($picked, 1)); $(Told $name)"
+    Check "$($view): the selected row shows and its name reads" ([math]::Abs($picked - $plain) -ge 8 -and (DarkOnFill $name)) "row $([math]::Round($plain, 1)) -> $([math]::Round($picked, 1)); $(Told $name)"
     Shot "nh-glass-$view"
     DeskClick 1500 800 | Out-Null
+    # Scrolled to its end, and after the icons in between: the same colour.
+    foreach ($i in 1..6) { Wheel ([int]($f.x + (S 100))) ([int]($f.y + (S 150))) -1 }; Away
+    $end2 = & $text 2
+    Pf fence set 资料 layout icons | Out-Null; Away; $icons = Names 0
+    Pf fence set 资料 layout $view | Out-Null; Away; $again = & $text 1
+    Check "$($view): dark at the end of a scroll and after the icon view, whose names are white" ((Plain $end2) -and (Shadowed $icons) -and (Plain $again)) "$(Told $end2); icons $(Told $icons); $(Told $again)"
+    To 'dark'; $f = (FenceGet 资料).windowRect; $low = & $text 1
+    Check "$($view): white over the dark" (White $low) (Told $low)
+    To 'mixed'; $f = (FenceGet 资料).windowRect; $up = & $text 0; $low = & $text 4
+    Check "$($view): one colour over sky and trees, white with a shadow" ((Shadowed $up) -and (White $low)) "$(Told $up); $(Told $low)"
+    Shot "nh-glass-$view-mixed"
   }
   Pf fence set 资料 layout icons | Out-Null
+  Pf fence set 资料 layout list | Out-Null; Pf fence set 资料 opacity transparent | Out-Null; To 'sky'; $f = (FenceGet 资料).windowRect; $first = 44; $a = & $text 1
+  Check 'a fully transparent fence in the list view: dark over the sky' (Plain $a) (Told $a)
+  Pf fence set 资料 opacity default | Out-Null; Pf fence set 资料 layout icons | Out-Null
 
   Case 'G looks with a plate of their own'
   Pf fence set 资料 opacity solid | Out-Null; To 'sky'; $a = Names 0
