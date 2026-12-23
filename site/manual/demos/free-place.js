@@ -61,7 +61,8 @@
 
     const MENU_ITEMS = [{ t: '打开', key: 'Enter' }, '打开文件所在位置', { t: '重命名', key: 'F2' }, { t: '删除', key: 'Delete' }, '-',
         { t: '移动到栅栏', sub: 1 }, '以后把 {0} 文件都放到这里'.replace('{0}', '.xlsx'), { t: '移出栅栏（放回“桌面”）', dis: 1 }, '-',
-        { t: '像桌面一样排列', check: 1 }, { t: '自由摆放', check: 1 }, '栅栏选项…',
+        { t: '像桌面一样排列', check: 1 }, { t: '自由摆放', check: 1 },
+        { t: '排序方式', sub: 1 }, '栅栏选项…',
         // Explorer's own menu for the file follows (shortened here).
         '-', '剪切(T)', '复制(C)', '-', '属性(R)'];
 

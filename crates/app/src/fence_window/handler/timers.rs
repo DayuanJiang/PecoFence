@@ -347,8 +347,6 @@ pub(super) fn on_timer_peek_open(
                 peek_armed.set(true);
                 return Some(0);
             }
-            v.peeking = true;
-            v.pointer_peek = true;
             if let Some((_, ms, again)) = h.peek_rest.take() {
                 tracing::debug!(
                     ms,
@@ -361,16 +359,7 @@ pub(super) fn on_timer_peek_open(
             v.peek_arrow_at = v
                 .chevron_at(c.x, c.y)
                 .then(|| ((pt.x, pt.y), Instant::now()));
-            if v.expanded_h_px <= v.title_h_px() {
-                v.expanded_h_px = v.title_h_px() + (200.0 * v.scale()) as i32;
-            }
-            v.start_roll_anim(false);
-            // The rolled fences the pointer comes to next follow after the short wait.
-            h.behavior.rolled_fence_hover_expanded();
-            // Above the other fences while it is open: a neighbour the push cannot clear (it
-            // stops at the bottom of the screen) must not cover it (#197).
-            v.hover_raised = true;
-            h.queue.push(Command::RaiseForHover(hwnd));
+            v.hover_open();
         }
     }
     Some(0)
@@ -704,19 +693,10 @@ pub(super) fn on_timer_peek_close(
     // context menu and the rename edit count as part of the fence
     // (WinUI keeps the expanded state while a flyout is open).
     let popup = menu_open.get()
-        || view.try_borrow().ok().is_some_and(|g| {
-            g.as_ref()
-                // A note that is being edited keeps its fence open too: the editor draws
-                // nothing itself, so a fence that rolled up left the typing unseen.
-                // So does the filter box, and a filtered fence that has the keyboard.
-                .is_some_and(|v| {
-                    v.renaming.is_some()
-                        || v.title_renaming
-                        || v.note_edit.is_some()
-                        || crate::filter_box::active_fence() == Some(v.active)
-                        || (v.filter_active && v.win_active)
-                })
-        });
+        || view
+            .try_borrow()
+            .ok()
+            .is_some_and(|g| g.as_ref().is_some_and(|v| v.typed_into()));
     // A Peek search holds it open; ending the search restarts this countdown.
     if view
         .try_borrow()
@@ -730,7 +710,8 @@ pub(super) fn on_timer_peek_close(
     // A fence this one pushed out of its way counts as inside: moving onto it must not make it
     // slide back from under the pointer.
     let inside = (pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
-        || h.behavior.holds_open(hwnd, pt);
+        || h.behavior.holds_open(hwnd, pt)
+        || (view.borrow().as_ref()).is_some_and(|v| v.on_stand_in(pt));
     if inside || popup {
         window::set_timer(hwnd, TIMER_PEEK_CLOSE, PEEK_CLOSE_MS);
         return Some(0);
@@ -747,6 +728,13 @@ pub(super) fn on_timer_peek_close(
         {
             v.peeking = false;
             v.start_roll_anim(true);
+        } else if let Some(v) = guard.as_mut()
+            && v.peeking
+            && v.roll_anim.is_some()
+        {
+            // Still opening (展开动画快慢 慢 takes longer than this countdown): asked again. It
+            // stayed open until the pointer had come and gone once more.
+            window::set_timer(hwnd, TIMER_PEEK_CLOSE, PEEK_CLOSE_MS);
         }
     }
     Some(0)

@@ -101,8 +101,8 @@ impl FenceViewState {
 /// keeps the App borrowed (see `App::track_menu`).
 pub struct FrameHandle {
     id: FenceId,
-    hwnd: HWND,
-    view: Rc<RefCell<Option<FenceViewState>>>,
+    pub(super) hwnd: HWND,
+    pub(super) view: Rc<RefCell<Option<FenceViewState>>>,
 }
 
 impl FenceWindow {
@@ -250,12 +250,19 @@ impl FrameHandle {
             self.end_height_step();
             return more;
         };
+        if let Some(goes_on) = self.dock_step(now, more) {
+            return goes_on;
+        }
         let r = window::window_rect(hwnd);
         let (left, w) = match w {
             Some((w, align)) => (left_for_width(align, &r, w), w),
             None => (r.left, r.right - r.left),
         };
-        let top = top_for_height(upward, &r, h);
+        // (A docked fence that would reach below the screen stands higher.)
+        let docked = (self.view.borrow().as_ref())
+            .filter(|v| v.dock.is_some())
+            .map(|v| v.dock_top.min(v.dock_work.bottom - h).max(v.dock_work.top));
+        let top = docked.unwrap_or_else(|| top_for_height(upward, &r, h));
         // Inside the app's frame a size that makes the window smaller waits for the push pass:
         // the window, its shadow and the fences it pushes then move in one batch, and the
         // animation lands after it. (A refresh that fell between the resize and the moves

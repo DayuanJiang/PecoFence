@@ -478,7 +478,7 @@ impl FenceViewState {
 
     /// The user is moving this fence: by its title (`remote_drag`) or in Windows' own move
     /// and size loop.
-    fn dragged(&self) -> bool {
+    pub(super) fn dragged(&self) -> bool {
         self.remote_drag.is_some()
             || (self.behavior.size_move.try_borrow()).is_ok_and(|m| {
                 (m.as_ref()).is_some_and(|m| m.hwnd == self.hwnd || m.group.contains(&self.hwnd))
@@ -945,6 +945,7 @@ impl FenceViewState {
     pub(super) fn title_focus(&self) -> bool {
         self.focus_visible
             && self.search.is_none()
+            && !self.strip_shows()
             && (self.roll_target() || self.focus_index().is_none())
     }
 
@@ -1389,8 +1390,21 @@ impl FenceViewState {
             hide_count_and_chevron: self.behavior.hide_count_and_chevron.get(),
             rail_chevron_first: self.rail_chevron_first(),
             title_below: self.title_below(),
+            dock: self.dock,
             title_color: on_band(self.style.title_color),
             ..self.style
+        };
+        let strip = self.strip_shows();
+        if strip {
+            self.strip_theme = Some(theme);
+            if let Some(s) = &mut self.stand_in {
+                s.redraw_next();
+            }
+        }
+        let style = if strip {
+            self.strip_style(false)
+        } else {
+            style
         };
         let pressed_tab = match self.pressed {
             Some(PressTarget::Tab(t)) if self.press_inside => Some(t),
@@ -1424,6 +1438,11 @@ impl FenceViewState {
             })
             .collect();
         let title_focus = self.title_focus();
+        let title = if strip {
+            self.strip_name().to_string()
+        } else {
+            title
+        };
         let ok = self.chrome_panel.draw(self.dpi, |session, wd, hd| {
             chrome.draw(
                 session,
@@ -1455,6 +1474,9 @@ impl FenceViewState {
             Ok(())
         })?;
         self.note_draw_result(ok);
+        if self.dock.is_some() && !strip {
+            self.draw_stand_in()?;
+        }
         let inset = (state.plate_top * scale).round() as i32;
         self.sync_plate_shape(inset, 1.0 - state.plate_clear);
         self.chrome_fades.prune(now, |k| match k {
@@ -1501,7 +1523,7 @@ impl FenceViewState {
         // Liquid Glass's displacement field is rebuilt by the GPU renderer only on
         // size/DPI changes; position changes retain every uploaded image.
         if !self.theme.liquid_glass {
-            if let Some(target) = self.height_target_px() {
+            if let Some(target) = self.height_target_px().filter(|_| !self.dock_rolls()) {
                 h = h.max(target);
             }
             // Collapsing to a left tab column (or expanding from it) moves the width too;
@@ -1512,7 +1534,7 @@ impl FenceViewState {
                 w = w.max(target);
             }
         }
-        let shrinking = !self.theme.liquid_glass && self.height_animating();
+        let shrinking = !self.theme.liquid_glass && self.sizes_change();
         if self.backdrop_crop.is_some()
             && let Some((l, t, cw, ch)) = self.backdrop_rect
             && (l, t) == (r.left, r.top)
@@ -1582,6 +1604,10 @@ impl FenceViewState {
     /// Forces a fresh crop (new wallpaper set, material or theme) even at the same rect.
     pub(super) fn invalidate_backdrop(&mut self) {
         self.backdrop_rect = None;
+        self.strip_theme = None;
+        if let Some(s) = &mut self.stand_in {
+            s.redraw_next();
+        }
         self.update_backdrop();
     }
 
@@ -1643,13 +1669,17 @@ impl FenceViewState {
         // A row at the bottom is folded away there: the shape ends above it.
         let below = self.title_below();
         let top = if below { -up } else { inset - up };
-        self.motion.clip_rounded_at(
-            &self.root,
-            top as f32,
-            w as f32,
-            (h - inset + up) as f32,
-            self.theme.corner_radius * self.scale(),
-        )?;
+        if self.strip_shows() {
+            self.clip_strip(&self.root, w, h)?;
+        } else {
+            self.motion.clip_rounded_at(
+                &self.root,
+                (0.0, top as f32),
+                w as f32,
+                (h - inset + up) as f32,
+                self.theme.corner_radius * self.scale(),
+            )?;
+        }
         // The content of such a fence ends where the row begins, also while a height animation
         // keeps its surface at the open size (under a row at the top that surface runs out of
         // the window's lower edge).
@@ -1658,7 +1688,7 @@ impl FenceViewState {
             match cut {
                 Some((wide, tall)) => self.motion.clip_rounded_at(
                     &self.content_layer,
-                    0.0,
+                    (0.0, 0.0),
                     wide as f32,
                     tall as f32,
                     0.0,

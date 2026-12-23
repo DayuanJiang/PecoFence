@@ -14,11 +14,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = ROOT / "extras/pecofence-promo/public"
 OUT = ROOT / "site/assets"
-# Not in the lists: peek.mp4 and peek.jpg, recorded with 0.5.7 on a test box. The promo project's
-# Peek is older and has no search box.
-CLIPS = ["groups", "portal", "tabs", "hide", "rules"]
-# The covers: a frame of the clip, or a scene of the Store revision with its crop.
-POSTER_SECONDS = {"hide": 7}
+# Covers that are a scene of the Store revision, with its crop.
 STILLS = {
     "groups": ("overview", None),
     "tabs": ("tabs-inspiration", (435, 280, 2147, 1243)),
@@ -26,12 +22,13 @@ STILLS = {
     "portal": ("portal", (540, 215, 2476, 1304)),
 }
 REVISION = ROOT / ".cache/store-v2"
-# Features without a promo recording use their manual lesson instead: the Store trailer
+# The features' clips are their manual lessons: the Store trailer
 # renderer's caption-free English render (.cache/store-trailers/render.py en <lesson>
 # --no-captions --out .cache/store-trailers/out/en/<lesson>-bare.mp4, which also writes the
-# poster frame as <lesson>-bare.png), cropped to the 1600x900 stage.
-LESSONS = {"search": "search", "dialog": "dialog-jump", "smart": "smart", "vdesk": "vdesk", "place": "free-place",
-           "undo": "undo"}
+# poster frame as <lesson>-bare.png), cropped to the 1600x900 stage. Peek's are not made here:
+# peek.mp4 and peek.jpg were recorded with 0.5.7 on a test box.
+LESSONS = {"groups": "create", "search": "search", "dialog": "dialog-jump", "tabs": "tabs", "portal": "portal",
+           "hide": "hide", "rules": "rules", "smart": "smart", "vdesk": "vdesk", "place": "free-place", "undo": "undo"}
 # The tools block shows a still (tools.jpg, a frame of the manual's tools lesson) and no recording.
 LESSON_RENDERS = ROOT / ".cache/store-trailers/out/en"
 STAGE = (160, 22, 1760, 922)
@@ -75,11 +72,15 @@ def lesson_clips(names=None, needed=False):
         if usable(clip, f"{name}.mp4", needed=needed):
             subprocess.run([
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(clip),
-                "-an", "-vf", f"crop={right - left}:{bottom - top}:{left}:{top},fps=30,scale=1290:-2",
-                "-c:v", "libx264", "-preset", "slow", "-crf", "24",
-                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(OUT / f"{name}.mp4"),
+                # The render has the full colour range of a screenshot; Chromium shows a film marked
+                # that way too bright.
+                "-an", "-vf", f"crop={right - left}:{bottom - top}:{left}:{top},fps=30,"
+                "format=gbrp,scale=1290:-2:out_color_matrix=bt709:out_range=tv,format=yuv420p",
+                "-c:v", "libx264", "-preset", "slow", "-crf", "24", "-color_range", "tv", "-colorspace", "bt709",
+                "-color_primaries", "bt709", "-color_trc", "bt709",
+                "-movflags", "+faststart", str(OUT / f"{name}.mp4"),
             ], check=True)
-        if usable(still, f"{name}.jpg", needed=needed):
+        if name not in STILLS and usable(still, f"{name}.jpg", needed=needed):
             poster = Image.open(still).convert("RGB").crop(STAGE)
             poster.resize((1290, 726), Image.Resampling.LANCZOS).save(
                 OUT / f"{name}.jpg", quality=91, optimize=True, progressive=True)
@@ -122,7 +123,7 @@ def main():
         if unknown:
             parser.error(f"not shown by a manual lesson: {', '.join(unknown)}")
         lesson_clips(args.lessons_only, needed=True)
-        print("Updated " + ", ".join(f"{name}.mp4 and {name}.jpg" for name in args.lessons_only or LESSONS))
+        print("Updated the clips and covers of " + ", ".join(args.lessons_only or LESSONS))
         return
     if args.stills_only:
         presentation_stills(needed=True)
@@ -139,21 +140,6 @@ def main():
         panel.resize((640, round(640 * panel.height / panel.width)), Image.Resampling.LANCZOS)
         panel.thumbnail((640, 640), Image.Resampling.LANCZOS)
         panel.save(OUT / f"panel-{index}.png", optimize=True)
-    for clip in CLIPS:
-        source = PUBLIC / f"features/{clip}.mp4"
-        posters = [f"{clip}.jpg"] if clip in POSTER_SECONDS else []
-        if not usable(source, f"{clip}.mp4", *posters):
-            continue
-        subprocess.run([
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
-            "-an", "-vf", "scale=1290:-2", "-c:v", "libx264", "-preset", "slow", "-crf", "24",
-            "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(OUT / f"{clip}.mp4"),
-        ], check=True)
-        if posters:
-            subprocess.run([
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", str(POSTER_SECONDS[clip]), "-i", str(source),
-                "-frames:v", "1", "-vf", "scale=1290:-2", "-q:v", "4", str(OUT / f"{clip}.jpg"),
-            ], check=True)
     lesson_clips()
     promo()
     presentation_stills()

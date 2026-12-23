@@ -6,8 +6,8 @@
 use crate::anchor::{self, AnchorCell};
 use crate::commands::{
     Command, CommandQueue, DesktopDrop, DropPlace, TransferMode, WM_APP_DESKTOP_SHAPE,
-    WM_APP_FADE_DONE, WM_APP_SCRIPT_PICTURE, WM_APP_SET_VISIBLE, WM_APP_TAB_RAIL,
-    WM_APP_TAB_SWAP_DONE, WM_APP_UNMINIMIZE, WM_APP_ZOOM_PRESS,
+    WM_APP_DOCK_HAND_OVER, WM_APP_FADE_DONE, WM_APP_SCRIPT_PICTURE, WM_APP_SET_VISIBLE,
+    WM_APP_TAB_RAIL, WM_APP_TAB_SWAP_DONE, WM_APP_UNMINIMIZE, WM_APP_ZOOM_PRESS,
 };
 use crate::icons::{IconCache, Lookup};
 use crate::layout::{
@@ -119,6 +119,7 @@ mod box_edit;
 mod consts;
 mod desktop_layout;
 mod dnd;
+mod dock;
 mod frame;
 mod group;
 mod handler;
@@ -290,6 +291,9 @@ pub struct Behavior {
     /// A rolled fence expanded under the pointer: the next rolled fence the pointer comes to
     /// waits `TAB_HOVER_NEXT_MS` only (as the tabs of a strip do after a hover switch).
     pub roll_quick: std::cell::Cell<bool>,
+    /// The docked fence a hover opened last, and where the strips of its edge begin (screen x):
+    /// the next one there takes its place at once (`dock.rs`).
+    pub dock_open: std::cell::Cell<Option<(HWND, i32)>>,
     /// When the pointer left the title of a rolled or hover-expanded fence while `roll_quick`
     /// (`TAB_HOVER_NEXT_KEEP` later the full wait is back).
     pub roll_title_left: std::cell::Cell<Option<Instant>>,
@@ -425,9 +429,11 @@ impl Behavior {
     /// 「悬停等待时间」, or the short wait once a hover has expanded a rolled fence.
     /// With whether it is the short wait, which counts only while the pointer rests
     /// (`handler::arm_peek_open`).
-    pub fn peek_open_wait(&self) -> (u32, bool) {
+    pub fn peek_open_wait(&self, hwnd: HWND) -> (u32, bool) {
         self.note_rolled_title_pointer(true);
-        let quick = self.roll_quick.get();
+        // (The pointer on a strip beside that of an open docked fence.)
+        let edge = window::window_rect(hwnd).left;
+        let quick = self.roll_quick.get() || self.dock_open.get().is_some_and(|o| o.1 == edge);
         let ms = tab_hover_wait_ms(self.hover_open_ms(), quick);
         tracing::debug!(ms, quick, "hover expand armed");
         (ms, quick)

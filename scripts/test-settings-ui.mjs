@@ -1296,7 +1296,7 @@ async function runTests() {
     assert(offered(), 'Hover raise not offered for a folder fence');
     pickFence(doc, 'fence-a');
     assert(toggle.getAttribute('aria-checked') === 'false', 'An older fence starts with hover raise enabled');
-    assert(toggle.closest('.card').previousElementSibling.querySelector('#fenceDock'), 'The switch is separated from docking');
+    assert(toggle.closest('.card').previousElementSibling.querySelector('#fenceDockSideSel'), 'The switch is separated from docking');
     toggle.click();
     await settle();
     const message = frame.contentWindow.testMessages.filter(m => m.type === 'setFence').at(-1);
@@ -1304,6 +1304,21 @@ async function runTests() {
     assert(toggle.getAttribute('aria-checked') === 'true', 'The host refresh lost the enabled switch');
     toggle.click();
     await settle();
+  });
+  await test('Docking at the left or right edge is a list below docking at the top; not for the desktop-like 「桌面」', async () => {
+    doc.querySelector('[data-page=fences]').click();
+    pickFence(doc, 'fence-a');
+    const list = doc.getElementById('fenceDockSideSel'), card = doc.getElementById('fenceDockSide');
+    assert(card.previousElementSibling.querySelector('#fenceDock') && !card.hidden, 'The list is not below docking at the top');
+    assert([...list.options].map(o => o.value + o.textContent).join() === 'none不停靠,left左侧,right右侧', 'Dock choices wrong');
+    change(doc, 'fenceDockSideSel', 'right'); await settle();
+    const message = frame.contentWindow.testMessages.filter(m => m.type === 'setFence').at(-1);
+    assert(message.id === 'fence-a' && message.prop === 'dock' && message.value === 'right', 'The edge was not sent for the selected fence');
+    assert(list.value === 'right', 'The host refresh lost the edge');
+    pickFence(doc, 'inbox');
+    assert(card.hidden, 'Offered for the desktop-like 「桌面」');
+    pickFence(doc, 'fence-a');
+    change(doc, 'fenceDockSideSel', 'none'); await settle();
   });
   await test('Fence controls post setFence and keep the selection across a host refresh', async () => {
     const messages = () => frame.contentWindow.testMessages.filter(m => m.type === 'setFence');

@@ -26,8 +26,8 @@
     const D = 13.4;
     const WIN = { x: 18, y: 16, w: 488, h: 392 };
     // The app makes plugin fences 280 x 240 DIP; scaled here to share the right side of the stage.
-    const TODO = { x: 532, y: 16, w: 246, h: 168, title: '待办' };
-    const WEATHER = { x: 532, y: 196, w: 246, h: 190, title: '天气' };
+    const TODO = { x: 532, y: 16, w: 246, h: 168, title: '待办', tool: true };
+    const WEATHER = { x: 532, y: 196, w: 246, h: 190, title: '天气', tool: true };
     const AUTHOR = 'DayuanJiang', VERSION = '1.0.0';
     // The store's cards in the page's order (by name); `pic`: the plugin has a picture in the
     // store; `does` (or `net`, a host it connects to) is the list of the install warning and
