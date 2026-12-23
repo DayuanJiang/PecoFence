@@ -489,7 +489,8 @@ names by pinyin. Files and folders opened from the search box are counted in `co
 - **Clock** (`--tool clock`): PecoFence's own clock fence (it becomes a fence of the 时钟 plugin once
   that plugin is installed): the time and the long date in Windows' region format;
   `settings set tools.clockSeconds true` (显示秒 in the clock's fence menu) adds the seconds.
-- **Script fences** (`--script <FILE>`): runs a .ps1, .py, .pyw, .cmd, .bat, .js or .exe every
+- **Script fences** (`--script <FILE>`; deprecated since 0.5.7: they keep working and get nothing new,
+  so write something new as a plugin and load it with Settings › 小工具 › 加载本地插件…): runs a .ps1, .py, .pyw, .cmd, .bat, .js or .exe every
   `scriptInterval` minutes (30 by default) without a window, at most 10 seconds, and shows what it
   prints (at most 40 lines). Its lines can be clickable rows, and a streaming script keeps running
   (see [Script fence output](#script-fence-output)). `fence refresh <FENCE>` runs the script now
@@ -564,6 +565,9 @@ pecofence-cli plugin call todo list --fence Work
 How a plugin declares its methods is in [PLUGIN-METHODS.md](PLUGIN-METHODS.md).
 
 ## Script fence output
+
+Script fences are deprecated since 0.5.7: everything below keeps working, and nothing will be added to
+it. For a new tool write a [plugin](#plugins).
 
 A script fence shows each line its script prints. A line can end in parameters, in the format of
 SwiftBar (a menu bar tool for macOS) that make the row clickable or change its look:

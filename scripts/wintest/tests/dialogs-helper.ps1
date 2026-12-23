@@ -324,7 +324,7 @@ $nav = OcrFind '^Tools$' $sr.L $sr.T 260 ($sr.B - $sr.T)
 [G]::Click($nav[0], $nav[1]); Start-Sleep -Seconds 3
 Wheel ($sr.L + 600) ($sr.T + 400) 10; Start-Sleep -Milliseconds 600
 $b = $null
-for ($k = 0; $k -lt 10 -and -not $b; $k++) {
+for ($k = 0; $k -lt 26 -and -not $b; $k++) {
   $t = OcrFind '^Your own script' ($sr.L + 260) $sr.T 520 ($sr.B - $sr.T)
   if ($t) { $b = OcrFind 'Choose script' ($sr.R - 280) ($t[1] - 24) 280 90 }
   if (-not $b) { Wheel ($sr.L + 600) ($sr.T + 400) -2; Start-Sleep -Milliseconds 700 }

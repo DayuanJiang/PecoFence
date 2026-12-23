@@ -243,7 +243,7 @@ pub enum FenceCmd {
         /// Text of a new note (with --tool note; lines starting with [ ] are to-dos)
         #[arg(long, value_name = "TEXT")]
         text: Option<String>,
-        /// Script a new script fence runs (implies --tool script): .ps1 .py .pyw .cmd .bat .js .exe
+        /// Script a new script fence runs (implies --tool script): .ps1 .py .pyw .cmd .bat .js .exe. Deprecated: scripts keep working, but for something new write a plugin. plugin:<id> makes a fence of an installed plugin
         #[arg(long, value_name = "FILE", conflicts_with = "portal")]
         script: Option<String>,
         /// 智能栅栏 (a smart fence) options

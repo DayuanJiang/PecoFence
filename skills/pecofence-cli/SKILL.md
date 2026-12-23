@@ -1,6 +1,6 @@
 ---
 name: pecofence-cli
-description: "Configure PecoFence (Windows desktop fences) from the terminal: list/create/move fences, move and rename desktop icons using file metadata, per-fence options, global settings, auto-sorting rules, layout snapshots, smart fences (a live search, e.g. recent downloads), note, clock and script fences. Use when the user asks to organise their desktop icons, change PecoFence settings or write a script for a script fence."
+description: "Configure PecoFence (Windows desktop fences) from the terminal: list/create/move fences, move and rename desktop icons using file metadata, per-fence options, global settings, auto-sorting rules, layout snapshots, smart fences (a live search, e.g. recent downloads), notes, clocks, plugins and scripts in fences. Use when the user asks to organise their desktop icons, change PecoFence settings, or write a tool (a plugin, or a script) that shows in a fence."
 ---
 
 # pecofence-cli
@@ -152,7 +152,17 @@ arguments needs neither. The plugin's result is on stdout as it is. `plugin_erro
 (`details.pluginCode`). After a `timeout` with `details.outcome` `unknown`, read the plugin's state
 before you repeat a call that changes something.
 
-## Script fences
+## A tool of the user's own: write a plugin first
+
+Script fences are deprecated since 0.5.7: the scripts a user has keep running, but nothing new is added
+to them. When the user wants a new tool on the desktop, write a light plugin: a folder with
+`plugin.json`, `main.js` and `README.md`. The rules and the API are in `AGENTS.md` of
+https://github.com/DayuanJiang/PecoFence-plugins: read it first. Then ask the user to load the folder with
+Settings › Tools (小工具) › Load a local plugin… (加载本地插件…); the CLI cannot do that. After that a saved
+`main.js` runs at once, and what it logs is in `<config folder>\local-plugin-logs\<id>.log`. Write a script
+only to change a script fence the user has, or when the user asks for a script.
+
+## Script fences (deprecated)
 
 Each printed line is a row (at most 40 lines, 300 characters each); keep them short.
 - `text | key=value key="with spaces"` (SwiftBar's format; the parameters start at the first `|`

@@ -53,7 +53,7 @@ $sub = ToolSubmenu $h
 $subTexts = if ($sub) { MenuTexts $sub } else { '' }
 # The tools are plugins from the store now (升级为插件): the installed plugins (none here), More
 # plugins… and the own script.
-Check 'New tool lists More plugins and Your own script, no plugin is installed' ($subTexts -match '^More plugins' -and $subTexts -match 'Your own script' -and @($subTexts -split ' \| ').Count -eq 2) $subTexts
+Check 'New tool lists More plugins and Your own script, no plugin is installed' ($subTexts -match '^More plugins' -and $subTexts -match 'Your own script \(deprecated\)' -and @($subTexts -split ' \| ').Count -eq 2) $subTexts
 Shot 't01-submenu'
 CloseMenus
 Pf fence create --tool clock --title Clock --rect '900,120,260,140' | Out-Null
@@ -91,10 +91,13 @@ Case 'settings: 小工具 page'
 $ok = PfSettings
 Check 'settings open over CDP' $ok
 PageClick 'nav a[data-page=tools]'; Start-Sleep -Milliseconds 600
-# The built-in tool rows went with the plugins (they come from the plugin list now): the
-# own script stays beside the switch, and the switch for Windows functions is the second.
-$rows = Js "[...document.querySelectorAll('#page-tools .card.child:not(.pl-row) .t')].map(t => t.textContent).join(' / ')"
-Check 'the rows: own script only, then the plugin list' ($rows -eq 'Your own script' -and (Js "!!document.getElementById('pluginList')")) $rows
+# The built-in tool rows went with the plugins (they come from the plugin list now). Since 0.5.7
+# the own script stands under the plugins, below the row that loads a plugin of one's own, with
+# the tag that script fences are deprecated and a sentence in sight that says so.
+$rows = Js "[...document.querySelectorAll('#page-tools .card:not(.child) .t')].map(t => t.textContent).join(' / ')"
+Check 'the rows: the switch, the Windows functions, then a plugin and a script of one''s own' ($rows -eq 'Tools / Let plugins use Windows system functions / Local plugin / Your own script') $rows
+$own = Js "(() => { const o = document.getElementById('ownMade'), s = document.getElementById('scriptDeprecated'); return { head: o.previousElementSibling.textContent, under: !!(document.getElementById('pluginList').compareDocumentPosition(o) & 4), tags: [...o.querySelectorAll('.tag')].map(t => t.previousElementSibling.textContent + '=' + t.textContent), text: s.textContent, shown: s.offsetHeight > 0 }; })()"
+Check 'they stand under the plugins, headed Your own; the script row alone is tagged Deprecated and says why' ($own.under -and $own.head -eq 'Your own' -and "$($own.tags)" -eq 'Your own script=Deprecated' -and $own.shown -and $own.text -match '^Scripts keep working') (ConvertTo-Json $own -Compress)
 Check 'two switches on the page: 小工具 and the Windows functions' ((Js "[...document.querySelectorAll('#page-tools .toggle')].map(t => t.dataset.bind).join(' ')") -eq 'tools.enabled tools.allowSystem')
 Shot 't03-tools-page'
 # What the page's rows made before, for the next case: a streaming script fence and a note.
@@ -104,6 +107,8 @@ Pf fence create --tool note --title Note --rect '1020,520,260,160' | Out-Null
 Start-Sleep -Seconds 6
 PageClick '#scriptGuide'; Start-Sleep -Seconds 2
 Check 'Write-up opens the manual lesson' ((PfLogAll) -match 'opening the manual url=https://pecofence\.jiang\.jp/manual/#write-scripts') ([regex]::Match((PfLogAll), '.*opening the manual.*').Value)
+PageClick '#pluginGuide'; Start-Sleep -Seconds 2
+Check 'the write-up of a local plugin opens what the manual says about writing one' ((PfLogAll) -match 'opening the manual url=https://pecofence\.jiang\.jp/manual/#write-plugins') ''
 # All of Edge: on a new box its first-run window (another title) covers the settings page.
 Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1

@@ -190,6 +190,7 @@
      .more and shows in the row as before; the mark goes while there is no line behind it. */
   .card .s.more, .card .info:not(:has(+ .s.more:not(:empty):not([hidden]))) { display: none; }
   /* The title is inline so the mark follows its last word; a word joiner keeps the two on a line. */
+  .card .t:has(+ .tag) { display: inline; } .card .tag { display: inline-block; margin-left: 8px; vertical-align: 1px; }
   .card .t:has(+ .info) { display: inline; } .card .t:has(+ .info)::after { content: "\2060"; }
   .card .l > div:has(> .info) { text-wrap: pretty; }
   .card .info { display: inline-block; width: 20px; height: 20px; margin-left: 4px; border-radius: var(--r-control); vertical-align: top; text-align: center; color: var(--text3); }
@@ -578,9 +579,11 @@
      its name, opens its details: a panel across the list under the row of its card (`dense`
      lets the cards after it stay in that row; Tab goes from the card through its panel before
      the cards to its right). */
-  /* 加载本地插件… stands under the store's cards; the local plugins come under it. */
+  /* 自己写的, under the store's cards: 加载本地插件… and the script row (deprecated: script fences
+     get nothing new); the cards of the local plugins come under them. */
   #plBy { overflow-wrap: anywhere; }
-  .pl-local-actions { display: flex; margin: 8px 0; }
+  #plAllow { margin-top: 8px; }
+  #ownMade { margin-bottom: 8px; }
   #plLocalList:empty { display: none; }
   #pluginsPart .pl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(176px, (100% - 16px) / 3), 1fr)); grid-auto-flow: row dense; gap: 8px; }
   #pluginsPart .pl-grid > .card { border-radius: var(--r-card); }
@@ -611,7 +614,7 @@
   .pl-head .s { text-wrap: wrap; }
   .pl-head button { margin-top: 8px; }
   .pl-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-  .pl-tags span { font-size: 12px; line-height: 18px; padding: 0 6px; border-radius: 4px; background: var(--subtle); color: var(--text2); }
+  .pl-tags span, .card .tag { font-size: 12px; line-height: 18px; padding: 0 6px; border-radius: 4px; background: var(--subtle); color: var(--text2); }
   .pl-tags span.more { background: var(--caution-bg); color: var(--caution); }
   .pl-detail { display: block; padding-top: 8px; padding-bottom: 12px; }
   .pl-detail ul, .pl-dialog ul { margin: 4px 0 8px; padding-left: 20px; }
@@ -1141,17 +1144,20 @@
       <p class="page-lede">便签、时钟、天气这些小工具来自插件商店，放在栅栏里，和普通栅栏一样可以移动、吸附和收起。连不上插件商店时，已有的便签和时钟照常能用。</p>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xEA86;</span><div><div class="t">小工具</div><div class="s">关闭后，桌面上的小工具都不显示，脚本也全部停下</div><div class="s caution" id="toolsHeld" hidden></div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="tools.enabled"></div></div>
-        <div class="card child"><div class="l"><div><div class="t">用自己的脚本</div><div class="s">运行你选的脚本（PowerShell、Python、批处理等），把它打印的文字显示在栅栏里。脚本最多运行 10 秒（一直运行的除外），不弹出窗口。PecoFence 本身不会为脚本联网</div></div></div><div class="actions"><button id="scriptGuide">写法说明</button><button id="newScript">选择脚本…</button></div></div>
       </div>
       <div id="pluginsPart">
         <h3 id="plugins">插件</h3>
         <p class="page-lede">插件只能做它列出的事。商店插件每个版本都经过检查和审查，本地插件没有。点卡片看详情。</p>
         <div class="group pl-grid" id="pluginList"></div>
-        <div class="pl-local-actions"><button id="plFolder">加载本地插件…</button></div>
+        <div class="group" id="plAllow">
+          <div class="card"><div class="l"><span class="ic">&#xE7EF;</span><div><div class="t">允许插件使用 Windows 底层功能</div><div class="s">打开后，声明了要启动程序的插件可以启动它列出的程序。关着时这些插件照常运行，只是不能启动程序</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="tools.allowSystem"></div></div>
+        </div>
+        <h3>自己写的</h3>
+        <div class="group" id="ownMade">
+          <div class="card"><div class="l"><span class="ic">&#xEA86;</span><div><div class="t">本地插件</div><div class="s">从这台电脑上的文件夹加载你写的插件。它不经过插件商店，没有人检查和审查过，请只加载信得过的。</div></div></div><div class="actions"><button id="pluginGuide">写法说明</button><button id="plFolder">加载本地插件…</button></div></div>
+          <div class="card"><div class="l"><span class="ic">&#xE943;</span><div><div class="t">用自己的脚本</div><span class="tag">已弃用</span><div class="s keep" id="scriptDeprecated">脚本照常能用，但以后不再增加新功能。想做新的，请写一个插件，用上面的“加载本地插件…”加载。</div></div></div><div class="actions"><button id="scriptGuide" aria-describedby="scriptDeprecated">写法说明</button><button id="newScript" aria-describedby="scriptDeprecated">选择脚本…</button></div></div>
+        </div>
         <div class="group pl-grid" id="plLocalList"></div>
-      </div>
-      <div class="group">
-        <div class="card"><div class="l"><span class="ic">&#xE7EF;</span><div><div class="t">允许插件使用 Windows 底层功能</div><div class="s">打开后，声明了要启动程序的插件可以启动它列出的程序。关着时这些插件照常运行，只是不能启动程序</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="tools.allowSystem"></div></div>
       </div>
       <div class="pl-back" id="plBack" hidden><div class="pl-dialog" role="dialog" aria-modal="true" aria-labelledby="plTitle">
         <h4 id="plTitle"></h4>
@@ -1732,7 +1738,8 @@
     ['[data-bind="tools.everything"]', t("搜索别名\x04全盘搜索|搜索文件|文件搜索")],
     ['[data-bind="tools.dialogJump"]', t("搜索别名\x04打开对话框|保存对话框|另存为|Quick Switch")],
     ['[data-bind="tools.enabled"]', t("搜索别名\x04挂件|部件|桌面小部件")],
-    ['#newScript', t("搜索别名\x04插件|天气|命令|自定义")],
+    ['#plFolder', t("搜索别名\x04自己写插件|开发插件|文件夹|自定义")],
+    ['#newScript', t("搜索别名\x04命令|天气|PowerShell|Python|批处理")],
     ['#fenceOpacity', t("搜索别名\x04透明度|透明|玻璃")],
     ['[data-fence=locked]', t("搜索别名\x04固定|锁住|防止移动")],
     ['[data-fence=textSize]', t("搜索别名\x04字体大小|字号|放大文字|看不清")],
@@ -3928,7 +3935,7 @@
   };
   document.getElementById('applyRules').onclick = () => send({ type: 'action', name: 'applyRules' });
   document.getElementById('newScript').onclick = () => send({ type: 'action', name: 'newScript' });
-  document.getElementById('scriptGuide').onclick = () => send({ type: 'action', name: 'scriptGuide' });
+  for (const id of ['scriptGuide', 'pluginGuide']) document.getElementById(id).onclick = () => send({ type: 'action', name: id });
   document.querySelectorAll('#templates [data-template]').forEach(b => { b.onclick = () => send({ type: 'action', name: 'addTemplate', template: b.dataset.template }); });
   document.getElementById('snapSave').onclick = () => { const n = document.getElementById('snapName').value; send({ type: 'action', name: 'saveSnapshot', snapshotName: n }); document.getElementById('snapName').value = ''; };
   document.getElementById('cfgExport').onclick = () => send({ type: 'action', name: 'exportConfig' });

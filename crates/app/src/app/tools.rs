@@ -10,7 +10,7 @@ use pecofence_core::{FenceTool, ScriptSpec};
 use std::collections::HashMap;
 use std::time::Instant;
 
-/// The entries of 新建小工具 (tray and fence menus): 用自己的脚本…, 更多插件… and up to 8
+/// The entries of 新建小工具 (tray and fence menus): 用自己的脚本（已弃用）…, 更多插件… and up to 8
 /// installed plugins. The menus reserve this many command ids.
 pub(super) const TOOL_MENU_ENTRIES: u32 = 10;
 
@@ -335,7 +335,7 @@ impl App {
         }
     }
 
-    /// 新建小工具 (tray and fence menu), command id `base`: 用自己的脚本….
+    /// 新建小工具 (tray and fence menu), command id `base`: 用自己的脚本（已弃用）…, the last row.
     pub(super) fn new_tool_submenu(&self, base: u32) -> PopupMenu {
         let menu = PopupMenu::new();
         for (i, (name, _)) in self.tool_menu_plugins().iter().enumerate() {
@@ -349,7 +349,7 @@ impl App {
         );
         menu.item(
             base,
-            pecofence_core::i18n::text("用自己的脚本…"),
+            pecofence_core::i18n::text("用自己的脚本（已弃用）…"),
             false,
             false,
         );
