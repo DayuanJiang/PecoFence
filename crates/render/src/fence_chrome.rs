@@ -6,11 +6,11 @@ use crate::backdrop::Image;
 use crate::bitmaps::BitmapCache;
 use crate::control_look as look;
 use crate::gpu_bindings as b;
-use crate::name_pictures::{Drawn, NamePictures, NameText, halo_ways};
+use crate::name_pictures::{Drawn, NameEdge, NamePictures, NameText, halo_ways};
 use crate::painted::{PaintClip, Part, Records};
 use crate::panel::Clip;
 use crate::text::TextLayouts;
-use crate::text_shadow::TextShadows;
+use crate::text_shadow::{TextShadow, TextShadows};
 use crate::theme::{TextFx, Theme, font_display, font_small, font_text, lerp, with_alpha};
 use pecofence_platform::shell::CloudMark;
 use pecofence_plugin_host::view::{Canvas, Chart, Span};
@@ -1321,15 +1321,14 @@ fn header_foreground(
         ..
     } = backdrop
     {
-        // A fully transparent fence (its captions have the halo; on Liquid Glass nothing
-        // else sets it) in a theme file whose glass has a tint of its own: the header keeps
+        // A fully transparent fence in a theme file whose glass has a tint of its own: the header keeps
         // the fence's own pick, the wallpaper while the plate is hidden and the plate while
         // it shows, as the content does. The sample under a control is of the tinted glass,
         // which is not drawn while the plate is hidden: an ink picked from it was white on a
         // white wallpaper in dark mode. The built-in glass has no tint, so its sample is the
         // wallpaper itself and each control goes on picking its own ink.
         let tinted = theme.material.color.a > 0.0 || theme.material.luminosity_opacity > 0.0;
-        if theme.text_halo && tinted {
+        if theme.bare && tinted {
             return *theme;
         }
         // A fixed 「文字颜色」 keeps its text; the sample still keeps the lens warm.
@@ -1654,9 +1653,9 @@ impl StripLook {
     }
 }
 
-/// Halo under a caption drawn in `ink` straight over wallpaper (Liquid Glass labels, a fully
-/// transparent plate): the theme file's for that text, else a dark rim under light text and a
-/// light one under dark text (`soft`: the lighter halo of list and details rows).
+/// The halo of a theme file with an edge of its own under a caption drawn in `ink` straight over
+/// wallpaper: its colour, else a dark rim under light text and a light one under dark text
+/// (`soft`: the lighter halo of list and details rows).
 fn halo_color(theme: &Theme, ink: ColorF, alpha: f32, soft: bool) -> ColorF {
     if let Some(c) = theme.text_fx(ink).halo {
         return with_alpha(c, alpha);
@@ -1669,20 +1668,73 @@ fn halo_color(theme: &Theme, ink: ColorF, alpha: f32, soft: bool) -> ColorF {
     }
 }
 
-/// The halo of a note's lines and a script's rows in a fence that has it (`Theme::text_halo`:
-/// part of its plate is weak for its text), as a list row has it: the line once more in the
-/// soft halo colour, one device pixel lower. The brush and that offset in DIPs; None without
-/// the halo.
-fn tool_halo(
-    session: &DrawingSession<'_>,
-    theme: &Theme,
-    scale: f32,
-) -> Result<Option<(Brush, f32)>> {
-    if !theme.text_halo {
-        return Ok(None);
+/// The edge of the texts of a note, a script or a clock (`Theme::text_halo`): faint copies of
+/// the laid-out text around it, which look as the soft shadow of a name does. These texts change
+/// (typed in, ticking), and each change would need a new shadow mask.
+struct ToolHalo {
+    brush: Brush,
+    /// The colour of the copies, and where they go (DIPs), the outer ones first.
+    copies: Vec<(ColorF, Vec<(f32, f32)>)>,
+}
+
+/// The two rings of eight copies: how far out they are and how strong each copy is (light text;
+/// the light edge of dark text has `TOOL_HALO_DARK` of it).
+const TOOL_HALO: [(f32, f32); 2] = [(2.0, 0.1), (1.0, 0.3)];
+const TOOL_HALO_DARK: f32 = 0.4;
+
+impl ToolHalo {
+    /// The edge in `theme`'s fence; None: the text needs none. A theme file's own halo is one
+    /// copy a device pixel lower, as in a list row (`big`, a clock: the outline a title has).
+    fn new(
+        session: &DrawingSession<'_>,
+        theme: &Theme,
+        scale: f32,
+        big: bool,
+    ) -> Result<Option<Self>> {
+        if !theme.text_halo {
+            return Ok(None);
+        }
+        let ink = theme.text_primary;
+        let own = theme.text_fx(ink);
+        let copies = if own == TextFx::NONE {
+            let shadow = TextShadow::built_in(ink.r > 0.5, 1.0);
+            let k = if ink.r > 0.5 { 1.0 } else { TOOL_HALO_DARK };
+            let down = shadow.offset / 2.0;
+            TOOL_HALO
+                .map(|(r, a)| {
+                    let turn = |i: u8| (f32::from(i) * std::f32::consts::FRAC_PI_4).sin_cos();
+                    let ring = (0..8).map(turn).map(|(s, c)| (r * c, r * s + down));
+                    (
+                        ColorF {
+                            a: a * k,
+                            ..shadow.color
+                        },
+                        ring.collect(),
+                    )
+                })
+                .into()
+        } else if big {
+            let (ways, n) = halo_ways(own.halo_width.unwrap_or(TextFx::HALO_WIDTH));
+            vec![(halo_color(theme, ink, 1.0, false), ways[..n].to_vec())]
+        } else {
+            let below = (0.0, 1.0 / scale.max(1.0));
+            vec![(halo_color(theme, ink, 1.0, true), vec![below])]
+        };
+        Ok(Some(Self {
+            brush: session.create_solid_brush(ColorF::TRANSPARENT)?,
+            copies,
+        }))
     }
-    let brush = session.create_solid_brush(halo_color(theme, theme.text_primary, 1.0, true))?;
-    Ok(Some((brush, 1.0 / scale.max(1.0))))
+
+    /// Draws the edge of `layout`, whose text is drawn at `at` afterwards.
+    fn draw(&self, session: &DrawingSession<'_>, layout: &TextLayout, at: Vector2) {
+        for (color, places) in &self.copies {
+            self.brush.set_color(*color);
+            for (dx, dy) in places {
+                session.draw_text_layout(Vector2::new(at.x + dx, at.y + dy), layout, &self.brush);
+            }
+        }
+    }
 }
 
 /// The halo brush of captions straight over wallpaper, recoloured per caption by
@@ -1691,19 +1743,12 @@ struct Legible {
     halo: Brush,
 }
 
-/// What one caption straight over wallpaper is drawn over: the halo (its brush, in the
-/// caption's halo colour, and the outline width) and a theme file's soft shadow.
+/// What one caption straight over wallpaper is drawn over: a soft shadow and a theme file's
+/// halo (its brush, in the caption's halo colour, and the outline width).
 #[derive(Clone, Copy)]
 struct CaptionFx<'a> {
     halo: Option<(&'a Brush, f32)>,
     shadow: Option<TextShadow>,
-}
-
-#[derive(Clone, Copy)]
-struct TextShadow {
-    color: ColorF,
-    blur: f32,
-    offset: f32,
 }
 
 impl Legible {
@@ -1713,9 +1758,20 @@ impl Legible {
         })
     }
 
-    /// The halo and shadow of a caption in `ink` at `alpha` (`soft`: a list or details row).
+    /// The edge of a caption in `ink` at `alpha` on the plate `theme` was picked for (`soft`: a
+    /// list or details row): a theme file's own, else the built-in shadow where the text needs
+    /// it ([`Theme::text_halo`]; a title in a dark colour of its own beside light text does
+    /// not).
     fn fx(&self, theme: &Theme, ink: ColorF, alpha: f32, soft: bool) -> CaptionFx<'_> {
         let fx = theme.text_fx(ink);
+        if fx == TextFx::NONE {
+            let light = ink.r > 0.5;
+            let needed = theme.text_halo && (theme.bare || light == (theme.text_primary.r > 0.5));
+            return CaptionFx {
+                halo: None,
+                shadow: needed.then(|| TextShadow::built_in(light, alpha)),
+            };
+        }
         let width = fx.halo_width.unwrap_or(TextFx::HALO_WIDTH);
         let halo = (width > 0.0).then(|| {
             self.halo.set_color(halo_color(theme, ink, alpha, soft));
@@ -1725,30 +1781,14 @@ impl Legible {
             color: with_alpha(c, alpha),
             blur: fx.shadow_blur.unwrap_or(TextFx::SHADOW_BLUR),
             offset: fx.shadow_offset.unwrap_or(TextFx::SHADOW_OFFSET),
+            layers: 1,
         });
         CaptionFx { halo, shadow }
     }
-}
 
-/// The halo under text that is already laid out and sits straight on the wallpaper: a note's,
-/// a script fence's or a clock's on a fully transparent fence (`Theme::text_halo`), where
-/// titles and item names have it. The outline `draw_caption` gives a title, in the halo
-/// colour for `ink`; the text is drawn over it afterwards.
-fn draw_layout_halo(
-    session: &DrawingSession<'_>,
-    theme: &Theme,
-    legible: Option<&Legible>,
-    layout: &TextLayout,
-    at: Vector2,
-    ink: ColorF,
-) {
-    let Some(legible) = legible else {
-        return;
-    };
-    if let Some((halo, width)) = legible.fx(theme, ink, 1.0, false).halo {
-        for (dx, dy) in [(-width, 0.0), (width, 0.0), (0.0, -width), (0.0, width)] {
-            session.draw_text_layout(Vector2::new(at.x + dx, at.y + dy), layout, halo);
-        }
+    /// [`Self::fx`] of a title or tab, which have an edge only where they need one.
+    fn title_fx(&self, theme: &Theme, ink: ColorF, alpha: f32) -> Option<CaptionFx<'_>> {
+        (theme.text_halo).then(|| self.fx(theme, ink, alpha, false))
     }
 }
 
@@ -1864,6 +1904,18 @@ pub struct ContentDraw<'a> {
     /// one part of a pixel, and a name in motion stands at another one in every frame, so
     /// each frame made new pictures and none was used twice (`name_pictures`).
     pub names_as_text: bool,
+}
+
+impl ContentDraw<'_> {
+    /// Where the name of `cell` goes: as many lines as names have here, or `unfolded` ones.
+    fn label_rect(&self, cell: &ItemCell<'_>, unfolded: u32) -> Rect {
+        Rect::from_xywh(
+            cell.x + cell.label_inset,
+            cell.y + self.icon_top + self.icon_size + self.label_gap,
+            (cell.w - cell.label_inset * 2.0).max(1.0),
+            self.line_h * (unfolded as f32).max(f32::from(self.label_lines)),
+        )
+    }
 }
 
 /// See [`ContentDraw::corner_mark`]: its text, where it is (surface DIPs, as
@@ -2006,7 +2058,7 @@ struct StateBrushes {
     /// fading in cost no brush allocations per frame.
     scratch_a: Brush,
     scratch_b: Brush,
-    /// The label halo over wallpaper (Liquid Glass, text_halo), recoloured per cell.
+    /// The names' halo in a theme file that has one, recoloured per cell.
     legible: Legible,
 }
 
@@ -2565,9 +2617,8 @@ fn test_text_font(size: f32) {
 }
 
 impl FenceChrome {
-    /// Draws `text` in `rect` over what `fx` gives a caption straight on wallpaper: a theme's
-    /// soft shadow, then the halo outline (¾ DIP four ways built in; eight ways when a theme
-    /// makes it wider than a DIP).
+    /// Draws `text` in `rect` over what `fx` gives a caption straight on wallpaper: the soft
+    /// shadow, then a theme's halo outline (four ways; eight when it is wider than a DIP).
     fn draw_caption(
         &self,
         session: &DrawingSession<'_>,
@@ -2600,7 +2651,7 @@ impl FenceChrome {
         session.draw_text_layout(Vector2::new(rect.left, rect.top), &layout, brush);
     }
 
-    /// A list or details row's text over wallpaper: a theme's soft shadow, then the halo as a
+    /// A list or details row's text over wallpaper: the soft shadow, then a theme's halo as a
     /// copy `spread` below the text.
     #[allow(clippy::too_many_arguments)]
     fn draw_legible_text(
@@ -2692,7 +2743,7 @@ impl FenceChrome {
         })
     }
 
-    /// A theme's soft shadow under `text` (laid out as `layout` in `rect`), from its mask.
+    /// The soft shadow under `text` (laid out as `layout` in `rect`), from its mask.
     fn draw_text_shadow(
         &self,
         session: &DrawingSession<'_>,
@@ -2702,16 +2753,13 @@ impl FenceChrome {
         rect: &Rect,
         shadow: TextShadow,
     ) {
-        self.text_shadows.borrow_mut().draw(
-            session,
+        let caption = NameText {
             layout,
             text,
             format,
-            Vector2::new(rect.left, rect.top),
-            shadow.blur,
-            shadow.offset,
-            shadow.color,
-        );
+        };
+        let at = Vector2::new(rect.left, rect.top);
+        (self.text_shadows.borrow_mut()).draw(session, caption, at, shadow);
     }
 
     /// Drawing has gone quiet: lets go of what only new text shadows and new pictures of
@@ -3257,7 +3305,6 @@ impl FenceChrome {
     fn draw_count_capsule(
         &self,
         session: &DrawingSession<'_>,
-        theme: &Theme,
         foreground: &Theme,
         count: &str,
         width: f32,
@@ -3279,7 +3326,7 @@ impl FenceChrome {
         let fill = session.create_solid_brush(with_alpha(wash, alpha))?;
         session.fill_rounded_rect(&RoundedRect::uniform(r, COUNT_CAPSULE_H * 0.5), &fill);
         let ink = session.create_solid_brush(with_alpha(foreground.text_secondary, alpha))?;
-        let fx = legible.map(|l| l.fx(theme, foreground.text_secondary, alpha, false));
+        let fx = legible.map(|l| l.fx(foreground, foreground.text_secondary, alpha, false));
         self.draw_caption(session, count, &self.badge_format, &r, &ink, fx);
         Ok(())
     }
@@ -3404,7 +3451,7 @@ impl FenceChrome {
         // The accent in the shade that goes with the title's colour: the dark mode's light one
         // could not be read on a light plate.
         let ink = foreground.link_ink();
-        let accent_fx = || legible.map(|l| l.fx(theme, ink, alpha, false));
+        let accent_fx = || legible.map(|l| l.fx(foreground, ink, alpha, false));
         let tint = session.create_solid_brush(with_alpha(theme.accent, 0.14 * alpha))?;
         session.fill_rounded_rect(&RoundedRect::uniform(r, TAG_H * 0.5), &tint);
         let accent = session.create_solid_brush(with_alpha(ink, alpha))?;
@@ -3449,7 +3496,7 @@ impl FenceChrome {
                 &self.count_format,
                 &Rect::from_xywh(text_x + text_w + gap, r.top, cw + 2.0, TAG_H),
                 &dim,
-                legible.map(|l| l.fx(theme, foreground.text_secondary, alpha, false)),
+                legible.map(|l| l.fx(foreground, foreground.text_secondary, alpha, false)),
             );
         }
         // Cancel (E711): a click clears the filter.
@@ -3898,11 +3945,7 @@ impl FenceChrome {
             );
         }
         if column {
-            let legible = if theme.text_halo {
-                Some(Legible::new(session)?)
-            } else {
-                None
-            };
+            let legible = Legible::new(session)?;
             self.draw_tab_list(
                 session,
                 &backdrop,
@@ -3912,7 +3955,7 @@ impl FenceChrome {
                 style.tint,
                 tabs,
                 pill,
-                legible.as_ref(),
+                &legible,
                 style.tab_rail,
                 height,
                 1.0 - roll_t.clamp(0.0, 1.0),
@@ -3987,12 +4030,7 @@ impl FenceChrome {
             opacity,
             style.tint,
         );
-        // Captions over bare wallpaper (a fully transparent plate) get a halo.
-        let legible = if theme.text_halo {
-            Some(Legible::new(session)?)
-        } else {
-            None
-        };
+        let legible = Legible::new(session)?;
         // The fence's own 「标题颜色」, else the theme's title colour, else the text colour.
         let title_ink = style
             .title_color
@@ -4221,7 +4259,7 @@ impl FenceChrome {
                     ta
                 };
                 let brush = session.create_solid_brush(with_alpha(color, ca))?;
-                let fx = legible.as_ref().map(|l| l.fx(theme, color, ca, false));
+                let fx = legible.title_fx(&foreground, color, ca);
                 if tab.desktop_icon {
                     let slot =
                         Rect::from_xywh(caption_x - TAB_ICON_W - 2.0, 0.0, TAB_ICON_W, title_h);
@@ -4365,9 +4403,7 @@ impl FenceChrome {
                 session.draw_text(DESKTOP_GLYPH, &self.title_glyph_format, &slot, &secondary);
                 x += TitleDeco::ICON_W;
             }
-            let fx = legible
-                .as_ref()
-                .map(|l| l.fx(theme, title_ink, swap_a, false));
+            let fx = legible.title_fx(&foreground, title_ink, swap_a);
             self.draw_caption(
                 session,
                 &fitted,
@@ -4381,19 +4417,14 @@ impl FenceChrome {
                 text.set_color(with_alpha(title_ink, title_a));
                 secondary.set_color(with_alpha(foreground.text_secondary, title_a));
             }
-            // The capsule's and the tag's texts get a halo as the title does, and on Liquid
-            // Glass too (their washes are faint over a bright or busy wallpaper).
-            let chip_legible = if legible.is_none() && theme.liquid_glass {
-                Some(Legible::new(session)?)
-            } else {
-                None
-            };
-            let chip_legible = legible.as_ref().or(chip_legible.as_ref());
+            // The capsule's and the tag's texts get an edge as the title does, and a theme
+            // file's own on all Liquid Glass (their washes are faint over a bright or busy
+            // wallpaper).
+            let chip_legible = (theme.liquid_glass || theme.text_halo).then_some(&legible);
             // 智能栅栏: the number of files shown, in its capsule at the right end.
             if let Some(count) = title_count {
                 self.draw_count_capsule(
                     session,
-                    theme,
                     &foreground,
                     count,
                     width - end_w,
@@ -4430,9 +4461,7 @@ impl FenceChrome {
                 header_foreground(&backdrop, theme, 6, count_rect, scale, opacity, style.tint);
             let count =
                 session.create_solid_brush(with_alpha(foreground.text_tertiary, count_a))?;
-            let fx = legible
-                .as_ref()
-                .map(|l| l.fx(theme, foreground.text_tertiary, count_a, false));
+            let fx = legible.title_fx(&foreground, foreground.text_tertiary, count_a);
             self.draw_caption(
                 session,
                 caption,
@@ -4564,12 +4593,8 @@ impl FenceChrome {
         while h > area.height() + 0.5 && kept.pop().is_some() {
             (h, shown) = self.strip_text(&(kept.iter().collect::<String>() + "…"));
         }
-        let legible = if theme.text_halo {
-            Some(Legible::new(session)?)
-        } else {
-            None
-        };
-        let fx = legible.as_ref().map(|l| l.fx(theme, ink, 1.0, false));
+        let legible = Legible::new(session)?;
+        let fx = legible.title_fx(&foreground, ink, 1.0);
         let format = &self.title_fonts.borrow().strip;
         self.draw_caption(session, &shown, format, &area, &text, fx);
         Ok(())
@@ -4728,7 +4753,7 @@ impl FenceChrome {
         tint: Option<ColorF>,
         tabs: &[TabDraw<'_>],
         pill: Option<(f32, f32)>,
-        legible: Option<&Legible>,
+        legible: &Legible,
         rail_w: f32,
         height: f32,
         expanded: f32,
@@ -4926,7 +4951,7 @@ impl FenceChrome {
                     continue;
                 }
                 let brush = session.create_solid_brush(with_alpha(color, a))?;
-                let fx = legible.map(|l| l.fx(theme, color, a, false));
+                let fx = legible.title_fx(&foreground, color, a);
                 let fmt = &self.rail_title_format(tab.title_size, strong);
                 let fitted = crate::text::fit_width(tab.title, fmt, room);
                 self.draw_caption(session, &fitted, fmt, &caption, &brush, fx);
@@ -5049,7 +5074,7 @@ impl FenceChrome {
                 foreground.text_primary
             };
             let brush = state.a(with_alpha(color, alpha));
-            let fx = legible.map(|l| l.fx(theme, color, alpha, true));
+            let fx = legible.map(|l| l.fx(&foreground, color, alpha, true));
             self.draw_legible_text(session, text, format, &rect, brush, fx, spread);
         };
         // Dates, types, sizes and the column captions end in an ellipsis when their column is
@@ -5402,7 +5427,7 @@ impl FenceChrome {
             // first so an unfolded label may overdraw them like it overdraws the row below.
             if !content.group_headers.is_empty() {
                 let line = session.create_solid_brush(theme.hairline())?;
-                // The same local halo the labels get over mixed wallpaper.
+                // The edge the names have.
                 let legible = (theme.liquid_glass || theme.text_halo).then_some(&state.legible);
                 let spread = 1.0 / scale.max(1.0);
                 let text_x = TEXT_LEFT;
@@ -5431,6 +5456,7 @@ impl FenceChrome {
 
             // The cell whose label unfolds is painted after every other cell: like the desktop's
             // focused icon it overdraws the row below.
+            self.prepare_name_shadows(session, theme, &state, content, height);
             let mut deferred: Option<&ItemCell<'_>> = None;
             let mut waiting: Vec<&ItemCell<'_>> = Vec::new();
             for cell in content.items {
@@ -5451,8 +5477,11 @@ impl FenceChrome {
             // The names without a picture yet: the pictures are made together, then each name
             // is drawn (from its picture, or as text when it got none).
             if !waiting.is_empty() {
-                if let Ok(mut names) = self.name_pictures.try_borrow_mut() {
-                    names.make(session);
+                if let (Ok(mut names), Ok(mut shadows)) = (
+                    self.name_pictures.try_borrow_mut(),
+                    self.text_shadows.try_borrow_mut(),
+                ) {
+                    names.make(session, &mut shadows);
                 }
                 for cell in waiting {
                     self.draw_cell_name(
@@ -6177,7 +6206,7 @@ impl FenceChrome {
         let link = session.create_solid_brush(theme.link_ink())?;
         let link_dim =
             session.create_solid_brush(with_alpha(theme.link_ink(), theme.text_secondary.a))?;
-        let halo = tool_halo(session, theme, scale)?;
+        let halo = ToolHalo::new(session, theme, scale, false)?;
         let w = (width - 2.0 * NOTE_PAD_X).max(1.0);
         let height = match footer.filter(|f| !f.is_empty()) {
             Some(footer) => {
@@ -6186,8 +6215,8 @@ impl FenceChrome {
                 let top = (height - h - 8.0).max(0.0);
                 let at = Vector2::new(NOTE_PAD_X, top);
                 // The footer's halo, as the lines above have it.
-                if let Some((halo, down)) = &halo {
-                    session.draw_text_layout(Vector2::new(at.x, at.y + down), &layout, halo);
+                if let Some(halo) = &halo {
+                    halo.draw(session, &layout, at);
                 }
                 session.draw_text_layout(at, &layout, &secondary);
                 (top - 4.0).max(0.0)
@@ -6340,8 +6369,8 @@ impl FenceChrome {
             if row.inked.replace(false) {
                 row.layout.clear_range_marks();
             }
-            if let Some((halo, down)) = &halo {
-                session.draw_text_layout(Vector2::new(row.x, y + down), &row.layout, halo);
+            if let Some(halo) = &halo {
+                halo.draw(session, &row.layout, Vector2::new(row.x, y));
             }
             // After the halo, which stays the fence text's: the links take their ink.
             if edit.is_none() {
@@ -6611,7 +6640,7 @@ impl FenceChrome {
         let tt = self.tool_text(text_size);
         let primary = session.create_solid_brush(theme.text_primary)?;
         let secondary = session.create_solid_brush(theme.text_secondary)?;
-        let halo = tool_halo(session, theme, scale)?;
+        let halo = ToolHalo::new(session, theme, scale, false)?;
         let w = (width - 2.0 * NOTE_PAD_X).max(1.0);
         let has_footer = !footer.is_empty();
         let height = if has_footer {
@@ -6620,8 +6649,8 @@ impl FenceChrome {
             let top = (height - h - 8.0).max(0.0);
             let at = Vector2::new(NOTE_PAD_X, top);
             // The footer's halo, as the lines above have it.
-            if let Some((halo, down)) = &halo {
-                session.draw_text_layout(Vector2::new(at.x, at.y + down), &layout, halo);
+            if let Some(halo) = &halo {
+                halo.draw(session, &layout, at);
             }
             session.draw_text_layout(at, &layout, &secondary);
             (top - 4.0).max(0.0)
@@ -7170,8 +7199,8 @@ impl FenceChrome {
                     if row.blur {
                         self.draw_text_blurred(session, &l, &shown, f, spot, c, reveal)?;
                     } else {
-                        if let (Some((halo, down)), None, None) = (&halo, &own, row.color) {
-                            session.draw_text_layout(Vector2::new(sx, at.y + down), &l, halo);
+                        if let (Some(halo), None, None) = (&halo, &own, row.color) {
+                            halo.draw(session, &l, spot);
                         }
                         let b = session.create_solid_brush(c)?;
                         session.draw_text_layout_color(spot, &l, &b);
@@ -7190,8 +7219,8 @@ impl FenceChrome {
                 self.paint_edit(session, looks, (i, edit), &layout, at, (room, field), color)?;
             } else {
                 // A row in a colour of its own keeps it bare: the halo is the fence text's.
-                if let (Some((halo, down)), None) = (&halo, &own) {
-                    session.draw_text_layout(Vector2::new(at.x, at.y + down), &layout, halo);
+                if let (Some(halo), None) = (&halo, &own) {
+                    halo.draw(session, &layout, at);
                 }
                 session.draw_text_layout_color(at, &layout, brush);
             }
@@ -7343,16 +7372,18 @@ impl FenceChrome {
         if reveal < 1.0 {
             let blurred = with_alpha(color, color.a * (1.0 - reveal));
             if let Ok(mut masks) = self.text_shadows.try_borrow_mut() {
-                masks.draw(
-                    session,
+                let caption = NameText {
                     layout,
                     text,
                     format,
-                    at,
-                    PLUGIN_BLUR_DIP,
-                    0.0,
-                    blurred,
-                );
+                };
+                let shape = TextShadow {
+                    color: blurred,
+                    blur: PLUGIN_BLUR_DIP,
+                    offset: 0.0,
+                    layers: 1,
+                };
+                masks.draw(session, caption, at, shape);
             }
         }
         if reveal > 0.0 {
@@ -7750,36 +7781,19 @@ impl FenceChrome {
         let secondary = session.create_solid_brush(theme.text_secondary)?;
         // As wide as the sizes were fitted to, from the texts' left edge.
         let w = (width - 2.0 * CLOCK_FIT_PAD_X).max(1.0);
-        // On a fully transparent fence the text sits on the wallpaper: it gets the halo.
-        let legible = if theme.text_halo {
-            Some(Legible::new(session)?)
-        } else {
-            None
-        };
+        let halo = ToolHalo::new(session, theme, 1.0, true)?;
         let layout = TextLayout::new(time, &fonts.time_format, w, f32::MAX)?;
         let time_h = layout.metrics().height;
         let time_at = Vector2::new(NOTE_PAD_X, 0.0);
-        draw_layout_halo(
-            session,
-            theme,
-            legible.as_ref(),
-            &layout,
-            time_at,
-            theme.text_primary,
-        );
+        if let Some(halo) = &halo {
+            halo.draw(session, &layout, time_at);
+        }
         session.draw_text_layout(time_at, &layout, &primary);
         let top = time_h + 2.0 * time_dip / CLOCK_TIME_DIP;
-        if legible.is_some() {
+        if let Some(halo) = &halo {
             let date_layout =
                 TextLayout::new(shown_date, &fonts.date_format, w, (height - top).max(0.0))?;
-            draw_layout_halo(
-                session,
-                theme,
-                legible.as_ref(),
-                &date_layout,
-                Vector2::new(NOTE_PAD_X, top),
-                theme.text_secondary,
-            );
+            halo.draw(session, &date_layout, Vector2::new(NOTE_PAD_X, top));
         }
         session.draw_text(
             shown_date,
@@ -7873,6 +7887,39 @@ impl FenceChrome {
         ))
     }
 
+    /// Makes the shadows the names in view still lack, all in one go.
+    fn prepare_name_shadows(
+        &self,
+        session: &DrawingSession<'_>,
+        theme: &Theme,
+        state: &StateBrushes,
+        content: &ContentDraw<'_>,
+        height: f32,
+    ) {
+        let fx = state.legible.fx(theme, theme.text_primary, 1.0, false);
+        let Some(shadow) = fx.shadow.filter(|_| content.label_lines > 0) else {
+            return;
+        };
+        let fonts = self.label_font.borrow();
+        let names: Vec<(TextLayout, &str)> = (content.items.iter())
+            .filter(|c| c.y + c.h >= 0.0 && c.y <= height && c.full_label.is_none())
+            .filter_map(|c| {
+                let rect = content.label_rect(c, 0);
+                Some((self.layout(c.label, &fonts.format, &rect).ok()?, c.label))
+            })
+            .collect();
+        let captions: Vec<NameText<'_>> = (names.iter())
+            .map(|(layout, text)| NameText {
+                layout,
+                text,
+                format: &fonts.format,
+            })
+            .collect();
+        if let Ok(mut shadows) = self.text_shadows.try_borrow_mut() {
+            shadows.prepare(session, &captions, shadow);
+        }
+    }
+
     /// The name of an icon cell under its icon (`unfold` as for [`Self::draw_cell`], already
     /// without a fence that shows no names). A name at rest with nothing under it is copied
     /// from its kept picture (`name_pictures`). True: there is no picture yet and `may_wait`,
@@ -7892,14 +7939,7 @@ impl FenceChrome {
         may_wait: bool,
     ) -> bool {
         let alpha = cell.alpha.clamp(0.0, 1.0);
-        let base_lines = content.label_lines as f32;
-        let lines = unfold.map_or(base_lines, |(_, n)| (n as f32).max(base_lines));
-        let label_rect = Rect::from_xywh(
-            cell.x + cell.label_inset,
-            cell.y + content.icon_top + content.icon_size + content.label_gap,
-            (cell.w - cell.label_inset * 2.0).max(1.0),
-            content.line_h * lines,
-        );
+        let label_rect = content.label_rect(cell, unfold.map_or(0, |(_, n)| n));
         let text = unfold.map_or(cell.label, |(t, _)| t);
         let resting = if cell.dimmed { label_dim } else { label };
         // A fading cell recolours the scratch brush instead of allocating one per frame.
@@ -7913,13 +7953,13 @@ impl FenceChrome {
         } else {
             resting
         };
-        // A local halo protects labels over mixed light/dark wallpaper (Liquid Glass, a fully
-        // transparent plate). It does not frost or darken the glass between icons.
+        // A local shadow protects labels over mixed light/dark wallpaper. It does not frost or
+        // darken the glass between icons.
         let fx = (theme.liquid_glass || theme.text_halo)
             .then(|| state.legible.fx(theme, theme.text_primary, alpha, false));
         let fonts = self.label_font.borrow();
-        // Nothing under the name (no state plate, no drop wash), full strength and no soft
-        // shadow: the picture is the same pixels as the text drawn again.
+        // Nothing under the name (no state plate, no drop wash) and full strength: the picture is
+        // the same pixels as the text drawn again.
         let plain = alpha >= 1.0
             && unfold.is_none()
             && cell.hover <= 0.0
@@ -7928,8 +7968,7 @@ impl FenceChrome {
             && !cell.pressed
             && !cell.focused
             && content.drop_highlight <= 0.0
-            && !content.names_as_text
-            && fx.is_none_or(|f| f.shadow.is_none());
+            && !content.names_as_text;
         if plain
             && let Ok(layout) = self.layout(text, &fonts.format, &label_rect)
             && let Ok(mut names) = self.name_pictures.try_borrow_mut()
@@ -7939,16 +7978,19 @@ impl FenceChrome {
             } else {
                 theme.text_primary
             };
-            let halo = fx
-                .and_then(|f| f.halo)
-                .map(|(_, width)| (halo_color(theme, theme.text_primary, 1.0, false), width));
+            let edge = NameEdge {
+                halo: fx
+                    .and_then(|f| f.halo)
+                    .map(|(_, width)| (halo_color(theme, theme.text_primary, 1.0, false), width)),
+                shadow: fx.and_then(|f| f.shadow),
+            };
             let name = NameText {
                 layout: &layout,
                 text,
                 format: &fonts.format,
             };
             let origin = Vector2::new(label_rect.left, label_rect.top);
-            match names.draw(session, name, origin, ink, halo, may_wait) {
+            match names.draw(session, name, origin, ink, edge, may_wait) {
                 Drawn::Yes => return false,
                 Drawn::Waits => return true,
                 Drawn::No => {}

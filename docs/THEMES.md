@@ -165,22 +165,24 @@ built-in styles.
 ### Text on the wallpaper
 
 In Liquid Glass the item names and details, and on a fully transparent fence all its text, sit
-straight on the wallpaper. To stay readable they get a thin outline in a contrasting colour, the
-halo: built in, dark text gets a white one at 55 % opacity and light text a black one at 38 %,
-¾ DIP wide. These keys change the halo and can add a soft shadow:
+straight on the wallpaper. Built in, light text gets a soft dark shadow where the wallpaper is
+bright somewhere, as the names on the Windows desktop have one, and dark text is used only where
+it reads without help. A theme file can give its text an edge of its own instead, a thin outline
+in a contrasting colour (the halo) and a soft shadow. With any of these keys set for a text
+colour, that text has the halo unless `textHaloWidth` is 0, and the built-in shadow is gone:
 
 | Key | Range | What it does |
 |---|---|---|
-| `textHalo` | colour | The halo's colour and opacity. |
-| `textHaloWidth` | 0 to 3 | Width of the halo in DIPs (built in 0.75); 0 removes it. In the list and details views the halo is a copy one pixel below the text, which only 0 changes. |
-| `textShadow` | colour | A soft shadow in this colour and opacity. Built in, there is none. |
+| `textHalo` | colour | The halo's colour and opacity (white at 55 % under dark text and black at 38 % under light text when left out). |
+| `textHaloWidth` | 0 to 3 | Width of the halo in DIPs (0.75 when left out); 0 removes it. In the list and details views the halo is a copy one pixel below the text, which only 0 changes. |
+| `textShadow` | colour | A soft shadow in this colour and opacity. |
 | `textShadowBlur` | 0 to 8 | Softness of the shadow in DIPs (2 when left out); 0 gives a sharp copy. |
 | `textShadowOffset` | 0 to 4 | How far the shadow falls below the text, in DIPs (1 when left out). |
 
 These go with the text, not with the colour mode: the `light` values go with dark text and the
 `dark` values with light text, as the text colours do over the wallpaper. Top-level values go
-with both. This gives light text a shadow in place of its halo, as on the Windows desktop, and
-leaves dark text as it is:
+with both. This gives light text a weaker shadow than the built-in one and leaves dark text as it
+is:
 
 ```json
 {

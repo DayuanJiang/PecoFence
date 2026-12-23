@@ -72,9 +72,12 @@ pub struct Theme {
     pub corner_radius: f32,
     /// Title bar height in DIPs.
     pub title_height: f32,
-    /// Captions sit on bare wallpaper (a fully transparent plate): titles, tabs and labels
-    /// get the legibility halo Liquid Glass labels always have.
+    /// The text gets its edge (built in, a soft shadow: [`crate::text_shadow`]): light text on
+    /// a plate too bright for it somewhere, text in a colour the user fixed against the plate,
+    /// and all text of a fully transparent fence.
     pub text_halo: bool,
+    /// The fence is fully transparent: its text stands on the wallpaper itself.
+    pub bare: bool,
     /// The recipe the wallpaper behind the fences is blurred and tinted with (Liquid Glass
     /// refracts the result).
     pub material: MicaTint,
@@ -92,8 +95,8 @@ pub struct Theme {
     /// A theme file's title colour for fence titles and tabs without a 「标题颜色」 of their own
     /// (None = `text_primary`). It follows the backdrop like the text.
     pub title_text: Option<ColorF>,
-    /// A theme file's halo and shadow for text drawn straight over wallpaper: for dark text
-    /// (the light mode's values) and for light text (the dark mode's), see [`Self::text_fx`].
+    /// A theme file's own edge for text drawn straight over wallpaper: for dark text (the light
+    /// mode's values) and for light text (the dark mode's), see [`Self::text_fx`].
     pub text_fx: [TextFx; 2],
     /// The colour of the plate the text was last picked for (`with_quiet_text_on`): a link
     /// in the text is read against it ([`Self::link_ink`]). None where nothing was picked.
@@ -112,8 +115,8 @@ pub const BACKING_LIGHT: [f32; 3] = [243.0 / 255.0, 246.0 / 255.0, 250.0 / 255.0
 /// a plate over Windows' own light wallpaper is at 61 to 69 and stays as it is.
 const BACKING_LIGHT_UNDER: f32 = 60.0;
 
-/// The halo and soft shadow a theme file gives text over bare wallpaper (None = built in: the
-/// ¾ DIP halo of [`TextFx::HALO_WIDTH`], no shadow).
+/// The halo and soft shadow a theme file gives text over wallpaper, in place of the built-in
+/// edge ([`TextFx::NONE`]). A halo left out is the outline of [`TextFx::HALO_WIDTH`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextFx {
     pub halo: Option<ColorF>,
@@ -131,7 +134,7 @@ impl TextFx {
         shadow_blur: None,
         shadow_offset: None,
     };
-    /// The built-in halo: a four-way outline this many DIPs wide.
+    /// A theme file's halo when it sets no width: a four-way outline this many DIPs wide.
     pub const HALO_WIDTH: f32 = 0.75;
     /// A shadow's blur and downward offset (DIPs) when the theme sets only its colour.
     pub const SHADOW_BLUR: f32 = 2.0;
@@ -223,16 +226,31 @@ impl Ink {
 const INK_KEEP_DARK: f32 = 0.50;
 const INK_KEEP_LIGHT: f32 = 0.62;
 const INK_NEUTRAL: f32 = 0.56;
+/// That is the plate's mean, and a name stands on one part of it: on a plate that is bright and
+/// dark, the dark text of a bright mean could not be read on the dark part (a wallpaper's trees,
+/// 1.0 to 1.4 : 1). So dark text that has less than this on the darkest twentieth of the plate
+/// (`HARD_PART` of its 256 samples) gives way to light text, where that reads better on the
+/// brightest twentieth: its shadow leaves about `SHADOWED` of the light there. The same steps as
+/// above keep a fence from switching to and fro: the bar and the lead for a fence with dark
+/// text, with light text, and for one that has not picked yet.
+const HARD_KEEP_DARK: (f32, f32) = (4.5, 1.25);
+const HARD_KEEP_LIGHT: (f32, f32) = (5.6, 0.8);
+const HARD_NEUTRAL: (f32, f32) = (4.5, 1.0);
+const HARD_PART: usize = 12;
+const SHADOWED: f32 = 0.55;
+/// Liquid Glass: light text gets its shadow where it has less than this on the brightest
+/// twentieth of the plate, and keeps it up to the second figure.
+const EDGE_BAR: f32 = 7.0;
+const EDGE_KEEP: f32 = 8.0;
 /// Fluent: light text is weak (under about 3.9 : 1, what names and rows need) on a plate
-/// brighter than `LIGHT_TEXT_WEAK`, dark text on one darker than `DARK_TEXT_WEAK`. A fence with
-/// at least `WEAK_PLATE_SHARE` of its plate there gets the halo: a busy wallpaper, or light
-/// text kept near its threshold. Light text is kept from `LIGHT_TEXT_WEAK` up to
-/// `INK_KEEP_LIGHT`: counted from `INK_NEUTRAL` only, an even plate in between (Windows 10's
-/// own wallpaper in dark mode, brightness 0.53) had white text at 3.6 : 1 and no halo.
+/// brighter than `LIGHT_TEXT_WEAK`. A fence with at least `WEAK_PLATE_SHARE` of its plate there
+/// gets the shadow: a busy wallpaper, or light text kept near its threshold. Light text is kept
+/// from `LIGHT_TEXT_WEAK` up to `INK_KEEP_LIGHT`: counted from `INK_NEUTRAL` only, an even plate
+/// in between (Windows 10's own wallpaper in dark mode, brightness 0.53) had white text at
+/// 3.6 : 1 and no shadow.
 const LIGHT_TEXT_WEAK: f32 = INK_KEEP_DARK;
-const DARK_TEXT_WEAK: f32 = 0.40;
 const WEAK_PLATE_SHARE: f32 = 0.125;
-/// A fence that has the halo keeps it down to this share, so a fence resting or moving near
+/// A fence that has the shadow keeps it down to this share, so a fence resting or moving near
 /// the edge does not switch it with every pixel. One row or column of the 16 x 16 samples is
 /// 1/16 of the plate: under that, so a step of one row over a straight edge keeps the state.
 const WEAK_PLATE_KEEP: f32 = 0.06;
@@ -353,6 +371,35 @@ fn sample_grid(image: &crate::Image) -> impl Iterator<Item = &[u8]> {
     })
 }
 
+/// The mean colour of the `most` brightest (`brightest`) or darkest samples of the 256 of the
+/// grid over `image`. Light text is weakest on a plate's brightest part, dark text on the darkest
+/// (a wallpaper's bright ridge under one row of text is a few samples, which a mean of more
+/// hides). Every step of a plate's recipe is a straight blend, so the plate of the mean is the
+/// mean of the plates: one pass over the samples and one plate.
+fn extreme_crop(image: &crate::Image, brightest: bool, most: usize) -> [f32; 3] {
+    let mut cells = [(0u32, [0u8; 3]); 256];
+    let mut count = 0;
+    for (cell, p) in cells.iter_mut().zip(sample_grid(image)) {
+        let luma = 2126 * u32::from(p[2]) + 7152 * u32::from(p[1]) + 722 * u32::from(p[0]);
+        *cell = (luma, [p[2], p[1], p[0]]);
+        count += 1;
+    }
+    let cells = &mut cells[..count];
+    let most = count.min(most);
+    if most == 0 {
+        return [0.0; 3];
+    }
+    let part = if brightest {
+        let first = count - most;
+        cells.select_nth_unstable_by_key(first, |c| c.0);
+        &cells[first..]
+    } else {
+        cells.select_nth_unstable_by_key(most - 1, |c| c.0);
+        &cells[..most]
+    };
+    [0, 1, 2].map(|i| part.iter().map(|c| f32::from(c.1[i])).sum::<f32>() / (255.0 * most as f32))
+}
+
 /// `ink` with its lightness moved towards white or black, keeping the hue, as little as it
 /// takes to reach a contrast of 3 : 1 against `band` (WCAG's figure for large text): towards
 /// white first with `prefer_lighter` (the text around it is light), the other way when that
@@ -423,6 +470,7 @@ impl Theme {
             corner_radius: 8.0,
             title_height: TITLE_HEIGHT,
             text_halo: false,
+            bare: false,
             material: MicaTint::ACRYLIC_DARK,
             lens: Lens::BUILT_IN,
             shadow: ShadowOverride::NONE,
@@ -466,6 +514,7 @@ impl Theme {
             corner_radius: 8.0,
             title_height: TITLE_HEIGHT,
             text_halo: false,
+            bare: false,
             material: MicaTint::ACRYLIC_LIGHT,
             lens: Lens::BUILT_IN,
             shadow: ShadowOverride::NONE,
@@ -569,7 +618,8 @@ impl Theme {
     }
 
     /// Hysteresis prevents the caption and all icon labels flashing black/white while a
-    /// moving plate samples a background close to the contrast threshold.
+    /// moving plate samples a background close to the contrast threshold. The same for the
+    /// text's shadow: `text_halo` comes in as the fence had it.
     pub fn over_glass_with_previous_ink(
         self,
         image: &crate::Image,
@@ -580,26 +630,57 @@ impl Theme {
         if !self.liquid_glass || image.bgra.is_empty() {
             return self;
         }
-        let foreground = if self.prefers_dark_text(image, opacity, tint, previous_dark_text) {
-            self.ink(ThemeMode::Light)
-        } else {
-            self.ink(ThemeMode::Dark)
+        let under = |crop| self.plate_over(crop, opacity, tint);
+        let dark_text = self.prefers_dark_text(image, opacity, tint, previous_dark_text)
+            && self.dark_text_reads(image, under, previous_dark_text);
+        let mut theme = self
+            .with_ink_of(self.ink_for(dark_text))
+            .with_quiet_text_on(self.plate_color(image, opacity, tint));
+        let bar = if self.text_halo { EDGE_KEEP } else { EDGE_BAR };
+        let brightest = under(extreme_crop(image, true, HARD_PART));
+        theme.text_halo =
+            self.bare || (!dark_text && contrast_over(theme.text_primary, brightest) < bar);
+        theme
+    }
+
+    /// This style's dark or light text.
+    fn ink_for(&self, dark_text: bool) -> Ink {
+        self.ink(match dark_text {
+            true => ThemeMode::Light,
+            false => ThemeMode::Dark,
+        })
+    }
+
+    /// Whether dark text, picked for the mean of what is behind the text (`under` a crop
+    /// colour of `image`), is the better one on its hardest parts too (`HARD_KEEP_DARK`).
+    fn dark_text_reads(
+        &self,
+        image: &crate::Image,
+        under: impl Fn([f32; 3]) -> [f32; 3],
+        previous_dark_text: Option<bool>,
+    ) -> bool {
+        let (bar, lead) = match previous_dark_text {
+            Some(true) => HARD_KEEP_DARK,
+            Some(false) => HARD_KEEP_LIGHT,
+            None => HARD_NEUTRAL,
         };
-        self.with_ink_of(foreground)
-            .with_quiet_text_on(self.plate_color(image, opacity, tint))
+        let dark_text = self.ink_for(true).text_primary;
+        let dark = contrast_over(dark_text, under(extreme_crop(image, false, HARD_PART)));
+        let brightest = relative_luminance(under(extreme_crop(image, true, HARD_PART)));
+        dark >= bar || dark * lead >= 1.05 / (brightest * SHADOWED + 0.05)
     }
 
     /// A fully transparent plate (外观 → 全透明) while it is hidden: the captions sit on the
     /// wallpaper itself, so the ink is picked from the wallpaper under the fence (`image` with
     /// the material's recipe undone), with Liquid Glass's thresholds and hysteresis, and every
-    /// caption gets the halo. The plate of a dark theme over a light wallpaper is dark, and
+    /// caption gets its edge. The plate of a dark theme over a light wallpaper is dark, and
     /// the ink picked for that plate was white on the white wallpaper.
     pub fn over_bare_wallpaper(
         mut self,
         image: &crate::Image,
         previous_dark_text: Option<bool>,
     ) -> Self {
-        self.text_halo = true;
+        (self.bare, self.text_halo) = (true, true);
         if image.bgra.is_empty() {
             return self;
         }
@@ -608,38 +689,33 @@ impl Theme {
             Some(false) => INK_KEEP_LIGHT,
             None => INK_NEUTRAL,
         };
-        let foreground = if self.wallpaper_brightness(image) > threshold {
-            self.ink(ThemeMode::Light)
-        } else {
-            self.ink(ThemeMode::Dark)
-        };
-        self.with_ink_of(foreground)
+        let dark_text = self.wallpaper_brightness(image) > threshold
+            && self.dark_text_reads(image, |c| self.wallpaper_under(c), previous_dark_text);
+        self.with_ink_of(self.ink_for(dark_text))
             .with_quiet_text_on(self.wallpaper_color(image))
     }
 
     /// A fully transparent plate (外观 → 全透明) while its plate shows (the pointer over the
     /// fence, a Peek): the captions sit on the default plate, so the ink is chosen
     /// against the tinted backdrop sample (the plate the pointer reveals); every caption
-    /// keeps the halo, which it has on the bare wallpaper ([`Self::over_bare_wallpaper`]).
+    /// keeps the edge it has on the bare wallpaper ([`Self::over_bare_wallpaper`]).
     pub fn over_clear_plate(
         mut self,
         image: &crate::Image,
         tint: Option<ColorF>,
         previous_dark_text: Option<bool>,
     ) -> Self {
-        self.text_halo = true;
+        (self.bare, self.text_halo) = (true, true);
         if self.liquid_glass {
             return self.over_glass_with_previous_ink(image, 1.0, tint, previous_dark_text);
         }
         if image.bgra.is_empty() {
             return self;
         }
-        let foreground = if self.prefers_dark_text(image, 1.0, tint, previous_dark_text) {
-            self.ink(ThemeMode::Light)
-        } else {
-            self.ink(ThemeMode::Dark)
-        };
-        self.with_ink_of(foreground)
+        let under = |crop| self.plate_over(crop, 1.0, tint);
+        let dark_text = self.prefers_dark_text(image, 1.0, tint, previous_dark_text)
+            && self.dark_text_reads(image, under, previous_dark_text);
+        self.with_ink_of(self.ink_for(dark_text))
             .with_quiet_text_on(self.plate_color(image, 1.0, tint))
     }
 
@@ -649,8 +725,7 @@ impl Theme {
     /// wallpaper), with Liquid Glass's thresholds and hysteresis. A fence that has not picked
     /// yet starts from the colour mode's own ink, which therefore stays near the threshold.
     /// The plate, rim, accent and mode stay. Where part of the plate is too bright for light
-    /// text or too dark for dark text (a busy wallpaper, light text kept near its threshold)
-    /// the text also gets the halo.
+    /// text (a busy wallpaper, light text kept near its threshold) it also gets its shadow.
     pub fn over_acrylic(
         self,
         image: &crate::Image,
@@ -662,7 +737,7 @@ impl Theme {
     }
 
     /// [`Self::over_acrylic`] for a fence that picked before: `previous_halo` is whether it
-    /// had the halo then. Like the text colour, the halo keeps its state near its threshold
+    /// had the shadow then. Like the text colour, the shadow keeps its state near its threshold
     /// (on from `WEAK_PLATE_SHARE`, off under `WEAK_PLATE_KEEP`).
     pub fn over_acrylic_with_previous(
         self,
@@ -675,52 +750,50 @@ impl Theme {
         if self.liquid_glass || image.bgra.is_empty() {
             return self;
         }
-        let (brightness, bright_share, dark_share) = self.acrylic_plate_stats(image, opacity, tint);
+        let (brightness, bright_share) = self.acrylic_plate_stats(image, opacity, tint);
         let mode_dark_text = self.mode == ThemeMode::Light;
-        let threshold = if previous_dark_text.unwrap_or(mode_dark_text) {
+        let previous = previous_dark_text.unwrap_or(mode_dark_text);
+        let threshold = if previous {
             INK_KEEP_DARK
         } else {
             INK_KEEP_LIGHT
         };
-        let dark_text = brightness > threshold;
+        let under = |crop| self.plate_over(crop, opacity, tint);
+        let dark_text =
+            brightness > threshold && self.dark_text_reads(image, under, Some(previous));
         let mut theme = if dark_text == mode_dark_text {
             self
-        } else if dark_text {
-            self.with_ink_of(self.ink(ThemeMode::Light))
         } else {
-            self.with_ink_of(self.ink(ThemeMode::Dark))
+            self.with_ink_of(self.ink_for(dark_text))
         };
-        let weak_share = if dark_text { dark_share } else { bright_share };
         let needed = if previous_halo {
             WEAK_PLATE_KEEP
         } else {
             WEAK_PLATE_SHARE
         };
-        theme.text_halo |= weak_share >= needed;
+        theme.text_halo |= !dark_text && bright_share >= needed;
         theme.with_quiet_text_on(self.plate_color(image, opacity, tint))
     }
 
     /// What [`Self::over_acrylic`] decides from: the mean brightness (0..=1) of the Fluent
-    /// plate over `image`, the share of it too bright for light text and the share too dark
-    /// for dark text.
+    /// plate over `image` and the share of it too bright for light text.
     pub fn acrylic_plate_stats(
         &self,
         image: &crate::Image,
         opacity: f32,
         tint: Option<ColorF>,
-    ) -> (f32, f32, f32) {
-        let (mut sum, mut bright, mut dim, mut count) = (0.0, 0, 0, 0);
+    ) -> (f32, f32) {
+        let (mut sum, mut bright, mut count) = (0.0, 0, 0);
         for p in sample_grid(image) {
             let plate =
                 self.plate_over([p[2], p[1], p[0]].map(|c| c as f32 / 255.0), opacity, tint);
             let value = brightness(plate);
             sum += value;
             bright += (value > LIGHT_TEXT_WEAK) as u32;
-            dim += (value < DARK_TEXT_WEAK) as u32;
             count += 1;
         }
         let n = count.max(1) as f32;
-        (sum / n, bright as f32 / n, dim as f32 / n)
+        (sum / n, bright as f32 / n)
     }
 
     /// The mean colour of the plate over `image`, this fence's wallpaper crop (see
@@ -744,9 +817,13 @@ impl Theme {
     /// `fence_chrome::draw_plate` draws it. Fluent (`Backdrop::Glass`): the crop at
     /// `glass_alpha` over the real wallpaper showing through the window, which is the crop
     /// with the material's recipe ([`crate::Image::tint`]) undone. Liquid Glass's material
-    /// leaves the wallpaper as it is. Then the glass layer, the opacity veil and the tint wash.
+    /// leaves the wallpaper as it is, and one with a tint of its own (a theme file's) shows the
+    /// crop itself. Then the glass layer, the opacity veil and the tint wash.
     fn plate_over(&self, crop: [f32; 3], opacity: f32, tint: Option<ColorF>) -> [f32; 3] {
-        let wallpaper = self.wallpaper_under(crop);
+        let wallpaper = match self.liquid_glass {
+            true => crop,
+            false => self.wallpaper_under(crop),
+        };
         let glass = crate::fence_chrome::glass_alpha(opacity);
         let mut plate = [0, 1, 2].map(|i| wallpaper[i] + (crop[i] - wallpaper[i]) * glass);
         let mut layer = self.glass_layer_fill;
@@ -784,45 +861,6 @@ impl Theme {
         }
     }
 
-    /// The plate's brightest part over `image` (`brightest`), or its darkest: the plate where
-    /// the crop has the mean colour of its `most` brightest (darkest) samples of the 256 of
-    /// the grid. Light text is weakest on the brightest part, dark text on the darkest (a
-    /// wallpaper's bright ridge under one row of text is a few samples, which a mean of more
-    /// hides). Every step of the plate's recipe is a straight blend, so the plate of the mean
-    /// is the mean of the plates: one pass over the samples and one plate.
-    fn extreme_part(
-        &self,
-        image: &crate::Image,
-        opacity: f32,
-        tint: Option<ColorF>,
-        brightest: bool,
-        most: usize,
-    ) -> [f32; 3] {
-        let mut cells = [(0u32, [0u8; 3]); 256];
-        let mut count = 0;
-        for (cell, p) in cells.iter_mut().zip(sample_grid(image)) {
-            let luma = 2126 * u32::from(p[2]) + 7152 * u32::from(p[1]) + 722 * u32::from(p[0]);
-            *cell = (luma, [p[2], p[1], p[0]]);
-            count += 1;
-        }
-        let cells = &mut cells[..count];
-        let most = count.min(most);
-        if most == 0 {
-            return [0.0; 3];
-        }
-        let part = if brightest {
-            let first = count - most;
-            cells.select_nth_unstable_by_key(first, |c| c.0);
-            &cells[first..]
-        } else {
-            cells.select_nth_unstable_by_key(most - 1, |c| c.0);
-            &cells[..most]
-        };
-        let mean = [0, 1, 2]
-            .map(|i| part.iter().map(|c| f32::from(c.1[i])).sum::<f32>() / (255.0 * most as f32));
-        self.plate_over(mean, opacity, tint)
-    }
-
     /// The backing of a script or plugin fence over `image`, its wallpaper crop, for the text
     /// colour this theme has. `plate` is the theme the plate is drawn by.
     ///
@@ -834,15 +872,14 @@ impl Theme {
     /// grey text in a groove has under 4.5 : 1 on a plate of L* 68.)
     ///
     /// The weakest text is the grey text on the plate and on the fill of the chosen one of
-    /// several (`controls::texts_on_fills`).
+    /// several (`controls::texts_on_fills`). With the backing the text reads: no edge.
     pub fn with_backing_over(
-        mut self,
+        self,
         plate: &Theme,
         image: &crate::Image,
         opacity: f32,
         tint: Option<ColorF>,
     ) -> Self {
-        self.backing = ColorF::TRANSPARENT;
         if image.bgra.is_empty() {
             return self;
         }
@@ -851,11 +888,11 @@ impl Theme {
         // left the first character of a row at 4.2 : 1 over a bright arc). Dark text: 16,
         // which the L* 60 condition is set for.
         let most = if light_text { 4 } else { 16 };
-        let worst = plate.extreme_part(image, opacity, tint, light_text, most);
+        let worst = plate.plate_over(extreme_crop(image, light_text, most), opacity, tint);
         let (to, first) = match light_text {
             true => (BACKING, 0.30),
             false if lstar(worst) < BACKING_LIGHT_UNDER => (BACKING_LIGHT, 0.20),
-            false => return self,
+            false => return self.with_backing(ColorF::TRANSPARENT),
         };
         let texts = crate::fence_chrome::texts_on_fills(&self);
         let over = |under: [f32; 3], c: ColorF| {
@@ -869,16 +906,16 @@ impl Theme {
         };
         let mut steps = std::iter::once(0.0).chain((0..=13u8).map(|s| first + 0.05 * f32::from(s)));
         let a = steps.find(reads).unwrap_or(0.85).min(0.85);
-        match a > 0.0 {
-            true => self.with_backing(ColorF::new(to[0], to[1], to[2], a)),
-            false => self,
-        }
+        self.with_backing(match a > 0.0 {
+            true => ColorF::new(to[0], to[1], to[2], a),
+            false => ColorF::TRANSPARENT,
+        })
     }
 
     /// These text colours with the backing `backing` over the plate (a fence that is being
     /// dragged keeps the backing it had).
     pub fn with_backing(mut self, backing: ColorF) -> Self {
-        self.backing = backing;
+        (self.backing, self.text_halo) = (backing, self.bare);
         if let (Some(plate), true) = (self.plate, backing.a > 0.0) {
             let mix = |under: f32, top: f32| under + (top - under) * backing.a;
             self.plate = Some(ColorF::new(
@@ -985,8 +1022,8 @@ impl Theme {
     /// The theme the item names, and the titles and tabs without a 「标题颜色」 of their own,
     /// are drawn with. 「文字颜色」 白色 / 黑色 takes the text of this material's dark /
     /// light theme whatever the backdrop, also for those titles in place of a theme file's
-    /// title colour; the plate, hover and focus tokens stay as picked for it, and the halo
-    /// follows the text.
+    /// title colour; the plate, hover and focus tokens stay as picked for it. A colour that is
+    /// not the one that reads best there gets its edge.
     pub fn with_label_color(mut self, color: pecofence_core::LabelColor) -> Self {
         self.label_color = color;
         let mode = match color {
@@ -995,6 +1032,7 @@ impl Theme {
             pecofence_core::LabelColor::Black => ThemeMode::Light,
         };
         let ink = self.ink(mode);
+        self.text_halo |= (ink.text_primary.r > 0.5) != (self.text_primary.r > 0.5);
         self.text_primary = ink.text_primary;
         self.text_secondary = ink.text_secondary;
         self.text_tertiary = ink.text_tertiary;
@@ -1019,7 +1057,7 @@ impl Theme {
     }
 
     /// What the backdrop decides about the content's text: the names' colour, whether they
-    /// get a halo, and the secondary text's colour (a date, a footer, a done to-do). The content
+    /// get their edge, and the secondary text's colour (a date, a footer, a done to-do). The content
     /// is redrawn when this changes.
     pub fn label_look(&self) -> (ColorF, bool, ColorF) {
         (self.text_primary, self.text_halo, self.text_secondary)
@@ -1078,13 +1116,13 @@ impl Theme {
         }
     }
 
-    /// The theme file's halo and shadow for text in `ink`: dark text takes the light mode's,
-    /// light text the dark mode's.
+    /// The theme file's own edge for text in `ink`: dark text takes the light mode's, light text
+    /// the dark mode's. [`TextFx::NONE`]: the built-in one.
     pub fn text_fx(&self, ink: ColorF) -> TextFx {
         self.text_fx[(ink.r > 0.5) as usize]
     }
 
-    /// Light text with a halo, whatever the material: icon captions on bare wallpaper, as
+    /// Light text with its shadow, whatever the material: icon captions on bare wallpaper, as
     /// Windows draws the desktop icons (像桌面一样排列).
     pub fn desktop_ink(self) -> Self {
         let ink = self.ink(ThemeMode::Dark);
@@ -1093,23 +1131,7 @@ impl Theme {
         // colour mode's.
         theme.selection_fill = self.selection_fill;
         theme.selection_stroke = self.selection_stroke;
-        theme.text_halo = true;
-        // Light text takes `text_fx[1]`; a theme file's own effects stay.
-        if theme.text_fx[1] == TextFx::NONE {
-            let black = |a: f32| ColorF {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a,
-            };
-            theme.text_fx[1] = TextFx {
-                halo: Some(black(0.5)),
-                halo_width: Some(TextFx::HALO_WIDTH),
-                shadow: Some(black(0.9)),
-                shadow_blur: Some(TextFx::SHADOW_BLUR),
-                shadow_offset: Some(TextFx::SHADOW_OFFSET),
-            };
-        }
+        (theme.bare, theme.text_halo) = (true, true);
         theme
     }
 
@@ -1344,7 +1366,7 @@ mod tests {
         let backed = ink.with_backing_over(&dark, &image, 1.0, None);
         let (a, worst) = (
             backed.backing.a,
-            dark.extreme_part(&image, 1.0, None, true, 4),
+            dark.plate_over(extreme_crop(&image, true, 4), 1.0, None),
         );
         assert!(
             a >= 0.30 && a < 0.85 && backed.backing.r < 0.1,
@@ -1373,7 +1395,7 @@ mod tests {
         let backed = ink.with_backing_over(&light, &image, 1.0, None);
         let (a, worst) = (
             backed.backing.a,
-            light.extreme_part(&image, 1.0, None, false, 16),
+            light.plate_over(extreme_crop(&image, false, 16), 1.0, None),
         );
         assert!(a >= 0.20 && backed.backing.r > 0.9, "{:?}", backed.backing);
         assert!(a >= 0.85 || weakest(&backed, under(worst, backed.backing)) >= SECONDARY_BAR);
@@ -1419,7 +1441,7 @@ mod tests {
     }
 
     #[test]
-    fn clear_plate_picks_ink_from_the_backdrop_and_adds_a_halo() {
+    fn clear_plate_picks_ink_from_the_backdrop_and_adds_the_edge() {
         for base in [
             Theme::dark(),
             Theme::light(),
@@ -1891,7 +1913,7 @@ mod tests {
         let image = crop_of(&dark, [40, 170, 225]);
         let c = dark.plate_color(&image, 1.0, None);
         assert!(luma([c.r, c.g, c.b]) < INK_NEUTRAL);
-        let (plate, too_bright, _) = dark.acrylic_plate_stats(&image, 1.0, None);
+        let (plate, too_bright) = dark.acrylic_plate_stats(&image, 1.0, None);
         assert!(INK_NEUTRAL < plate && plate < INK_KEEP_LIGHT, "{plate}");
         assert_eq!(too_bright, 1.0);
         // The fence keeps the mode's light text (it has not crossed the keep threshold) and
@@ -1932,7 +1954,7 @@ mod tests {
         // Light mode starts from its dark text.
         let light = Theme::light();
         let mid = crop_of(&light, [80; 3]);
-        let (brightness, _, _) = light.acrylic_plate_stats(&mid, 1.0, None);
+        let (brightness, _) = light.acrylic_plate_stats(&mid, 1.0, None);
         assert!(INK_KEEP_DARK < brightness && brightness < INK_NEUTRAL);
         let kept = light.over_acrylic(&mid, 1.0, None, None);
         assert_eq!(kept.text_primary, light.text_primary);
@@ -1953,12 +1975,13 @@ mod tests {
         }
         let m = dark.acrylic_tint();
         image.tint(m.color, m.luminosity_opacity, m.noise, m.chroma);
-        let (_, bright_share, _) = dark.acrylic_plate_stats(&image, 1.0, None);
+        let (_, bright_share) = dark.acrylic_plate_stats(&image, 1.0, None);
         assert!((bright_share - 0.25).abs() < 0.07, "{bright_share}");
         let busy = dark.over_acrylic(&image, 1.0, None, None);
         assert_eq!(busy.text_primary, dark.text_primary);
         assert!(busy.text_halo);
-        // The same with dark text on a mostly bright plate.
+        // A mostly bright plate with a dark quarter: dark text could not be read there, light
+        // text with its shadow reads everywhere.
         let mut image = crate::Image::solid(32, 24, [240, 235, 230]);
         for row in 0..6 {
             for col in 0..32 {
@@ -1968,13 +1991,13 @@ mod tests {
         }
         image.tint(m.color, m.luminosity_opacity, m.noise, m.chroma);
         let busy = dark.over_acrylic(&image, 1.0, None, None);
-        assert!(busy.text_primary.r < 0.2 && busy.text_halo);
+        assert!(busy.text_primary.r > 0.9 && busy.text_halo);
         // An even plate between the two thresholds, as Windows 10's own wallpaper gives in dark
         // mode ((22,139,226) on screen, brightness 0.53). The light text is kept and white has
         // about 3.6 : 1 there; no part of the plate is over the neutral threshold, so it had
         // no halo.
         let even = crop_of(&dark, [140; 3]);
-        let (brightness, bright_share, _) = dark.acrylic_plate_stats(&even, 1.0, None);
+        let (brightness, bright_share) = dark.acrylic_plate_stats(&even, 1.0, None);
         assert!(
             LIGHT_TEXT_WEAK < brightness && brightness < INK_NEUTRAL,
             "{brightness}"
@@ -2102,6 +2125,54 @@ mod tests {
         assert!((h.a - 0x80 as f32 / 255.0 * 0.5).abs() < 1e-6);
     }
 }
+/// A wallpaper sample of 16 x 16: `rows` of grey `top`, the rest of grey `below`.
+#[cfg(test)]
+fn banded(rows: usize, top: u8, below: u8) -> crate::Image {
+    let mut image = crate::Image::solid(16, 16, [below; 3]);
+    for p in &mut image.bgra.as_chunks_mut::<4>().0[..rows * 16] {
+        p[..3].copy_from_slice(&[top; 3]);
+    }
+    image
+}
+
+#[test]
+fn glass_text_reads_on_the_dark_part_of_a_bright_wallpaper() {
+    let base = Theme::light().with_liquid_glass();
+    let pick = |image: &crate::Image, previous| {
+        let picked = base.over_glass_with_previous_ink(image, 1.0, None, previous);
+        (picked.text_primary.r < 0.5, picked.text_halo)
+    };
+    // An even light plate: dark text, which has no edge. An even dark one: light text without.
+    assert_eq!(pick(&banded(0, 0, 215), None), (true, false));
+    assert_eq!(pick(&banded(0, 0, 40), None), (false, false));
+    // A light sky over dark trees (a third of the fence): the mean is bright, and dark text
+    // could not be read over the trees. Light text, with its shadow for the sky.
+    let trees = banded(11, 205, 45);
+    assert!(luma([205.0 / 255.0; 3]) * 11.0 / 16.0 + luma([45.0 / 255.0; 3]) * 5.0 / 16.0 > 0.6);
+    for previous in [None, Some(true), Some(false)] {
+        assert_eq!(pick(&trees, previous), (false, true));
+    }
+    // A shade of the light: dark text reads there too and stays, whatever the fence had.
+    for previous in [None, Some(true), Some(false)] {
+        assert_eq!(pick(&banded(11, 225, 165), previous), (true, false));
+    }
+    // Where the two are about even, the fence keeps what it has.
+    let close = banded(11, 215, 120);
+    assert!(pick(&close, Some(true)).0 && !pick(&close, Some(false)).0);
+    // The shadow keeps its state near its bar.
+    let had = Theme {
+        text_halo: true,
+        ..base
+    };
+    let near = banded(0, 0, 86);
+    assert!(!base.over_glass(&near).text_halo && had.over_glass(&near).text_halo);
+    // A colour fixed against the plate gets its edge, the one that reads there anyway none.
+    use pecofence_core::LabelColor;
+    let light = base.over_glass(&banded(0, 0, 215));
+    assert!(light.with_label_color(LabelColor::White).text_halo);
+    assert!(!light.with_label_color(LabelColor::Black).text_halo);
+}
+
 #[test]
 fn glass_text_keeps_its_ink_near_threshold_then_switches_on_a_clear_boundary() {
     let base = Theme::light().with_liquid_glass();

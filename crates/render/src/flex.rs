@@ -741,7 +741,7 @@ impl FenceChrome {
         size: (f32, f32),
         band: (f32, f32),
         pointer: (&[((usize, usize), f32)], Option<(usize, usize)>),
-        fx: (Option<&(Brush, f32)>, &RefCell<crate::bitmaps::BitmapCache>),
+        fx: (Option<&ToolHalo>, &RefCell<crate::bitmaps::BitmapCache>),
         (painted, clip): (&mut Records, u16),
         (tops, regions, thumbs): (&mut Vec<f32>, &mut Vec<RegionDrawn>, f32),
     ) -> Result<f32> {
@@ -1175,7 +1175,7 @@ struct RowPaint<'a> {
     line_h: f32,
     hover: &'a [((usize, usize), f32)],
     pressed: Option<(usize, usize)>,
-    halo: Option<&'a (Brush, f32)>,
+    halo: Option<&'a ToolHalo>,
     bitmaps: &'a RefCell<crate::bitmaps::BitmapCache>,
     brush: &'a Brush,
 }
@@ -1283,9 +1283,8 @@ impl FenceChrome {
             let looks = (p.theme, p.px);
             return self.paint_edit(p.session, looks, (i, edit), &layout, spot, rooms, color);
         }
-        if let (Some((halo, down)), None) = (p.halo, row.color) {
-            p.session
-                .draw_text_layout(Vector2::new(spot.x, spot.y + down), &layout, halo);
+        if let (Some(halo), None) = (p.halo, row.color) {
+            halo.draw(p.session, &layout, spot);
         }
         p.brush.set_color(color);
         p.session.draw_text_layout_color(spot, &layout, p.brush);
@@ -1417,7 +1416,7 @@ impl FenceChrome {
                 let tint = with_alpha(tint.unwrap_or(color), held);
                 tints.push((m, p.session.create_solid_brush(tint)?));
             }
-            if let (Some((halo, down)), false) = (bare, row.blur) {
+            if let (Some(halo), false) = (bare, row.blur) {
                 // The halo is the fence text's: a piece in a colour of its own has none.
                 if !tints.is_empty() {
                     let clear = p.session.create_solid_brush(with_alpha(color, 0.0))?;
@@ -1425,8 +1424,7 @@ impl FenceChrome {
                         leaf.layout.set_range_brush(m.start, m.len, &clear);
                     }
                 }
-                let under = Vector2::new(spot.x, spot.y + down);
-                p.session.draw_text_layout(under, &leaf.layout, halo);
+                halo.draw(p.session, &leaf.layout, spot);
             }
             for (m, tint) in &tints {
                 leaf.layout.set_range_brush(m.start, m.len, tint);
@@ -1504,9 +1502,8 @@ impl FenceChrome {
                     let c = own.unwrap_or(color);
                     self.draw_text_blurred(p.session, &l, &shown, f, spot, c, reveal)?;
                 } else {
-                    if let (Some((halo, down)), None) = (bare, own) {
-                        p.session
-                            .draw_text_layout(Vector2::new(sx, spot.y + down), &l, halo);
+                    if let (Some(halo), None) = (bare, own) {
+                        halo.draw(p.session, &l, spot);
                     }
                     p.brush.set_color(own.unwrap_or(color));
                     p.session.draw_text_layout_color(spot, &l, p.brush);

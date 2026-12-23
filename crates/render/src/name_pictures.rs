@@ -1,7 +1,6 @@
-//! The name of an icon, with its halo, kept as a picture between draws. Over Liquid Glass and
-//! on a fully transparent fence a name is drawn five times (the halo four ways, then the ink):
-//! 36 of the 40 µs an icon took, on every frame of a hover fade, a roll or a drag over the
-//! fence. Each name is drawn once into a page of pictures and copied from there afterwards.
+//! The name of an icon, with its edge, kept as a picture between draws. With a theme file's halo
+//! a name is drawn five times (the halo four ways, then the ink): 36 of the 40 µs an icon took,
+//! on every frame of a hover fade, a roll or a drag over the fence; with a shadow, twice. Each name is drawn once into a page of pictures and copied from there afterwards.
 //! The copy is what drawing the name again gives, pixel for pixel: the picture is made at the
 //! same part of a pixel, with the brushes' colours and the text settings of the drawing it
 //! stands in for, and the caller uses it only where nothing lies under the name.
@@ -27,6 +26,7 @@
 //! names (the first draw of a large fence) draws the others as text, as before.
 
 use crate::gpu_bindings as b;
+use crate::text_shadow::{TextShadow, TextShadows};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use windows_canvas::{ColorF, DrawingSession, Matrix3x2, TextFormat, TextLayout, Vector2};
@@ -104,14 +104,21 @@ struct Waiting {
     origin: Vector2,
     placed: Matrix3x2,
     ink: ColorF,
-    halo: Option<(ColorF, f32)>,
+    edge: NameEdge,
+}
+
+/// What a name is drawn over: its soft shadow, then its halo (colour and width).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NameEdge {
+    pub shadow: Option<TextShadow>,
+    pub halo: Option<(ColorF, f32)>,
 }
 
 struct Name {
     text: String,
     /// Holds the format, so its address stays its name while the picture lives.
     format: TextFormat,
-    look: [u32; 14],
+    look: [u32; 20],
     page: u32,
     /// The picture's pixels on its page.
     source: b::D2D_RECT_F,
@@ -160,8 +167,8 @@ impl NamePictures {
         self.waiting.clear();
     }
 
-    /// Draws `name`, its layout box's top left at `origin`, in `ink` over its halo (`halo`:
-    /// colour and width) from its picture. A name without a picture waits for one when
+    /// Draws `name`, its layout box's top left at `origin`, in `ink` over its `edge` from
+    /// its picture. A name without a picture waits for one when
     /// `may_wait` (the caller calls [`Self::make`] and draws it again); otherwise, and when no
     /// picture can be had (a transform that is more than a shift, a name larger than a page,
     /// `MAX_NEW` new names in this frame already, no page to spare, a device that cannot
@@ -172,7 +179,7 @@ impl NamePictures {
         name: NameText<'_>,
         origin: Vector2,
         ink: ColorF,
-        halo: Option<(ColorF, f32)>,
+        edge: NameEdge,
         may_wait: bool,
     ) -> Drawn {
         let Ok(context) = session.raw().cast::<b::ID2D1DeviceContext>() else {
@@ -185,7 +192,7 @@ impl NamePictures {
         if self.failed_on == Some(id) {
             return Drawn::No;
         }
-        match self.try_draw(&context, device, name, origin, ink, halo, may_wait) {
+        match self.try_draw(&context, device, name, origin, ink, edge, may_wait) {
             Ok(drawn) => drawn,
             Err(error) => {
                 self.fail(id, &error);
@@ -194,8 +201,8 @@ impl NamePictures {
         }
     }
 
-    /// Draws the pictures of the names that wait, all in one go.
-    pub fn make(&mut self, session: &DrawingSession<'_>) {
+    /// Draws the pictures of the names that wait, all in one go (their shadows from `shadows`).
+    pub fn make(&mut self, session: &DrawingSession<'_>, shadows: &mut TextShadows) {
         let waiting = std::mem::take(&mut self.waiting);
         let (Ok(context), Some(device)) = (
             session.raw().cast::<b::ID2D1DeviceContext>(),
@@ -206,7 +213,7 @@ impl NamePictures {
         if waiting.is_empty() {
             return;
         }
-        match device.render(&context, &waiting) {
+        match device.render(&context, &waiting, shadows) {
             Ok(()) => self
                 .names
                 .extend(waiting.into_iter().map(|w| (w.key, w.name))),
@@ -230,7 +237,7 @@ impl NamePictures {
         name: NameText<'_>,
         origin: Vector2,
         ink: ColorF,
-        halo: Option<(ColorF, f32)>,
+        edge: NameEdge,
         may_wait: bool,
     ) -> Result<Drawn> {
         // The fences draw with a transform that scales to the screen's DPI and shifts to the
@@ -276,7 +283,13 @@ impl NamePictures {
         );
         let ((px, step_x), (py, step_y)) = (split(at.0), split(at.1));
         let m = name.layout.metrics();
-        let (halo_color, halo_w) = halo.unwrap_or((ColorF::TRANSPARENT, 0.0));
+        let (halo_color, halo_w) = edge.halo.unwrap_or((ColorF::TRANSPARENT, 0.0));
+        let shadow = edge.shadow.unwrap_or(TextShadow {
+            color: ColorF::TRANSPARENT,
+            blur: 0.0,
+            offset: 0.0,
+            layers: 0,
+        });
         let look = [
             m.layout_width,
             m.layout_height,
@@ -292,6 +305,12 @@ impl NamePictures {
             halo_color.b,
             halo_color.a,
             halo_w,
+            shadow.color.r,
+            shadow.color.g,
+            shadow.color.b,
+            shadow.color.a,
+            shadow.blur * f32::from(shadow.layers),
+            shadow.offset,
         ]
         .map(f32::to_bits);
         let (text, format) = (name.text, name.format.raw().as_raw() as usize);
@@ -312,8 +331,8 @@ impl NamePictures {
             {
                 return Ok(Drawn::No);
             }
-            // The halo's reach; a little more holds glyph overhangs.
-            let pad = halo_w.ceil() + 2.0;
+            // The edge's reach; a little more holds glyph overhangs.
+            let pad = halo_w.ceil().max(shadow.reach()) + 2.0;
             let phase = (at.0 - px, at.1 - py);
             let x0 = ((m.left - pad) * scale + phase.0).floor();
             let y0 = ((m.top - pad) * scale + phase.1).floor();
@@ -349,7 +368,7 @@ impl NamePictures {
                     ..placed
                 },
                 ink,
-                halo,
+                edge,
             });
             return Ok(Drawn::Waits);
         }
@@ -500,7 +519,12 @@ impl Device {
     /// Draws the pictures of `waiting` into their places, as `like` (the context they will
     /// be copied to) draws text: its DPI, its text smoothing and its text settings. One
     /// begin and end of drawing for each page they are on.
-    fn render(&mut self, like: &b::ID2D1DeviceContext, waiting: &[Waiting]) -> Result<()> {
+    fn render(
+        &mut self,
+        like: &b::ID2D1DeviceContext,
+        waiting: &[Waiting],
+        shadows: &mut TextShadows,
+    ) -> Result<()> {
         let maker = match &mut self.maker {
             Some(maker) => maker,
             none => none.insert(Maker::new(&self.device)?),
@@ -545,7 +569,15 @@ impl Device {
                 context.PushAxisAlignedClip(&clip, b::D2D1_ANTIALIAS_MODE_ALIASED);
                 context.Clear(Some(&color(ColorF::TRANSPARENT)));
                 context.SetTransform(&w.placed);
-                if let Some((halo, width)) = w.halo {
+                if let Some(shadow) = w.edge.shadow {
+                    let caption = NameText {
+                        layout: &w.layout,
+                        text: &w.name.text,
+                        format: &w.name.format,
+                    };
+                    shadows.draw_on(context, caption, w.origin, shadow);
+                }
+                if let Some((halo, width)) = w.edge.halo {
                     maker.halo.SetColor(&color(halo));
                     let (ways, n) = halo_ways(width);
                     for (dx, dy) in &ways[..n] {
@@ -622,8 +654,11 @@ mod tests {
         ColorF::new(0.1, 0.1, 0.1, 0.9)
     }
 
-    fn halo() -> Option<(ColorF, f32)> {
-        Some((ColorF::new(1.0, 1.0, 1.0, 0.55), 0.75))
+    fn edge() -> NameEdge {
+        NameEdge {
+            halo: Some((ColorF::new(1.0, 1.0, 1.0, 0.55), 0.75)),
+            shadow: Some(TextShadow::built_in(true, 1.0)),
+        }
     }
 
     fn label_format() -> TextFormat {
@@ -633,9 +668,17 @@ mod tests {
             .with_word_wrapping(WordWrapping::Wrap)
     }
 
-    /// The name the way `FenceChrome::draw_caption` draws it: the halo four ways, then the ink.
-    fn as_text(s: &DrawingSession<'_>, layout: &TextLayout, origin: Vector2) {
-        let (color, width) = halo().unwrap();
+    /// The name the way `FenceChrome::draw_caption` draws it: the shadow, the halo four ways,
+    /// then the ink.
+    fn as_text(
+        s: &DrawingSession<'_>,
+        shadows: &mut TextShadows,
+        name: NameText<'_>,
+        origin: Vector2,
+    ) {
+        let layout = name.layout;
+        shadows.draw(s, name, origin, edge().shadow.unwrap());
+        let (color, width) = edge().halo.unwrap();
         let brush = s.create_solid_brush(color).unwrap();
         let (ways, n) = halo_ways(width);
         for (dx, dy) in &ways[..n] {
@@ -661,6 +704,7 @@ mod tests {
             format: &format,
         };
         let mut names = NamePictures::default();
+        let mut shadows = TextShadows::default();
         // As a fence draws at 100 % and at 150 %: scaled to the screen and moved to its place
         // on the surface. On a whole pixel and at two other parts of one.
         for zoom in [1.0, 1.5] {
@@ -678,7 +722,7 @@ mod tests {
                     .draw(|s| {
                         s.clear(ColorF::TRANSPARENT);
                         s.set_transform(&placed);
-                        as_text(s, &layout, origin);
+                        as_text(s, &mut shadows, name, origin);
                         Ok(())
                     })
                     .unwrap();
@@ -691,10 +735,10 @@ mod tests {
                             s.clear(ColorF::TRANSPARENT);
                             s.set_transform(&placed);
                             names.next_frame();
-                            assert_eq!(names.draw(s, name, origin, ink(), halo(), true), first);
+                            assert_eq!(names.draw(s, name, origin, ink(), edge(), true), first);
                             if first == Drawn::Waits {
-                                names.make(s);
-                                let again = names.draw(s, name, origin, ink(), halo(), false);
+                                names.make(s, &mut shadows);
+                                let again = names.draw(s, name, origin, ink(), edge(), false);
                                 assert_eq!(again, Drawn::Yes);
                             }
                             Ok(())
@@ -717,7 +761,7 @@ mod tests {
             .draw(|s| {
                 names.next_frame();
                 let white = ColorF::new(1.0, 1.0, 1.0, 1.0);
-                let drawn = names.draw(s, name, Vector2::new(10.0, 8.0), white, halo(), true);
+                let drawn = names.draw(s, name, Vector2::new(10.0, 8.0), white, edge(), true);
                 assert_eq!(drawn, Drawn::Waits);
                 Ok(())
             })
@@ -732,6 +776,7 @@ mod tests {
         let format = label_format();
         let origin = Vector2::new(4.0, 4.0);
         let mut names = NamePictures::default();
+        let mut shadows = TextShadows::default();
         let mut waits = Vec::new();
         // 40 new names a frame: MAX_NEW get a picture, the others are for the caller to draw.
         for frame in 0..40 {
@@ -747,14 +792,14 @@ mod tests {
                             text: &text,
                             format: &format,
                         };
-                        match names.draw(s, name, origin, ink(), halo(), true) {
+                        match names.draw(s, name, origin, ink(), edge(), true) {
                             Drawn::Waits => waiting += 1,
                             Drawn::No => {}
                             Drawn::Yes => panic!("{text} has no picture yet"),
                         }
                     }
                     waits.push(waiting);
-                    names.make(s);
+                    names.make(s, &mut shadows);
                     Ok(())
                 })
                 .unwrap();
@@ -780,7 +825,7 @@ mod tests {
                         text,
                         format: &format,
                     };
-                    assert_eq!(names.draw(s, name, origin, ink(), halo(), false), drawn);
+                    assert_eq!(names.draw(s, name, origin, ink(), edge(), false), drawn);
                 }
                 Ok(())
             })
@@ -799,10 +844,10 @@ mod tests {
                     format: &format,
                 };
                 assert_eq!(
-                    names.draw(s, name, origin, ink(), halo(), true),
+                    names.draw(s, name, origin, ink(), edge(), true),
                     Drawn::Waits
                 );
-                names.make(s);
+                names.make(s, &mut shadows);
                 Ok(())
             })
             .unwrap();

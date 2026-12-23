@@ -531,7 +531,7 @@ impl FenceViewState {
             return self.theme;
         }
         if self.bare() {
-            // 像桌面一样排列: white captions with a halo, as Windows draws desktop icons.
+            // 像桌面一样排列: white captions with a shadow, as Windows draws desktop icons.
             return self.theme.desktop_ink();
         }
         // Over a live wallpaper's frames the text follows the picture as it is now.
@@ -573,20 +573,41 @@ impl FenceViewState {
             }
             None if self.is_clear() => Theme {
                 text_halo: true,
+                bare: true,
                 ..self.theme
             },
             Some(image) if self.theme.liquid_glass => {
                 // The GPU renders a complete wallpaper-backed material, so floating
                 // fences do not expose application text through a transparent centre.
-                let theme = self.theme;
+                let previous = self.glass_dark_text.get();
+                let theme = Theme {
+                    text_halo: self.plate_halo.get(),
+                    ..self.theme
+                };
                 let foreground = theme.over_glass_with_previous_ink(
                     image,
                     self.material_opacity(),
                     self.style.tint,
-                    self.glass_dark_text.get(),
+                    previous,
                 );
-                self.glass_dark_text
-                    .set(Some(foreground.text_primary.r < 0.5));
+                let dark_text = foreground.text_primary.r < 0.5;
+                let halo = foreground.text_halo;
+                if previous != Some(dark_text) || theme.text_halo != halo {
+                    tracing::debug!(
+                        fence = %self.title,
+                        mean = ?self.theme.plate_color(
+                            image,
+                            self.material_opacity(),
+                            self.style.tint
+                        ),
+                        ?previous,
+                        dark_text,
+                        halo,
+                        "text colour picked from the glass"
+                    );
+                }
+                self.glass_dark_text.set(Some(dark_text));
+                self.plate_halo.set(halo);
                 foreground
             }
             Some(image) => {
@@ -613,13 +634,12 @@ impl FenceViewState {
                     foreground = self.theme;
                 }
                 if previous != Some(dark_text) || previous_halo != halo {
-                    let (brightness, bright_share, dark_share) =
+                    let (brightness, bright_share) =
                         self.theme.acrylic_plate_stats(image, opacity, tint);
                     tracing::debug!(
                         fence = %self.title,
                         brightness,
                         bright_share,
-                        dark_share,
                         opacity,
                         ?previous,
                         dark_text,
