@@ -102,6 +102,9 @@ pub struct Theme {
     /// behind dark text where it has a dark one, as strong as the weakest text needs there
     /// ([`Self::with_backing_over`]).
     pub backing: ColorF,
+    /// The text is a web plugin's page: the browser draws it, without the shadow light text has
+    /// everywhere else.
+    pub page: bool,
 }
 
 /// The colours of the backing: behind light text (#101826) and behind dark text (#F3F6FA).
@@ -229,10 +232,11 @@ const INK_NEUTRAL: f32 = 0.56;
 /// `SHADOWED` of the light there. A part is `HARD_PART` of the plate's 256 samples, about what
 /// one name covers in a small fence (with 12, the trees under two names of ten did not count).
 /// So that a fence does not switch to and fro: dark text gives way where light text is better by
-/// a quarter, and a fence with light text takes dark text again where that reads everywhere.
+/// a quarter, and a fence with light text takes dark text again where that is as much better or
+/// reads everywhere.
 /// (A see-through fence of files asks none of this: [`Theme::with_white_text`].)
 const HARD_KEEP_DARK: (f32, f32) = (4.5, 1.25);
-const HARD_KEEP_LIGHT: (f32, f32) = (5.6, 0.0);
+const HARD_KEEP_LIGHT: (f32, f32) = (5.6, 0.8);
 const HARD_NEUTRAL: (f32, f32) = (4.5, 1.0);
 const HARD_PART: usize = 4;
 const SHADOWED: f32 = 0.55;
@@ -462,6 +466,7 @@ impl Theme {
             text_fx: [TextFx::NONE; 2],
             plate: None,
             backing: ColorF::TRANSPARENT,
+            page: false,
         }
     }
 
@@ -505,6 +510,7 @@ impl Theme {
             text_fx: [TextFx::NONE; 2],
             plate: None,
             backing: ColorF::TRANSPARENT,
+            page: false,
         }
     }
 
@@ -663,6 +669,10 @@ impl Theme {
         under: impl Fn([f32; 3]) -> [f32; 3],
         previous_dark_text: Option<bool>,
     ) -> bool {
+        // (A page's light text has no shadow: the mean decides, dark text on a bright one.)
+        if self.page {
+            return true;
+        }
         let (bar, lead) = match previous_dark_text {
             Some(true) => HARD_KEEP_DARK,
             Some(false) => HARD_KEEP_LIGHT,
@@ -745,7 +755,7 @@ impl Theme {
         };
         let under = |crop| self.plate_over(crop, opacity, tint);
         let dark_text =
-            brightness > threshold && self.dark_text_reads(image, under, Some(previous));
+            brightness > threshold && self.dark_text_reads(image, under, previous_dark_text);
         let theme = if dark_text == mode_dark_text {
             self
         } else {
@@ -1928,9 +1938,19 @@ mod tests {
         let mut image = banded([235; 3], [28; 3]);
         image.tint(m.color, m.luminosity_opacity, m.noise, m.chroma);
         assert!(dark.plate_brightness(&image, 1.0, None) > INK_KEEP_LIGHT);
+        // (A web plugin's page has no shadow under light text: its mean decides.)
+        let page = Theme { page: true, ..dark };
         for previous in [None, Some(true), Some(false)] {
             let picked = dark.over_acrylic(&image, 1.0, None, previous);
             assert!(picked.text_primary.r > 0.9);
+            let picked = page.over_acrylic(&image, 1.0, None, previous);
+            assert!(picked.text_primary.r < 0.2);
+        }
+        // A dark part on which dark text is fair and better than light text on the bright part:
+        // dark text, also at the first pick in dark mode and after light text.
+        for previous in [None, Some(true), Some(false)] {
+            let picked = dark.over_acrylic(&banded([205; 3], [110; 3]), 1.0, None, previous);
+            assert!(picked.text_primary.r < 0.2, "{previous:?}");
         }
     }
 
