@@ -1393,6 +1393,7 @@ impl App {
                 {
                     a.end_hover_front(w.hwnd());
                 }
+                self.sync_dock_edges();
                 self.schedule_save();
             }
             FenceProp::Dock(side) => self.set_fence_dock(fence, side),

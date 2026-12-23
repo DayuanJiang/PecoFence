@@ -4052,10 +4052,13 @@ impl AppState {
         self.set_fence_field(id, |f| &mut f.expand_upward, on);
     }
 
+    /// Docked, 悬停展开时显示在窗口前面 is on until it is switched off: a window that covers the
+    /// edge covers the strip too. No longer docked, the fence is as others are, without it.
     pub fn set_dock(&mut self, id: FenceId, side: Option<pecofence_core::HorizontalAnchor>) {
         if let Some(f) = self.fence_mut(id)
             && f.dock.is_some() != side.is_some()
         {
+            f.raise_on_hover = side.is_some();
             // Its strip begins where the fence did.
             f.dock_y = side.map_or(0.0, |_| f.geometry.y);
         }

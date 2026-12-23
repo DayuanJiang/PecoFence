@@ -852,6 +852,8 @@ pub enum Command {
     EndHoverRaise(HWND),
     /// End the temporary placement above normal windows when the fence leaves the top edge.
     EndHoverFront(HWND),
+    /// The pointer rested at the edge of the screen over the strip of this docked fence.
+    DockEdgeRested(FenceId),
     /// A docked fence was shown or hidden.
     DockedShown,
     /// A zoom ended (`fence_window/zoom.rs`): the fence's auto height, which waited, is

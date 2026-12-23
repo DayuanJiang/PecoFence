@@ -224,6 +224,7 @@ impl App {
                 Err(e) => tracing::error!(title = %fence.title, error = %e, "fence window failed"),
             }
         }
+        self.sync_dock_edges();
         // A window kept across a merge or a layout switch may now belong to other desktops.
         self.apply_desktop_visibility("windows synced");
     }
@@ -1300,7 +1301,9 @@ impl App {
             && self.fences.iter().any(|(id, window)| {
                 window.hwnd() == hwnd
                     && self.state.fence(*id).is_some_and(|f| f.raise_on_hover)
-                    && window.hover_expanded_by_pointer()
+                    // (A file dragged to the edge of the screen opens a docked fence there.)
+                    && (window.hover_expanded_by_pointer()
+                        || window.dock().is_some() && window.hover_expanded())
             })
     }
 

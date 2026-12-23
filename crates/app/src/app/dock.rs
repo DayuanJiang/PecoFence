@@ -1,14 +1,17 @@
 //! Docking a fence at the left or right edge of the screen (停靠到屏幕两侧): which place it
-//! gets there and what ends it. How it looks
+//! gets there, what ends it, and how it opens over a window that covers the edge. How it looks
 //! and opens is `fence_window/dock.rs`; the rects here are the layout's, flush with the edge,
 //! with the strip's top as their top.
 
 use super::*;
+use crate::edge_strip::{EdgeEvent, EdgeStrip, filled_by_a_program};
 use pecofence_core::HorizontalAnchor;
 use pecofence_render::fence_chrome::{DOCK_GAP, DOCK_STRIP_W};
 
 /// A fence let go this near (DIPs) to a side edge of its screen lies on it.
 const NEAR_EDGE: f32 = 10.0;
+/// How much of the edge (px) notices a pointer over another window.
+const EDGE_PX: i32 = 2;
 
 fn area_rect(wa: &WorkArea) -> RECT {
     RECT {
@@ -287,7 +290,8 @@ impl App {
     }
 
     /// Strips of one edge that lie on each other (a longer name, a smaller screen, another
-    /// monitor's fences) move apart, the lower ones down as far as there is room.
+    /// monitor's fences) move apart, the lower ones down as far as there is room. Then what
+    /// notices the pointer at the edge follows them.
     pub(super) fn arrange_strips(&mut self) {
         let mut strips: Vec<(FenceId, RECT, RECT, i32)> = (self.state.host_fences().iter())
             .filter(|f| f.dock.is_some())
@@ -334,5 +338,82 @@ impl App {
             };
             self.record_bounds(*id, to, rolled, h, "strips moved apart");
         }
+        self.sync_dock_edges();
+    }
+
+    /// What notices the pointer at the edge lies over each strip whose fence opens above other
+    /// windows (悬停展开时显示在窗口前面).
+    pub(super) fn sync_dock_edges(&mut self) {
+        let roll_up = &self.state.config.settings.roll_up;
+        let hovers = roll_up.hover_peek && !roll_up.click_to_expand;
+        let want: HashMap<FenceId, RECT> = (self.state.host_fences().iter())
+            .filter(|f| hovers && f.raise_on_hover)
+            .filter_map(|f| {
+                let mut r = self.fences.get(&f.id)?.strip_rect()?;
+                match f.dock? {
+                    HorizontalAnchor::Left => r.right = r.left + EDGE_PX,
+                    HorizontalAnchor::Right => r.left = r.right - EDGE_PX,
+                }
+                Some((f.id, r))
+            })
+            .collect();
+        self.dock_edges.retain(|id, (r, _)| want.get(id) == Some(r));
+        for (id, r) in want {
+            let Some(w) = (self.fences.get(&id)).filter(|_| !self.dock_edges.contains_key(&id))
+            else {
+                continue;
+            };
+            let queue = self.queue.clone();
+            let tell = move |e| {
+                if e == EdgeEvent::Rested {
+                    queue.push(Command::DockEdgeRested(id));
+                }
+            };
+            match EdgeStrip::create(r, tell, w.drop_handler(&self.ctx)) {
+                Ok(edge) => {
+                    self.dock_edges.insert(id, (r, edge));
+                }
+                Err(error) => tracing::warn!(%error, "nothing notices the pointer at the edge"),
+            }
+        }
+        self.show_dock_edges();
+    }
+
+    /// Out of the way of a program that fills the screen, and of a fence that is not shown.
+    pub(super) fn show_dock_edges(&self) {
+        for (id, (r, edge)) in &self.dock_edges {
+            let shown = (self.fences.get(id)).is_some_and(|w| desktop::is_visible(w.hwnd()));
+            edge.show(shown && !self.edge_is_filled(r));
+        }
+    }
+
+    fn edge_is_filled(&self, r: &RECT) -> bool {
+        monitors::query(monitors::monitor_from_point(r.left, r.top))
+            .is_some_and(|m| filled_by_a_program(&m.bounds))
+    }
+
+    pub(super) fn dock_edge_rested(&mut self, id: FenceId) {
+        if let (Some(w), Some((r, _))) = (self.fences.get(&id), self.dock_edges.get(&id))
+            && !self.edge_is_filled(r)
+        {
+            w.open_from_edge();
+        }
+    }
+
+    /// The other docked fences of the edge that the one in `hwnd` is docked at: they come above
+    /// the windows with it.
+    pub(super) fn strips_beside(&self, hwnd: HWND) -> Vec<HWND> {
+        let place = |w: &FenceWindow| w.strip_rect().map(|s| s.left);
+        let Some(here) = (self.fences.values())
+            .find(|w| w.hwnd() == hwnd)
+            .and_then(place)
+        else {
+            return Vec::new();
+        };
+        (self.fences.values())
+            .filter(|w| w.hwnd() != hwnd && place(w) == Some(here))
+            .map(|w| w.hwnd())
+            .filter(|h| desktop::is_visible(*h))
+            .collect()
     }
 }

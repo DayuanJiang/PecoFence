@@ -709,6 +709,22 @@ impl FenceWindow {
         glides
     }
 
+    /// The pointer rested at the edge of the screen over the strip, which another window may
+    /// cover: the fence opens as from a pointer that rests on the strip.
+    pub fn open_from_edge(&self) {
+        self.with_view(|v| {
+            if v.strip_shows()
+                && v.rolled_up
+                && !v.peek_blocked
+                && v.roll_anim.is_none()
+                && !v.retired
+                && desktop::is_visible(v.hwnd)
+            {
+                v.hover_open();
+            }
+        });
+    }
+
     /// `settle_rolled_size` of a docked fence: its strip, as high as its name needs now.
     pub(super) fn settle_strip(&self) -> Option<RECT> {
         let mut at = None;
