@@ -810,6 +810,7 @@ impl ShadowWindow {
             )
             .bounds(0, 0, 1, 1)
             .create(handler)?;
+        crate::desktop_peek::window_made(window.hwnd());
         Ok(Self {
             grab,
             window,

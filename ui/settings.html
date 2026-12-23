@@ -943,6 +943,7 @@
           </div></div>
       <div class="card"><div class="l"><span class="ic">&#xE7C4;</span><div><div class="t">显示桌面 (Win+D) 时</div></div></div>
         <select data-bind="showDesktop"><option value="keepVisible">保持栅栏可见</option><option value="hideWithDesktop">随桌面隐藏</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xE7B3;</span><div><div class="t">预览桌面 (Win+逗号) 时保持栅栏可见</div><div class="s keep">窗口暂时变透明、露出桌面时，栅栏留在屏幕上。打开后，切换虚拟桌面的动画里看不到栅栏，动画结束后才出现</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="keepInDesktopPeek"></div></div>
       <h3>收起与展开</h3>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE70D;</span><div><div class="t" id="rollExpandTitle">收起的栅栏怎么展开</div><div class="s">停在上面展开的栅栏，鼠标移开后自动收起；单击标题展开的，再单击标题收起；不管选哪种，双击标题或点折叠箭头都能展开和收起</div></div></div>
@@ -1724,6 +1725,7 @@
     ['[data-bind="quickHide.enabled"]', t("搜索别名\x04一键隐藏|快速隐藏|隐藏全部")],
     ['#wdHotkey', t("搜索别名\x04看桌面|热键|组合键")],
     ['[data-bind=showDesktop]', t("搜索别名\x04最小化|显示桌面")],
+    ['[data-bind=keepInDesktopPeek]', t("搜索别名\x04Aero Peek|速览桌面|窗口透明|任务栏缩略图")],
     ['#rollExpand', t("搜索别名\x04折叠|卷起|收缩|悬停展开|点击展开")],
     // Its name up to 0.5.6.
     ['[data-bind="rollUp.hoverSpeed"]', t("展开快慢")],

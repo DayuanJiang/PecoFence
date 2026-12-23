@@ -17,7 +17,7 @@ const fixture = {
   locale: 'zh-CN', translations: {},
   settings: {
     language: 'zh-CN', idleOpacity: 1, newFences: null,
-    autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, desktopMenuNewFence: true, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
+    autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, desktopMenuNewFence: true, keepInDesktopPeek: false, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
     showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 'followTheme', labelSize: 'normal', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
@@ -2438,6 +2438,20 @@ async function runTests() {
     const found = [...doc.querySelectorAll('#settingsSearchList [role=option] b')].map(b => b.textContent);
     assert(found.includes('悬停等待时间'), 'Found by the old name: ' + found.join());
     box.value = ''; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
+  });
+  await test('预览桌面时保持栅栏可见 stands under 显示桌面 (Win+D) 时, is off, posts, says what it costs and is found by Aero Peek (GitHub #275)', async () => {
+    const box = doc.querySelector('[data-bind=keepInDesktopPeek]'), card = box.closest('.card');
+    assert(card.previousElementSibling === doc.querySelector('[data-bind=showDesktop]').closest('.card'), 'Not under 显示桌面 (Win+D) 时');
+    assert(box.getAttribute('aria-checked') === 'false', 'On by default');
+    assert(card.querySelector('.s').textContent.includes('切换虚拟桌面的动画里看不到栅栏'), 'The cost is not said');
+    box.click(); await settle();
+    assert(current().settings.keepInDesktopPeek === true && box.getAttribute('aria-checked') === 'true', 'The switch did not post');
+    box.click(); await settle();
+    const search = doc.getElementById('settingsSearch');
+    search.value = 'aero peek'; search.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
+    const found = [...doc.querySelectorAll('#settingsSearchList [role=option] b')].map(b => b.textContent);
+    assert(found.includes('预览桌面 (Win+逗号) 时保持栅栏可见'), 'Found by Aero Peek: ' + found.join());
+    search.value = ''; search.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
   });
   await test('悬停等待时间 shows while a rolled fence expands on hover or tabs switch on hover', async () => {
     const card = doc.getElementById('hoverSpeedCard'), tabs = doc.querySelector('[data-bind="rollUp.switchTabOnHover"]');

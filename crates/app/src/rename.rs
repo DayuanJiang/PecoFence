@@ -13,7 +13,7 @@ use pecofence_platform::{HWND, RECT, datepick, desktop, dwm, edit, monitors, msg
 use pecofence_render::ColorF;
 use std::cell::RefCell;
 
-const RENAME_CLASS: &str = "PecoFence.Rename";
+pub const RENAME_CLASS: &str = "PecoFence.Rename";
 /// The popup's note to itself that its date and time picker lost the keyboard or closed its
 /// calendar.
 const PICKER_LEFT: u32 = msg::WM_APP + 1;
@@ -1010,6 +1010,7 @@ fn begin_rename_at(
             .ok()
     });
     let Some(window) = created else { return };
+    crate::desktop_peek::window_made(window.hwnd());
     let ctl = match item_box {
         // A plugin's box of several lines: the note editor's control.
         Some(b) if b.breaks => edit::EditControl::create_multiline(
