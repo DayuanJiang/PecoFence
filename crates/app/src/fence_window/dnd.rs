@@ -2342,7 +2342,8 @@ impl FenceViewState {
         {
             // A rolled fence is one title-bar target: any position within it keeps the dwell.
             self.drag_peek_armed = true;
-            window::set_timer(self.hwnd, TIMER_DRAG_PEEK, self.behavior.hover_open_ms());
+            let ms = self.behavior.open_wait_ms(self.dock.is_some());
+            window::set_timer(self.hwnd, TIMER_DRAG_PEEK, ms);
         }
     }
 

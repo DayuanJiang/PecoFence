@@ -10,15 +10,18 @@
 #   I  with 收起时缩到标题的宽度: docked from the narrow row, hover, the setting switched, a restart, undocked
 #   J  long and Latin names, strips that move apart, from one strip to the next, the strip of an open fence
 #   K  a maximised window over the edge: opened from there, presses, the switch, a full-screen program, a file
+#   P  the waits (悬停等待时间 短, 默认, 长), and what opens nothing: a pointer that passes along the strips or
+#      goes to the edge and back, slowly and fast, in sight and under a window; the window's scroll bar
 #   L  show desktop, virtual desktops, a group dragged with a strip in it, a taskbar that hides itself
 #   H  (free-placement.sh, which can change the screen) another resolution and another scale while docked
 #   G  双击隐藏, 速览, a search in it; a restart with the strip and with it open; dock-top and fence move
 # --var Scale=150 runs at 150 % (free-placement.sh --part ... --steps side-dock.ps1 --var Scale=150).
 # Not in 0.5.6: there `fence set dock` is refused and every part fails at its first check.
 if (-not $Scale) { $Scale = 100 }
-if (-not $Part) { $Part = 'ABCDEFGIJKL' }
+if (-not $Part) { $Part = 'ABCDEFGIJKLP' }
 $Zoom = [int]$Scale / 100
 function S($v) { return [int]($v * $Zoom) }
+Add-Type -Namespace '' -Name Sdp -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string t); [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);'
 function FWin($t) { return [G]::FindWindowW('PecoFence.Fence', $t) }
 # (ItemPt has the rows of 100 %.)
 function IconPt($t, $n) { $p = ItemPt $t $n; $y = (FenceGet $t).windowRect.y; return @($p[0], ($y + (S ($p[1] - $y)))) }
@@ -500,6 +503,81 @@ if ($Part -match 'K') {
   Check 'K and it is under the window again' ((At 工作) -match '^0,' -and (ClassAt (S 8) $y) -notmatch 'PecoFence') "$(At 工作), $(ClassAt (S 8) $y)"
   NoPad
   Pf item move '合影.jpg' --to 照片 2>$null | Out-Null
+}
+
+if ($Part -match 'P') {
+  Add-Type @'
+using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading;
+public static class Ps {
+  [StructLayout(LayoutKind.Sequential)] struct RC { public int L, T, R, B; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RC r);
+  [DllImport("user32.dll")] static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+  [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+  static void Put(double x, double y) { mouse_event(0x8001, (int)Math.Ceiling(x * 65536.0 / GetSystemMetrics(0)), (int)Math.Ceiling(y * 65536.0 / GetSystemMetrics(1)), 0, UIntPtr.Zero); }
+  static int Wide(IntPtr h) { RC r; GetWindowRect(h, out r); return r.R - r.L; }
+  // Along the points at so many px a second, a place every 8 ms; whether a window got wider than a strip on the way or in the ms after it.
+  public static bool Pass(IntPtr[] hs, int strip, double v, int after, params int[] p) {
+    timeBeginPeriod(1); bool seen = false; var w = Stopwatch.StartNew();
+    for (int k = 0; k + 3 < p.Length; k += 2) {
+      double dx = p[k + 2] - p[k], dy = p[k + 3] - p[k + 1], len = Math.Sqrt(dx * dx + dy * dy), t0 = w.Elapsed.TotalSeconds;
+      for (double g = 0; g < 1;) { g = Math.Min(1, (w.Elapsed.TotalSeconds - t0) * v / len); Put(p[k] + dx * g, p[k + 1] + dy * g); foreach (var h in hs) seen |= Wide(h) > strip + 1; Thread.Sleep(8); }
+    }
+    for (long e = w.ElapsedMilliseconds + after; w.ElapsedMilliseconds < e;) { foreach (var h in hs) seen |= Wide(h) > strip + 1; Thread.Sleep(5); }
+    return seen;
+  }
+  // The pointer comes to x, y and rests: ms until the window is wider than a strip, -1 when it is not within the time.
+  public static int Opens(IntPtr h, int strip, int x, int y, int within) {
+    timeBeginPeriod(1); Put(x, y); var w = Stopwatch.StartNew();
+    while (w.ElapsedMilliseconds < within) { if (Wide(h) > strip + 1) return (int)w.ElapsedMilliseconds; Thread.Sleep(2); }
+    return -1;
+  }
+}
+'@
+  Case 'P the waits'
+  Pf fence set 照片 dock none 2>$null | Out-Null; Pf fence unroll 照片 2>$null | Out-Null
+  FreshWork; Dock 工作 left
+  Pf fence move 照片 --x (S 950) --y $FY | Out-Null; Dock 照片 right; Away
+  $y = $FY + (S 24); $h1 = FWin 工作; $h2 = FWin 照片; $r = $work.Right
+  foreach ($w in @('fast', 50), @('normal', 150), @('slow', 1000)) {
+    Pf settings set rollUp.hoverSpeed $w[0] | Out-Null; Away
+    [G]::MoveTo((S 300), $y); Start-Sleep -Milliseconds 1300
+    $ms = [Ps]::Opens($h1, $StripW, (S 8), $y, 2500); Away
+    Check "P $($w[0]): the fence begins to open $($w[1]) ms after the pointer came to rest" ($ms -ge $w[1] - 15 -and $ms -le $w[1] + 200) "$ms ms"
+  }
+  Pf settings set rollUp.hoverSpeed normal | Out-Null; Away
+  Case 'P passing by, the strips in sight'
+  foreach ($v in 300, 900, 2500) {
+    Start-Sleep -Milliseconds 1200
+    $a = [Ps]::Pass(@($h1), $StripW, (S $v), 500, (S 8), (S 20), (S 8), (S 420), (S 400), (S 420)); Away
+    # (Six times: the quick ones opened it until the timer looked where the pointer is; Windows tells nothing of a pointer that is gone again.)
+    $b = @(1..6 | Where-Object { [Ps]::Pass(@($h1), $StripW, (S $v), 500, (S 500), $y, 0, $y, (S 500), ($y + (S 60))) }).Count; Away
+    $c = [Ps]::Pass(@($h2), $StripW, (S $v), 500, ($r - (S 8)), (S 20), ($r - (S 8)), (S 420), ($r - (S 400)), (S 420)); Away
+    Check "P at $v px a second nothing opens, along either edge or six times to the edge and back" (-not $a -and $b -eq 0 -and -not $c) "along the left $a, there and back $b of 6, along the right $c"
+  }
+  Case 'P passing by, a window over them'
+  $long = Join-Path $env:TEMP 'side-dock long.txt'; Set-Content -LiteralPath $long (1..3000 | ForEach-Object { "line $_" }) -Encoding ASCII
+  Start-Process notepad.exe "`"$long`"" -WindowStyle Maximized; Start-Sleep -Seconds 4
+  $np = @(Get-Process notepad | Where-Object { $_.MainWindowHandle -ne 0 })[0].MainWindowHandle
+  $ed = [Sdp]::FindWindowExW($np, [IntPtr]::Zero, 'Edit', [NullString]::Value)
+  function Line0() { return [int][Sdp]::SendMessageW($ed, 0xCE, [IntPtr]::Zero, [IntPtr]::Zero) }
+  foreach ($v in 300, 900, 2500) {
+    $a = [Ps]::Pass(@($h1), $StripW, (S $v), 500, 0, (S 80), 0, (S 420), (S 400), (S 420)); Away
+    $b = [Ps]::Pass(@($h2), $StripW, (S $v), 500, ($r - 1), (S 80), ($r - 1), (S 420), ($r - (S 400)), (S 420)); Away
+    $c = [Ps]::Pass(@($h2), $StripW, (S $v), 500, ($r - (S 500)), $y, ($r - 1), $y, ($r - (S 500)), ($y + (S 60))); Away
+    Check "P at $v px a second nothing opens under a window either" (-not $a -and -not $b -and -not $c) "along the left $a, along the right $b, there and back $c"
+  }
+  Case 'P the scroll bar under the edge'
+  # The pointer is thrown to the edge at the height of the strip, waits, and presses there.
+  foreach ($p in 60, 120, 180, 240, 300, 400) {
+    [void][Sdp]::SendMessageW($ed, 0xB6, [IntPtr]::Zero, [IntPtr](-5000)); Away
+    $came = [Ps]::Pass(@($h2), $StripW, (S 3000), $p, ($r - (S 400)), ($y + (S 200)), ($r - 1), $y)
+    MDown; Nap 60; MUp; Start-Sleep -Milliseconds 700; $l = Line0; $o = At 照片
+    if ($p -le 180) { Check "P pressed $p ms after it came, the scroll bar scrolls and nothing opens" ($l -gt 0 -and -not $came -and $o -match "^$($r - $StripW),") "first line $l, 照片 $o" }
+    else { Log "pressed $p ms after it came: opened before the press $came, first line $l, 照片 $o" }
+    Away; if (-not ((At 照片) -match "^$($r - $StripW),")) { Pf fence roll 照片 | Out-Null; Start-Sleep -Milliseconds 700 }
+  }
+  Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 1; Remove-Item -LiteralPath $long -ErrorAction SilentlyContinue
 }
 
 if ($Part -match 'L') {
