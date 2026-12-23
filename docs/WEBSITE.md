@@ -66,7 +66,7 @@ cards are frames of their manual lessons.
 Below the gallery, the tools block (`#tools`) shows the manual's tools lesson the way a gallery card
 does (`manual/?only=tools&embed`: Settings › Tools with the plugin store, a To-do and a Weather plugin
 installed; `assets/tools.jpg`, a frame of that lesson, without JavaScript) and lists three tools
-(notes and to-dos, the clock and script fences) side by side. Dialog jump, a switch on
+(notes and to-dos, the clock and plugins of your own) side by side. Dialog jump, a switch on
 Settings › 速览与搜索, has its own card in the gallery (`feature.dialog.*`).
 Its items are drawn like the small details further down, from
 `TOOLS` in `build-site.py` and the `tool.*` keys, with the switch names from `locales/`
@@ -76,8 +76,7 @@ Everything are options of Peek (Settings › 速览与搜索); the search card's
 the user picks it as the shortcut.
 
 Installation requirements expand without JavaScript; the last one names what the
-optional extras need (Everything 1.5 for the whole-computer search, Python or Node.js for
-those scripts). Clipboard
+whole-computer search needs (Everything 1.5). Clipboard
 copying is available on HTTPS and localhost. No external fonts, UI libraries or
 additional build dependencies are required.
 

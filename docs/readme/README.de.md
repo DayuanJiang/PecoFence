@@ -178,7 +178,7 @@ Die Microsoft-Store-Version ist von Microsoft signiert, aktualisiert sich automa
 
 - Windows 10 1809 oder neuer (Microsoft-Store-Version: 2004 oder neuer) oder Windows 11 22H2 oder neuer. Für die Einstellungen wird die Microsoft Edge WebView2 Runtime benötigt. Windows 11 bringt sie mit; unter Windows 10 installiere sie von Microsoft, falls sich die Einstellungen nicht öffnen.
 - Beim ersten Start werden die Bereiche „Programme“, „Ordner“, „Dateien und Dokumente“ und „Desktop“ in der gewählten Sprache angelegt. Beim Beenden erscheinen die Windows-Desktopsymbole wieder.
-- Die Konfiguration liegt in `%APPDATA%\PecoFence\config.json`. Mit `--portable` gestartet, bleibt sie in einem Ordner `config` neben der ausführbaren Datei.
+- Die Konfiguration liegt in `%APPDATA%\PecoFence\config.json`. Mit `--portable` gestartet, bleibt sie in einem Ordner `config` neben der ausführbaren Datei. Eine leere Datei namens `.portable` daneben bewirkt dasselbe.
 - ZIP und Installer sind nicht signiert. Fragt Windows SmartScreen beim ersten Start nach, wähle **Weitere Informationen → Trotzdem ausführen**.
 
 [Anleitung zur portablen Version](../PORTABLE.md) · [Sprachen und Übersetzungen](../LOCALIZATION.md) · [Windows-Installationsanleitung](../INSTALLER.md)
