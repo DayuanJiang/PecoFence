@@ -59,6 +59,7 @@ public static class G {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint t, out IntPtr r);
   [DllImport("user32.dll")] public static extern uint SendInput(uint n, INPUT[] i, int size);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool SystemParametersInfoW(uint a, uint b, string c, uint d);
@@ -1126,8 +1127,16 @@ function MenuRows($h) {
 function MenuTexts($h) { return ((@(MenuRows $h) | Where-Object { $_.text } | ForEach-Object { if ($_.state -band 3) { "$($_.text) (off)" } else { $_.text } }) -join ' | ') }
 function MenuDupes($h) { return ((@(MenuRows $h) | Where-Object { $_.text } | Group-Object text | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name }) -join ', ') }
 function MenuPoint($h, $regex) {
-  $row = @(MenuRows $h) | Where-Object { $_.text -match $regex } | Select-Object -First 1
+  $rows = @(MenuRows $h)
+  $row = $rows | Where-Object { $_.text -match $regex } | Select-Object -First 1
   if (-not $row) { return $null }
+  # A button of the icon menu in Windows 11's look (menu_w11.rs): its item is lower than any row, and it is
+  # drawn as a column over the places of all of them.
+  $low = 16 * [math]::Max(1, [G]::GetDpiForWindow($h) / 96.0)
+  $buttons = @($rows | Where-Object { $_.text -and $_.B - $_.T -lt $low })
+  for ($i = 0; $i -lt $buttons.Count; $i++) {
+    if ($buttons[$i].i -eq $row.i) { return @([int]($row.L + ($row.R - $row.L) * ($i + 0.5) / $buttons.Count), [int]($buttons[0].T + $low)) }
+  }
   return @([int](($row.L + $row.R) / 2), [int](($row.T + $row.B) / 2))
 }
 function MenuPick($regex, $h = [IntPtr]::Zero) {

@@ -349,12 +349,10 @@ thread_local! {
     static SHAPED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     /// The hook that sees the menu's popup windows being created ([`creation_hook`]); 0: none.
     static HOOK: Cell<usize> = const { Cell::new(0) };
-    /// The popup window whose outline was painted last ([`paint_outline`]).
-    static OUTLINED: Cell<usize> = const { Cell::new(0) };
     /// The hook of the command row ([`band_hook`]); 0: the menu has none.
     static BAND_HOOK: Cell<usize> = const { Cell::new(0) };
-    /// A mouse button was pressed since the menu with the command row opened.
-    static PRESSED: Cell<bool> = const { Cell::new(false) };
+    /// The button of the command row that the left mouse button went down on, and when.
+    static PRESSED: Cell<Option<(i32, u32)>> = const { Cell::new(None) };
     /// The command of the button of the command row that was chosen with the mouse.
     static CHOSEN: Cell<u32> = const { Cell::new(0) };
     /// Where the pointer was at the last message of the mouse ([`band_mouse`]).
@@ -528,7 +526,7 @@ pub(crate) fn begin(hmenu: H, look: &Look) -> Vec<H> {
     SHAPED.with(|w| w.borrow_mut().clear());
     let mut menus = Vec::new();
     let fonts = (font, label_font);
-    PRESSED.with(|p| p.set(false));
+    PRESSED.with(|p| p.set(None));
     CHOSEN.with(|c| c.set(0));
     let pointer = crate::window::cursor_pos();
     POINTER.with(|p| p.set((pointer.x, pointer.y)));
@@ -1013,8 +1011,6 @@ pub(crate) fn expect_rows(hmenu: H, rows: i32, separators: i32, icons: bool) {
         return;
     };
     let row_h = row_height(&[(rows, separators)], style.scale, style.max_height).min(style.row_h);
-    // Windows draws the frame again when an open menu gets another height.
-    OUTLINED.with(|o| o.set(0));
     LEVELS.with(|l| {
         let mut levels = l.borrow_mut();
         match levels.iter_mut().find(|l| l.hmenu == hmenu as usize) {
@@ -1121,7 +1117,6 @@ pub(crate) fn end() {
     }
     ROWS.with(|r| r.borrow_mut().clear());
     LEVELS.with(|l| l.borrow_mut().clear());
-    OUTLINED.with(|o| o.set(0));
     STYLE.with(|s| s.set(None));
 }
 
@@ -1314,20 +1309,18 @@ impl Band {
         let drawn = (0..self.n)
             .rfind(|i| x - r.left >= slice(r.right - r.left, self.n, *i).0)
             .unwrap_or(0);
-        // A program that works a menu by its items (Windows' own UI Automation for one) clicks
-        // in the middle of the item's place, half a pixel rounded either way. For all five
-        // that is the middle of the row, the button in the middle for a hand: such a click
-        // means the item only when no mouse, finger or pen made it.
+        Some(self.at + drawn)
+    }
+
+    /// The button whose item has its middle at this point, half a pixel rounded either way. The
+    /// middles of all lie in the middle of the row, on one button.
+    fn item_in_the_middle(&self, x: i32, y: i32) -> Option<i32> {
         let middle = |from: i32, to: i32, at: i32| (2 * at - from - to).abs() <= 1;
-        let now = highlighted(self.hmenu, self.at..self.at + self.n);
-        let meant = (0..self.n).find(|i| {
+        let r = &self.rc;
+        (0..self.n).find(|i| {
             let (top, height) = slice(r.bottom - r.top, self.n, *i);
-            middle(r.left, r.right, x)
-                && middle(r.top + top, r.top + top + height, y)
-                && now.is_none_or(|now| now == self.at + i)
-        });
-        let button = meant.filter(|_| input_source() == (MOUSE, INJECTED));
-        Some(self.at + button.unwrap_or(drawn))
+            middle(r.left, r.right, x) && middle(r.top + top, r.top + top + height, y)
+        })
     }
 }
 
@@ -1355,14 +1348,17 @@ pub(crate) fn button_place(hmenu: H, pos: i32) -> Option<(i32, i32, i32, bool)> 
 }
 
 /// A message of the mouse over the command row: the button under the pointer is highlighted,
-/// and a press let go on it chooses it. False: the pointer is elsewhere.
+/// and a press of the left button let go on the same one chooses it. The right button, which
+/// chooses in the rest of the menu, does nothing here, as in File Explorer's row: where the menu
+/// has no room at its right the pointer is on 删除 as it opens, and the second click of two
+/// right clicks deleted the file. False: the pointer is elsewhere.
 fn band_mouse(m: &Msg) -> bool {
     windows_core::link!("user32.dll" "system" fn EndMenu() -> i32);
-    // As in the rest of the menu the left and the right button choose, the middle one does not.
-    let up = matches!(m.message, 0x202 | 0x205);
-    if matches!(m.message, 0x201 | 0x204) {
-        PRESSED.with(|p| p.set(true));
-    }
+    let (down, up) = (m.message == 0x201, m.message == 0x202);
+    let pressed = match down || up {
+        true => PRESSED.with(|p| p.take()),
+        false => None,
+    };
     let Some(band) = Band::open() else {
         return false;
     };
@@ -1375,28 +1371,47 @@ fn band_mouse(m: &Msg) -> bool {
     if m.message == 0x200 && was == (m.x, m.y) {
         return true;
     }
-    let pressed = up && PRESSED.with(|p| p.replace(false));
-    if pressed && item_state(band.hmenu, pos) & MF_GRAYED == 0 {
+    let button = pos - band.at;
+    if down {
+        PRESSED.with(|p| p.set(Some((button, m.time))));
+    }
+    if let Some((_, since)) = pressed.filter(|(on, _)| up && *on == button) {
+        // Windows' UI Automation (a screen reader, voice control) invokes an item with a click in
+        // the middle of the item's place, which it sends in one go: there, down, up and back to
+        // where the pointer was. That click means the item. A hand on the mouse, a finger, a pen
+        // and what a remote control sends for them mean the button they see.
         let (device, origin) = input_source();
+        let held_ms = m.time.wrapping_sub(since);
+        let pointer = crate::window::cursor_pos();
+        let gone_back = (pointer.x, pointer.y) != (m.x, m.y);
+        let invoked = (device, origin) == (MOUSE, INJECTED) && held_ms <= 16 && gone_back;
+        let item = band.item_in_the_middle(m.x, m.y).filter(|_| invoked);
+        let chosen = item.unwrap_or(button);
         tracing::debug!(
-            button = pos - band.at,
+            chosen,
+            button,
             device,
             origin,
+            held_ms,
+            gone_back,
             x = m.x - band.rc.left,
             y = m.y - band.rc.top,
             "popup menu: a button of its row was chosen with the pointer"
         );
-        // SAFETY: plain FFI calls: the button's command, and the end of this thread's menu.
-        unsafe {
-            CHOSEN.with(|c| c.set(GetMenuItemID(band.hmenu, pos)));
-            EndMenu();
+        let pos = band.at + chosen;
+        if item_state(band.hmenu, pos) & MF_GRAYED == 0 {
+            // SAFETY: plain FFI calls: the button's command, and the end of this thread's menu.
+            unsafe {
+                CHOSEN.with(|c| c.set(GetMenuItemID(band.hmenu, pos)));
+                EndMenu();
+            }
         }
     } else if highlighted(band.hmenu, pos..pos + 1).is_none() {
         // A submenu that is open takes the keys: it closes first.
         for _ in 0..submenus_open(band.hmenu) {
             post(m.hwnd, 0x100, VK_LEFT);
         }
-        go_to(m.hwnd, pos);
+        go_to(m.hwnd, &band, pos);
     }
     true
 }
@@ -1431,13 +1446,35 @@ fn submenus_open(hmenu: H) -> usize {
 
 /// The characters [`go_to`] sends: this one and those after it name the item to highlight
 /// (private use, no key of a keyboard types them).
-pub(crate) const GO_TO_ITEM: u32 = 0xE000;
+const GO_TO_ITEM: u32 = 0xE000;
+
+/// Added to such a character: its number counts from the menu's end.
+const FROM_THE_END: u32 = 0x800;
 
 /// Highlights the item at `pos` of the open menu. Windows has one way for it: the menu's owner
-/// names the item in its answer to a character (`WM_MENUCHAR`, `tray::menu_char`).
-fn go_to(owner: H, pos: i32) {
+/// names the item in its answer to a character (`WM_MENUCHAR`, `tray::menu_char`). With the
+/// command row at the bottom the place counts from the end: a row of Windows' part that comes or
+/// goes before the answer moves what is below it.
+fn go_to(owner: H, band: &Band, pos: i32) {
     const WM_CHAR: u32 = 0x102;
-    post(owner, WM_CHAR, GO_TO_ITEM as usize + pos as usize);
+    let name = match band.at {
+        0 => pos as u32,
+        at => FROM_THE_END + (at + band.n - pos) as u32,
+    };
+    post(owner, WM_CHAR, (GO_TO_ITEM + name) as usize);
+}
+
+/// The place in `hmenu` of the item that the character `ch` of [`go_to`] names; None: another
+/// character.
+pub(crate) fn item_named(ch: u32, hmenu: H) -> Option<i32> {
+    match ch.checked_sub(GO_TO_ITEM)? as i32 {
+        pos @ 0..0x100 => Some(pos),
+        // SAFETY: plain FFI call on the open menu.
+        name @ 0x800..0x900 => {
+            Some(unsafe { GetMenuItemCount(hmenu) } - (name - FROM_THE_END as i32))
+        }
+        _ => None,
+    }
 }
 
 fn post(hwnd: H, message: u32, wparam: usize) {
@@ -1456,9 +1493,10 @@ fn band_key(owner: H, key: usize) -> bool {
     const VK_UP: usize = 0x26;
     const VK_RIGHT: usize = 0x27;
     const VK_DOWN: usize = 0x28;
-    let Some(Band { hmenu, at, n, .. }) = Band::open() else {
+    let Some(band) = Band::open() else {
         return false;
     };
+    let Band { hmenu, at, n, .. } = band;
     // SAFETY: plain FFI call on the open menu.
     let count = unsafe { GetMenuItemCount(hmenu) };
     let to = match (key, highlighted(hmenu, 0..count)) {
@@ -1470,7 +1508,7 @@ fn band_key(owner: H, key: usize) -> bool {
         (VK_UP, None) if at > 0 => (0..at).rfind(|pos| !is_separator(hmenu, *pos)).unwrap_or(0),
         _ => return false,
     };
-    go_to(owner, to);
+    go_to(owner, &band, to);
     true
 }
 
@@ -1564,7 +1602,8 @@ fn shape_windows(dark: bool, window_message: u32) {
 }
 
 /// A popup window of the menu is on screen and idle: the grey line of its classic frame gets the
-/// themed outline's colour, once. DWM draws its border over that line on a PC with a graphics
+/// themed outline's colour, each time: Windows draws the line again after its menu animation and
+/// when the menu gets another height. DWM draws its border over that line on a PC with a graphics
 /// card; in a remote desktop or a virtual machine it draws none, and the line was bright around a
 /// dark menu.
 pub(crate) fn paint_outline(window: H) {
@@ -1574,9 +1613,6 @@ pub(crate) fn paint_outline(window: H) {
     let Some(style) = STYLE.with(|s| s.get()) else {
         return;
     };
-    if OUTLINED.with(|o| o.replace(window as usize)) == window as usize {
-        return;
-    }
     let color = if style.dark {
         OUTLINE_DARK
     } else {

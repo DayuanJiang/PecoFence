@@ -183,6 +183,16 @@ foreach ($want in @(@('Copy', 5), @('Cut', 2))) {
   Check "$($want[0]) invoked" ($files.Count -eq 1 -and "$($files[0])" -like '*report.docx' -and $effect -eq $want[1]) "$done; clipboard: $($files -join ', ') effect $effect, wanted $($want[1])"
   CloseMenus
 }
+# The pointer rests on another entry meanwhile: the invoked one is meant (with the buttons its click lands on the one in the middle, 重命名).
+foreach ($rest in 'Rename', 'Delete') { foreach ($want in @(@('Copy', 5), @('Cut', 2))) {
+  $p = ItemPt RD 'report.docx'; [Windows.Forms.Clipboard]::Clear()
+  [G]::RClick($p[0], $p[1]); $m = MenuWin 8; Start-Sleep -Milliseconds 700
+  $q = MenuPoint $m "^$rest"; [G]::MoveTo($q[0], $q[1]); Start-Sleep -Milliseconds 400
+  $name = @([Reader]::Items($m) | ForEach-Object { ($_ -split ([string][char]9))[1] } | Where-Object { (Spoken $_) -eq $want[0] }) | Select-Object -First 1
+  $done = [Reader]::Invoke($m, $name); Start-Sleep -Milliseconds 900
+  Check "$($want[0]) invoked with the pointer at rest on $rest" ((ClipEffect) -eq $want[1] -and (WaitWin 'PecoFence.Rename' 1) -eq [IntPtr]::Zero) "$done; effect $(ClipEffect), wanted $($want[1])"
+  CloseMenus; [G]::Press(0x1B); Start-Sleep -Milliseconds 300
+} }
 $p = ItemPt RD 'photo'
 [G]::RClick($p[0], $p[1]); $m = MenuWin 8; Start-Sleep -Milliseconds 700
 $name = @([Reader]::Items($m) | ForEach-Object { ($_ -split ([string][char]9))[1] } | Where-Object { (Spoken $_) -eq 'Delete' }) | Select-Object -First 1
