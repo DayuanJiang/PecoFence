@@ -4996,7 +4996,6 @@ impl App {
             Command::ClearFenceFilter(fence) => {
                 self.set_fence_filter(fence, String::new(), "esc in the fence, or another tab")
             }
-            Command::NewScript { x, y } => self.new_script_near(x, y, None),
             Command::StartWebFence(host) => self.start_web_fence(host),
             Command::WebCall {
                 page,

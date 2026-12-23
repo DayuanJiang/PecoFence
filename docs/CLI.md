@@ -362,8 +362,8 @@ nothing is typed; off, the box comes with the first letter, as up to 0.5.6; defa
 `menuColor` (「菜单颜色」: followMode/light/dark: the colours of every popup menu of PecoFence, the
 tray menu and the fence and item menus with the entries Windows adds, and their tips; followMode
 takes the light or dark of `theme`; Windows 10 before 1903 keeps light menus; default followMode),
-`menuStyle` (「菜单样式」: compact/windows11: the fence menu and the tray menu compact, as Windows
-draws its own menus and the item menu, or in the look of Windows 11's menus; from the next menu
+`menuStyle` (「菜单样式」: compact/windows11: the item menu, the fence menu and the tray menu compact,
+as Windows draws its classic menus, or in the look of Windows 11's own menus; from the next menu
 that opens; on Windows 10, under a high-contrast theme and with the environment variable
 `PECOFENCE_CLASSIC_MENUS` set the menus are compact whatever it says; default compact; 0.5.4 had
 windows11 as the default and saved it into every configuration, so a configuration that 0.5.4
@@ -498,7 +498,8 @@ names by pinyin. Files and folders opened from the search box are counted in `co
 - **Clock** (`--tool clock`): PecoFence's own clock fence (it becomes a fence of the 时钟 plugin once
   that plugin is installed): the time and the long date in Windows' region format;
   `settings set tools.clockSeconds true` (显示秒 in the clock's fence menu) adds the seconds.
-- **Script fences** (`--script <FILE>`): runs a .ps1, .py, .pyw, .cmd, .bat, .js or .exe every
+- **Script fences** (`--script <FILE>`; deprecated since 0.5.7: they keep working and get nothing new,
+  so write something new as a plugin and load it with Settings › 小工具 › 加载本地插件…): runs a .ps1, .py, .pyw, .cmd, .bat, .js or .exe every
   `scriptInterval` minutes (30 by default) without a window, at most 10 seconds, and shows what it
   prints (at most 40 lines). Its lines can be clickable rows, and a streaming script keeps running
   (see [Script fence output](#script-fence-output)). `fence refresh <FENCE>` runs the script now
@@ -573,6 +574,9 @@ pecofence-cli plugin call todo list --fence Work
 How a plugin declares its methods is in [PLUGIN-METHODS.md](PLUGIN-METHODS.md).
 
 ## Script fence output
+
+Script fences are deprecated since 0.5.7: everything below keeps working, and nothing will be added to
+it. For a new tool write a [plugin](#plugins).
 
 A script fence shows each line its script prints. A line can end in parameters, in the format of
 SwiftBar (a menu bar tool for macOS) that make the row clickable or change its look:

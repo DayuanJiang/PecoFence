@@ -72,7 +72,7 @@ pub const COMMANDS: &[Entry] = &[
     entry!(
         "fence create",
         Some("fences.create"),
-        "New virtual fence (--rect, --monitor, or --below/--above/--right-of/--left-of FENCE [--size W,H]), folder portal (--portal DIR, --title optional) or tool fence (--tool note [--text TEXT], --tool clock, --script FILE)",
+        "New virtual fence (--rect, --monitor, or --below/--above/--right-of/--left-of FENCE [--size W,H]), folder portal (--portal DIR, --title optional) or tool fence (--tool note [--text TEXT], --tool clock, --script plugin:ID, or --script FILE for a script fence, which is deprecated: write a plugin for something new)",
         "pecofence-cli fence create --title Work --rect 100,100,600,400"
     ),
     entry!(

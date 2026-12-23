@@ -546,8 +546,18 @@ async function runTests() {
     for (const gone of ['newNote', 'newClock', 'addWeather', 'addGitHub', 'addStatus', 'noteCount', 'newScriptExample']) {
       assert(!doc.getElementById(gone), gone + ' is still there');
     }
-    const titles = [...page.querySelectorAll('.card.child .t')].map(t => t.textContent).join(' / ');
-    assert(titles === '用自己的脚本', 'Rows: ' + titles);
+    const titles = [...page.querySelectorAll('.card:not(.child) .t')].map(t => t.textContent).join(' / ');
+    assert(titles === '小工具 / 允许插件使用 Windows 底层功能 / 本地插件 / 用自己的脚本', 'Rows: ' + titles);
+    // 自己写的 stands under the store's plugins: a plugin of one's own first, then the script row,
+    // which says that script fences get nothing new (a grey tag, a sentence in sight, no warning).
+    const own = doc.getElementById('ownMade'), style = (el) => frame.contentWindow.getComputedStyle(el);
+    assert(own.previousElementSibling.textContent === '自己写的' && (doc.getElementById('pluginList').compareDocumentPosition(own) & 4) &&
+      [...own.querySelectorAll('button')].map(b => b.id).join() === 'pluginGuide,plFolder,scriptGuide,newScript', 'The group of what one writes oneself: ' + own.textContent);
+    const tag = own.querySelector('.tag'), why = doc.getElementById('scriptDeprecated');
+    assert(own.querySelectorAll('.tag').length === 1 && tag.previousElementSibling.textContent === '用自己的脚本' && tag.textContent === '已弃用', 'The tag of the script row');
+    assert(Math.abs(tag.getBoundingClientRect().top + tag.offsetHeight / 2 - tag.previousElementSibling.getBoundingClientRect().top - tag.previousElementSibling.getBoundingClientRect().height / 2) < 3 &&
+      style(tag).color === style(why).color, 'The tag stands on the title\'s line, in the colour of a second text');
+    assert(why.offsetHeight > 0 && !why.matches('.caution, .more') && why.textContent.includes('加载本地插件…') && doc.getElementById('newScript').getAttribute('aria-describedby') === why.id, 'The sentence of the script row');
     const sent = (from) => frame.contentWindow.testMessages.slice(from).find(m => m.type === 'patchSettings');
     let before = frame.contentWindow.testMessages.length;
     doc.querySelector('[data-bind="tools.enabled"]').click();
@@ -560,6 +570,8 @@ async function runTests() {
     assert(last().name === 'newScript', 'Own script not asked for');
     doc.getElementById('scriptGuide').click();
     assert(last().name === 'scriptGuide', 'Guide not asked for');
+    doc.getElementById('pluginGuide').click();
+    assert(last().name === 'pluginGuide', 'The guide to plugins not asked for');
     // A note is no rule target.
     current().fences.push({ ...current().fences[0], id: 'note-a', title: 'Note A', tool: { kind: 'note' } });
     frame.contentWindow.testRefresh();
@@ -1051,7 +1063,7 @@ async function runTests() {
     const errors = () => frame.contentWindow.testMessages.filter(m => m.name === 'pageError');
     // The page's own rows: a mark each, the line behind it.
     const marks = [...page.querySelectorAll('.card .info')].filter(m => m.offsetWidth > 0);
-    assert(marks.map(m => m.previousElementSibling.textContent).join('|') === '小工具|用自己的脚本|允许插件使用 Windows 底层功能', 'Marks on the page: ' + marks.map(m => m.previousElementSibling.textContent).join('|'));
+    assert(marks.map(m => m.previousElementSibling.textContent).join('|') === '小工具|允许插件使用 Windows 底层功能|本地插件', 'Marks on the page: ' + marks.map(m => m.previousElementSibling.textContent).join('|'));
     assert(marks.every(m => m.nextElementSibling.matches('.s.more') && m.nextElementSibling.offsetHeight === 0), 'A line of a marked row shows in its row');
     // The list: no mark, no hidden line; the card of the store out of reach, a card and the details show their lines.
     plRows()[2].click();
@@ -1419,7 +1431,7 @@ async function runTests() {
   await test('菜单样式 offers 紧凑 (the default) and Windows 11, says behind its info mark what they are, posts the choice, and is off with the reason where the menus are compact anyway', async () => {
     doc = await reset();
     const sel = doc.querySelector('[data-bind=menuStyle]'), card = doc.getElementById('menuStyleCard'), note = card.querySelector('.s'), mark = card.querySelector('.info');
-    const info = '栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角';
+    const info = '右键菜单和托盘菜单的样式。“紧凑”是 Windows 的经典样子；“Windows 11”的行更高，高亮带圆角，图标菜单里的剪切、复制、重命名和删除是一排按钮';
     assert([...sel.options].map(o => o.value + '=' + o.textContent).join() === 'compact=紧凑,windows11=Windows 11', 'Options: ' + [...sel.options].map(o => o.value + '=' + o.textContent).join());
     assert(sel.value === 'compact' && !sel.disabled && !card.classList.contains('disabled'), 'Default not shown, or off: ' + sel.value);
     assert(card.previousElementSibling.querySelector('[data-bind=menuColor]'), 'Not right under 菜单颜色');
@@ -3833,7 +3845,7 @@ async function runTests() {
       type('Documents');
       assert(!titles().includes('Documents'), 'A rule is listed: ' + titles().join(' | '));
       for (const [word, title] of [['帮助', '使用手册'], ['教程', '使用手册'], ['关于', '使用手册'], ['版本号', '使用手册'], ['命令行', '让 AI 助手整理桌面'], ['CLI', '让 AI 助手整理桌面'],
-        ['终端', '让 AI 助手整理桌面'], ['撤销', '把当前布局存为快照'], ['dark', '颜色模式'], ['light', '颜色模式'], ['导出', '导出 / 导入配置文件'], ['写法说明', '用自己的脚本']]) {
+        ['终端', '让 AI 助手整理桌面'], ['撤销', '把当前布局存为快照'], ['dark', '颜色模式'], ['light', '颜色模式'], ['导出', '导出 / 导入配置文件'], ['写法说明', '用自己的脚本'], ['PowerShell', '用自己的脚本'], ['自定义', '本地插件']]) {
         type(word);
         assert(titles().includes(title), word + ' finds: ' + titles().join(' | '));
       }

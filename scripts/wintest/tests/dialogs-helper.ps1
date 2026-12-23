@@ -5,7 +5,6 @@
 # its owner; these steps hold it to that, for each kind of window that asks:
 #   F  a dialog for a fence: 选择脚本… of a script fence's menu
 #   P  the folder picker at a point: 添加到桌面 > 在桌面显示文件夹 > 选择其他文件夹…
-#   N  a dialog for no window: 添加到桌面 > 新建小工具 > 用自己的脚本… with Settings closed
 #   S  a dialog for the Settings window: 小工具 > 用自己的脚本 > 选择脚本 (the page of a release
 #      build is clicked by its labels, OCR)
 # For each: where the dialog stands (its corner at the corner of the window that asked, or at
@@ -37,11 +36,11 @@
 #      new program file: held 7 s the dialog comes when the process is there, without a notice;
 #      held 33 s the ask is given up at 30 s with one notice, and the process that comes after
 #      it is ended without its request: no dialog comes with nobody waiting for it
-#   run.sh [--var Part=FPNSJXLKWQ] [--var Old=1] [--extra target/wintest-shellext] tests/dialogs-helper.ps1
+#   run.sh [--var Part=FPSJXLKWQ] [--var Old=1] [--extra target/wintest-shellext] tests/dialogs-helper.ps1
 # Old=1: a build from before the helper showed the dialogs (0.5.6's candidate); the checks that
 # are about the helper are left out, the notes are written.
 trap { PfTrap $_; continue }
-if (-not $Part) { $Part = 'FPNSJXLKWQ' }
+if (-not $Part) { $Part = 'FPSJXLKWQ' }
 # Part X crashes the test extension inside the helper on purpose, part Q PecoFence itself: the
 # CRASH lines are wanted.
 if ($Part -match 'X|Q') { $PfAllowLogErrors = $true }
@@ -277,40 +276,6 @@ if ($nf) { Pf fence delete $nf.id | Out-Null }
 if (-not $DgOld) { Check 'P: the log says for both pickers that they ran in the helper' ((RanLines) - $ran0 -eq 2) "lines: $((RanLines) - $ran0)" }
 }
 
-function DgPartN {
-trap { PfTrap $_; continue }
-Case 'N a dialog for no window'
-$ran0 = RanLines
-$tools0 = @(@(PfJson fence list) | Where-Object { $_ -and $_.script }).Count
-$m = TitleMenu 'Plain'
-HoverRow $m 'Add to desktop' | Out-Null
-$sub = MenuWith 'New tool'
-HoverRow $sub 'New tool' | Out-Null
-$tools = MenuWith 'Your own script'
-Asked
-$picked = MenuPick 'Your own script' $tools
-$dlg = WaitDlg
-Shot 'n-dialog'
-DlgLook 'N' $dlg 0 0
-[G]::Press(0x1B)
-EndLook 'N Esc' $null
-$m = TitleMenu 'Plain'
-HoverRow $m 'Add to desktop' | Out-Null
-$sub = MenuWith 'New tool'
-HoverRow $sub 'New tool' | Out-Null
-$tools = MenuWith 'Your own script'
-Asked
-$picked = MenuPick 'Your own script' $tools
-$dlg = WaitDlg
-Start-Sleep -Milliseconds 900
-[QS]::ViaFileName($dlg, 'C:\pf\run\dg\three.ps1') | Out-Null
-EndLook 'N choice' $null
-Start-Sleep -Seconds 2
-$tools1 = @(@(PfJson fence list) | Where-Object { $_ -and $_.script }).Count
-Check 'N: the script chosen in the dialog has its fence' ($tools1 -eq $tools0 + 1) "script fences $tools0 -> $tools1"
-if (-not $DgOld) { Check 'N: the log says for both dialogs that they ran in the helper' ((RanLines) - $ran0 -eq 2) "lines: $((RanLines) - $ran0)" }
-}
-
 function DgPartS {
 trap { PfTrap $_; continue }
 Case 'S a dialog for the Settings window'
@@ -324,7 +289,7 @@ $nav = OcrFind '^Tools$' $sr.L $sr.T 260 ($sr.B - $sr.T)
 [G]::Click($nav[0], $nav[1]); Start-Sleep -Seconds 3
 Wheel ($sr.L + 600) ($sr.T + 400) 10; Start-Sleep -Milliseconds 600
 $b = $null
-for ($k = 0; $k -lt 10 -and -not $b; $k++) {
+for ($k = 0; $k -lt 26 -and -not $b; $k++) {
   $t = OcrFind '^Your own script' ($sr.L + 260) $sr.T 520 ($sr.B - $sr.T)
   if ($t) { $b = OcrFind 'Choose script' ($sr.R - 280) ($t[1] - 24) 280 90 }
   if (-not $b) { Wheel ($sr.L + 600) ($sr.T + 400) -2; Start-Sleep -Milliseconds 700 }
@@ -730,7 +695,6 @@ Remove-Item "$env:LOCALAPPDATA\PecoFence\crash-*.dmp" -ErrorAction SilentlyConti
 }
 if ($Part -match 'F') { DgPartF }
 if ($Part -match 'P') { DgPartP }
-if ($Part -match 'N') { DgPartN }
 if ($Part -match 'S') { DgPartS }
 if ($Part -match 'J') { DgPartJ }
 if ($Part -match 'X') { DgPartX }

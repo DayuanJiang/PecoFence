@@ -274,8 +274,8 @@ function ScriptSizes($title, $id, $rows) {
   }
 }
 
-# The menus' New tool offers only Your own script now: the PC status and weather examples of
-# 0.4.0 (kept in the kit) run as scripts of the user's own.
+# The menus offer no scripts: the PC status and weather examples of 0.4.0 (kept in the kit) run as
+# scripts of the user's own.
 Case 'S1 the PC status example of 0.4.0'
 Copy-Item 'C:\pf\kit\assets\old-examples\status.en.0.4.0.ps1' "$PfRun\status.ps1"
 $sid = "$((PfJson fence create --script "$PfRun\status.ps1" --title StatusTray --rect '80,90,440,330').fence.id)"
@@ -420,10 +420,9 @@ function ClockChecks($label, $id) {
 
 if ($Part -eq 'C') {
 Case 'C1 the tray menu has no clock now; a clock of an earlier version'
-$sub = SubMenu (TrayOpen) '^New tool' 'Your own script'
-$texts = if ($sub -ne [IntPtr]::Zero) { MenuTexts $sub } else { '' }
+$texts = MenuTexts (TrayOpen)
 CloseMenus
-Check 'New tool in the tray menu offers only Your own script (the clock is a plugin)' ($texts -match 'Your own script' -and $texts -notmatch 'Clock') "$texts"
+Check 'the tray menu has the row New tool…, no clock and no script (the clock is a plugin, none is installed)' ($texts -match '\| New tool… \|' -and $texts -notmatch 'Clock|script') "$texts"
 $cid = "$((PfJson fence create --tool clock --title Clock).fence.id)"
 Check 'a native clock, as an earlier version made it' ($cid -ne '') "id=$cid"
 ClockChecks 'tray' $cid
@@ -447,10 +446,9 @@ Start-Sleep -Seconds 1
 
 Case 'C2 the fence menu has no clock now; another native clock'
 $add = SubMenu (FenceMenu (PlainFence)) '^Add to desktop' '^New fence'
-$sub = if ($add -ne [IntPtr]::Zero) { SubMenu $add '^New tool' 'Your own script' } else { [IntPtr]::Zero }
-$texts = if ($sub -ne [IntPtr]::Zero) { MenuTexts $sub } else { '' }
+$texts = if ($add -ne [IntPtr]::Zero) { MenuTexts $add } else { '' }
 CloseMenus
-Check 'Add to desktop > New tool offers only Your own script' ($texts -match 'Your own script' -and $texts -notmatch 'Clock') "$texts"
+Check 'Add to desktop has the row New tool…, no clock and no script' ($texts -match '\| New tool… \|' -and $texts -notmatch 'Clock|script') "$texts"
 $cid = "$((PfJson fence create --tool clock --title Clock).fence.id)"
 ClockChecks 'menu' $cid
 Pf fence delete $cid | Out-Null

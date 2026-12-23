@@ -513,7 +513,11 @@
 
 /* ---------- 7.3 自己写脚本栅栏: a reading lesson, cards of text, code and tables ---------- */
 
-.ws-main { display: grid; gap: 16px }
+/* 7.2 and 7.3: that script fences are deprecated, under the lesson's own line. */
+.lede.old { margin-top: 8px; font-size: 15px }
+
+/* (One column that a long line of an example does not widen: the example scrolls in its box.) */
+.ws-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px }
 
 .ws-sec {
     padding: 18px 22px 20px;
