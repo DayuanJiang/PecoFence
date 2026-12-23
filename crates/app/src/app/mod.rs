@@ -154,6 +154,9 @@ const TIMER_HOUSEKEEPING: usize = 42;
 const TIMER_ICONS: usize = 43;
 const TIMER_WALLPAPER: usize = 44;
 const TIMER_WORKAREA: usize = 45;
+/// Explorer was started again: looks at the work areas once its new taskbar has its place, and
+/// a second time for one that takes it late. Windows sends no word when they are other ones.
+const TIMER_TASKBAR_BACK: [usize; 2] = [188, 189];
 /// After a display change the fences wait this long for the monitors to settle (plugging,
 /// unplugging and a monitor waking pass through in-between sets) before they are laid out.
 const DISPLAY_SETTLE_MS: u32 = 1000;
@@ -2454,6 +2457,16 @@ impl App {
                                         window::set_timer(hwnd, TIMER_TRAY_RETRY, TRAY_RETRY_MS);
                                     }
                                 }
+                                id if TIMER_TASKBAR_BACK.contains(&id) => {
+                                    window::kill_timer(hwnd, id);
+                                    if let Ok(guard) = cell.try_borrow()
+                                        && let Some(app) = guard.as_ref()
+                                    {
+                                        app.follow_work_areas("Explorer's new taskbar");
+                                    } else {
+                                        window::set_timer(hwnd, id, 500);
+                                    }
+                                }
                                 TIMER_WORKAREA => {
                                     window::kill_timer(hwnd, TIMER_WORKAREA);
                                     if let Ok(mut guard) = cell.try_borrow_mut()
@@ -2636,6 +2649,8 @@ impl App {
                         m if m == taskbar_created && m != 0 => {
                             // Explorer (re)started: its new taskbar has no notification icons.
                             tracing::info!("TaskbarCreated: adding the tray icon again");
+                            window::set_timer(hwnd, TIMER_TASKBAR_BACK[0], 1000);
+                            window::set_timer(hwnd, TIMER_TASKBAR_BACK[1], 5000);
                             let shown = cell
                                 .try_borrow()
                                 .ok()
