@@ -1271,6 +1271,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::ResumeHoverFront(_)
             | Command::EndHoverRaise(_)
             | Command::EndHoverFront(_)
+            | Command::DockedShown
             | Command::ZoomEnded(_)
             | Command::DropRoomResized(_)
             | Command::FirstRowsDrawn(..)
@@ -2922,6 +2923,7 @@ impl App {
                 defer_backdrop: std::cell::Cell::new(false),
                 frame_positions: std::cell::RefCell::new(None),
                 roll_quick: std::cell::Cell::new(false),
+                dock_open: std::cell::Cell::new(None),
                 roll_title_left: std::cell::Cell::new(None),
                 opening: std::cell::Cell::new(0),
                 opening_since: std::cell::Cell::new(None),
@@ -4417,6 +4419,9 @@ impl App {
                 self.arrange_desktop_fence();
                 self.sync_light();
                 self.dock_arrived(fence);
+                if self.docked_at(fence).is_some() {
+                    self.arrange_strips();
+                }
             }
             Command::ToolShownChanged => {
                 self.sync_light();
@@ -5120,6 +5125,11 @@ impl App {
                     && let Some(a) = self.anchor.borrow_mut().as_mut()
                 {
                     a.raise_hover_front(hwnd);
+                }
+            }
+            Command::DockedShown => {
+                for w in self.fences.values() {
+                    w.sync_strip();
                 }
             }
             Command::ZoomEnded(fence) => self.apply_auto_height(fence),

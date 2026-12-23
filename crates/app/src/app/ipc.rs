@@ -2528,7 +2528,11 @@ impl App {
         let work = validate_rect(rect, &self.state.work_areas)?;
         // The saved geometry keeps a fence inside its work area (`geometry::denormalize`), so
         // the window goes to that same rect, the one the reply's `adjusted` names.
-        let placed = clamp_to_work(rect, &work);
+        let mut placed = clamp_to_work(rect, &work);
+        // (A docked fence is placed by its strip, and may be longer than the room below that.)
+        if self.docked_at(id).is_some() {
+            placed.y = rect.y.min(work.bottom - 1).max(work.top);
+        }
         if placed != rect {
             tracing::info!(
                 %id,
@@ -2588,6 +2592,7 @@ impl App {
             w.restore_geometry(full, rolled, placed.h);
         }
         self.record_bounds(id, full, rolled, placed.h, "cli");
+        self.arrange_strips();
         self.apply_auto_height(id);
         self.sync_light();
         self.schedule_save();

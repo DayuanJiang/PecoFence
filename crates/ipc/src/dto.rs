@@ -217,8 +217,9 @@ pub struct FenceDto {
     /// Whether pointer hover raises this window above normal windows while docked at the top.
     #[serde(default)]
     pub raise_on_hover: bool,
-    /// The side edge of its screen the fence is docked at, if any: `rect` is the open fence,
-    /// rolled up only a strip of it shows there (`windowRect`).
+    /// The side edge of its screen the fence is docked at, if any: `rect` lies flush with it,
+    /// with the top of the strip that shows there and the size of the open fence;
+    /// `windowRect` is what shows.
     #[serde(default)]
     pub dock: Option<pecofence_core::HorizontalAnchor>,
     /// The bottom edge is the one that stays put: an `expandUpward` fence that opened upward,

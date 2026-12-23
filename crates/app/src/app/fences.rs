@@ -396,7 +396,13 @@ impl App {
         // The flag only: a window rolled up at rest is where its saved rect says (the callers
         // that change it place the window from the state afterwards).
         w.set_expand_upward(f.opens_upward());
-        w.set_dock(f.dock);
+        if w.dock() != f.dock {
+            w.set_dock(&self.ctx, f.dock);
+            // Its strip, or its place beside the strips.
+            if f.dock.is_some() {
+                self.place_from_state(&f);
+            }
+        }
         let (bd, op) = f
             .appearance
             .as_ref()
@@ -911,6 +917,9 @@ impl App {
         if let Some(rect) = w.settle_rolled_size() {
             let expanded = w.expanded_height_px();
             self.record_bounds(id, rect, true, expanded, "rolled size");
+            if self.docked_at(id).is_some() {
+                self.arrange_strips();
+            }
             self.schedule_save();
         }
         let Some(w) = self.fences.get(&id) else {
@@ -1221,7 +1230,7 @@ impl App {
         let Some(w) = self.fences.get(&fence.id) else {
             return false;
         };
-        if fence.rolled_up || w.is_rolled() || w.is_desktop_arranged() {
+        if fence.rolled_up || w.is_rolled() || w.is_desktop_arranged() || fence.dock.is_some() {
             return false;
         }
         let px = self.state.fence_px_rect(fence);

@@ -1104,13 +1104,7 @@ pub(super) fn on_lbuttondblclk(
         // click of a double-click is swallowed, whether or not the roll
         // animation from the first is still running (with animations off it
         // would otherwise toggle straight back).
-        // (Nor does the second click on the strip of a docked fence act on what the first one
-        // opened under the pointer.)
-        if v.chevron_at(x, y)
-            || v.view_button_at(x, y)
-            || v.view_click_again(x, y)
-            || (v.dock.is_some() && std::mem::take(&mut v.suppress_dblclk))
-        {
+        if v.chevron_at(x, y) || v.view_button_at(x, y) || v.view_click_again(x, y) {
             return Some(0);
         }
         // A script row or cell with a `dblaction=` sends it on the second click; a slider of a

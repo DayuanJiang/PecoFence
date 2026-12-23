@@ -919,11 +919,11 @@ impl FenceViewState {
         }
     }
 
-    /// Window height (device px) of a rolled fence: its title row, its strip (docked), or (tabs on the left) the
-    /// column collapsed to fit every tab, at most the expanded height.
+    /// Window height (device px) of a rolled fence: its title row, its strip (docked), or (tabs
+    /// on the left) the column collapsed to fit every tab, at most the expanded height.
     pub(super) fn rolled_h_px(&self) -> i32 {
         if self.dock.is_some() {
-            self.strip_px().1.min(self.expanded_h_px)
+            self.strip_px().1
         } else if self.tabs_on_rail() {
             self.rail_rows_height_px(RAIL_COLLAPSED_BOTTOM)
                 .min(self.expanded_h_px)
@@ -1005,13 +1005,16 @@ impl FenceViewState {
     /// The window is narrower than the fence it opens to: collapsed to its left tab column, or
     /// rolled to the width of its title row.
     pub(super) fn narrowed(&self) -> bool {
-        self.column_collapsed || self.compact_collapsed || self.dock_collapsed
+        self.column_collapsed || self.compact_collapsed || self.strip_shows()
     }
 
     /// `rollUp.compactRolled` applies: rolled up, the title row (no left tab column) is only as
     /// wide as it needs (GitHub #242).
     pub(super) fn compacts(&self) -> bool {
-        self.behavior.compact_rolled.get() && !self.rolls_sideways() && !self.compact_hold
+        self.behavior.compact_rolled.get()
+            && !self.tabs_on_rail()
+            && self.dock.is_none()
+            && !self.compact_hold
     }
 
     /// Width (device px) of a rolled title row that shows all of it: the name (or the time of a
@@ -1080,7 +1083,6 @@ impl FenceViewState {
     /// Where a client-pixel point lies along the strip, in DIPs (x in the title row, y in the
     /// left column).
     pub(super) fn tab_axis(&self, x_px: i32, y_px: i32) -> f32 {
-        let x_px = x_px - self.row_x_px(self.chrome_panel.size_px().0);
         let along = if self.tabs_on_rail() { y_px } else { x_px };
         along as f32 / self.scale()
     }

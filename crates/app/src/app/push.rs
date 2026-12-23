@@ -724,7 +724,7 @@ impl App {
         }
         let (rect, row_bottom, choose, held) = match self.fences.get(&id) {
             Some(w) => {
-                let mut rect = self.ctx.behavior.resting_rect(w.hwnd(), rect);
+                let mut rect = w.layout_rect(self.ctx.behavior.resting_rect(w.hwnd(), rect));
                 // Open, but a roll or height animation is still in flight (a move, a snap or a
                 // save in those few frames): the height it ends at, never a passing one.
                 if !rolled && let Some((h, upward)) = w.animation_end_height_px() {

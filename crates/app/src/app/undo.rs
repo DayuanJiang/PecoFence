@@ -941,7 +941,7 @@ impl App {
         if self.state.fence(fence).is_none_or(|f| f.tab_host.is_some()) {
             return false;
         }
-        self.dock_for_place(fence, rect);
+        self.dock_for_undo(fence, rect);
         let Some(w) = self.fences.get(&fence) else {
             return false;
         };
@@ -1004,6 +1004,7 @@ impl App {
         if let Some(w) = self.fences.get(&fence) {
             w.set_compact_align(side);
         }
+        self.arrange_strips();
         self.apply_auto_height(fence);
         true
     }

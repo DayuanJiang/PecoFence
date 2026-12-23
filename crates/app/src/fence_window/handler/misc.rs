@@ -62,6 +62,9 @@ pub(super) fn on_showwindow(
             v.queue.push(Command::ToolShownChanged);
         }
         v.web_shown(wparam != 0);
+        if v.dock.is_some() {
+            v.queue.push(Command::DockedShown);
+        }
         // A clock hidden for a while shows the time now, not the one from when it went.
         if wparam != 0 && v.clock.is_some() && !v.rolled_up {
             let _ = v.redraw_content();

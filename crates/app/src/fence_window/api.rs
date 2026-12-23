@@ -15,6 +15,10 @@ impl Drop for FenceWindow {
         // RevokeDragDrop needs a live HWND; otherwise OLE keeps its AddRef'd IDropTarget (and
         // with it the view state and the shadow window) forever.
         self._drop_target.take();
+        // (Its drop target holds the view, as this one's does.)
+        let stand_in = (self.view.try_borrow_mut().ok())
+            .and_then(|mut v| v.as_mut().and_then(|v| v.stand_in.take()));
+        drop(stand_in);
         // The uploaded wallpaper crop is keyed by HWND, which Windows may hand to the next
         // window: drop it so a new fence never starts with this one's backdrop.
         if let Ok(guard) = self.view.try_borrow()
@@ -321,7 +325,15 @@ impl FenceWindow {
             compact_collapsed: false,
             compact_align: HorizontalAnchor::Left,
             dock: None,
-            dock_collapsed: false,
+            at_strip: false,
+            dock_top: 0,
+            dock_work: RECT::default(),
+            stand_in: None,
+            strip_pressed: None,
+            strip_theme: None,
+            dock_opened: 2,
+            dock_hands_over: false,
+            dock_takes: None,
             _target: target,
             root,
             idle_layer,
@@ -455,7 +467,6 @@ impl FenceWindow {
             plate_inset_px: 0,
             plate_alpha: 1.0,
             edge_top: false,
-            edge_side: false,
             peeking: false,
             pointer_peek: false,
             hover_raised: false,
@@ -486,38 +497,41 @@ impl FenceWindow {
         let shadow_hwnd = state.shadow.hwnd();
         *view.borrow_mut() = Some(state);
 
-        let drop_target = DropTargetRegistration::register(
-            hwnd,
-            Box::new(FenceDropHandler {
-                queue: ctx.queue.clone(),
-                view: view.clone(),
-                kind: DropKind::None,
-                behavior: ctx.behavior.clone(),
-                helper: dragdrop::DropTargetHelper::new(),
-                data: None,
-                last_description: None,
-                right_button: false,
-                over_stats: Default::default(),
-                source_volume: None,
-                desktop: None,
-                path_drag: false,
-                preferred: None,
-                drive: false,
-                shortcut_hover: None,
-            }),
-        )
-        .map_err(|e| tracing::warn!(error = %e, "RegisterDragDrop failed"))
-        .ok();
-
         if let Some(a) = ctx.anchor.borrow_mut().as_mut() {
             a.register_fence(hwnd, Some(shadow_hwnd));
         }
-        Ok(Self {
+        let mut made = Self {
             id: fence_id,
             window,
             view,
             anchor: ctx.anchor.clone(),
-            _drop_target: drop_target,
+            _drop_target: None,
+        };
+        made._drop_target = DropTargetRegistration::register(hwnd, made.drop_handler(ctx))
+            .map_err(|e| tracing::warn!(error = %e, "RegisterDragDrop failed"))
+            .ok();
+        Ok(made)
+    }
+
+    /// Takes what is dragged over the fence: for its window, and for the windows that stand for
+    /// it at an edge of the screen.
+    pub fn drop_handler(&self, ctx: &FenceContext) -> Box<dyn DropHandler> {
+        Box::new(FenceDropHandler {
+            queue: ctx.queue.clone(),
+            view: self.view.clone(),
+            kind: DropKind::None,
+            behavior: ctx.behavior.clone(),
+            helper: dragdrop::DropTargetHelper::new(),
+            data: None,
+            last_description: None,
+            right_button: false,
+            over_stats: Default::default(),
+            source_volume: None,
+            desktop: None,
+            path_drag: false,
+            preferred: None,
+            drive: false,
+            shortcut_hover: None,
         })
     }
 
@@ -590,6 +604,7 @@ impl FenceWindow {
         let hwnd = self.hwnd();
         if let Some(v) = self.view.borrow_mut().as_mut() {
             v.retired = true;
+            v.keeps_no_place();
             // A dying window is not ticked any more: freeze motion in flight and stop the
             // hover-peek timers instead of leaving them to fire into a fading window.
             v.height_step_dropped();
@@ -1022,11 +1037,18 @@ impl FenceWindow {
         // `rect` is in the pixels of the monitor it lies on: the view takes that monitor's
         // scale first, so the title row and the sizes below are measured for it (a move onto a
         // monitor with another scale then changes nothing more).
+        // (That of a docked fence begins at its strip and may end below the screen.)
+        let docked = self.dock().is_some();
         let monitor = monitors::monitor_from_point(
             (rect.left + rect.right) / 2,
-            (rect.top + rect.bottom) / 2,
+            if docked {
+                rect.top + 1
+            } else {
+                (rect.top + rect.bottom) / 2
+            },
         );
-        let target_dpi = monitors::query(monitor).map(|m| m.dpi);
+        let monitor = monitors::query(monitor);
+        let target_dpi = monitor.as_ref().map(|m| m.dpi);
         let hwnd = self.hwnd();
         self.with_view(|v| {
             if let Some(dpi) = target_dpi {
@@ -1046,17 +1068,28 @@ impl FenceWindow {
             v.expanded_h_px = expanded_h;
             v.capped_h_px = None;
             v.expanded_w_px = rect.right - rect.left;
-            v.dock_collapsed = rolled && v.dock.is_some();
-            v.column_collapsed = rolled && v.tabs_on_rail() && !v.dock_collapsed;
+            (v.at_strip, v.dock_opened) = (rolled && docked, 2);
+            v.dock_top = rect.top;
+            v.dock_work = monitor.as_ref().map_or(v.dock_work, |m| m.work_area);
+            v.column_collapsed = rolled && v.tabs_on_rail() && !docked;
             v.compact_collapsed = rolled && v.compacts();
             v.rail_dip = v.measure_rail_w();
             v.roll_t = Tween::at(rolled as u8 as f32, Instant::now());
             v.arm_clock();
+            if docked {
+                v.slide(false, Duration::ZERO, Curve::Linear);
+            }
             let _ = v.motion.stop(&v.content_panel.visual, Prop::Opacity);
             v.content_panel.visual.set_opacity(1.0);
             v.content_panel.visual.set_visible(!rolled);
             v.web_shown(desktop::is_visible(v.hwnd));
-            if rolled {
+            if docked {
+                rect = if rolled {
+                    v.strip_rect()
+                } else {
+                    v.dock_open_rect()
+                };
+            } else if rolled {
                 // `rect` is the expanded rect: the title row sits at its top, or at its bottom
                 // for a fence that last opened upward.
                 let rolled_h = v.rolled_h_px();
@@ -1065,8 +1098,8 @@ impl FenceWindow {
                 } else {
                     rect.bottom = rect.top + rolled_h;
                 }
-                if v.column_collapsed || v.dock_collapsed {
-                    rect = v.at_width(rect, v.rolled_w_px());
+                if v.column_collapsed {
+                    rect.right = rect.left + v.rolled_w_px();
                 } else if v.compact_collapsed {
                     let rw = v.rolled_w_px();
                     rect.left = left_for_width(v.compact_align, &rect, rw);
@@ -1083,6 +1116,7 @@ impl FenceWindow {
                 .and_then(|_| v.redraw());
             v.update_shadow_now();
         });
+        dock::sync_stand_in(&self.view, hwnd);
     }
 
     pub(super) fn with_view(&self, f: impl FnOnce(&mut FenceViewState)) {
@@ -2785,6 +2819,7 @@ impl FenceWindow {
     /// Ends a peek without rolling back (the fence stays expanded).
     pub fn commit_expanded(&self) {
         self.with_view(|v| {
+            v.keeps_no_place();
             v.peeking = false;
             v.rolled_up = false;
             // 允许栅栏重叠: kept open, it is an open fence like any other: the fences it lies
@@ -2807,6 +2842,7 @@ impl FenceWindow {
             if v.peeking && !rolled {
                 v.queue.push(Command::EndHoverFront(v.hwnd));
             }
+            v.keeps_no_place();
             v.peeking = false;
             if v.rolled_up == rolled && v.roll_anim.is_none() {
                 return;
@@ -2876,12 +2912,15 @@ impl FenceWindow {
             r.top = top_for_height(upward, &r, h);
             r.bottom = r.top + h;
         }
-        // A docked fence rests as its strip.
+        // A docked fence rests as its strip, or open beside it.
         if let Some(v) = self.view.borrow().as_ref()
             && v.dock.is_some()
-            && (v.roll_target() || v.peeking)
         {
-            r = v.at_width(r, v.strip_px().0);
+            r = if v.roll_target() || v.peeking {
+                v.strip_rect()
+            } else {
+                v.dock_open_rect()
+            };
         }
         r
     }
@@ -2996,7 +3035,7 @@ impl FenceWindow {
             Some((v.expanded_w_px, HorizontalAnchor::Left))
         } else if v.compact_collapsed {
             Some((v.expanded_w_px, v.compact_align))
-        } else if v.dock_collapsed {
+        } else if v.strip_shows() {
             Some((v.expanded_w_px, v.dock.unwrap_or_default()))
         } else {
             let opening = v.roll_anim.as_ref().and_then(|a| a.width);
@@ -3056,7 +3095,6 @@ impl FenceWindow {
             };
             let now_column = v.tabs_on_rail();
             let now_compact = v.compacts();
-            v.dock_collapsed = false;
             v.column_collapsed = now_column;
             v.compact_collapsed = now_compact;
             (
@@ -3680,6 +3718,12 @@ impl FenceWindow {
         let mut r = self.window.window_rect();
         r.top = top_for_height(upward, &r, height_px);
         r.bottom = r.top + height_px;
+        // (A docked fence stands higher where it would reach below the screen.)
+        if let Some(v) = self.view.borrow().as_ref()
+            && v.dock.is_some()
+        {
+            r = v.dock_open_rect();
+        }
         if !animated {
             self.set_bounds(r);
         }
@@ -3933,6 +3977,9 @@ impl FenceWindow {
                 item.icon_waited = false;
                 item.icon_fade = None;
                 item.icon_stand_in = None;
+            }
+            if let Some(s) = &mut v.stand_in {
+                s.recreate(stack);
             }
             v.device_lost = false;
             let (w, h) = window::window_rect_size(v.hwnd);

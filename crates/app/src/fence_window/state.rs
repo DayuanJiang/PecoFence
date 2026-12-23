@@ -672,8 +672,24 @@ pub struct FenceViewState {
     pub(super) compact_align: pecofence_core::HorizontalAnchor,
     /// The side edge of the screen the fence is docked at (`dock.rs`).
     pub(super) dock: Option<HorizontalAnchor>,
-    /// Rolled (or rolling) to the strip of a docked fence: `expanded_w_px` keeps its width.
-    pub(super) dock_collapsed: bool,
+    /// Its window is the strip now: `expanded_w_px` keeps its width.
+    pub(super) at_strip: bool,
+    /// Where along the edge its strip lies (screen y), and the work area it is docked in.
+    pub(super) dock_top: i32,
+    pub(super) dock_work: RECT,
+    /// Its strip while the fence is open.
+    pub(super) stand_in: Option<super::dock::StandIn>,
+    /// When its strip was pressed: the second click of a double-click falls on the stand-in.
+    pub(super) strip_pressed: Option<Instant>,
+    /// The colours its strip was drawn with last, as picked for what lies behind it.
+    pub(super) strip_theme: Option<Theme>,
+    /// How far its opening has got: 0 the stand-in shows, 1 the picture is out of sight, 2 the
+    /// window is at the open fence's place (`FrameHandle::dock_step`).
+    pub(super) dock_opened: u8,
+    /// The next roll changes places with another docked fence at once (`dock.rs`).
+    pub(super) dock_hands_over: bool,
+    /// Opening, the docked fence whose place it takes once it is there.
+    pub(super) dock_takes: Option<HWND>,
     pub(super) _target: DesktopWindowTarget,
     /// Root of the window's visual tree: whole-window fades / scales animate this.
     pub(super) root: ContainerVisual,
@@ -953,8 +969,6 @@ pub struct FenceViewState {
     /// top, or dragged there): the top corners of the plate and of its shadow are square
     /// there and round again when the fence leaves (`sync_edge_top`).
     pub(super) edge_top: bool,
-    /// A docked fence lies on its side edge: the same for its corners there.
-    pub(super) edge_side: bool,
     /// Temporarily expanded by hovering a rolled fence (state stays "rolled" for persistence).
     pub(super) peeking: bool,
     /// The current temporary expansion came from pointer hover, rather than a drag or search.

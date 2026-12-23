@@ -410,13 +410,13 @@ impl App {
         // without a place on these monitors look for room.
         self.resolve_overlaps(&movers, all && !self.state.overlap_allowed());
         for id in movers {
-            self.redock(id);
             let Some(w) = self.fences.get(&id) else {
                 continue;
             };
             let (rect, rolled, expanded) = (w.rect(), w.is_rolled(), w.expanded_height_px());
             self.record_bounds(id, rect, rolled, expanded, "unplaced");
         }
+        self.arrange_strips();
         self.schedule_save();
     }
 

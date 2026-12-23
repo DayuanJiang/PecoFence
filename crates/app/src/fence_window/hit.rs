@@ -1021,7 +1021,8 @@ impl FenceViewState {
     /// auto-height fence is then as tall as it will be after the drop.
     fn current_layout(&self) -> ItemLayout {
         let (mut cw, _) = self.content_size_px();
-        if self.rolls_sideways() && (self.rolled_up || self.roll_anim.is_some()) {
+        if self.strip_shows() || self.tabs_on_rail() && (self.rolled_up || self.roll_anim.is_some())
+        {
             cw = (self.expanded_w_px - self.rail_px()).max(1);
         }
         let width = cw as f32 / self.scale();
@@ -1086,7 +1087,12 @@ impl FenceViewState {
     /// at its top when the title row is at the bottom: the room on the side the fence grows
     /// into, with 向上展开 also only as far as the fences there can make room. The edge that stays
     /// put is the one measured from, so the cap does not grow as the fence does.
-    pub(super) fn bounded_height_px(&self, desired: i32) -> i32 {
+    fn bounded_height_px(&self, desired: i32) -> i32 {
+        // (A docked fence that is taller than the room below its strip stands higher.)
+        if self.dock.is_some() {
+            let work = self.dock_work;
+            return bounded_auto_height(desired, self.title_h_px(), work.top, work.bottom);
+        }
         let rect = window::window_rect(self.hwnd);
         monitors::query(monitors::monitor_from_window(self.hwnd)).map_or(desired, |monitor| {
             let (above, below) = if self.expand_upward {

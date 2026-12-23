@@ -422,6 +422,12 @@ impl Tween {
         self.progress(now) >= 1.0
     }
 
+    /// Begins again at `now`; what it takes and how.
+    pub fn restart(&mut self, now: Instant) -> (Duration, Curve) {
+        self.start = now;
+        (self.dur, self.curve)
+    }
+
     /// Moves the whole tween by `by`, keeping its timing (a slide whose strip scrolled).
     pub fn shift(&mut self, by: f32) {
         self.from += by;
