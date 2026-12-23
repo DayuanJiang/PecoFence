@@ -2907,6 +2907,7 @@ impl App {
         } else {
             Vec::new()
         };
+        self.read_places_for_moved(items, to);
         if self.move_items_placed(items, to, at) > 0 {
             self.note_items_for_undo(to, places);
         }
@@ -3304,7 +3305,22 @@ impl App {
 
     /// [`Self::move_items`] without the undo step; returns how many fence entries moved.
     pub(super) fn move_items_unrecorded(&mut self, items: &[ItemId], to: FenceId) -> usize {
+        self.read_places_for_moved(items, to);
         self.move_items_placed(items, to, None)
+    }
+
+    /// Icons moved to 「桌面」 with no place pointed at (移出栅栏, 移动到, the command line; a
+    /// drop has given its icons cells by now) take their places on Windows' desktop.
+    fn read_places_for_moved(&mut self, items: &[ItemId], to: FenceId) {
+        if self.state.inbox_id() != Some(to) || self.desktop_menu_at.is_some() {
+            return;
+        }
+        let without_cell = self.state.fence(to).map_or(0, |f| {
+            (items.iter())
+                .filter(|id| !f.desktop_cells.contains_key(id) && !self.state.is_portal_item(**id))
+                .count()
+        });
+        self.windows_places_for_returning(without_cell);
     }
 
     /// [`Self::move_items_at`] without the undo step; returns how many fence entries moved.

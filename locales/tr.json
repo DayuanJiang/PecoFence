@@ -425,6 +425,7 @@
   "内存占用 {0} MB · {1} 个栅栏 · {2} 个项目": "Bellek: {0} MB · Kutular: {1} · Öğeler: {2}",
   "新建栅栏时使用，每个栅栏可在“栅栏”页或右键菜单中单独设置": "Yeni kutular için kullanılır. Her kutu için Kutular sayfasından veya sağ tık menüsünden değiştirin",
   "图标颜色淡一点，桌面更清爽。鼠标移进栅栏时，里面的图标恢复原色": "Daha sakin bir masaüstü için simge renklerini biraz yumuşatır. İşaretçi kutunun üzerindeyken simgeler tam renklerine döner",
+  "关闭后，这个栅栏的图标保持原色，其他栅栏不变": "Kapalıyken bu kutudaki simgeler renklerini korur; diğer kutular değişmez",
   "和 Windows 桌面一样，在快捷方式图标的左下角显示小箭头": "Windows masaüstündeki gibi kısayol simgelerinin sol altındaki küçük oku gösterir",
   "立即切换界面语言；你的文件和自定义名称保持不变": "Değişiklikler hemen uygulanır. Dosya adlarınız ve özel adlarınız değişmez",
   "收起后它们会回到原位": "Kutu toplanınca geri kayarlar",

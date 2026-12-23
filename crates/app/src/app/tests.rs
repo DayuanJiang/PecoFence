@@ -695,6 +695,7 @@ mod ipc {
             "labelLines",
             "titleOnHover",
             "transparentOnHover",
+            "blendIcons",
             "expandUpward",
             "raiseOnHover",
             "dock",

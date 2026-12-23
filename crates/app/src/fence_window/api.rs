@@ -425,6 +425,7 @@ impl FenceWindow {
             style: FenceStyle::default(),
             spacing: 0,
             icon_align: IconAlign::Left,
+            blend_icons: true,
             anchor_index: None,
             range_anchor: None,
             device_lost: false,

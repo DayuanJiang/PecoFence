@@ -1949,6 +1949,7 @@ impl App {
             reverse: f.view.reverse,
             group_by_date: f.view.group_by_date,
             folders_first: f.view.folders_first,
+            blend_icons: f.view.blend_icons,
             label_lines: f.view.label_lines,
             open_folders_inside: f.open_folders_inside,
             opened_folder: (f.kind != FenceKind::FolderPortal)
