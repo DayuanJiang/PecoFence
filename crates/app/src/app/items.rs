@@ -952,6 +952,7 @@ impl App {
             let host = self.state.host_of(fence);
             self.switch_tab(host, fence);
         }
+        self.show_past_filter(fence, &[item], "a name box opens on it");
         let Some(w) = self.window_for(fence) else {
             return;
         };
@@ -1068,13 +1069,15 @@ impl App {
         if cls == "#32768" {
             return;
         }
-        let rename_owner = (cls == "PecoFence.Rename")
-            .then(|| {
-                crate::rename::active_fence().and_then(|f| self.window_for(f).map(|w| w.hwnd()))
-            })
-            .flatten();
+        // A name box or the filter box in front is its fence's.
+        let owner = match cls.as_str() {
+            "PecoFence.Rename" => crate::rename::active_fence(),
+            "PecoFence.Filter" => crate::filter_box::active_fence(),
+            _ => None,
+        }
+        .and_then(|f| self.window_for(f).map(|w| w.hwnd()));
         for w in self.fences.values() {
-            let active = front == w.hwnd() || rename_owner == Some(w.hwnd());
+            let active = front == w.hwnd() || owner == Some(w.hwnd());
             w.sync_active(active);
         }
     }
@@ -1489,6 +1492,7 @@ impl App {
         // icon left its fence and the old name came into 「桌面」 as a new file, until the next
         // batch of changes put it right.
         self.desktop_syncs += 1;
+        self.rename_past_typed_filter(item, new);
         if same {
             // Same name, another case: the item keeps its key, its path and name take the new
             // spelling. (Callers already skipped unchanged names.)
@@ -1499,6 +1503,11 @@ impl App {
             return;
         }
         tracing::info!(from = %old.display(), to = %new.display(), "item renamed");
+        let mut dirs: Vec<_> = old.parent().map(Path::to_path_buf).into_iter().collect();
+        let folder_changed = self.track_folder_rename(old, new, false, &mut dirs);
+        if folder_changed {
+            self.schedule_save();
+        }
         if self.state.is_portal_item(item) {
             // Portal ids are path hashes. Update the old view's identity before the folder
             // refresh so rename does not clear selection and focus.
@@ -1506,17 +1515,15 @@ impl App {
             for w in self.fences.values() {
                 w.rekey_item(item, new_id);
             }
-            self.refresh_portals_in(
-                &old.parent()
-                    .map(Path::to_path_buf)
-                    .into_iter()
-                    .collect::<Vec<_>>(),
-            );
+            self.refresh_portals_in(&dirs);
         } else {
             self.state.forget_orphan_at(new);
             if self.state.rename_item(old, new) {
                 self.refresh_fences_with(item);
                 self.schedule_save();
+            }
+            if folder_changed {
+                self.refresh_portals_in(&dirs);
             }
         }
     }
@@ -2251,8 +2258,8 @@ impl App {
             return;
         };
         let fence = p.fence;
-        // Checked before anything is selected: a file that shows only now (it was hidden by
-        // the fence's filter, or it never came) is not "what I just pasted" any more.
+        // Checked before anything is selected: a file that comes only now is not "what I just
+        // pasted" any more.
         if self.fileops_running == 0 && p.since.elapsed().as_secs() > PENDING_CREATION_SECS {
             tracing::debug!(%fence, "pasted files are no longer selected: the paste is too long ago");
             self.pasted = None;
@@ -2290,6 +2297,10 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
+        if self.filter_hides(fence, &ids) {
+            self.show_past_filter(fence, &ids, "pasted into the fence");
+            return self.select_pasted();
+        }
         let mut chosen = p.chosen.clone();
         let renaming = w.renaming_item().is_some();
         if renaming {
@@ -2304,7 +2315,7 @@ impl App {
                 selected = got.len(),
                 "pasted files selected"
             );
-            // None of them shows (the fence's filter hides them): the selection is untouched.
+            // None of them shows: the selection is untouched.
             if !got.is_empty() {
                 chosen = got;
             }
@@ -2378,6 +2389,10 @@ impl App {
     /// match).
     pub(super) fn launch(&mut self, item: ItemId, from: FenceId, inside: bool) {
         self.launch_decided(item, from, inside, false);
+        // What was looked for by typing is found: the fence shows everything again.
+        if self.typed_filter == Some(from) {
+            self.end_typed_filter("an item was opened");
+        }
     }
 
     /// [`Self::launch`]. `downloaded`: the item is a shortcut that was only online, and its
@@ -2739,9 +2754,26 @@ impl App {
     /// The user dragged `items` to display index `index` of their own fence (手动 order):
     /// one step of Ctrl+Z, which puts the order back.
     pub(super) fn reorder_items(&mut self, fence: FenceId, items: &[ItemId], index: usize) {
-        let before = self.state.manual_places(fence);
-        if self.state.reorder_items(fence, items, index) {
-            self.note_order_for_undo(fence, before, Vec::new());
+        let query = self.fence_filter(fence);
+        let folder_order = self.state.portal_order(fence);
+        let places = if folder_order.is_none() {
+            self.state.manual_places(fence)
+        } else {
+            Vec::new()
+        };
+        if self
+            .state
+            .reorder_visible_items(fence, items, index, |item| {
+                query
+                    .as_deref()
+                    .is_none_or(|q| filter::filter_keeps(item, q))
+            })
+        {
+            if let Some((folder, order)) = folder_order {
+                self.note_folder_order_for_undo(fence, folder, order);
+            } else {
+                self.note_order_for_undo(fence, places, Vec::new());
+            }
             self.refresh_fence(fence);
             self.schedule_save();
         }
@@ -3006,6 +3038,7 @@ impl App {
     /// long one after its last icon), and F2, Delete or Enter go on with them. During a Peek
     /// the keys stay with the dimmer.
     pub(super) fn show_dropped(&mut self, items: &[ItemId], to: FenceId) -> Vec<ItemId> {
+        self.show_past_filter(to, items, "dropped into the fence");
         let host = self.state.host_of(to);
         let selected = self
             .fences

@@ -52,7 +52,7 @@ impl Magnets {
         &self,
         hwnd: HWND,
         rest: RECT,
-        hang: (i32, i32),
+        hang: crate::layout::clearance::OpenHang,
         others: &[(HWND, RECT)],
         work: RECT,
         on_screen: bool,
@@ -71,9 +71,7 @@ impl Magnets {
             .iter()
             .map(|&(w, r)| self.obstacle(hwnd, w, r, scale))
             .collect();
-        let mut area = self.screen(work, scale);
-        area.right -= hang.0.max(0);
-        area.bottom -= hang.1.max(0);
+        let area = self.screen(clearance::opening_room(&rest, hang, &work), scale);
         if let Some(spot) = clearance::nearest_free(&rest, &padded, &area, 0) {
             return (spot != rest).then_some(spot);
         }
@@ -551,6 +549,36 @@ mod tests {
         assert_eq!(f.left, 254);
     }
     #[test]
+    fn rolled_preview_and_drop_reserve_room_on_both_sides_and_below() {
+        use crate::layout::clearance::OpenHang;
+        let mut prefs = SnappingSettings::default();
+        prefs.smart.screen_margin = Some(12.);
+        let m = Magnets::new(prefs);
+        let hwnd = HWND::default();
+        let work = r(0, 0, 800, 600);
+        let inside = |x, y| (0..800).contains(&x) && (0..600).contains(&y);
+        for (left, right, x) in [(240, 0, 5), (120, 120, 710), (0, 240, 710)] {
+            let hang = OpenHang {
+                left,
+                right,
+                below: 180,
+            };
+            let held = r(x, 560, x + 80, 590);
+            assert!(!hang.fits_on_screen(&held, inside));
+            let preview = m.landing(hwnd, held, hang, &[], work, false, None).unwrap();
+            let start = r(300, 100, 380, 130);
+            assert_eq!(
+                m.landing(hwnd, held, hang, &[], work, false, Some(start)),
+                Some(preview)
+            );
+            assert!(hang.fits_on_screen(&preview, inside));
+            assert!(preview.left - left >= 12 && preview.right + right <= 788);
+            assert!(preview.bottom + hang.below <= 588);
+            assert_eq!(m.landing(hwnd, preview, hang, &[], work, true, None), None);
+        }
+    }
+
+    #[test]
     fn independent_alignment_targets_and_pressure_free_manual_landing() {
         let m = Magnets::default();
         let p = plan(&m, 96, vec![[14, 9]]);
@@ -578,7 +606,7 @@ mod tests {
                 m.landing(
                     hwnd,
                     placed,
-                    (0, 0),
+                    Default::default(),
                     &[(hwnd, r(100, 100, 200, 200))],
                     r(0, 0, 600, 600),
                     true,

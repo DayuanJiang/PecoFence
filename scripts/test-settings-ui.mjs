@@ -1,14 +1,22 @@
 // Dependency-free browser regression suite for the actual WebView settings document.
-// Run: node scripts/test-settings-ui.mjs
-// Open the printed localhost address. The mock bridge never writes application settings.
+// Run: node scripts/test-settings-ui.mjs --run
+// It opens the page in a headless Edge, Chrome or Chromium (PECOFENCE_UI_TEST_BROWSER names another
+// one), prints the failures and ends with exit code 0 or 1. --only=<text> runs the tests whose name
+// contains the text. Without --run, open the printed localhost address in a browser.
+// The mock bridge never writes application settings.
 import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const settingsUrl = new URL('../ui/settings.html', import.meta.url);
 const languageTags = ['en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it', 'tr'];
 const catalogs = Object.fromEntries(await Promise.all(languageTags.map(async language =>
   [language, JSON.parse(await readFile(new URL('../locales/' + language + '.json', import.meta.url), 'utf8'))])));
-const port = Number(process.env.PECOFENCE_UI_TEST_PORT || 43190);
+const headless = process.argv.includes('--run');
+const port = Number(process.env.PECOFENCE_UI_TEST_PORT || (headless ? 0 : 43190));
 // The ready-made themes as the host sends them: each name with the values of its file.
 const readyThemes = await Promise.all(Object.entries({ solid: 'solid', frosted: 'frosted-glass', warm: 'warm', midnight: 'midnight' }).map(async ([name, file]) =>
   ({ name, theme: JSON.parse(await readFile(new URL('../ui/themes/' + file + '.json', import.meta.url), 'utf8')) })));
@@ -4895,6 +4903,13 @@ const server = http.createServer(async (request, response) => {
   try {
     const url = new URL(request.url, 'http://127.0.0.1');
     response.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (url.pathname === '/results') {
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      response.end();
+      if (headless) finish(JSON.parse(body));
+      return;
+    }
     if (url.pathname === '/i18n.js') {
       response.setHeader('Content-Type', 'text/javascript; charset=utf-8');
       response.end(await readFile(new URL('../ui/i18n.js', import.meta.url), 'utf8'));
@@ -4940,11 +4955,61 @@ const server = http.createServer(async (request, response) => {
       response.end(`<!doctype html><meta charset="utf-8"><title>Settings UI regressions</title>
         <style>body{font:15px system-ui;margin:24px;background:#fafafa;color:#222}iframe{width:960px;height:480px;border:1px solid #888}.pass{color:#176923}.fail{color:#b31d16}li{margin:6px 0}</style>
         <h1>Settings UI regressions</h1><p id="summary">Running…</p><ol id="results"></ol><iframe title="Settings under test"></iframe>
-        <script>(${runTests})().catch(e=>{document.getElementById('summary').textContent=e.stack;document.title='FAIL — test runner';});</script>`);
+        <script>(${runTests})().catch(e=>{document.getElementById('summary').textContent=e.stack;document.title='FAIL — test runner';})
+          .finally(()=>fetch('/results',{method:'POST',body:JSON.stringify({passed:window.testResults?.failed===0&&window.testResults.passed>0,summary:document.getElementById('summary').textContent,failures:[...document.querySelectorAll('li.fail')].map(li=>li.textContent)})}));</script>`);
     }
   } catch (error) {
     response.statusCode = 500;
     response.end(String(error));
   }
 });
-server.listen(port, '127.0.0.1', () => console.log(`Settings UI tests: http://127.0.0.1:${server.address().port}`));
+let finish = () => {};
+server.listen(port, '127.0.0.1', () => {
+  const address = `http://127.0.0.1:${server.address().port}`;
+  if (headless) runHeadless(address);
+  else console.log(`Settings UI tests: ${address}`);
+});
+
+function runHeadless(address) {
+  const playwright = join(homedir(), '.cache/ms-playwright');
+  const browser = [
+    process.env.PECOFENCE_UI_TEST_BROWSER,
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    ...(existsSync(playwright) ? readdirSync(playwright).filter(name => name.startsWith('chromium-')).sort().reverse() : [])
+      .flatMap(name => readdirSync(join(playwright, name)).map(folder => join(playwright, name, folder, 'chrome'))),
+  ].find(path => path && existsSync(path));
+  if (!browser) {
+    console.error('No Edge, Chrome or Chromium found: set PECOFENCE_UI_TEST_BROWSER to one');
+    process.exit(2);
+  }
+  const profile = mkdtempSync(join(tmpdir(), 'pecofence-ui-test-'));
+  const only = process.argv.find(arg => arg.startsWith('--only='))?.slice('--only='.length);
+  const child = spawn(browser, [
+    '--headless=new', '--no-first-run', '--window-size=1200,900', `--user-data-dir=${profile}`,
+    // The tests watch the page's animations, also where Windows has animations switched off.
+    '--force-prefers-no-reduced-motion',
+    // Playwright's Chromium has no sandbox profile on Ubuntu; the page is this server's own.
+    ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+    address + (only ? '/?only=' + encodeURIComponent(only) : '/'),
+  ], { stdio: 'ignore' });
+  finish = ({ passed, summary, failures }) => {
+    finish = () => {};
+    for (const failure of failures) console.log(failure);
+    console.log(summary);
+    const end = () => {
+      rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      process.exit(passed ? 0 : 1);
+    };
+    if (child.exitCode !== null || !child.pid) return end();
+    child.once('exit', end);
+    child.kill();
+  };
+  const fail = summary => finish({ passed: false, summary, failures: [] });
+  child.once('error', error => fail(`The browser did not start: ${error.message}`));
+  child.once('exit', code => fail(`The browser ended before the tests did (exit code ${code})`));
+  setTimeout(() => fail('No result after 10 minutes'), 600_000);
+}

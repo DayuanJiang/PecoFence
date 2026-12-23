@@ -600,17 +600,13 @@ pub(super) fn snap_paused() -> bool {
     down
 }
 
-/// While `hwnd` is dragged to `rect`: the white outline around the fence it would join as a tab
-/// (`merge`), else around the spot it will move to on release (`FenceDropped`): when it covers
-/// another fence, or when the room it opens into (`hang` beyond `rect`, a rolled-up fence's
-/// expanded rect) is not on the screen. The alignment `guides` show only while neither
-/// applies. `radius_dip` is the fences' corner radius.
-/// Apply the same group/tab/placement preview to either title drag loop.
+/// Both title drag loops use the same placement rules as the final drop.
+/// Tab, group and contact previews take precedence over the landing outline.
 pub(super) fn update_drag_feedback(
     behavior: &Behavior,
     hwnd: HWND,
     rect: &RECT,
-    hang: (i32, i32),
+    hang: crate::layout::clearance::OpenHang,
     target: TitleDragTarget,
     guides: &[GuideLine],
     radius_dip: f32,
@@ -629,35 +625,18 @@ pub(super) fn update_drag_feedback(
         .into_iter()
         .map(|w| (w, window::window_rect(w)))
         .collect();
-    let others: Vec<_> = obstacles.iter().map(|(_, r)| *r).collect();
-    let (covering, outline) = {
-        let covers = others
-            .iter()
-            .any(|o| crate::layout::clearance::overlaps(rect, o, 0));
-        // Each corner of that room in the work area of the monitor it is on (a fence
-        // across two monitors stays where it is let go).
-        let in_work = |x: i32, y: i32| {
-            monitors::query(monitors::monitor_from_point(x, y)).is_some_and(|m| {
-                let w = m.work_area;
-                x >= w.left && x < w.right && y >= w.top && y < w.bottom
-            })
-        };
-        let (right, bottom) = (rect.right + hang.0, rect.bottom + hang.1);
-        let on_screen = in_work(rect.left, rect.top)
-            && in_work(right - 1, rect.top)
-            && in_work(rect.left, bottom - 1)
-            && in_work(right - 1, bottom - 1);
-        if covers || !on_screen {
-            let spot = work_area_under(rect).and_then(|work| {
-                behavior
-                    .magnets
-                    .landing(hwnd, *rect, hang, &obstacles, work, on_screen, None)
-            });
-            (spot.is_some(), spot)
-        } else {
-            (false, None)
-        }
-    };
+    let on_screen = hang.fits_on_screen(rect, |x, y| {
+        monitors::query(monitors::monitor_from_point(x, y)).is_some_and(|m| {
+            let w = m.work_area;
+            x >= w.left && x < w.right && y >= w.top && y < w.bottom
+        })
+    });
+    let work = work_area_under(rect);
+    let outline = work.and_then(|area| {
+        behavior
+            .magnets
+            .landing(hwnd, *rect, hang, &obstacles, area, on_screen, None)
+    });
     if let Ok(mut preview) = behavior.drop_preview.try_borrow_mut()
         && let Some(preview) = preview.as_mut()
     {
@@ -666,18 +645,11 @@ pub(super) fn update_drag_feedback(
             None => preview.hide(),
         }
     }
-    if covering {
+    if outline.is_some() {
         show_guides(behavior, hwnd, &[]);
     } else {
-        show_distances(
-            behavior,
-            hwnd,
-            *rect,
-            &others,
-            work_area_under(rect),
-            None,
-            guides,
-        );
+        let others: Vec<_> = obstacles.iter().map(|(_, r)| *r).collect();
+        show_distances(behavior, hwnd, *rect, &others, work, None, guides);
     }
 }
 

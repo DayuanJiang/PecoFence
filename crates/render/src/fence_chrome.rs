@@ -3064,10 +3064,13 @@ impl FenceChrome {
         let count = if fit.count { tag.2 } else { "" };
         let text = &fit.text;
         let r = fit.rect;
-        let accent_fx = || legible.map(|l| l.fx(theme, theme.accent, alpha, false));
+        // The accent in the shade that goes with the title's colour: the dark mode's light one
+        // could not be read on a light plate.
+        let ink = foreground.link_ink();
+        let accent_fx = || legible.map(|l| l.fx(theme, ink, alpha, false));
         let tint = session.create_solid_brush(with_alpha(theme.accent, 0.14 * alpha))?;
         session.fill_rounded_rect(&RoundedRect::uniform(r, TAG_H * 0.5), &tint);
-        let accent = session.create_solid_brush(with_alpha(theme.accent, alpha))?;
+        let accent = session.create_solid_brush(with_alpha(ink, alpha))?;
         let dim = session.create_solid_brush(with_alpha(foreground.text_secondary, alpha))?;
         session.draw_text(
             "\u{E721}",
@@ -5316,7 +5319,13 @@ pub struct ScriptCellDraw<'a> {
     pub blur: bool,
     /// The cell reports the pointer (its look under it, the wheel) also when a click does nothing.
     pub hover: bool,
+    /// A script's text box: a faint field in a hairline frame, as a row's box; true: it is
+    /// empty and `text` is its hint.
+    pub field: Option<bool>,
 }
+
+/// A text box in a row of cells that says no `width=` is at least this wide (DIPs).
+const SCRIPT_FIELD_MIN_W: f32 = 60.0;
 
 /// How far a plugin's blurred text is blurred (the Gaussian's deviation, DIPs).
 const PLUGIN_BLUR_DIP: f32 = 4.0;
@@ -6603,13 +6612,13 @@ impl FenceChrome {
             } else {
                 0.0
             };
-            natural.push(
-                room + cell
-                    .width
-                    .map_or(layout.metrics().width_including_trailing_whitespace, |w| {
-                        (w * tt.k).round()
-                    }),
-            );
+            let mut text_w = layout.metrics().width_including_trailing_whitespace;
+            // A text box is its frame: the text stands inside it.
+            if cell.field.is_some() {
+                text_w = (text_w + 2.0 * pad).max(SCRIPT_FIELD_MIN_W * tt.k);
+                cell_h = cell_h.max(line_h + 2.0 * SCRIPT_ROW_PAD_Y);
+            }
+            natural.push(room + cell.width.map_or(text_w, |w| (w * tt.k).round()));
             layouts.push(Some(layout));
         }
         // A cell with `under=true` goes under the text cell before it, in the same column: the
@@ -6678,6 +6687,10 @@ impl FenceChrome {
                 0.0
             };
             let own = match cell.color {
+                // (The hint of an empty text box.)
+                None if cell.field == Some(true) => {
+                    Some(session.create_solid_brush(theme.text_secondary)?)
+                }
                 Some(color) => Some(session.create_solid_brush(color)?),
                 None => None,
             };
@@ -6787,9 +6800,12 @@ impl FenceChrome {
             };
             let fitted;
             let mut shown = String::new();
-            let layout = if cell.fill || squeeze {
+            // Where a text box's text starts and ends inside its frame.
+            let inset = if cell.field.is_some() { pad } else { 0.0 };
+            let over = cell.field.is_some() && layout.metrics().width > w - 2.0 * inset;
+            let layout = if cell.fill || squeeze || over {
                 let format = if cell.bold { &tt.bold } else { &tt.body };
-                shown = self.fit_width(cell.text, format, (w - room).max(1.0));
+                shown = self.fit_width(cell.text, format, (w - room - 2.0 * inset).max(1.0));
                 fitted = self.layout_in(
                     if shown.is_empty() { " " } else { &shown },
                     format,
@@ -6816,15 +6832,24 @@ impl FenceChrome {
             let ty = y
                 + (cell_h - stack) / 2.0
                 + (c - leader[c]) as f32 * (line_h + 2.0 * SCRIPT_ROW_PAD_Y);
-            let text_x = cx + room + (w - room - text_w).max(0.0) * cell.align;
+            let free = (w - room - 2.0 * inset - text_w).max(0.0);
+            let text_x = cx + room + inset + free * cell.align;
             if cell.clickable {
+                // A button's plate reaches past its text, a text box ends where its cell ends.
+                let out = pad - inset;
                 let plate_rect = Rect::from_xywh(
-                    cx - pad,
+                    cx - out,
                     ty - SCRIPT_ROW_PAD_Y,
-                    w + 2.0 * pad,
+                    w + 2.0 * out,
                     line_h + 2.0 * SCRIPT_ROW_PAD_Y,
                 );
-                if let Some(color) = fill((row, c), cell.checked) {
+                if cell.field.is_some() {
+                    // A text box, drawn as a row's.
+                    plate.set_color(with_alpha(theme.text_primary, 0.05 + 0.04 * hot));
+                    session.fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
+                    plate.set_color(with_alpha(theme.text_primary, 0.32));
+                    session.draw_rounded_rect(&px.ring(plate_rect, 4.0), &plate, px.hair());
+                } else if let Some(color) = fill((row, c), cell.checked) {
                     plate.set_color(color);
                     session.fill_rounded_rect(&RoundedRect::uniform(plate_rect, 4.0), &plate);
                 }
@@ -7801,6 +7826,7 @@ mod tests {
             under,
             blur: false,
             hover: false,
+            field: None,
         }
     }
 

@@ -216,30 +216,18 @@ impl App {
         };
         // Off the screen means outside every work area: a fence dropped across two monitors
         // is left where it is.
-        let foot = RECT {
-            right: r.right + hang.0,
-            bottom: r.bottom + hang.1,
-            ..r
-        };
-        let on_screen = |x: i32, y: i32| {
+        let on_screen = hang.fits_on_screen(&r, |x, y| {
             self.state
                 .work_areas
                 .iter()
                 .any(|w| x >= w.left && x < w.right && y >= w.top && y < w.bottom)
-        };
-        let off_screen = !(on_screen(foot.left, foot.top)
-            && on_screen(foot.right - 1, foot.top)
-            && on_screen(foot.left, foot.bottom - 1)
-            && on_screen(foot.right - 1, foot.bottom - 1));
-        let landing = self.ctx.behavior.magnets.landing(
-            w.hwnd(),
-            r,
-            hang,
-            &others,
-            work,
-            !off_screen,
-            rebound,
-        );
+        });
+        let off_screen = !on_screen;
+        let landing =
+            self.ctx
+                .behavior
+                .magnets
+                .landing(w.hwnd(), r, hang, &others, work, on_screen, rebound);
         let Some(spot) = landing else {
             if off_screen {
                 tracing::info!(%id, rect = ?(r.left, r.top, r.right, r.bottom), ?hang, "dropped fence off the screen stays: no spot");

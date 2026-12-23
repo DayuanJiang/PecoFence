@@ -148,6 +148,7 @@ impl App {
                 items,
             ) {
                 Ok(w) => {
+                    w.set_compact_align(fence.geometry.anchor.horizontal());
                     w.set_tabs(tabs, active);
                     // A fence of another virtual desktop is created hidden and stays so.
                     w.set_off_desktop(
@@ -808,6 +809,16 @@ impl App {
             tracing::debug!(fence = %id, "auto height waits: the icons make room for a drag");
             return;
         }
+        // Filtered by typing: the fence keeps its height for that while. It would shrink and grow
+        // at every letter, and the fences below with it.
+        if !room
+            && self
+                .typed_filter
+                .is_some_and(|f| self.state.host_of(f) == id)
+        {
+            tracing::debug!(fence = %id, "auto height waits: the fence is filtered by typing");
+            return;
+        }
         // Another layout is being shown (a display change, a snapshot restore, an import): the
         // window still stands where the old one had it, or is on its way to its new place, and
         // a rect saved now would go into the new layout. A fence put on the other monitor went
@@ -1114,6 +1125,7 @@ impl App {
             bottom: px.bottom,
         };
         w.set_row_at_bottom(fence.bottom_anchored);
+        w.set_compact_align(fence.geometry.anchor.horizontal());
         w.restore_geometry(rect, fence.rolled_up, self.state.fence_expanded_px(fence));
     }
 
@@ -1137,6 +1149,7 @@ impl App {
             bottom: px.bottom,
         };
         w.set_row_at_bottom(fence.bottom_anchored);
+        w.set_compact_align(fence.geometry.anchor.horizontal());
         let glides = w.glide_to(to);
         if glides {
             tracing::debug!(fence = %fence.id, "restored fence glides to its saved place");

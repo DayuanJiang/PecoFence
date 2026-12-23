@@ -1420,10 +1420,34 @@ pub mod clearance {
         })
     }
 
+    /// How far a rolled-up fence reaches beyond its resting rect once it opens: to the left,
+    /// to the right, and below ([`landing_spot`] and [`pull_apart`] keep that whole room inside
+    /// the work area).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct OpenHang {
+        pub left: i32,
+        pub right: i32,
+        pub below: i32,
+    }
+
+    impl OpenHang {
+        /// A fence can straddle monitors. Test each corner of its expanded footprint
+        /// against the work area at that point, both during the drag and on release.
+        pub fn fits_on_screen(self, rest: &RECT, in_work: impl Fn(i32, i32) -> bool) -> bool {
+            let left = rest.left - self.left;
+            let right = rest.right + self.right - 1;
+            let bottom = rest.bottom + self.below - 1;
+            in_work(left, rest.top)
+                && in_work(right, rest.top)
+                && in_work(left, bottom)
+                && in_work(right, bottom)
+        }
+    }
+
     /// Where a fence let go at `rest` lands (`rest`: its window as it rests, the title row of a
-    /// rolled-up one). `hang` is how far it reaches beyond that to the right and below once it
-    /// opens (a rolled-up fence's expanded rect); `on_screen`: that whole room lies on the
-    /// screens. It stays when it is on the screen and overlaps none of `others` (title rows
+    /// rolled-up one). `hang` is how far it reaches beyond that to the left, right and below
+    /// once it opens (a rolled-up fence's expanded rect); `on_screen`: that whole room lies on
+    /// the screens. It stays when it is on the screen and overlaps none of `others` (title rows
     /// may stack closely: an expanding fence pushes the ones below). Otherwise it moves the
     /// shortest way to a spot clear of `others` where its whole room fits `work`, so it never
     /// opens under the taskbar or off the screen and a restart, which keeps saved rects inside
@@ -1431,7 +1455,7 @@ pub mod clearance {
     /// still comes back into `work`. `None`: it stays where it is.
     pub fn landing_spot(
         rest: &RECT,
-        hang: (i32, i32),
+        hang: OpenHang,
         others: &[RECT],
         work: &RECT,
         on_screen: bool,
@@ -1458,12 +1482,21 @@ pub mod clearance {
             .filter(|spot| spot != rest)
     }
 
-    fn opening_room(rest: &RECT, hang: (i32, i32), work: &RECT) -> RECT {
-        // A panel taller than the work area opens from its top.
+    /// Bounds for the resting window that leave room for expansion from its
+    /// anchored edge. Oversized fences keep the same anchor as on restart.
+    pub(crate) fn opening_room(rest: &RECT, hang: OpenHang, work: &RECT) -> RECT {
+        let (w, h) = (rest.right - rest.left, rest.bottom - rest.top);
+        let left = (work.left + hang.left.max(0))
+            .min(work.right - w)
+            .max(work.left);
+        let right = (work.right - hang.right.max(0))
+            .max(left + w)
+            .min(work.right);
         RECT {
-            right: (work.right - hang.0.max(0)).max(work.left + rest.right - rest.left),
-            bottom: (work.bottom - hang.1.max(0)).max(work.top + rest.bottom - rest.top),
-            ..*work
+            left,
+            top: work.top,
+            right,
+            bottom: (work.bottom - hang.below.max(0)).max(work.top + h),
         }
     }
 
@@ -1471,7 +1504,7 @@ pub mod clearance {
     /// clearance, then to the pre-contact position in a crowded work area.
     pub fn rebound_spot(
         rest: &RECT,
-        hang: (i32, i32),
+        hang: OpenHang,
         others: &[RECT],
         work: &RECT,
         on_screen: bool,
@@ -1511,9 +1544,10 @@ pub mod clearance {
         let held = rect(48, 102);
         let other = rect(100, 200);
         let work = rect(0, 240);
-        assert_eq!(landing_spot(&held, (0, 0), &[other], &work, true, 8), None);
+        let hang = OpenHang::default();
+        assert_eq!(landing_spot(&held, hang, &[other], &work, true, 8), None);
         for pressed in [held, rect(46, 100)] {
-            let spot = rebound_spot(&pressed, (0, 0), &[other], &work, true, 8, rect(28, 82))
+            let spot = rebound_spot(&pressed, hang, &[other], &work, true, 8, rect(28, 82))
                 .expect("separation");
             assert!(spot.right <= other.left - 8);
         }
@@ -1541,7 +1575,15 @@ pub mod clearance {
             bottom: 90,
         };
         assert_eq!(
-            rebound_spot(&held, (0, 0), &[work], &work, true, 8, previous),
+            rebound_spot(
+                &held,
+                OpenHang::default(),
+                &[work],
+                &work,
+                true,
+                8,
+                previous
+            ),
             Some(previous)
         );
     }
@@ -1563,7 +1605,7 @@ pub mod clearance {
         pub min_h: i32,
         /// How far it reaches beyond `rect` once it opens (see [`landing_spot`]): a fence that
         /// moves goes only where that room stays inside `work`.
-        pub hang: (i32, i32),
+        pub hang: OpenHang,
     }
 
     /// Pulls overlapping fences apart. In order of rank, then the larger first, each fence
@@ -1590,11 +1632,7 @@ pub mod clearance {
                 kept.push(i);
                 continue;
             };
-            let room = RECT {
-                right: (work.right - f.hang.0.max(0)).max(work.left + (r.right - r.left)),
-                bottom: (work.bottom - f.hang.1.max(0)).max(work.top + (r.bottom - r.top)),
-                ..work
-            };
+            let room = opening_room(&r, f.hang, &work);
             // Resolve the same pair on the destination monitor as a manual drop.
             let find = |padded: bool| {
                 let obstacle = |j: usize| {
@@ -1778,9 +1816,13 @@ mod tests {
     /// title rows of a column of rolled fences still stack closely.
     #[test]
     fn landing_spot_keeps_a_rolled_fence_open_inside_the_work_area() {
-        use clearance::{landing_spot, overlaps};
+        use clearance::{OpenHang, landing_spot, overlaps};
         let work = rc(0, 0, 1600, 852);
-        let hang = (0, 250 - 36);
+        let hang = OpenHang {
+            left: 0,
+            right: 0,
+            below: 250 - 36,
+        };
         let row = |x: i32, y: i32| rc(x, y, x + 300, y + 36);
         let opens_inside = |r: &pecofence_platform::RECT| r.top + 250 <= 852 && r.right <= 1600;
         // Dropped low: up to where it opens flush with the work-area bottom, as a restart
@@ -1800,7 +1842,7 @@ mod tests {
         assert!(!overlaps(&spot, &big, 8) && opens_inside(&spot), "{spot:?}");
         // A fence that is not rolled up (no hang) still moves to just below the other one.
         let open = rc(588, 534, 888, 570);
-        let spot = landing_spot(&open, (0, 0), &[big], &work, true, 8).unwrap();
+        let spot = landing_spot(&open, OpenHang::default(), &[big], &work, true, 8).unwrap();
         assert_eq!(spot, row(588, 646));
         // A column of rolled fences: a title row between two others stays (the push makes
         // room when one of them opens).
@@ -1819,8 +1861,34 @@ mod tests {
         let spot = landing_spot(&row(600, 780), hang, &full, &work, false, 8).unwrap();
         assert_eq!(spot, row(600, 602));
         // Expanded taller than the work area: it opens from the top, as a restart places it.
-        let spot = landing_spot(&row(600, 400), (0, 1000), &[], &work, false, 8).unwrap();
+        let spot = landing_spot(
+            &row(600, 400),
+            OpenHang {
+                left: 0,
+                right: 0,
+                below: 1000,
+            },
+            &[],
+            &work,
+            false,
+            8,
+        )
+        .unwrap();
         assert_eq!(spot, row(600, 0));
+        // Right-anchored compact rolled fence (`hang.left > 0`): stays docked against the right
+        // edge because it opens leftward into the work area.
+        let right_hang = OpenHang {
+            left: 500,
+            right: 0,
+            below: 0,
+        };
+        assert_eq!(
+            landing_spot(&row(1300, 200), right_hang, &[], &work, true, 8),
+            None
+        );
+        // Dropped too close to the left edge to open leftward: pushed right to `left = hang.left`.
+        let spot = landing_spot(&row(200, 200), right_hang, &[], &work, false, 8).unwrap();
+        assert_eq!(spot, row(500, 200));
     }
 
     /// Issue #24: a 4K@150% layout lands on a 1920×1080@125% laptop by its anchored edges, the
@@ -1842,7 +1910,7 @@ mod tests {
             rank,
             movable: rank > 0,
             min_h: rect.bottom - rect.top,
-            hang: (0, 0),
+            hang: clearance::OpenHang::default(),
         };
         let mut fences = vec![
             fence(rc(592, 27, 1516, 607), 2),   // 新栅栏
@@ -1897,7 +1965,7 @@ mod tests {
             rank: 1,
             movable: true,
             min_h,
-            hang: (0, 0),
+            hang: clearance::OpenHang::default(),
         };
         let mut fences = vec![
             fence(rc(60, 60, 600, 510), 225),    // Files and documents

@@ -141,6 +141,7 @@ public static class MrMenu {
 $Known = @(
   @('\| missing in this build: sub\|\|Bandizip$|^[^|]+\| Bandizip \| missing in this build: ', 'Bandizip''s packaged entry, which File Explorer''s classic menu leaves out: its command refuses the question Windows asks under the flag Explorer builds that menu with (CMF_ASYNCVERBSTATE), which the menu of an icon is built with since 0.5.6; Bandizip''s own entries stay (CHANGELOG, feedback #275)'),
   @('\| only in this build: sub\|\|Cast to Device$|^[^|]+\| Cast to Device \| only in this build: ', 'Windows'' own row for pictures, music and videos, which File Explorer''s classic menu has: it comes with the flag Explorer builds that menu with (CMF_ASYNCVERBSTATE), which the menu of an icon is built with since 0.5.6; the release before built it without'),
+  @('^fence background \| top \| only in this build: row\|[^|]*\|(Filter…|筛选…) ~ Ctrl\+F$', '筛选… in the menu of an ordinary fence: Ctrl+F and this row filter every fence that shows icons in a frame since PR #333 (GitHub #332); the last release had them in folder fences and smart fences only.'),
   @('^fence background \| New \| only in this build: row\|[^|]*\|(Rich Text Document|RTF 文档|RTF 格式)$', 'RTF 文档 in the fence menu''s 新建 where Windows offers it (Windows 10: File Explorer''s own 新建 has it): its starting content is text in the registry, and the last release read starting bytes alone and left the kind out.')
 )
 if (-not $Old) { $Old = "$PfExtra\last-release" }

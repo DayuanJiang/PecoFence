@@ -112,7 +112,7 @@ impl App {
         let count = count.filter(|_| active == host && self.state.tabs_of(host).len() <= 1);
         w.set_count_tip(count.as_ref().and_then(|_| self.smart_count_tip(f)));
         w.set_status_view(empty, action, count);
-        w.set_filtered(filtered);
+        w.set_filtered(filtered, filtered && self.typed_filter == Some(active));
         // The tag's count follows what the fence shows (files come and go).
         self.sync_filter_view(active);
         // A fence that says 找不到此文件夹 has nowhere to put a file: it takes no drop (the
@@ -411,6 +411,38 @@ impl App {
             self.schedule_save();
             self.offer_roll_tip();
         }
+    }
+
+    /// Keeps folder views and undo records on the same names as the filesystem.
+    pub(super) fn track_folder_rename(
+        &mut self,
+        old: &Path,
+        new: &Path,
+        watched: bool,
+        refresh: &mut Vec<PathBuf>,
+    ) -> bool {
+        let old_id = crate::state::portal_item_id(&old.to_string_lossy());
+        let is_folder = self
+            .state
+            .item(old_id)
+            .or_else(|| {
+                self.state
+                    .item_by_path(old)
+                    .and_then(|id| self.state.item(id))
+            })
+            .is_some_and(|item| item.is_folder);
+        let Some(rename) = crate::state::FolderRename::new(old, new, watched, is_folder) else {
+            return false;
+        };
+        for step in &mut self.undo {
+            step.folder_item_renamed(&rename);
+        }
+        for path in self.portal_forward.values_mut().flatten() {
+            if let Some(new) = rename.rekey_path(path) {
+                *path = new;
+            }
+        }
+        self.state.rename_portal_item(&rename, refresh)
     }
 
     /// Re-reads only the portals currently showing one of `dirs` (a watcher batch names the

@@ -265,6 +265,7 @@ impl FenceWindow {
             title_count: None,
             count_tip: None,
             filter_active: false,
+            filter_typed: false,
             filter_tag: None,
             refuses_drops: false,
             plugin_drop: None,
@@ -309,6 +310,7 @@ impl FenceWindow {
             expanded_w_px: bounds.right - bounds.left,
             column_collapsed: false,
             compact_collapsed: false,
+            compact_align: HorizontalAnchor::Left,
             _target: target,
             root,
             hosted_viewport,
@@ -1087,8 +1089,12 @@ impl FenceWindow {
                 } else {
                     rect.bottom = rect.top + rolled_h;
                 }
-                if v.narrowed() {
+                if v.column_collapsed {
                     rect.right = rect.left + v.rolled_w_px();
+                } else if v.compact_collapsed {
+                    let rw = v.rolled_w_px();
+                    rect.left = compact_left_for_width(v.compact_align, &rect, rw);
+                    rect.right = rect.left + rw;
                 }
             } else {
                 rect.bottom = rect.top + expanded_h;
@@ -1212,8 +1218,15 @@ impl FenceWindow {
     /// The filter box changed this window's filter: if the `set_items` that follows replaces
     /// most of the list (the first letter typed, the filter cleared), the old page fades out
     /// under the new one instead of being cut. A change that keeps most items glides as usual.
-    pub fn fade_next_refill(&self) {
-        self.with_view(|v| v.fade_next_refill = true);
+    /// `from_top`: the matches show from the first one, wherever the fence was scrolled to.
+    pub fn fade_next_refill(&self, from_top: bool) {
+        self.with_view(|v| {
+            v.fade_next_refill = true;
+            if from_top {
+                v.scroll_anim = None;
+                v.scroll_y = 0.0;
+            }
+        });
     }
 
     /// Portal navigation, before the new folder's items arrive: the page swaps like a tab
@@ -2068,9 +2081,10 @@ impl FenceWindow {
         });
     }
 
-    /// 筛选: whether the fence is filtered (Esc in it then clears the filter).
-    pub fn set_filtered(&self, active: bool) {
-        self.with_view(|v| v.filter_active = active);
+    /// 筛选: whether the fence is filtered (Esc in it then clears the filter), and whether the
+    /// filter was typed without Ctrl+F (Backspace then goes on in its box).
+    pub fn set_filtered(&self, active: bool, typed: bool) {
+        self.with_view(|v| (v.filter_active, v.filter_typed) = (active, typed));
     }
 
     /// 筛选: the tag in the title row (`tag`: the type, the text and the count; None: no tag).
@@ -2617,7 +2631,10 @@ impl FenceWindow {
                     r.top
                 };
                 let on_row = pt.y >= row_top && pt.y < row_top + v.title_h_px();
-                v.compact_hold = v.peek_blocked && on_row && v.compacts();
+                let cw = v.compact_w_px();
+                let cleft = compact_left_for_width(v.compact_align, &r, cw);
+                let leaves_pointer = pt.x < cleft || pt.x >= cleft + cw;
+                v.compact_hold = v.peek_blocked && on_row && v.compacts() && leaves_pointer;
                 tracing::debug!(
                     fence = %v.fence_id,
                     blocked = v.peek_blocked,
@@ -2684,16 +2701,17 @@ impl FenceWindow {
         v.height_target_px().map(|h| (h, v.anim_upward))
     }
 
-    /// How far the fence reaches beyond `resting_rect` once it opens, to the right and below:
+    /// How far the fence reaches beyond `resting_rect` once it opens, to the left, right and below:
     /// a rolled-up fence whose title row is its top edge (no 向上展开) opens downward to its
-    /// expanded height, and one collapsed to its left tab column also to its expanded width.
-    /// Placement keeps that whole room inside the work area (`clearance::landing_spot`).
-    pub fn open_hang_px(&self) -> (i32, i32) {
+    /// expanded height, and one narrowed to its left tab column or compact title row opens to its
+    /// expanded width on its anchored side. Placement keeps that whole room inside the work area
+    /// (`clearance::landing_spot`).
+    pub fn open_hang_px(&self) -> crate::layout::clearance::OpenHang {
         let rest = self.resting_rect();
         self.view
             .borrow()
             .as_ref()
-            .map_or((0, 0), |v| v.open_hang_px(&rest))
+            .map_or_else(Default::default, |v| v.open_hang_px(&rest))
     }
 
     /// Title-row height and the height the window settles at: the title row while it is rolled
@@ -2735,12 +2753,14 @@ impl FenceWindow {
         })
     }
 
-    /// Window rect, as wide as the fence expands to while it is collapsed to its left tab column:
-    /// the room automatic placement keeps clear.
+    /// Window rect, as wide as the fence expands to while it is collapsed to its left tab column
+    /// or a compact title row: the room automatic placement keeps clear.
     pub fn footprint_rect(&self) -> RECT {
         let mut r = self.rect();
-        if let Some(ew) = self.collapsed_expanded_width_px() {
-            r.right = r.left + ew;
+        if let Some((ew, align)) = self.collapsed_expanded_span_px() {
+            let (left, right) = expanded_span_for_width(align, &r, ew);
+            r.left = left;
+            r.right = right;
         }
         r
     }
@@ -2755,12 +2775,46 @@ impl FenceWindow {
         });
     }
 
+    /// Width the window expands to and the horizontal anchor it narrows against while collapsed
+    /// to its left tab column (`Left`) or rolled to a compact title row (`compact_align`).
+    pub fn collapsed_expanded_span_px(&self) -> Option<(i32, HorizontalAnchor)> {
+        let guard = self.view.try_borrow().ok()?;
+        let v = guard.as_ref()?;
+        if v.column_collapsed {
+            Some((v.expanded_w_px, HorizontalAnchor::Left))
+        } else if v.compact_collapsed {
+            Some((v.expanded_w_px, v.compact_align))
+        } else {
+            None
+        }
+    }
+
     /// Width the window expands to while it is collapsed to its left tab column or rolled to
     /// a compact title row (None otherwise: the window has its expanded width).
     pub fn collapsed_expanded_width_px(&self) -> Option<i32> {
-        let guard = self.view.try_borrow().ok()?;
-        let v = guard.as_ref()?;
-        v.narrowed().then_some(v.expanded_w_px)
+        self.collapsed_expanded_span_px().map(|(ew, _)| ew)
+    }
+
+    /// Rolled to its title row's natural width (`rollUp.compactRolled`), not a left tab column.
+    pub fn is_compact_collapsed(&self) -> bool {
+        self.view
+            .try_borrow()
+            .ok()
+            .is_some_and(|g| g.as_ref().is_some_and(|v| v.compact_collapsed))
+    }
+
+    /// Horizontal edge (or centre) kept still when `rollUp.compactRolled` narrows this fence.
+    pub fn compact_align(&self) -> HorizontalAnchor {
+        self.view
+            .try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|v| v.compact_align))
+            .unwrap_or_default()
+    }
+
+    /// Updates the horizontal edge (or centre) kept still for `rollUp.compactRolled`.
+    pub fn set_compact_align(&self, align: HorizontalAnchor) {
+        self.with_view(|v| v.compact_align = align);
     }
 
     /// A rolled fence whose tabs changed (added, removed, renamed, or 标签栏位置 switched), or
@@ -2768,13 +2822,20 @@ impl FenceWindow {
     /// left tab column it is collapsed to, its title row as wide as it needs, or its title row
     /// at the expanded width. Returns the new window rect when it changed.
     pub fn settle_rolled_size(&self) -> Option<RECT> {
-        let (w, h, upward) = {
+        let (w, h, upward, prev_span, now_column, now_compact, align) = {
             let mut guard = self.view.borrow_mut();
             let v = guard.as_mut()?;
             if !v.rolled_up || v.peeking || v.roll_anim.is_some() || v.retired {
                 return None;
             }
             let (cur_w, _) = window::window_rect_size(v.hwnd);
+            let prev_span = if v.column_collapsed {
+                Some((v.expanded_w_px, HorizontalAnchor::Left, true))
+            } else if v.compact_collapsed {
+                Some((v.expanded_w_px, v.compact_align, false))
+            } else {
+                None
+            };
             let w = if v.tabs_on_rail() {
                 v.rail_dip = v.measure_rail_w();
                 v.rail_px()
@@ -2785,32 +2846,70 @@ impl FenceWindow {
             } else {
                 cur_w
             };
-            v.column_collapsed = v.tabs_on_rail();
-            v.compact_collapsed = v.compacts();
-            (w, v.rolled_h_px(), v.row_bottom)
+            let now_column = v.tabs_on_rail();
+            let now_compact = v.compacts();
+            v.column_collapsed = now_column;
+            v.compact_collapsed = now_compact;
+            (
+                w,
+                v.rolled_h_px(),
+                v.row_bottom,
+                prev_span,
+                now_column,
+                now_compact,
+                v.compact_align,
+            )
         };
         let r = self.rect();
-        if (r.right - r.left, r.bottom - r.top) == (w, h) {
+        let (exp_left, exp_right) = match prev_span {
+            Some((ew, prev_align, _)) => expanded_span_for_width(prev_align, &r, ew),
+            None => (r.left, r.right),
+        };
+        let exp_rect = RECT {
+            left: exp_left,
+            right: exp_right,
+            ..r
+        };
+        let left = if now_column {
+            exp_left
+        } else if now_compact {
+            compact_left_for_width(align, &exp_rect, w)
+        } else {
+            exp_left
+        };
+        let top = top_for_height(upward, &r, h);
+        if (r.left, r.top, r.right - r.left, r.bottom - r.top) == (left, top, w, h) {
             return None;
         }
-        let top = top_for_height(upward, &r, h);
+        let was_column = prev_span.is_some_and(|(_, _, col)| col);
+        let anim_align = if now_column {
+            HorizontalAnchor::Left
+        } else {
+            align
+        };
         // Only the width changes (the row narrows to its title once the pointer has left it, a
         // name got longer): the row travels there as it does when the fence rolls up, where
         // it took its new width in one frame. The rect it is on its way to is the one to keep.
-        if r.bottom - r.top == h {
+        // Switching between a left tab column and a non-left compact row jumps across the
+        // expanded span, so snap directly instead of tweening against one edge.
+        if r.bottom - r.top == h
+            && (was_column == now_column || anim_align == HorizontalAnchor::Left)
+        {
             let mut travels = false;
-            self.with_view(|v| travels = v.start_rolled_width_anim(r.right - r.left, w));
+            self.with_view(|v| {
+                travels = v.start_rolled_width_anim(r.right - r.left, w, anim_align);
+            });
             if travels {
                 return Some(RECT {
-                    left: r.left,
+                    left,
                     top,
-                    right: r.left + w,
+                    right: left + w,
                     bottom: top + h,
                 });
             }
         }
         // No borrow held: WM_SIZE lays the panels out at the new size.
-        let _ = self.window.set_bounds(r.left, top, w, h);
+        let _ = self.window.set_bounds(left, top, w, h);
         self.with_view(|v| v.update_shadow_now());
         Some(window::window_rect(self.hwnd()))
     }
@@ -3757,6 +3856,77 @@ impl FenceWindow {
             }
         });
         ring
+    }
+
+    /// The icons on show, in their order.
+    pub fn item_ids(&self) -> Vec<ItemId> {
+        (self.view.borrow().as_ref())
+            .map(|v| v.items.iter().map(|it| it.id).collect())
+            .unwrap_or_default()
+    }
+
+    /// A filter typed into the fence: selects the first icon of `among`, or (`next`) the one
+    /// after the selected icon, the first again behind the last.
+    pub fn select_match(&self, among: &HashSet<ItemId>, next: bool) {
+        self.with_view(|v| {
+            let after = v.anchor_index.filter(|_| next);
+            let mut at = (0..v.items.len()).filter(|i| among.contains(&v.items[*i].id));
+            let first = at.next();
+            let found = first
+                .into_iter()
+                .chain(at)
+                .find(|i| after.is_none_or(|a| *i > a))
+                .or(first);
+            if let Some(i) = found.filter(|_| !v.roll_target()) {
+                v.cursor_to(i, CursorMode::Select);
+                let _ = v.redraw_content();
+            }
+        });
+    }
+
+    /// The filter is gone: the icon picked among the matches stays in view among all of them.
+    pub fn show_selected(&self) {
+        self.with_view(|v| {
+            if !v.rolled_up && v.reveal_selection() {
+                let _ = v.redraw_content();
+            }
+        });
+    }
+
+    /// The tab Ctrl+Tab shows next (`back`: with Shift); None without tabs.
+    pub fn next_tab(&self, back: bool) -> Option<FenceId> {
+        let mut view = self.view.borrow_mut();
+        let v = view.as_mut().filter(|v| v.tabs.len() > 1)?;
+        Some(v.next_tab(back))
+    }
+
+    /// A key the filter box over the title row got and has no use for, as if pressed here
+    /// (its codes are those of `edit::EditControl`'s key handler; 0: none).
+    pub fn press_key(&self, key: u32) {
+        let hwnd = self.hwnd();
+        let vk = (key & 0xFFFF) as usize;
+        if key == pecofence_platform::edit::KEY_CONTEXT_MENU {
+            window::post_message(hwnd, msg::WM_CONTEXTMENU, hwnd.0 as usize, -1);
+        } else if key & pecofence_platform::edit::KEY_ALT != 0 {
+            // Bit 29: Alt is down.
+            window::post_message(hwnd, msg::WM_SYSKEYDOWN, vk, (1 << 29) | 1);
+        } else if key != 0 {
+            window::post_message(hwnd, msg::WM_KEYDOWN, vk, 1);
+        }
+    }
+
+    /// Enter in a box opened by typing: the selected match opens. False with none.
+    pub fn open_filter_match(&self, queue: &CommandQueue) -> bool {
+        let view = self.view.borrow();
+        let Some(v) = view.as_ref().filter(|v| !v.roll_target()) else {
+            return false;
+        };
+        let ids = v.selected_ids();
+        if ids.len() != 1 {
+            return false;
+        }
+        handler::open_items(v, queue, ids);
+        true
     }
 
     /// The icons selected now, in the order shown.

@@ -464,7 +464,8 @@ mod tests {
             assert_eq!(origin, start.rect);
             let others = [right.rect, bottom.rect];
             let landed =
-                clearance::rebound_spot(&held, (0, 0), &others, &work, true, 8, origin).unwrap();
+                clearance::rebound_spot(&held, Default::default(), &others, &work, true, 8, origin)
+                    .unwrap();
             assert!(
                 others
                     .iter()

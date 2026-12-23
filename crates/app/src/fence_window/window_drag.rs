@@ -78,7 +78,9 @@ pub(super) fn flush_window_drag(
             .remote_drag
             .as_ref()
             .filter(|d| d.hwnd == controller)
-            .map_or((0, 0), |d| v.open_hang_px(&window::window_rect(d.hwnd)));
+            .map_or_else(Default::default, |d| {
+                v.open_hang_px(&window::window_rect(d.hwnd))
+            });
         let modifier_changed = v.behavior.hosted_drag.get().modifier_changed(controller);
         let Some(drag) = v.remote_drag.as_mut() else {
             return false;

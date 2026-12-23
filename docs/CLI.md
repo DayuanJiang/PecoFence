@@ -73,7 +73,7 @@ instance of the account it runs as from any session, an ssh login included. Only
 SYSTEM and elevated administrators can open the pipe.
 
 Every CLI call opens one connection, sends one JSON request line, reads one JSON response line and
-exits; there is no daemon and nothing stays resident. Requests are executed on the app's UI thread, so while a PecoFence context menu or dialog is open the reply waits; after
+exits; there is no daemon and nothing stays resident. Requests are executed on the app's UI thread, so while a PecoFence context menu or dialog is open the reply waits (a plugin's method runs outside that thread); after
 `--timeout` (default 15 s) the CLI gives up with exit code 4 and the app discards the request instead
 of running it late. A request the app picked up right before that deadline may still have run, so
 after an exit 4 read the state back (`fence list`) before retrying a mutation.
@@ -138,6 +138,9 @@ unique id prefix, or a name (only while that name is unique).
 | `rule move <RULE> --to <INDEX>` | `pecofence-cli rule move PDFs --to 0` |
 | `rule import <FILE\|->` | `pecofence-cli rule import rules.json` |
 | `rule apply [--dry-run]` | `pecofence-cli rule apply --dry-run` |
+| `plugin list` | `pecofence-cli plugin list` |
+| `plugin describe <PLUGIN>` | `pecofence-cli plugin describe todo` (the methods the plugin offers) |
+| `plugin call <PLUGIN> <METHOD> --fence <FENCE> [--json <JSON> \| --stdin]` | `'{"text":"Pay the rent"}' \| pecofence-cli plugin call todo add --fence Work --stdin` |
 | `snapshot list` | `pecofence-cli snapshot list` |
 | `snapshot save <NAME>` | `pecofence-cli snapshot save before-cleanup` |
 | `snapshot restore <ID> [--dry-run]` | `pecofence-cli snapshot restore 3f9c2a1e --dry-run` |
@@ -494,6 +497,33 @@ programs to start start them. A plugin's settings, its commands' shortcuts and i
 the configuration and in `<config folder>\plugins-data\<id>\`; the plugin itself is in
 `<config folder>\plugins\<id>\<version>\`.
 
+### What a plugin offers: its methods
+
+A plugin can offer methods: things its fence can be asked to do, for a script or a coding agent.
+Most plugins have none (`hasMethods` is false).
+
+```powershell
+pecofence-cli plugin list                                   # pluginId, name, version, hasMethods
+pecofence-cli plugin describe todo                          # each method, its arguments and its result
+pecofence-cli fence list --fields 'id,title,script.path'    # a fence with plugin:todo
+'{"text":"Pay the rent"}' | pecofence-cli plugin call todo add --fence Work --stdin
+pecofence-cli plugin call todo list --fence Work
+```
+
+- `plugin describe` prints for each method its `description`, `inputSchema` and `outputSchema` (JSON
+  Schema) and `mutates`: whether it can change something. It works without a fence of the plugin.
+- A call goes to one fence, which must run that plugin; a rolled-up or hidden fence answers too.
+- The arguments are one JSON value, with `--json` or as UTF-8 on `--stdin`; without either they are
+  `{}`. Windows PowerShell 5.1 takes the double quotes out of `--json '{"a":1}'`: use `--stdin`
+  there, and for text that is not ASCII set `$OutputEncoding = [Text.UTF8Encoding]::new($false)` first.
+- PecoFence checks the arguments before the plugin gets them, and the result before it is printed.
+- The call waits for the plugin's answer up to `--timeout` (15 s by default, five minutes at most).
+  At most four calls wait at the same time.
+- The plugin does what its own permissions allow, no more, and a call is no click of the user: what
+  a plugin may only do after a click stays refused.
+
+How a plugin declares its methods is in [PLUGIN-METHODS.md](PLUGIN-METHODS.md).
+
 ## Script fence output
 
 A script fence shows each line its script prints. A line can end in parameters, in the format of
@@ -544,6 +574,7 @@ Every run gets these environment variables:
 | `PECOFENCE_DATA` | a folder of this fence's own for what the script keeps: `<config folder>\scripts-data\<fence id>` (`pecofence-cli paths` shows the config folder). PecoFence creates it, and removes it with what is in it at the first start after the fence is deleted (not while a snapshot still has the fence, and not after a start from a backup) |
 | `PECOFENCE_THEME` | `light` or `dark`, PecoFence's theme |
 | `PECOFENCE_FENCE` | the fence's id |
+| `PECOFENCE_WIDTH`, `PECOFENCE_HEIGHT` | the size of the fence's content in DIPs |
 | `PECOFENCE_LANGUAGE` | PecoFence's display language: `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `de`, `fr`, `es`, `pt-BR`, `ru`, `it` or `tr` |
 
 A to-do list kept in a text file and ticked from the fence (Windows PowerShell 5.1 reads a script
@@ -595,6 +626,7 @@ cell takes no `icon=`, and a text that starts with `[ ]` or `[x]` loses that mar
 | `bold=true` | bold text |
 | `image=C:\path\p.png` with `height=80` and `width=250` | a picture in the cell, as tall as `height=` DIPs at most (96 by default) and as wide as `width=` (its own ratio without one), in its own ratio; a click on it is a click on the cell (`action=`). The line takes the height of its tallest picture and the other cells sit in the middle of it, so a picture can have buttons at its right |
 | `dblaction=<value>` | a double-click sends this action (the first click of the double-click already sent `action=`); also on a plain row |
+| `input=<value>` with `action=<name>` | the cell is a text box that holds the value; also on a plain row (see [Text boxes](#text-boxes)) |
 
 A row without sliders or `fill=true` cells goes on to a new line when the next cell does not fit; in a row with them,
 the cells past the right edge are not drawn.
@@ -640,6 +672,46 @@ while ($true) {
 }
 ```
 
+### Text boxes
+
+A row, or a cell of a row of cells, with `input=<value>` and `action=<name>` is a text box of one
+line. It shows the value; while it is empty it shows its text in grey, as a hint. A click opens it.
+Enter or a click elsewhere hands a new text to the script as `<name>:<JSON string>`, for example
+`name0:"New website"`: a script that runs once finds it in `PECOFENCE_ACTION`, a streaming script
+on its standard input. The JSON string keeps quotes and backslashes whole. Esc, and a text that was
+not changed, send nothing. The box shows the new text at once, and what the script prints next
+decides what stays.
+
+Write the value percent-encoded as UTF-8 (`[uri]::EscapeDataString` in PowerShell,
+`urllib.parse.quote` in Python, `encodeURIComponent` in JavaScript): spaces, quotes and `::` in it
+then break nothing. A simple value can stand as it is, `input=2027-01-15` or `input="two words"`.
+Give every box of the output its own action. In a row of cells `width=` and `fill=true` set how wide
+the box is. A box takes 500 characters; a line that holds one is not cut at 300 or 2000 characters,
+but the output keeps its limit of 16 KB.
+
+Projects with the days that are left, whose names and dates are changed in the fence:
+
+```powershell
+$file = Join-Path $env:PECOFENCE_DATA 'projects.csv'
+if (-not (Test-Path $file)) { Set-Content $file -Encoding UTF8 'New website,2027-01-15', 'Office move,2027-02-08' }
+$rows = @(Get-Content $file -Encoding UTF8)
+if ($env:PECOFENCE_ACTION -match '^(name|date)(\d+):(.*)$') {
+  $what = $Matches[1]; $i = [int]$Matches[2]; $text = ConvertFrom-Json $Matches[3]
+  $name, $date = $rows[$i] -split ',', 2
+  if ($what -eq 'name') { $name = $text -replace ',', ' ' } else { $date = $text }
+  $rows[$i] = "$name,$date"
+  Set-Content $file $rows -Encoding UTF8
+}
+for ($i = 0; $i -lt $rows.Count; $i++) {
+  $name, $date = $rows[$i] -split ',', 2
+  $day = $date -as [datetime]
+  $left = if ($day) { "$(($day - (Get-Date).Date).Days) days" } else { 'no date' }
+  ":: Name | action=name$i input=$([uri]::EscapeDataString($name)) fill=true" +
+  " :: Date | action=date$i input=$([uri]::EscapeDataString($date)) width=100" +
+  " :: $left | color=gray width=60 align=right"
+}
+```
+
 ### Scrolling
 
 Rows that do not fit the fence scroll: the mouse wheel moves them, and the overlay scrollbar on the
@@ -670,6 +742,11 @@ draws nothing. The file must be on a disk of this computer (a hard disk, a USB s
 
 A comment `<pecofence.title>Media Controls</pecofence.title>` within the first 8 KB of the script is
 the title a fence made from it gets, instead of the file name. A fence that exists keeps its title.
+
+### Footer
+
+`<pecofence.footer>hidden</pecofence.footer>` in a comment of the header leaves out the line at the
+bottom with the script's name and the time of its last run. After a failure it shows again.
 
 ### Rows that start programs
 
@@ -736,6 +813,14 @@ script is ended at once, so it should also tidy up what an earlier run left when
 script ends by itself, the fence keeps what it showed last (after a
 failure, the error and the exit code), and PecoFence starts the script again at the next
 interval. 立即运行, `refresh=true` and `fence refresh` start it again at once.
+
+Two more lines in the header make PecoFence tell a streaming script about its fence, each notice
+as a line of JSON on its standard input, between the actions:
+
+| Header | The script reads |
+|---|---|
+| `<pecofence.theme>notify</pecofence.theme>` | `{"type":"theme","value":"dark"}` when the fence draws light text from now on, `"light"` when it draws dark text: a picture the script made can follow. `PECOFENCE_THEME` starts such a script with the same |
+| `<pecofence.size>notify</pecofence.size>` | `{"type":"size","width":320,"height":180}` when the content has another size, in DIPs (not for a move alone, nor while the fence is rolled up or behind another tab). `PECOFENCE_WIDTH` and `PECOFENCE_HEIGHT` have the size it started with |
 
 In Windows PowerShell, read the input with a stream reader and check it in the loop;
 `[Console]::In.ReadLineAsync()` would block the loop there:
@@ -842,8 +927,8 @@ In the app, 新建智能栅栏… (tray menu, fence menu › 添加到桌面) an
 栅栏) open the smart fence editor, a small window with the same search in rows and a live count; the
 CLI does not open it.
 
-A fence that shows a folder (a folder fence, a folder opened in a fence, a smart fence) can be
-filtered with Ctrl+F or its menu's 筛选…; `fence get` then has `filter` (`text`, `shown`). The filter
+A fence that shows icons in a frame (an ordinary fence, a folder fence, a folder opened in a
+fence, a smart fence) can be filtered by typing in it, with Ctrl+F or its menu's 筛选…; `fence get` then has `filter` (`text`, `shown`). The filter
 is not saved and the CLI does not set it.
 
 ## Watching for changes
@@ -897,7 +982,8 @@ The app ignores the field's value.
 
 - Success: the result on stdout. Read-only commands return the object or array itself; every mutating
   command returns `{"changed": bool, ...}` plus the affected object (`fence`, `rule`, `settings`,
-  ...). `changed: false` means the state was already as requested; it is not an error.
+  ...). `changed: false` means the state was already as requested; it is not an error. `plugin call`
+  prints what the plugin's method answers, as it is.
 - `snapshotId` is present only on the commands that take an automatic layout snapshot first:
   `fence delete` when the fence has items, `rule apply` when it moves something,
   `item move` when 20 or more desktop items change fence (not for file moves through a portal),
@@ -939,8 +1025,8 @@ The app ignores the field's value.
 | `code` | Meaning |
 |---|---|
 | `not_running` | No PecoFence instance of this Windows account is listening on the pipe (checked by the CLI). |
-| `timeout` | No reply within `--timeout`; the app is probably inside a menu or dialog. |
-| `busy` | Too many concurrent CLI connections; retry shortly. |
+| `timeout` | No reply within `--timeout`; the app is probably inside a menu or dialog. For `plugin call`: the plugin did not answer in time; `details.outcome` is `not_dispatched` when it never got the call, else `unknown` (read its state before you repeat a call that changes something). |
+| `busy` | Too many concurrent CLI connections, or four plugin calls are waiting for their answers already; retry shortly. |
 | `usage` | Malformed request, unknown method, missing or mistyped parameter. |
 | `version_mismatch` | CLI and app speak different protocol versions; update both. |
 | `fence_not_found` | No fence matches the selector. |
@@ -951,10 +1037,15 @@ The app ignores the field's value.
 | `snapshot_not_found` | No snapshot matches the id or name, or several share that name (`details.candidates`; use the id). |
 | `invalid_value` | A parameter is out of range or not one of `details.allowed` (also: off-screen or oversized rects, names over 256 characters, a non-UTF-8 rules file). |
 | `invalid_path` | The `settings` path does not exist in Settings. |
-| `validation_failed` | The patched object did not deserialize; `details.expected` says what was expected. |
+| `validation_failed` | The patched object did not deserialize; `details.expected` says what was expected. For `plugin call`: the arguments or the plugin's result do not fit the method's schema, `details.path` says where. |
 | `limit_reached` | The maximum number of fences or snapshots already exists, or four `watch` streams are already open. |
 | `unsupported` | The operation does not apply to this target (inbox fence, hosted tab, ...). |
 | `internal` | Unexpected failure in the app or in the transport. |
+| `plugin_not_found`, `plugin_method_not_found` | No plugin with this id is installed, or its installed version has no such method. |
+| `plugin_fence_mismatch` | The fence runs another plugin, or none. |
+| `plugin_not_ready` | The plugin does not run on this fence now (just started, stopped, tools switched off, waits for the user's yes), or it has no handler for the method; the message says which. |
+| `plugin_runtime_gone` | The plugin stopped or started again during the call. |
+| `plugin_error` | The plugin refused the call; the message is the plugin's, its code is in `details.pluginCode`. |
 
 ## Units and coordinates
 

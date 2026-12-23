@@ -88,6 +88,10 @@ das du in den Einstellungen als Tastenkombination wählen kannst.
 
 ![Zweimal Strg holt die Bereiche mit dem Suchfeld hervor; „meet“ listet Meeting notes.docx aus einem Bereich und zwei Dateien, die Everything auf dem Computer gefunden hat; die Pfeiltaste wählt eine aus, Eingabe öffnet sie.](../assets/search.gif)
 
+Du suchst nur in einem Bereich? Klick ihn an und tippe los: Er zeigt dann nur noch die passenden
+Symbole. **Eingabe** öffnet das ausgewählte, **↓** wechselt zu den Symbolen, und **Esc** zeigt
+wieder alle.
+
 ### Der richtige Ordner in Öffnen- und Speichern-Dialogen.
 
 Wechselst du in einem Öffnen- oder Speichern-Dialog zum Explorer und zurück, springt der Dialog in
@@ -143,7 +147,7 @@ Mehr im Handbuch: [eigene Bereiche für jeden virtuellen Desktop](https://pecofe
 | :--- | :--- |
 | **KI + CLI** | `pecofence-cli`: **Mit eigenen Worten konfigurieren.** Ändere Design, Transparenz, Symbolgröße und globale Einstellungen oder passe alle Bereiche auf einmal an. |
 | **Weniger sortieren** | Regeln nach Dateityp, Endung, Name, Platzhalter, Verknüpfungsziel, Zeit und Größe. Neue Dateien finden ihren Bereich von selbst. |
-| **Intelligente Bereiche** | Ein Bereich, der das aktuelle Ergebnis einer Suche zeigt, etwa die Downloads der letzten 7 Tage oder alle Dateien über 1 GB. Die Dateien bleiben, wo sie sind. Strg+F filtert einen Ordnerbereich oder intelligenten Bereich beim Tippen. |
+| **Intelligente Bereiche** | Ein Bereich, der das aktuelle Ergebnis einer Suche zeigt, etwa die Downloads der letzten 7 Tage oder alle Dateien über 1 GB. Die Dateien bleiben, wo sie sind. Strg+F filtert einen Bereich beim Tippen. |
 | **Eigene Bereiche je virtuellem Desktop** | Jeder virtuelle Desktop von Windows kann eigene Bereiche haben. Wechselst du den Desktop, blenden sich seine Bereiche ein. |
 | **Glas, das zu deinem Desktop passt** | Die Designs Fluent und Liquid Glass, heller und dunkler Modus, Farbton, Deckkraft und Symbolfärbung je Bereich. |
 | **Vertraute Dateiverwaltung** | Explorer-Kontextmenüs, Drag & Drop, Kopieren/Einfügen, Mehrfachauswahl, Miniaturansichten sowie Symbol-, Listen- und Detailansicht. |

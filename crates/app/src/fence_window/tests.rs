@@ -993,6 +993,73 @@ fn one_wheel_notch_glides_as_before() {
     assert_eq!(wheel_frames(1, 35, true), wheel_frames(1, 35, false));
 }
 
+#[test]
+fn compact_width_helpers_round_trip_and_step_without_drift() {
+    use pecofence_core::HorizontalAnchor::{Center, Left, Right};
+
+    let rect = |left: i32, right: i32| RECT {
+        left,
+        top: 12,
+        right,
+        bottom: 66,
+    };
+
+    // Issue #344 examples: right-anchored fences keep their right edge.
+    let work_exp = rect(3280, 3828); // w = 548
+    let work_cleft = compact_left_for_width(Right, &work_exp, 282);
+    assert_eq!((work_cleft, work_cleft + 282), (3546, 3828));
+    assert_eq!(
+        expanded_span_for_width(Right, &rect(work_cleft, work_cleft + 282), 548),
+        (3280, 3828)
+    );
+
+    let game_exp = rect(2744, 3840); // w = 1096
+    let game_cleft = compact_left_for_width(Right, &game_exp, 342);
+    assert_eq!((game_cleft, game_cleft + 342), (3498, 3840));
+    assert_eq!(
+        expanded_span_for_width(Right, &rect(game_cleft, game_cleft + 342), 1096),
+        (2744, 3840)
+    );
+
+    // Exact round-trip for Left, Center (even and odd widths), and Right, including no-op at full width.
+    for align in [Left, Center, Right] {
+        let exp = rect(1420, 2420); // w = 1000
+        for cw in [281, 282, 283, 500, 1000] {
+            let cl = compact_left_for_width(align, &exp, cw);
+            assert_eq!(
+                expanded_span_for_width(align, &rect(cl, cl + cw), 1000),
+                (1420, 2420),
+                "round-trip failed for {align:?} cw={cw}"
+            );
+        }
+    }
+
+    // Drift-free stepping across many odd/even frames for all three alignments, plus concurrent drag.
+    for align in [Left, Center, Right] {
+        let mut r = rect(1420, 2420);
+        let ref_w = 1000;
+        for w in [951, 803, 612, 419, 281] {
+            let left = left_for_width_step(align, &r, ref_w, w);
+            r = rect(left, left + w);
+        }
+        let expected_left = compact_left_for_width(align, &rect(1420, 2420), 281);
+        assert_eq!(r.left, expected_left, "shrink drift for {align:?}");
+
+        // Simulate user dragging the window +50 px right mid-animation before expanding back.
+        r.left += 50;
+        r.right += 50;
+        for w in [390, 555, 777, 1000] {
+            let left = left_for_width_step(align, &r, ref_w, w);
+            r = rect(left, left + w);
+        }
+        assert_eq!(
+            (r.left, r.right),
+            (1470, 2470),
+            "expand drift for {align:?}"
+        );
+    }
+}
+
 /// A wheel kept turning scrolls at an even speed: once the second notch has taken over, no
 /// frame moves a tenth less than the one before it until the last notch has arrived. The
 /// decelerate curve restarted at every notch swung by more than a third.

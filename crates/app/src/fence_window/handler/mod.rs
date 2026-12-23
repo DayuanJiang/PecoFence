@@ -322,6 +322,7 @@ pub(super) fn note_peek_passed(h: &HandlerCtx) {
 /// capture. One instance is moved into the boxed closure; every per-message function receives
 /// it as `h`.
 pub(super) struct HandlerCtx {
+    pub(super) high_surrogate: Cell<Option<u16>>,
     pub(super) fence_id: FenceId,
     pub(super) view: ViewCell,
     pub(super) anchor: AnchorCell,
@@ -388,6 +389,7 @@ impl FenceWindow {
         view: Rc<RefCell<Option<FenceViewState>>>,
     ) -> MessageHandler {
         let ctx = HandlerCtx {
+            high_surrogate: Cell::new(None),
             fence_id,
             view,
             anchor: fctx.anchor.clone(),
@@ -456,6 +458,19 @@ impl FenceWindow {
                     {
                         tracing::debug!(?hwnd, message, "a press in a fence ends the note editor");
                         h.queue.push(Command::EndNoteEdit);
+                    }
+                    // The same for the text box over a script's or a plugin's row: its text
+                    // counts, as when the focus goes elsewhere.
+                    if matches!(
+                        crate::rename::active_target(),
+                        Some(crate::rename::RenameTarget::PluginLine(..))
+                    ) {
+                        tracing::debug!(
+                            ?hwnd,
+                            message,
+                            "a press in a fence ends the open text box"
+                        );
+                        h.queue.push(Command::EndItemRename { commit: true });
                     }
                     // A press in the fence ends the wait of an earlier Delete for its icons
                     // to go (`UserDelete`): what leaves the fence later moves no focus.

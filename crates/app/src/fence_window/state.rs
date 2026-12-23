@@ -382,7 +382,7 @@ pub struct FenceViewState {
     /// Details columns shown (header context menu).
     pub(super) columns_visible: [bool; 3],
     pub(super) col_drag: Option<ColDrag>,
-    /// The fence shown is a folder portal (sort-only: no manual arrangement).
+    /// The fence shows the files in a folder, either at its root or after navigating there.
     pub(super) is_portal: bool,
     /// 便签与待办: the fence shown is a note with this text, drawn in place of items (None =
     /// it shows items).
@@ -480,6 +480,7 @@ pub struct FenceViewState {
     pub(super) count_tip: Option<String>,
     /// 筛选: the fence is filtered right now (Esc clears it).
     pub(super) filter_active: bool,
+    pub(super) filter_typed: bool,
     /// 筛选: the tag of a filtered single title once its box closed: the type (「类型：PDF」, or
     /// empty), the text and the count (empty when the count capsule shows it).
     pub(super) filter_tag: Option<(String, String, String)>,
@@ -587,6 +588,9 @@ pub struct FenceViewState {
     /// Rolled (or rolling) to the width its title row needs (`rollUp.compactRolled`):
     /// `expanded_w_px` keeps its width.
     pub(super) compact_collapsed: bool,
+    /// Horizontal edge (or centre) kept still when `rollUp.compactRolled` narrows or widens this
+    /// fence, matching `Fence::geometry.anchor` (a left tab column always stays on the left).
+    pub(super) compact_align: pecofence_core::HorizontalAnchor,
     pub(super) _target: DesktopWindowTarget,
     /// Root of the window's visual tree: whole-window fades / scales animate this.
     pub(super) root: ContainerVisual,

@@ -88,6 +88,10 @@ elegir como atajo en Configuración.
 
 ![Pulsar Ctrl dos veces abre la vista rápida con el cuadro de búsqueda; al escribir «meet» aparecen Meeting notes.docx de un grupo y dos archivos que Everything encontró en el equipo; la flecha elige uno y Entrar lo abre.](../assets/search.gif)
 
+Para buscar solo en un grupo, haz clic en él y escribe: quedan a la vista solo los iconos que
+coinciden. **Entrar** abre el seleccionado, **↓** pasa a los iconos y **Esc** vuelve a mostrarlos
+todos.
+
 ### La carpeta correcta en los cuadros Abrir y Guardar.
 
 En un cuadro Abrir o Guardar, cambia al Explorador de archivos y vuelve: el cuadro salta a la carpeta abierta allí.
@@ -141,7 +145,7 @@ Más en el manual: [grupos propios para cada escritorio virtual](https://pecofen
 | :--- | :--- |
 | **IA + CLI** | `pecofence-cli`: **Configura con tus propias palabras.** Cambia temas, transparencia, tamaño de los iconos y ajustes globales, o modifica todos los grupos a la vez. |
 | **Menos tiempo ordenando** | Reglas por tipo de archivo, extensión, nombre, comodines, destino del acceso directo, hora y tamaño. Los archivos nuevos encuentran su grupo solos. |
-| **Grupos inteligentes** | Un grupo que muestra al momento el resultado de una búsqueda, como las descargas de los últimos 7 días o todos los archivos de más de 1 GB. Los archivos se quedan donde están. Ctrl+F filtra un grupo de carpeta o un grupo inteligente mientras escribes. |
+| **Grupos inteligentes** | Un grupo que muestra al momento el resultado de una búsqueda, como las descargas de los últimos 7 días o todos los archivos de más de 1 GB. Los archivos se quedan donde están. Ctrl+F filtra un grupo mientras escribes. |
 | **Grupos para cada escritorio virtual** | Cada escritorio virtual de Windows puede tener sus propios grupos. Al cambiar de escritorio, aparecen poco a poco los grupos de ese escritorio. |
 | **Cristal a la medida de tu escritorio** | Temas Fluent y Liquid Glass, modos claro y oscuro, colores por grupo, opacidad y tinte de iconos. |
 | **Archivos como siempre** | Menús contextuales del Explorador de archivos, arrastrar y soltar, copiar y pegar, selección múltiple, miniaturas y vistas de iconos, lista y detalles. |

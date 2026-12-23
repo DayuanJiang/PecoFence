@@ -228,6 +228,7 @@ pub struct WebFence {
     version: String,
     /// The last press of a mouse button in the page.
     pressed: Cell<Option<Instant>>,
+    pub methods_ready: Cell<bool>,
     /// The size last told to the page (`resize`, DIPs).
     told: Cell<(i32, i32)>,
     live: RefCell<Option<Live>>,
@@ -238,6 +239,10 @@ pub struct WebFence {
     bounds: Cell<(i32, i32, i32, i32, f64)>,
     shown: Cell<bool>,
     widget_popup: Cell<bool>,
+    /// Whether the fence is covered by another program's maximised/full-screen window. Only
+    /// the transition is sent to the page, which keeps its clock ticking but stops its visual
+    /// effects while covered (no catch-up jump when it is uncovered).
+    occluded: Cell<bool>,
     /// Looks left for the browser's window over the page (`TIMER_WEB_INPUT`).
     input_tries: Cell<u32>,
     /// The pointer is over the page (it was sent a move and no leave since).
@@ -344,6 +349,7 @@ impl WebFence {
             me: me.clone(),
             queue,
             dark: Cell::new(init["theme"] == "dark"),
+            methods_ready: Cell::new(false),
             init,
             at,
             version: env.browser_version(),
@@ -355,6 +361,7 @@ impl WebFence {
             bounds: Cell::new((0, 0, 1, 1, 1.0)),
             shown: Cell::new(true),
             widget_popup: Cell::new(false),
+            occluded: Cell::new(false),
             input_tries: Cell::new(0),
             inside: Cell::new(false),
             captured: Cell::new(false),
@@ -871,6 +878,31 @@ impl WebFence {
         }
     }
 
+    /// A method call is on its way to a hidden page: it goes on if it was suspended, and is
+    /// suspended again 30 s after the call's time.
+    pub fn wake_for(&self, call: Duration) {
+        if self.runs() {
+            return;
+        }
+        if let Some(live) = self.live.borrow().as_ref() {
+            let _ = live.webview.resume();
+        }
+        let ms = call.as_millis().min(u128::from(u32::MAX / 2)) as u32;
+        window::set_timer(self.hwnd, TIMER_WEB_SUSPEND, SUSPEND_AFTER_MS + ms);
+        tracing::debug!(plugin = %self.plugin.id, fence = %self.fence, "web plugin: a hidden page goes on for a method call");
+    }
+
+    pub fn post_method(&self, msg: serde_json::Value) -> bool {
+        if !self.methods_ready.get() {
+            return false;
+        }
+        self.live.borrow().as_ref().is_some_and(|live| {
+            live.webview
+                .post_web_message_as_json(&msg.to_string())
+                .is_ok()
+        })
+    }
+
     /// The answer to the page's call `id`: its Promise resolves or rejects.
     pub fn reply(&self, id: &serde_json::Value, result: Result<serde_json::Value, String>) {
         let ok = result.is_ok();
@@ -1186,6 +1218,19 @@ impl WebFence {
         tracing::info!(plugin = %self.plugin.id, fence = %self.fence, shown, "web plugin: page shown or hidden");
     }
 
+    /// The fence got covered / uncovered by another program's maximised window. The page keeps
+    /// its clock ticking but pauses its visual effects while covered, so uncovering shows the
+    /// right time at once with no catch-up jump. Only the transition is sent.
+    pub fn set_occluded(&self, occluded: bool) {
+        // A page that is not there yet is told nothing, and what it was not told is not kept:
+        // the next look tells it.
+        if self.live.borrow().is_none() || self.occluded.replace(occluded) == occluded {
+            return;
+        }
+        self.event("occluded", &serde_json::json!({ "occluded": occluded }));
+        tracing::info!(plugin = %self.plugin.id, fence = %self.fence, occluded, "web plugin: page occlusion changed");
+    }
+
     /// `TIMER_WEB_SUSPEND`: the page has been hidden for 30 s.
     pub fn suspend(&self) {
         window::kill_timer(self.hwnd, TIMER_WEB_SUSPEND);
@@ -1256,8 +1301,26 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
   const failed = () => {{ if (++errors <= 3) wv.postMessage({{ call: "errored", args: [] }}); }};
   addEventListener("error", failed);
   addEventListener("unhandledrejection", failed);
+  const methods = ({method_registry})((id, answer) => {{
+    const msg = {{call: "methods.reply", id, args: answer}};
+    if (new TextEncoder().encode(JSON.stringify(msg)).length > {max}) return false;
+    wv.postMessage(msg);
+    return true;
+  }});
+  const now = performance.now.bind(performance);
+  addEventListener("DOMContentLoaded", () => wv.postMessage({{call:"methods.ready"}}), {{once:true}});
   wv.addEventListener("message", e => {{
     const m = e.data;
+    if (m && m.methodOffer) {{
+      wv.postMessage({{call:"methods.take", id:m.methodOffer, args:now()}});
+      return;
+    }}
+    if (m && m.methodCall) {{
+      if (now() - m.since >= m.remaining)
+        wv.postMessage({{call:"methods.reply", id:m.methodCall, args:'{{"status":"expired"}}'}});
+      else methods.dispatch(m.methodCall, m.name, m.args);
+      return;
+    }}
     if (m && m.event) {{
       if (m.event === "settings" || m.event === "theme" || m.event === "lang") state[m.event] = m.data;
       if (m.event === "resize") Object.assign(state.fence, m.data);
@@ -1278,6 +1341,7 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
     wv.postMessage(m);
   }});
   const pf = {{
+    methods: methods.api,
     on(name, fn) {{ (handlers[name] = handlers[name] || []).push(fn); }},
     post: data => call("post", [data === undefined ? null : data]),
   }};
@@ -1298,6 +1362,7 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
   }});
 }})();"#,
         calls = CALLS,
+        method_registry = pecofence_plugin_host::METHOD_REGISTRY,
         max = pecofence_plugin_host::MAX_POST,
         no_drags = no_drags,
     )

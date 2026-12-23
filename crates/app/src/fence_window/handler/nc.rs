@@ -1544,7 +1544,7 @@ pub(super) fn on_moving(
             g.as_ref()
                 .map(|v| (v.theme.corner_radius, v.open_hang_px(rect)))
         })
-        .unwrap_or((8.0, (0, 0)));
+        .unwrap_or((8.0, crate::layout::clearance::OpenHang::default()));
     queue_caption_preview(behavior, queue, hwnd, (pt.x, pt.y), &feedback);
     update_drag_feedback(behavior, hwnd, rect, hang, feedback, &guides, radius);
     // The transparency cue belongs to the tab strip's insertion preview.

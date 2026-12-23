@@ -206,12 +206,14 @@ foreach ($combo in @(@('fluent', 'en'), @('liquidGlass', 'en'), @('fluent', 'zh-
   $title = 'Solo'
   $m = TitleMenu $title
   $line = MenuLine $m
+  # 筛选… stands after 重命名 in every fence that shows icons in a frame (PR #333: ordinary fences,
+  # a fence with tabs and the 「桌面」 shown as a fence too; folder and smart fences had it).
   Log "menu $style $lang : $line"
   Check "$style $lang fence menu opens" ($m -ne [IntPtr]::Zero) $line
   if ($lang -eq 'en') {
-    $want = '^Roll up \| Rename \| - \| View \| Sort by \| New \| Paste \| Tabs \| - \| (Fit to content \| )?Lock position and size \| Fence options… \| Delete fence \| - \| Add to desktop$'
+    $want = '^Roll up \| Rename \| Filter… ~ Ctrl\+F \| - \| View \| Sort by \| New \| Paste \| Tabs \| - \| (Fit to content \| )?Lock position and size \| Fence options… \| Delete fence \| - \| Add to desktop$'
   } else {
-    $want = '^收起 \| 重命名 \| - \| 视图 \| 排序方式 \| 新建 \| 粘贴 \| (撤销 \| )?标签页 \| - \| (适应内容大小 \| )?锁定位置和大小 \| 栅栏选项… \| 删除栅栏 \| - \| 添加到桌面$'
+    $want = '^收起 \| 重命名 \| 筛选… ~ Ctrl\+F \| - \| 视图 \| 排序方式 \| 新建 \| 粘贴 \| (撤销 \| )?标签页 \| - \| (适应内容大小 \| )?锁定位置和大小 \| 栅栏选项… \| 删除栅栏 \| - \| 添加到桌面$'
   }
   Check "$style $lang fence menu in the new order" ((PlainLine $line) -match $want) $line
   Shot "m-$style-$lang-menu"
@@ -231,7 +233,7 @@ Start-Sleep -Seconds 1
 
 Case 'every kind of fence'
 $kinds = @(
-  @('Work', 'tab fence', 'Roll up \| Rename \| - \| View \| Sort by \| New \| Paste \| Tabs \| - \| (Fit to content \| )?Lock position and size \| Fence options… \| Delete fence \| - \| Add to desktop$'),
+  @('Work', 'tab fence', 'Roll up \| Rename \| Filter… ~ Ctrl\+F \| - \| View \| Sort by \| New \| Paste \| Tabs \| - \| (Fit to content \| )?Lock position and size \| Fence options… \| Delete fence \| - \| Add to desktop$'),
   @('Shared docs', 'folder fence', '^Roll up \| Rename \| Filter… ~ Ctrl\+F \| Open folder in File Explorer .*\| - \| View .*\| - \| (Fit to content \| )?Lock position and size \| Fence options… \| Delete fence \| - \| Add to desktop$'),
   @('Today', 'note', '^Roll up \| Rename \| - \| Edit note \| Add to-do \| - \| Lock position and size \| Fence options… \| Delete fence \| - \| Add to desktop$'),
   @('Clock', 'clock', '^Roll up \| Rename \| - \| Show seconds \| - \| Lock position and size \| Fence options… \| Delete fence \| - \| Add to desktop$')
@@ -256,7 +258,7 @@ Log "Desktop fence after the move: x=$($dr.x) y=$($dr.y) w=$($dr.w) h=$($dr.h) (
 $m = TitleMenu 'Desktop'
 $line = MenuLine $m
 Log "menu inbox: $line"
-Check 'Desktop fence menu: hide when empty and arrange like the desktop in place of delete' ((PlainLine $line) -match '^Roll up \| Rename \| - \| View .*\| - \| (Fit to content \| )?Lock position and size \| Fence options… \| Hide when empty \| Arrange like the desktop( \| Place freely)? \| - \| Add to desktop$') $line
+Check 'Desktop fence menu: hide when empty and arrange like the desktop in place of delete' ((PlainLine $line) -match '^Roll up \| Rename \| Filter… ~ Ctrl\+F \| - \| View .*\| - \| (Fit to content \| )?Lock position and size \| Fence options… \| Hide when empty \| Arrange like the desktop( \| Place freely)? \| - \| Add to desktop$') $line
 Shot 'k-inbox'
 CloseMenus
 ParkPointer

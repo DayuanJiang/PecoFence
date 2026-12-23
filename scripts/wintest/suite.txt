@@ -61,9 +61,14 @@ showdesk-marquee-left 2 ec2   release stress-marquee.ps1             --var Part=
 # A command that keeps the UI thread over a second is written down with its stack (the watch a
 # user has: no PECOFENCE_HANG_MS, so the guard is off for this line).
 slow-command-stack 1 ec2    release slow-command-stack.ps1         --var GuardMs=0
-# Feedback #294: inside a folder shown in a fence the menu ticks the order really used (by name),
-# 手动 is greyed, and a refused drag says why.
+# Feedback #294, GitHub #326: a folder opened in a 手动 fence starts by name and the menu ticks that; 手动 can be
+# chosen for a folder (opened in a fence, a folder fence), a drag then puts the files in an order, an
+# outside rename keeps the place and Ctrl+Z puts the order back; a refused drag in another order says why.
 folder-sort-menu   1   ec2    release fb294-folder-sort-menu.ps1
+# GitHub #326: the order by hand inside a folder: 手动 chosen in a folder shown by size keeps the order on
+# screen, a drag, a new file after the others, a restart, a save by rename, a file that goes and comes back,
+# another order and 手动 again.
+folder-manual-order 2  ec2    release gh326-folder-manual-order.ps1
 # Feedback #316 and #318: the strips outside a fence's edges do not stay above the other programs'
 # windows after the fences floated there (show desktop, a Peek, a docked fence's hover).
 strips-over-programs 5 ec2    release fb318-strips-over-programs.ps1
@@ -147,6 +152,8 @@ web-plugin-A       2   ec2    debug   web-plugin.ps1                 --var Part=
 web-plugin-C       3   ec2    debug   web-plugin.ps1                 --var Part=C
 web-plugin-L       2   ec2    debug   web-plugin.ps1                 --var Part=L
 web-plugin-V       1   ec2    debug   web-plugin.ps1                 --var Part=V
+# PR #336: a web plugin's page is told when another program's window covers its fence and when it shows again (the event occluded), also without a change of the front window: the window in front maximised and put back by its title, a Peek over it, the fence moved, the window dragged away, a window over a part of the fence (6 of 15 checks fail on the pull request's head).
+plugin-covered     1   ec2    release plugin-covered.ps1
 # Web plugins' browser permissions (interface 3): screen picker, camera, microphone, location,
 # notifications, WebRTC, inline code by hash; a decision is not kept in the profile.
 web-perms-U        1   ec2    debug   plugin-web-perms.ps1           --var Part=U --var Api=3
@@ -180,6 +187,8 @@ plugin-image-previews 1 ec2   debug   plugin-media-files.ps1          --var Part
 plugin-drag        5   ec2    debug   plugin-drag.ps1
 plugin-drag-mon    3   manual debug   plugin-drag-monitors.ps1
 plugin-lan         2   ec2    debug   plugin-lan.ps1                 --var Lan=self
+# What a plugin offers other programs (pecofence-cli plugin list, describe, call; pull request #316), a light and a web plugin: errors, calls that wait, rolled-up, hidden and suspended fences, a handler that never comes back.
+plugin-methods     2   ec2    release plugin-methods.ps1
 # Plugin interface 3, lifted limits (L8 to L11): 127.0.0.1 and localhost in network, refused
 # ports for any host, a 1.5 MB answer, folders any with the Mark of the Web, batch files and
 # scripts with their arguments as text, no program from the web or the picked folder.
@@ -187,6 +196,12 @@ plugin-limits3     2   ec2    release plugin-limits3.ps1
 plugin-media-store 1   manual debug   plugin-media-store.ps1 --extra packaging/msix
 plugins-six        3   manual debug   plugins-six.ps1
 smart-filter       1   ec2    release smart-filter.ps1
+# PR #333 (GitHub #332): Ctrl+F and the menu row 筛选… filter an ordinary fence too (pinyin initials, a part of a name, no filter in other fences, Enter keeps it, Esc clears it), typing without Ctrl+F filters from the first letter, the matches of a fence in manual order change places by a drag, and an icon of another fence let go between two matches stands between them.
+fence-search       1   ec2    release instant-fence-search.ps1
+# Typing in a fence without Ctrl+F (PR #333). A: the keys in the filter box and with the icons, no file goes by a Delete in the box, the same letter again goes to the next name. B: leaving the fence ends the filter, what comes into a filtered fence is seen, a rolled-up fence opened by the pointer, tabs, a folder fence, notes, the desktop's icons, a Peek. ime: Microsoft Pinyin from the first letter.
+typing-filter-A    2   ec2    release typing-filter.ps1              --var Part=A
+typing-filter-B    2   ec2    release typing-filter.ps1              --var Part=B
+typing-filter-ime  1   ec2    release typing-filter.ps1              --var Part=C
 smart-fallback     2   ec2    release smart-fallback.ps1
 smart-idle-log     1   ec2    release smart-idle-log.ps1
 smart-perf         1   ec2    release smart-perf.ps1
@@ -365,6 +380,8 @@ owner-script-rows  2   ec2    release owner-script-rows.ps1          --extra scr
 script-pictures    2   ec2    release script-pictures.ps1
 script-cells       1   ec2    release pr223-cells.ps1
 script-cell-gate   1   ec2    release pr223-cell-gate.ps1
+# Text boxes in a script fence (GitHub #308): a row or a cell with `input=`; a new text by Enter and by a click elsewhere, nothing after Esc or for the same text, two boxes in one row, quotes, signs, Chinese and a long text there and back, screens printed while a box is open; the theme and size notices of a streaming script, the hidden footer and its return after a failure, a script that ends after every run.
+script-inputs      2   ec2    release script-inputs.ps1
 plugin-api         2   ec2    release plugin-api.ps1
 owner-hover-tabs   2   ec2    release owner-small.ps1                --var Part=HT
 owner-right-drag   2   ec2    release owner-small.ps1                --var Part=RD

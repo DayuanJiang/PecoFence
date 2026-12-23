@@ -268,6 +268,24 @@ pub const COMMANDS: &[Entry] = &[
         "pecofence-cli rule apply --dry-run"
     ),
     entry!(
+        "plugin list",
+        Some("plugins.list"),
+        "Installed plugins: id, name, version, hasMethods",
+        "pecofence-cli plugin list"
+    ),
+    entry!(
+        "plugin describe",
+        Some("plugins.describe"),
+        "A plugin's methods: description, inputSchema, outputSchema, mutates",
+        "pecofence-cli plugin describe todo"
+    ),
+    entry!(
+        "plugin call",
+        Some("plugins.call"),
+        "Call a method on a fence of the plugin; the arguments with --json or --stdin (UTF-8), the plugin's result on stdout",
+        "'{\"text\":\"Pay the rent\"}' | pecofence-cli plugin call todo add --fence Work --stdin"
+    ),
+    entry!(
         "snapshot list",
         Some("snapshots.list"),
         "Saved layout snapshots",
@@ -376,6 +394,24 @@ const EXTRA_METHODS: &[&str] = &[
 ];
 
 pub const ERROR_CODES: &[(ErrorCode, &str)] = &[
+    (ErrorCode::PluginNotFound, "Plugin is not installed"),
+    (ErrorCode::PluginMethodNotFound, "Method is not declared"),
+    (
+        ErrorCode::PluginFenceMismatch,
+        "Fence runs a different plugin",
+    ),
+    (
+        ErrorCode::PluginNotReady,
+        "Target runtime or handler is unavailable",
+    ),
+    (
+        ErrorCode::PluginRuntimeGone,
+        "Target runtime closed or changed",
+    ),
+    (
+        ErrorCode::PluginError,
+        "Handler rejected the call; details.pluginCode is the plugin's code",
+    ),
     (
         ErrorCode::NotRunning,
         "No PecoFence instance is listening (exit 3)",
@@ -642,11 +678,22 @@ mod tests {
         assert_eq!(listed, from_schema);
     }
 
+    /// An example's command: all of it, or what follows `'<input>' | `.
+    fn command_of(example: &str) -> &str {
+        let at = example.find("pecofence-cli ").unwrap_or(0);
+        assert!(at == 0 || example[..at].ends_with("' | "), "{example}");
+        &example[at..]
+    }
+
     #[test]
     fn every_command_has_a_distinct_example_starting_with_the_binary() {
         let mut seen = BTreeSet::new();
         for e in COMMANDS {
-            assert!(e.example.starts_with("pecofence-cli "), "{}", e.command);
+            assert!(
+                command_of(e.example).starts_with("pecofence-cli "),
+                "{}",
+                e.command
+            );
             assert!(
                 e.example.contains(e.command),
                 "{} vs {}",
@@ -721,7 +768,7 @@ mod tests {
     fn every_example_parses() {
         use clap::Parser;
         for e in COMMANDS {
-            let words = shell_words(e.example);
+            let words = shell_words(command_of(e.example));
             assert_eq!(words[0], "pecofence-cli", "{}", e.example);
             crate::cli::Cli::try_parse_from(&words)
                 .unwrap_or_else(|err| panic!("{}: {err}", e.example));

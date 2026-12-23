@@ -88,6 +88,7 @@ mod menus;
 mod migrate;
 mod motion;
 mod peek;
+mod plugin_methods;
 mod plugins;
 mod portals;
 mod push;
@@ -168,6 +169,7 @@ const TIMER_PEEK_SEARCH_READY: usize = 132;
 const TIMER_WALLPAPER_POLL: usize = 50;
 /// `events.subscribe` diff tick while at least one CLI stream is open (see `ipc.rs`).
 const TIMER_IPC_EVENTS: usize = 53;
+const TIMER_PLUGIN_METHODS: usize = 140;
 /// Read only the 16-byte desktop identity, never images/COM, while otherwise idle.
 const TIMER_DESKTOP_ID: usize = 51;
 /// Pushed back by every panel draw (`GPU_TRIM`): due once drawing has been quiet this long,
@@ -606,6 +608,9 @@ pub struct App {
     smart: smart::SmartState,
     /// 筛选: the text each filtered fence is filtered by (runtime only).
     fence_filters: HashMap<FenceId, String>,
+    /// The fence whose filter was typed into it without Ctrl+F: that one goes when the user
+    /// leaves the fence (`watch_typed_filter`).
+    typed_filter: Option<FenceId>,
     /// Per fence, the folders an up (Backspace, the back button) left, newest last: the
     /// forward button goes back into them. Any other navigation forgets them.
     portal_forward: HashMap<FenceId, Vec<PathBuf>>,
@@ -662,6 +667,7 @@ pub struct App {
     ipc_disk: Option<ipc::DiskPart>,
     /// Open `events.subscribe` streams and the last tick's state they are diffed against.
     ipc_subscribers: Vec<ipc::IpcSubscriber>,
+    plugin_calls: HashMap<String, plugin_methods::PendingMethod>,
     ipc_event_state: Option<ipc::EventState>,
     /// `PECOFENCE_INSTANCE` of this process (reported by `status.get`).
     instance: Option<String>,
@@ -1257,6 +1263,10 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::PluginWheel { .. }
             // One for every typed character or move of the caret in a note.
             | Command::PeekSearchType(_)
+            | Command::TypeFenceFilter(..)
+            | Command::FilterKeyToFence(..)
+            | Command::AcceptFenceFilter(_)
+            | Command::WatchTypedFilter
             | Command::PeekSearchChanged
             | Command::FenceFilterText { .. }
             | Command::EditorMessage(_)
@@ -2049,9 +2059,11 @@ impl App {
                                 | plugins::TIMER_PLUGINS_CHECK
                                 | light::TIMER_PLUGIN_APPS
                                 | light::TIMER_PLUGIN_POINTER
+                                | live_wallpaper::TIMER_WEB_COVER
                                 | rating::TIMER_RATING_WATCH
                                 | TIMER_PORTAL_BACK
                                 | TIMER_CONFIG_LOCKED
+                                | filter::TIMER_TYPED_FILTER
                                 | desktop_import::TIMER_WINDOWS_PLACES
                                 | TIMER_STARTUP_BACKDROPS => {
                                     if let Ok(mut guard) = cell.try_borrow_mut()
@@ -2062,6 +2074,9 @@ impl App {
                                             TIMER_PREWARM_FINISH => app.finish_prewarm(),
                                             TIMER_LIVE_CAPTURED => app.finish_live_capture(),
                                             TIMER_LIVE_FRAME => app.tick_live_streams(),
+                                            live_wallpaper::TIMER_WEB_COVER => {
+                                                app.sync_web_occlusion()
+                                            }
                                             TIMER_SHELL_WATCH_RETRY => app.renew_shell_watch(),
                                             TIMER_ICON_SOURCES => app.recheck_icon_sources(),
                                             TIMER_STARTUP_TASK => app.finish_store_startup(),
@@ -2110,6 +2125,7 @@ impl App {
                                             }
                                             TIMER_PORTAL_BACK => app.check_missing_portals(),
                                             TIMER_CONFIG_LOCKED => app.retry_locked_config(),
+                                            filter::TIMER_TYPED_FILTER => app.end_left_filter(),
                                             desktop_import::TIMER_WINDOWS_PLACES => {
                                                 app.finish_windows_places()
                                             }
@@ -2124,6 +2140,13 @@ impl App {
                                         && let Some(app) = guard.as_mut()
                                     {
                                         app.housekeeping();
+                                    }
+                                }
+                                TIMER_PLUGIN_METHODS => {
+                                    if let Ok(mut guard) = cell.try_borrow_mut()
+                                        && let Some(app) = guard.as_mut()
+                                    {
+                                        app.expire_methods();
                                     }
                                 }
                                 TIMER_IPC_EVENTS => {
@@ -2376,8 +2399,13 @@ impl App {
                                     "registry"
                                 });
                                 if wparam == 1 {
+                                    // A window came to the front: a web plugin's page may now be
+                                    // covered by a maximised window. Its clock keeps ticking, but
+                                    // visual effects pause until the fence is visible again.
+                                    app.sync_web_occlusion();
                                     app.name_wait_front(HWND(lparam as *mut core::ffi::c_void));
                                     app.notices_below(HWND(lparam as *mut core::ffi::c_void));
+                                    app.watch_typed_filter();
                                     app.follow_desktop_paste(HWND(
                                         lparam as *mut core::ffi::c_void,
                                     ));
@@ -2583,6 +2611,7 @@ impl App {
                                     wparam == 7,
                                 );
                                 window::set_timer(hwnd, TIMER_LIVE_FRAME, 1);
+                                window::set_timer(hwnd, live_wallpaper::TIMER_WEB_COVER, 1);
                             }
                             None
                         }
@@ -2594,6 +2623,7 @@ impl App {
                                     if let Some(on) = sysparams::display_on(lparam) {
                                         live_wallpaper::screen_away(live_wallpaper::AWAY_DARK, !on);
                                         window::set_timer(hwnd, TIMER_LIVE_FRAME, 1);
+                                        window::set_timer(hwnd, live_wallpaper::TIMER_WEB_COVER, 1);
                                     }
                                 }
                                 PBT_APMRESUMEAUTOMATIC => {
@@ -2872,6 +2902,7 @@ impl App {
             portal_watchers: HashMap::new(),
             smart: Default::default(),
             fence_filters: HashMap::new(),
+            typed_filter: None,
             portal_forward: HashMap::new(),
             watcher_retry: HashMap::new(),
             share_reads: HashMap::new(),
@@ -2896,6 +2927,7 @@ impl App {
             ipc_warnings: Vec::new(),
             ipc_disk: None,
             ipc_subscribers: Vec::new(),
+            plugin_calls: HashMap::new(),
             ipc_event_state: None,
             instance: args.instance.clone(),
             settings: None,
@@ -4245,6 +4277,8 @@ impl App {
             Command::ToolShownChanged => {
                 self.sync_widget_windows();
                 self.sync_light();
+                // A page coming back from hidden may now sit under a maximised window again.
+                self.sync_web_occlusion();
             }
             Command::DropWidget {
                 widget,
@@ -4301,6 +4335,7 @@ impl App {
             Command::LaunchItems { items, from } => self.launch_many(items, from),
             Command::RunAsAdmin { fence, items } => self.run_as_admin(fence, &items),
             Command::MoveItems { items, to, at } => {
+                let at = at.map(|i| self.unfiltered_index(to, i));
                 let coming = self.dropped_files_paths(&items, to);
                 self.move_items_at(&items, to, at);
                 let selected = self.show_dropped(&items, to);
@@ -4783,7 +4818,11 @@ impl App {
                 self.open_smart_editor(fence, (x, y), by)
             }
             Command::SmartResults { kind, bytes } => self.on_smart_results(kind, &bytes),
-            Command::OpenFenceFilter(fence) => self.open_fence_filter(fence, "ctrl+f"),
+            Command::OpenFenceFilter(fence) => self.open_fence_filter(fence, "ctrl+f", false),
+            Command::TypeFenceFilter(fence, text) => self.type_fence_filter(fence, &text),
+            Command::FilterKeyToFence(fence, key) => self.filter_key_to_fence(fence, key),
+            Command::AcceptFenceFilter(fence) => self.accept_fence_filter(fence),
+            Command::WatchTypedFilter => self.watch_typed_filter(),
             Command::FenceFilterText { fence, text } => {
                 self.set_fence_filter(fence, text, "filter box")
             }
@@ -4791,9 +4830,12 @@ impl App {
                 tracing::info!(%fence, filtered = self.fence_filter(fence).is_some(), "filter box closed");
                 self.sync_filter_view(fence);
                 self.apply_portal_deco(self.state.host_of(fence));
+                self.apply_auto_height(fence);
+                self.reconcile_fence_activation();
+                self.watch_typed_filter();
             }
             Command::ClearFenceFilter(fence) => {
-                self.set_fence_filter(fence, String::new(), "esc in the fence")
+                self.set_fence_filter(fence, String::new(), "esc in the fence, or another tab")
             }
             Command::NewScript { x, y } => self.new_script_near(x, y, None),
             Command::StartWebFence(host) => self.start_web_fence(host),
@@ -4872,6 +4914,7 @@ impl App {
             }
             Command::ScriptPicturesReady { fence, serial } => self.rows_ready(fence, serial),
             Command::FenceInkChanged { fence, light_text } => {
+                self.script_ink_changed(fence, light_text);
                 self.plugin_ink_changed(fence, light_text)
             }
             Command::PluginLineClosed {
