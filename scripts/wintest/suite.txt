@@ -878,6 +878,7 @@ st-scroll-held     1   ec2    release stress-scroll.ps1              --var Part=
 st-scroll-end      1   ec2    release stress-scroll.ps1              --var Part=E
 st-scroll-bar      1   ec2    release stress-scroll.ps1              --var Part=B
 st-scroll-glide    1   ec2    release stress-scroll.ps1              --var Part=G --var N=150 --var Style=liquidGlass
+st-glide-details   1   ec2    release stress-scroll.ps1              --var Part=G --var N=150 --var Style=liquidGlass --var View=details --var Wall=dark
 st-scroll-name     3   ec2    release stress-scroll.ps1              --var Part=U
 st-scroll-rows     2   ec2    release stress-scroll.ps1              --var Part=R --var Wall=photo
 st-scroll-full     1   ec2    release stress-scroll.ps1              --var Part=F --var Style=liquidGlass

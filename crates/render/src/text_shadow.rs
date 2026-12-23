@@ -33,7 +33,8 @@ pub struct TextShadow {
     pub soft: Option<(f32, f32)>,
     /// The text changes by itself (`PASSING`).
     pub passing: bool,
-    /// The text is on its way to another place: one mask serves it on every part of a pixel.
+    /// The text is on its way to another place: any mask it has serves it, on whatever part of a
+    /// pixel it is now.
     pub moving: bool,
 }
 
@@ -91,6 +92,8 @@ impl TextShadow {
 pub struct TextShadows {
     device: Option<Device>,
     masks: HashMap<u64, Mask>,
+    /// By a caption's name without its part of a pixel ([`ANY`]): the last mask made for it.
+    any: HashMap<u64, u64>,
     /// Counts the shadows drawn; a mask remembers when it was last used.
     clock: u64,
     /// The device a shadow failed on: the text is drawn without one there.
@@ -134,8 +137,9 @@ struct Mask {
     size: [u32; 6],
     /// The page holding the mask and its pixels there; None: no glyphs to shadow.
     bitmap: Option<(Rc<Page>, b::D2D_RECT_F)>,
-    /// The room round the text in the mask, in pixels.
+    /// The room round the text in the mask, in pixels, and the part of a pixel the text starts at.
     pad: f32,
+    part: Vector2,
     used: u64,
     passing: bool,
     drawn: Instant,
@@ -165,28 +169,17 @@ impl Place {
         }
     }
 
-    /// The pixel `caption`'s text starts in when its layout box has its top left at `origin`, and
-    /// how far into it: text that starts at another part of a pixel touches other
+    /// Where `caption`'s text starts, in pixels, when its layout box has its top left at `origin`,
+    /// and how far into a pixel that is: text that starts at another part of a pixel touches other
     /// pixels. (Turned text has no pixel: None.)
-    fn start(
-        &self,
-        caption: NameText<'_>,
-        origin: Vector2,
-        shadow: TextShadow,
-    ) -> (Option<Vector2>, Vector2) {
+    fn start(&self, caption: NameText<'_>, origin: Vector2) -> (Option<Vector2>, Vector2) {
         let (t, m) = (&self.transform, caption.layout.metrics());
         if t.m12 != 0.0 || t.m21 != 0.0 || t.m11 == 0.0 || t.m22 == 0.0 {
             return (None, Vector2::zero());
         }
         let split = |v: f32| {
             let px = v * self.unit;
-            match shadow.moving {
-                true => (px.round(), 0.0),
-                false => {
-                    let whole = ((px * PHASES).round() / PHASES).floor();
-                    (whole, px - whole)
-                }
-            }
+            (px, px - ((px * PHASES).round() / PHASES).floor())
         };
         let x = split((origin.x + m.left) * t.m11 + t.m31);
         let y = split((origin.y + m.top) * t.m22 + t.m32);
@@ -420,12 +413,16 @@ fn name(caption: NameText<'_>, scale: f32, part: Vector2, shadow: TextShadow) ->
         false => (m.layout_width, m.layout_height),
     };
     let blur = shadow.soft.map_or(-1.0, |s| s.0);
-    let phase = |v: f32| (v * PHASES).round();
-    let size = [w, h, scale, blur, phase(part.x), phase(part.y)].map(f32::to_bits);
+    // (In steps: a box that moves is a hair wider or narrower at every place.)
+    let step = |v: f32| (v * PHASES).round();
+    let size = [step(w), step(h), scale, blur, step(part.x), step(part.y)].map(f32::to_bits);
     let mut hasher = DefaultHasher::new();
     (caption.text, caption.format.raw().as_raw() as usize, size).hash(&mut hasher);
     (hasher.finish(), size)
 }
+
+/// Stands for every part of a pixel in the `name` of a caption.
+const ANY: Vector2 = Vector2 { x: -1.0, y: -1.0 };
 
 impl TextShadows {
     /// Fills the shadow of `caption`, whose layout box has its top left at `origin`. When the
@@ -501,12 +498,33 @@ impl TextShadows {
         }
     }
 
-    fn has(&self, key: u64, caption: NameText<'_>, size: [u32; 6]) -> bool {
-        self.masks.get(&key).is_some_and(|mask| {
-            mask.text == caption.text
-                && mask.format.raw().as_raw() == caption.format.raw().as_raw()
-                && mask.size == size
-        })
+    /// The name of the mask `caption` needs at `part` of a pixel, and whether it is there. (For a
+    /// text in motion the one it has serves.)
+    fn find(
+        &self,
+        caption: NameText<'_>,
+        scale: f32,
+        part: Vector2,
+        shadow: TextShadow,
+    ) -> (u64, [u32; 6], bool) {
+        let (key, size) = name(caption, scale, part, shadow);
+        let is = |key: &u64, like: usize| {
+            self.masks.get(key).is_some_and(|mask| {
+                mask.text == caption.text
+                    && mask.format.raw().as_raw() == caption.format.raw().as_raw()
+                    && mask.size[..like] == size[..like]
+            })
+        };
+        if is(&key, size.len()) {
+            return (key, size, true);
+        }
+        if shadow.moving
+            && let Some(&other) = self.any.get(&name(caption, scale, ANY, shadow).0)
+            && is(&other, 4)
+        {
+            return (other, size, true);
+        }
+        (key, size, false)
     }
 
     fn try_draw(
@@ -517,10 +535,10 @@ impl TextShadows {
         shadow: TextShadow,
     ) -> Result<()> {
         let place = Place::of(context);
-        let (pixel, part) = place.start(caption, origin, shadow);
-        let (key, size) = name(caption, place.scale, part, shadow);
+        let (start, part) = place.start(caption, origin);
+        let (key, _, there) = self.find(caption, place.scale, part, shadow);
         self.clock += 1;
-        if !self.has(key, caption, size) {
+        if !there {
             self.make(&[(caption, origin)], &place, shadow)?;
         }
         let Some(mask) = self.masks.get_mut(&key) else {
@@ -532,12 +550,15 @@ impl TextShadows {
         };
         let (scale, t, m) = (place.scale, &place.transform, caption.layout.metrics());
         let down = shadow.soft.map_or(0.0, |(_, offset)| offset * scale);
-        let at = match pixel {
+        let at = match start {
             // Whole pixels onto whole pixels.
-            Some(p) => Vector2::new(
-                ((p.x - mask.pad) / place.unit - t.m31) / t.m11,
-                ((p.y - mask.pad + down.round()) / place.unit - t.m32) / t.m22,
-            ),
+            Some(s) => {
+                let (x, y) = ((s.x - mask.part.x).round(), (s.y - mask.part.y).round());
+                Vector2::new(
+                    ((x - mask.pad) / place.unit - t.m31) / t.m11,
+                    ((y - mask.pad + down.round()) / place.unit - t.m32) / t.m22,
+                )
+            }
             None => Vector2::new(
                 origin.x + m.left - mask.pad / scale,
                 origin.y + m.top + (down - mask.pad) / scale,
@@ -571,11 +592,12 @@ impl TextShadows {
         let kernel = shadow.kernel(scale);
         let mut new: Vec<New<'_>> = Vec::new();
         for &(caption, origin) in captions {
-            let part = place.start(caption, origin, shadow).1;
-            let (key, size) = name(caption, scale, part, shadow);
-            if self.has(key, caption, size) || new.iter().any(|n| n.key == key) {
+            let part = place.start(caption, origin).1;
+            let (key, size, there) = self.find(caption, scale, part, shadow);
+            if there || new.iter().any(|n| n.key == key) {
                 continue;
             }
+            self.any.insert(name(caption, scale, ANY, shadow).0, key);
             let m = caption.layout.metrics();
             // A little more room than the shadow's reach holds glyph overhangs.
             let pad = kernel.reach + (2.0 * scale).ceil();
@@ -601,6 +623,7 @@ impl TextShadows {
                     size,
                     bitmap,
                     pad,
+                    part,
                     used: self.clock,
                     passing: shadow.passing,
                     drawn: started,
@@ -634,6 +657,10 @@ impl TextShadows {
             self.forget_older_half();
         }
         self.masks.extend(new.into_iter().map(|n| (n.key, n.mask)));
+        if self.any.len() > MAX_MASKS {
+            let masks = &self.masks;
+            self.any.retain(|_, key| masks.contains_key(key));
+        }
         Ok(())
     }
 
@@ -875,6 +902,52 @@ mod tests {
             let once = draw(false, kind);
             assert!(once.iter().any(|v| *v > 0));
             assert!(draw(true, kind) == once, "the same pixels");
+        }
+    }
+
+    #[test]
+    fn a_text_in_motion_uses_the_mask_it_has() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = GpuDevice::new_or_warp().unwrap();
+        let (w, h) = (160, 60);
+        let target = gpu.create_render_target(w, h).unwrap();
+        let format = TextFormat::new("Segoe UI", 12.0).unwrap();
+        let mut shadows = TextShadows::default();
+        // The pixels of the shadow, with the text's box at `x`, `width` wide.
+        let mut draw = |text: &str, x: f32, width: f32, moving: bool| {
+            let layout = TextLayout::new(text, &format, width, 40.0).unwrap();
+            let caption = NameText {
+                layout: &layout,
+                text,
+                format: &format,
+            };
+            let kind = TextShadow {
+                moving,
+                ..TextShadow::windows(1.0)
+            };
+            target
+                .draw(|s| {
+                    s.clear(ColorF::TRANSPARENT);
+                    shadows.draw(s, caption, Vector2::new(x, 8.0), kind);
+                    Ok(())
+                })
+                .unwrap();
+            (shadows.len(), target.read_pixels().unwrap())
+        };
+        for (n, text) in ["Report", "Holiday photos of 2026"].into_iter().enumerate() {
+            let (masks, rest) = draw(text, 10.4, 60.0, false);
+            assert_eq!(masks, 2 * n + 1);
+            // On its way, a hair narrower: the same mask, whole pixels on.
+            let (masks, moved) = draw(text, 15.6, 59.9999, true);
+            assert_eq!(masks, 2 * n + 1);
+            let moved_by = |d: usize| {
+                (0..(h * w) as usize)
+                    .filter(|i| i % (w as usize) < w as usize - 8)
+                    .all(|i| moved[(i + d) * 4 + 3] == rest[i * 4 + 3])
+            };
+            assert!(moved_by(5));
+            // At rest there: its own.
+            assert_eq!(draw(text, 15.6, 60.0, false).0, 2 * n + 2);
         }
     }
 

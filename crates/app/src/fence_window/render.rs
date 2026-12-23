@@ -3974,6 +3974,7 @@ impl FenceViewState {
             selection_inactive: self.selection_inactive_now(now),
             rows_bottom: metrics.header_h + view_h,
             plates_right: plates_right(width_dip, scrolls),
+            gliding: !self.item_motion.is_empty(),
         };
         let label_color = self.behavior.label_color.get();
         let theme = self.material_foreground().with_label_color(label_color);
