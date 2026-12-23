@@ -354,12 +354,16 @@ pub(super) fn on_timer_peek_open(
                 peek_armed.set(true);
                 return Some(0);
             }
-            if let Some((_, ms, again)) = h.peek_rest.take() {
+            if let Some((_, ms, again, since)) = h.peek_rest.take() {
                 tracing::debug!(
                     ms,
+                    rested_ms = since.elapsed().as_millis(),
                     began_again = again,
                     "hover expand: the pointer rested on the rolled title row for the short wait; opening"
                 );
+                let due = ms + h.behavior.dock_frames_ms();
+                v.dock_due = since + Duration::from_millis(due.into());
+                v.dock_from_edge = false;
             }
             let pt = window::cursor_pos();
             let c = window::screen_to_client(hwnd, pt);
@@ -403,8 +407,9 @@ pub(super) fn on_timer_drag_peek(
                 v.expanded_h_px = v.title_h_px() + (200.0 * v.scale()) as i32;
             }
             v.start_roll_anim(false);
-            v.hover_raised = true;
-            h.queue.push(Command::RaiseForHover(hwnd));
+            if v.dock.is_none() {
+                v.hover_opens();
+            }
         }
     }
     Some(0)

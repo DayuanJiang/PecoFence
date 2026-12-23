@@ -21,7 +21,7 @@ const fixture = {
     showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 'followTheme', labelSize: 'normal', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
-    rollUp: { hoverPeek: true, clickToExpand: false, hoverSpeed: 'normal', rollSpeed: 'normal', pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
+    rollUp: { hoverPeek: true, clickToExpand: false, hoverSpeed: 'normal', rollSpeed: 'normal', dockWaitMs: 100, dockSlideMs: 100, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
     snapping: { enabled: true, gapPx: 8, onePixelGap: false, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false, showSearch: true },
     tools: { enabled: false, clockSeconds: false, dialogJump: false, everything: false, allowSystem: false },
   },
@@ -1319,6 +1319,39 @@ async function runTests() {
     assert(card.hidden, 'Offered for the desktop-like 「桌面」');
     pickFence(doc, 'fence-a');
     change(doc, 'fenceDockSideSel', 'none'); await settle();
+  });
+  await test('停靠在屏幕两侧的栅栏 on 常规: shown while a fence is docked, 调整快慢 jumps to it, both times are saved, the search finds them', async () => {
+    const win = frame.contentWindow, group = doc.getElementById('dockTimes'), link = doc.getElementById('dockTimesLink'), wait = doc.querySelector('[data-bind="rollUp.dockWaitMs"]'), slide = doc.querySelector('[data-bind="rollUp.dockSlideMs"]');
+    const choices = s => [...s.options].map(o => o.value + '=' + o.textContent).join(), roll = () => current().settings.rollUp;
+    pickFence(doc, 'fence-a');
+    assert(group.hidden && link.hidden, 'Shown with no docked fence');
+    change(doc, 'fenceDockSideSel', 'left'); await settle();
+    assert(!group.hidden && !link.hidden, 'Hidden with a docked fence');
+    pickFence(doc, 'portal');
+    assert(link.hidden && !group.hidden, 'The link belongs to the docked fence, the card to all');
+    pickFence(doc, 'fence-a'); link.click();
+    assert(doc.querySelector('nav a.sel').dataset.page === 'general' && group.querySelector('.card').classList.contains('found') && wait.offsetHeight > 0, 'The link did not jump to the card');
+    assert(choices(wait) === '100=0.1 秒,200=0.2 秒,400=0.4 秒,1000=1 秒' && wait.value === '100', 'Waits: ' + choices(wait) + ', shown ' + wait.value);
+    assert(choices(slide) === '100=0.1 秒,200=0.2 秒,300=0.3 秒' && slide.value === '100', 'Slides: ' + choices(slide) + ', shown ' + slide.value);
+    for (const [s, v] of [[wait, '200'], [slide, '300']]) { s.value = v; s.dispatchEvent(new win.Event('change', { bubbles: true })); await settle(); }
+    assert(roll().dockWaitMs === 200 && roll().dockSlideMs === 300 && roll().hoverSpeed === 'normal' && roll().rollSpeed === 'normal', 'Posted: ' + JSON.stringify(roll()));
+    Object.assign(roll(), { dockWaitMs: 250, dockSlideMs: 1000 }); win.testRefresh(); await settle();
+    assert(choices(wait) === '100=0.1 秒,200=0.2 秒,250=0.25 秒,400=0.4 秒,1000=1 秒' && wait.value === '250' && slide.selectedOptions[0].textContent === '1 秒', 'A value of the command line: ' + choices(wait) + ' / ' + choices(slide));
+    Object.assign(roll(), { dockWaitMs: 100, dockSlideMs: 100 }); win.testRefresh(); await settle();
+    assert(choices(wait).split(',').length === 4, 'The value that is no choice stayed: ' + choices(wait));
+    const box = doc.getElementById('settingsSearch');
+    for (const word of ['停靠', '侧边', '滑出', '速度', '快慢', '延迟']) {
+      box.value = word; box.dispatchEvent(new win.Event('input', { bubbles: true })); await settle();
+      const found = [...doc.querySelectorAll('#settingsSearchList [role=option] b')].map(b => b.textContent);
+      assert(found.includes('鼠标停多久滑出') && found.includes('滑出用多久'), 'Found by ' + word + ': ' + found.join());
+    }
+    box.value = ''; box.dispatchEvent(new win.Event('input', { bubbles: true })); await settle();
+    change(doc, 'rollExpand', 'click'); await settle();
+    assert(doc.getElementById('dockWaitCard').hidden && slide.offsetHeight > 0, 'The wait of a hover shows with 单击标题时');
+    change(doc, 'rollExpand', 'hover'); await settle();
+    doc.querySelector('[data-page=fences]').click(); pickFence(doc, 'fence-a');
+    change(doc, 'fenceDockSideSel', 'none'); await settle();
+    assert(group.hidden && link.hidden, 'Still shown with no docked fence');
   });
   await test('Fence controls post setFence and keep the selection across a host refresh', async () => {
     const messages = () => frame.contentWindow.testMessages.filter(m => m.type === 'setFence');

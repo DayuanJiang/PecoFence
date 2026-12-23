@@ -267,12 +267,12 @@ pub(super) fn arm_peek_open(h: &HandlerCtx, hwnd: HWND, docked: bool) {
     let pt = window::cursor_pos();
     if !h.peek_armed.replace(true) {
         let (ms, quick) = h.behavior.peek_open_wait(hwnd, docked);
-        h.peek_rest.set(quick.then_some((pt, ms, 0)));
+        h.peek_rest.set(quick.then(|| (pt, ms, 0, Instant::now())));
         window::set_timer(hwnd, TIMER_PEEK_OPEN, ms);
-    } else if let Some((at, ms, again)) = h.peek_rest.get() {
+    } else if let Some((at, ms, again, _)) = h.peek_rest.get() {
         let (w, tall) = pecofence_platform::sysparams::mouse_hover_rect();
         if (pt.x - at.x).abs() * 2 > w || (pt.y - at.y).abs() * 2 > tall {
-            h.peek_rest.set(Some((pt, ms, again + 1)));
+            h.peek_rest.set(Some((pt, ms, again + 1, Instant::now())));
             window::set_timer(hwnd, TIMER_PEEK_OPEN, ms);
         }
     }
@@ -281,7 +281,7 @@ pub(super) fn arm_peek_open(h: &HandlerCtx, hwnd: HWND, docked: bool) {
 /// The pointer left the fence while the short wait was still running (`arm_peek_open`): the
 /// log says that it went over the title row without resting.
 pub(super) fn note_peek_passed(h: &HandlerCtx) {
-    if let Some((_, ms, again)) = h.peek_rest.take()
+    if let Some((_, ms, again, _)) = h.peek_rest.take()
         && again > 0
     {
         tracing::debug!(
@@ -307,9 +307,9 @@ pub(super) struct HandlerCtx {
     /// True while TIMER_PEEK_OPEN is armed: WM_NCMOUSEMOVE must not keep restarting it.
     pub(super) peek_armed: Cell<bool>,
     /// While the armed wait is the short one, which counts only while the pointer rests
-    /// (`arm_peek_open`): where the pointer was when the wait began, the wait in ms, and how
-    /// often it began again.
-    pub(super) peek_rest: Cell<Option<(pecofence_platform::POINT, u32, u32)>>,
+    /// (`arm_peek_open`): where the pointer was when the wait began, the wait in ms, how
+    /// often it began again, and when it did last.
+    pub(super) peek_rest: Cell<Option<(pecofence_platform::POINT, u32, u32, Instant)>>,
     /// True between WM_ENTERMENULOOP and WM_EXITMENULOOP: one of our own context menus is
     /// up (TrackPopupMenuEx with this window as owner pumps WM_TIMER to us meanwhile). A
     /// hover peek stays expanded under its own popup and no new peek arms.

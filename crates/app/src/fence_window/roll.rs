@@ -1459,8 +1459,22 @@ impl FenceViewState {
             self.expanded_h_px = self.title_h_px() + (200.0 * self.scale()) as i32;
         }
         self.start_roll_anim(false);
+        // (A docked fence: once its wait is over, `dock_step`.)
+        if self.dock.is_none() {
+            self.hover_opens();
+        }
+    }
+
+    /// The fence opens under the pointer or a dragged file from this moment.
+    pub(super) fn hover_opens(&mut self) {
         // The rolled fences the pointer comes to next follow after the short wait.
-        self.behavior.rolled_fence_hover_expanded();
+        if self.pointer_peek {
+            self.behavior.rolled_fence_hover_expanded();
+            if self.dock.is_some() {
+                // (By now the pointer is on the window of the strip, off the title row.)
+                self.behavior.note_rolled_title_pointer(false);
+            }
+        }
         // Above the other fences while it is open: a neighbour the push cannot clear (it stops
         // at the bottom of the screen) must not cover it (#197).
         self.hover_raised = true;

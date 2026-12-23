@@ -684,8 +684,16 @@ pub struct FenceViewState {
     /// The colours its strip was drawn with last, as picked for what lies behind it.
     pub(super) strip_theme: Option<Theme>,
     /// How far its opening has got: 0 the stand-in shows, 1 the picture is out of sight, 2 the
-    /// window is at the open fence's place (`FrameHandle::dock_step`).
+    /// window is at the open fence's place (`FrameHandle::dock_step`). 3: it goes at once, for
+    /// another one that takes its place.
     pub(super) dock_opened: u8,
+    /// When the wait of the pointer that opens it is over, and whether that rests at the edge
+    /// of the screen, over a window that may cover the strip.
+    pub(super) dock_due: Instant,
+    pub(super) dock_from_edge: bool,
+    /// When its roll was asked for, and when its opening slide began (for the log).
+    pub(super) dock_asked: Instant,
+    pub(super) dock_slid: Instant,
     /// The next roll changes places with another docked fence at once (`dock.rs`).
     pub(super) dock_hands_over: bool,
     /// Opening, the docked fence whose place it takes once it is there.
