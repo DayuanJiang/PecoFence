@@ -617,10 +617,15 @@ impl Theme {
     }
 
     /// White text whatever is behind it, as Windows writes the names on its desktop: a
-    /// see-through fence that shows files. The fills of hovered and selected icons stay as
-    /// picked for the ground, where they have to show.
+    /// see-through fence that shows files. The fills of hovered and selected icons are those
+    /// for a light ground where most of it is light: they have to show.
     pub fn with_white_text(self) -> Self {
-        self.with_text_of(ThemeMode::Dark)
+        let mostly_light = (self.plate).is_some_and(|p| brightness([p.r, p.g, p.b]) > INK_NEUTRAL);
+        let fills = match mostly_light {
+            true => self.with_ink_of(self.ink_for(true)),
+            false => self,
+        };
+        fills.with_text_of(ThemeMode::Dark)
     }
 
     /// The text of this style's `mode`, as strong as the plate needs.
@@ -1945,6 +1950,9 @@ mod tests {
                 assert_eq!(white.on_dark(), gray == 25);
                 assert_eq!(white.selection_fill, ground.selection_fill);
                 assert_eq!(white.selection_fill.r > 0.5, fills.selection_fill.r > 0.5);
+                // A light ground with a dark part has the fills of a light one.
+                let mixed = glass.over_glass(&banded([225; 3], [30; 3]));
+                assert!(mixed.on_dark() && !mixed.with_white_text().on_dark());
                 // 「文字颜色」 黑色 still wins.
                 let black = white.with_label_color(pecofence_core::LabelColor::Black);
                 assert!(black.text_primary.r < 0.2 && black.text_secondary.r < 0.2);
