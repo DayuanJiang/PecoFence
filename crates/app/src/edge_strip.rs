@@ -40,8 +40,9 @@ pub enum EdgeEvent {
 }
 
 pub struct EdgeStrip {
-    window: Window,
+    /// (Ended before the window goes: afterwards it would keep what takes the files.)
     _drop: Option<DropTargetRegistration>,
+    window: Window,
     _class: Rc<WindowClass>,
 }
 
