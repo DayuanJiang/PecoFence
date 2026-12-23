@@ -124,9 +124,9 @@ if ($Part -match 'F') {
     Style 'fluent' $mode
     foreach ($place in 'mixed', 'sky', 'dark') {
       To $place; $r = @((Names 0), (Names 1))
-      # The text is the extreme farther from the ground: white where white pixels show, else dark.
+      # White text on a ground of middle brightness has its shadow; dark text stands off by itself.
       $ok = $true
-      foreach ($n in $r) { $ink = if ($n[0] -gt $few) { 255 } else { $n[4] }; if ([math]::Abs($ink - $n[3]) -lt 90) { $ok = $false } }
+      foreach ($n in $r) { if ($n[0] -gt $few) { $clear = $n[3] -lt 130 -or $n[2] -gt 4 * $few } else { $clear = $n[3] - $n[4] -ge 90 }; if (-not $clear) { $ok = $false } }
       Check "over $place both rows of names stand clear of the plate" $ok "$(Told $r[0]); $(Told $r[1])"
       Shot "nh-fluent-$mode-$place"
     }

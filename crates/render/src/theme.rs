@@ -228,18 +228,19 @@ const INK_KEEP_LIGHT: f32 = 0.62;
 const INK_NEUTRAL: f32 = 0.56;
 /// That is the plate's mean, and a name stands on one part of it: on a plate that is bright and
 /// dark, the dark text of a bright mean could not be read on the dark part (a wallpaper's trees,
-/// 1.0 to 1.4 : 1). So dark text that has less than this on the darkest twentieth of the plate
-/// (`HARD_PART` of its 256 samples) gives way to light text, where that reads better on the
-/// brightest twentieth: its shadow leaves about `SHADOWED` of the light there. The same steps as
-/// above keep a fence from switching to and fro: the bar and the lead for a fence with dark
-/// text, with light text, and for one that has not picked yet.
+/// 1.0 to 1.4 : 1). So dark text that has less than this on the darkest part of the plate gives
+/// way to light text, where that reads better on the brightest part: its shadow leaves about
+/// `SHADOWED` of the light there. A part is `HARD_PART` of the plate's 256 samples, about what
+/// one name covers in a small fence (with 12, the trees under two names of ten did not count).
+/// The same steps as above keep a fence from switching to and fro: the bar and the lead for a
+/// fence with dark text, with light text, and for one that has not picked yet.
 const HARD_KEEP_DARK: (f32, f32) = (4.5, 1.25);
 const HARD_KEEP_LIGHT: (f32, f32) = (5.6, 0.8);
 const HARD_NEUTRAL: (f32, f32) = (4.5, 1.0);
-const HARD_PART: usize = 12;
+const HARD_PART: usize = 4;
 const SHADOWED: f32 = 0.55;
-/// Liquid Glass: light text gets its shadow where it has less than this on the brightest
-/// twentieth of the plate, and keeps it up to the second figure.
+/// Liquid Glass: light text gets its shadow where it has less than this on the brightest part
+/// of the plate, and keeps it up to the second figure.
 const EDGE_BAR: f32 = 7.0;
 const EDGE_KEEP: f32 = 8.0;
 /// Fluent: light text is weak (under about 3.9 : 1, what names and rows need) on a plate
@@ -641,6 +642,11 @@ impl Theme {
         theme.text_halo =
             self.bare || (!dark_text && contrast_over(theme.text_primary, brightest) < bar);
         theme
+    }
+
+    /// Light text with its shadow: it reads anywhere on the plate it was picked for.
+    pub fn light_with_edge(&self) -> bool {
+        self.text_halo && self.text_primary.r > 0.5
     }
 
     /// This style's dark or light text.
@@ -2152,12 +2158,18 @@ fn glass_text_reads_on_the_dark_part_of_a_bright_wallpaper() {
     for previous in [None, Some(true), Some(false)] {
         assert_eq!(pick(&trees, previous), (false, true));
     }
+    // Trees no larger than one name count as well.
+    let mut corner = banded(0, 0, 205);
+    for p in &mut corner.bgra.as_chunks_mut::<4>().0[..5] {
+        p[..3].copy_from_slice(&[45; 3]);
+    }
+    assert_eq!(pick(&corner, Some(true)), (false, true));
     // A shade of the light: dark text reads there too and stays, whatever the fence had.
     for previous in [None, Some(true), Some(false)] {
         assert_eq!(pick(&banded(11, 225, 165), previous), (true, false));
     }
     // Where the two are about even, the fence keeps what it has.
-    let close = banded(11, 215, 120);
+    let close = banded(11, 215, 95);
     assert!(pick(&close, Some(true)).0 && !pick(&close, Some(false)).0);
     // The shadow keeps its state near its bar.
     let had = Theme {

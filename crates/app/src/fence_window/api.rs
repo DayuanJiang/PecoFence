@@ -4040,14 +4040,9 @@ impl FenceWindow {
             // The wallpaper moved, nobody used PecoFence: these draws leave the memory
             // housekeeping that waits for drawing to go quiet alone.
             let result = pecofence_render::stack::quiet_draws(|| {
-                // Rows pick their text colours from the glass under each of them.
                 let content = resampled
-                    && ((v.content_look.get())
-                        .is_some_and(|drawn| drawn != v.material_foreground().label_look())
-                        || (v.row_metrics().is_some()
-                            && v.live_glass().is_some_and(|live| {
-                                (v.gpu_glass.borrow_mut()).row_inks_changed(v.theme, &live)
-                            })));
+                    && (v.content_look.get())
+                        .is_some_and(|drawn| drawn != v.material_foreground().label_look());
                 if content {
                     v.redraw()
                 } else {

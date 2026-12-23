@@ -3974,8 +3974,6 @@ impl FenceViewState {
             insert_caret: self.insert_caret_dip(metrics.header_h),
             insert_caret_alpha: self.caret_alpha.value_at(now),
             selection_inactive: self.selection_inactive_now(now),
-            origin_x: self.content_x as f32 / self.scale(),
-            origin_y: self.content_y as f32 / self.scale(),
             rows_bottom: metrics.header_h + view_h,
             plates_right: plates_right(width_dip, scrolls),
         };
@@ -3983,27 +3981,6 @@ impl FenceViewState {
         let theme = self.material_foreground().with_label_color(label_color);
         let chrome = self.chrome.clone();
         let bitmaps = self.bitmaps.clone();
-        let wallpaper = self.backdrops.for_mode(self.backdrop_mode()).clone();
-        // The glass is sampled under each text only to pick its ink: a fixed name colour skips it.
-        let backdrop = if self.theme.liquid_glass
-            && !wallpaper.is_empty()
-            && label_color == pecofence_core::LabelColor::Auto
-        {
-            let r = self.backdrop_rect.unwrap_or_else(|| {
-                let r = window::window_rect(self.hwnd);
-                (r.left, r.top, r.right - r.left, r.bottom - r.top)
-            });
-            Some(Backdrop::GpuGlass {
-                material: &self.gpu_glass,
-                wallpaper: &wallpaper,
-                rect: [r.0, r.1, r.2, r.3],
-                scale,
-                live: self.live_glass(),
-            })
-        } else {
-            None
-        };
-        let opacity = self.material_opacity();
         let ok = self
             .content_panel
             .draw_ex(self.dpi, |session, clip, wd, hd| {
@@ -4016,7 +3993,6 @@ impl FenceViewState {
                     wd,
                     hd,
                     &draw,
-                    backdrop.as_ref().map(|b| (b, opacity, self.style.tint)),
                 )
             })?;
         self.note_draw_result(ok);

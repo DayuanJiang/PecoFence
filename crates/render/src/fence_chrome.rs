@@ -378,11 +378,6 @@ pub struct RowsDraw<'a> {
     pub insert_caret_alpha: f32,
     /// 0 = accent selection (active window), 1 = neutral grey (another window is active).
     pub selection_inactive: f32,
-    /// Window position (DIPs) of the surface's top-left corner: the left tab column's width
-    /// and the title row's height (0 beside a left tab column). The glass behind the text is
-    /// sampled in window coordinates.
-    pub origin_x: f32,
-    pub origin_y: f32,
     /// The rows end here (surface DIPs): 「调整大小时按整行整列对齐」 leaves the height under
     /// the whole rows empty. `f32::INFINITY` = the surface's bottom.
     pub rows_bottom: f32,
@@ -1331,8 +1326,12 @@ fn header_foreground(
         if theme.bare && tinted {
             return *theme;
         }
-        // A fixed 「文字颜色」 keeps its text; the sample still keeps the lens warm.
-        return material
+        // A fixed 「文字颜色」 keeps its text, and so does light text with its shadow, which reads
+        // anywhere on the plate: a fence with white names had a dark title over the sky and
+        // dark rows between white ones. (The shown tab under a thick veil has a lens that is
+        // lighter than the plate and picks its own, `lens_opacity`.) The sample still keeps the
+        // lens warm.
+        let own = material
             .borrow_mut()
             .control_foreground(
                 key,
@@ -1349,6 +1348,9 @@ fn header_foreground(
                 live.as_ref(),
             )
             .with_label_color(theme.label_color);
+        if !(theme.light_with_edge() && opacity <= 1.0) {
+            return own;
+        }
     }
     *theme
 }
@@ -5027,7 +5029,6 @@ impl FenceChrome {
         width: f32,
         height: f32,
         rows: &RowsDraw<'_>,
-        backdrop: Option<(&Backdrop<'_>, f32, Option<ColorF>)>,
     ) -> Result<()> {
         session.clear(ColorF::TRANSPARENT);
         let px = Px::new(scale);
@@ -5041,61 +5042,30 @@ impl FenceChrome {
         let (row_format, row_format_right) = (&fonts.row, &fonts.row_right);
         let legible = (theme.liquid_glass || theme.text_halo).then_some(&state.legible);
         let spread = 1.0 / scale.max(1.0);
-        let paint_text = |text: &str,
-                          format: &TextFormat,
-                          rect: Rect,
-                          key: u128,
-                          muted: bool,
-                          alpha: f32,
-                          right: bool| {
-            // Only the glass backdrop samples under the text; measuring builds a layout.
-            let foreground = backdrop.map_or(*theme, |(background, opacity, tint)| {
-                let measured = self
-                    .layout(text, format, &Rect::from_xywh(0.0, 0.0, 10_000.0, 10_000.0))
-                    .map_or(0.0, |l| l.metrics().width_including_trailing_whitespace)
-                    .min(rect.width())
-                    .max(1.0);
-                let area = Rect::from_xywh(
-                    rows.origin_x
-                        + if right {
-                            rect.right - measured
-                        } else {
-                            rect.left
-                        },
-                    rect.top + rows.origin_y,
-                    measured,
-                    rect.height(),
-                );
-                header_foreground(background, theme, key, area, scale, opacity, tint)
-            });
+        let paint_text = |text: &str, format: &TextFormat, rect: Rect, muted: bool, alpha: f32| {
             let color = if muted {
-                foreground.text_secondary
+                theme.text_secondary
             } else {
-                foreground.text_primary
+                theme.text_primary
             };
             let brush = state.a(with_alpha(color, alpha));
-            let fx = legible.map(|l| l.fx(&foreground, color, alpha, true));
+            let fx = legible.map(|l| l.fx(theme, color, alpha, true));
             self.draw_legible_text(session, text, format, &rect, brush, fx, spread);
         };
         // Dates, types, sizes and the column captions end in an ellipsis when their column is
         // too narrow, as in Explorer, and stay clipped to it so they never run into the next.
-        let paint_clipped = |text: &str,
-                             format: &TextFormat,
-                             rect: Rect,
-                             key: u128,
-                             alpha: f32,
-                             right: bool|
-         -> Result<()> {
-            let fitted = self.fit_width(text, format, rect.width());
-            let paint = || {
-                paint_text(&fitted, format, rect, key, true, alpha, right);
-                Ok(())
+        let paint_clipped =
+            |text: &str, format: &TextFormat, rect: Rect, alpha: f32| -> Result<()> {
+                let fitted = self.fit_width(text, format, rect.width());
+                let paint = || {
+                    paint_text(&fitted, format, rect, true, alpha);
+                    Ok(())
+                };
+                match clip {
+                    Some(clip) => clip.scoped(&rect, paint),
+                    None => paint(),
+                }
             };
-            match clip {
-                Some(clip) => clip.scoped(&rect, paint),
-                None => paint(),
-            }
-        };
 
         let mut paint_rows = || -> Result<()> {
             // Section headers scroll with the rows, under the fixed column header. The caption
@@ -5104,7 +5074,7 @@ impl FenceChrome {
                 let line = session.create_solid_brush(theme.hairline())?;
                 let text_x = cols.name_x;
                 let right = width - 8.0;
-                for (i, h) in rows.group_headers.iter().enumerate() {
+                for h in rows.group_headers {
                     if h.y + h.h <= header_h || h.y > height {
                         continue;
                     }
@@ -5115,15 +5085,12 @@ impl FenceChrome {
                         h.text,
                         &self.group_format,
                         Rect::from_xywh(text_x, h.y, text_w, h.h),
-                        0x30000 + i as u128,
                         true,
                         1.0,
-                        false,
                     );
                     draw_group_rule(session, px, h, text_x + text_w, right, &line);
                 }
             }
-            let mut visible_slot = 0u128;
             for row in rows.rows {
                 if row.y + row.h <= header_h || row.y > height {
                     continue;
@@ -5172,26 +5139,19 @@ impl FenceChrome {
                 )?;
                 let text_x = icon_x + rows.icon_size + 8.0;
                 let name_w = (cols.name_x + cols.name_w - text_x).max(0.0);
-                // Contrast follows each visible text cell, not the average of the whole
-                // fence. Stable viewport slots bound the hysteresis cache while scrolling.
-                let key = 0x10000 + visible_slot * 8;
                 paint_text(
                     row.name,
                     row_format,
                     Rect::from_xywh(text_x, row.y, name_w, row.h),
-                    key,
                     row.dimmed,
                     alpha,
-                    false,
                 );
                 if let Some((x, w)) = cols.date {
                     paint_clipped(
                         row.date,
                         row_format,
                         Rect::from_xywh(x, row.y, w, row.h),
-                        key + 1,
                         alpha,
-                        false,
                     )?;
                 }
                 if let Some((x, w)) = cols.type_ {
@@ -5199,9 +5159,7 @@ impl FenceChrome {
                         row.type_name,
                         row_format,
                         Rect::from_xywh(x, row.y, w, row.h),
-                        key + 2,
                         alpha,
-                        false,
                     )?;
                 }
                 if let Some((x, w)) = cols.size {
@@ -5209,12 +5167,9 @@ impl FenceChrome {
                         row.size,
                         row_format_right,
                         Rect::from_xywh(x, row.y, w, row.h),
-                        key + 3,
                         alpha,
-                        true,
                     )?;
                 }
-                visible_slot += 1;
             }
             Ok(())
         };
@@ -5286,7 +5241,7 @@ impl FenceChrome {
                     true,
                 ));
             }
-            for (index, (x, w, text, col, right)) in captions.into_iter().enumerate() {
+            for (x, w, text, col, right) in captions {
                 // The 名称 cell still starts 8 DIPs from the edge, where its hit area does
                 // (`DetailColumns::column_at`): only its caption moved to the title's edge.
                 let left = if col == HeaderColumn::Name {
@@ -5309,14 +5264,7 @@ impl FenceChrome {
                     session.fill_rounded_rect(&cell, &b);
                 }
                 let fmt = if right { row_format_right } else { row_format };
-                paint_clipped(
-                    text,
-                    fmt,
-                    Rect::from_xywh(x, 0.0, w, header_h - 1.0),
-                    0x20000 + index as u128,
-                    1.0,
-                    right,
-                )?;
+                paint_clipped(text, fmt, Rect::from_xywh(x, 0.0, w, header_h - 1.0), 1.0)?;
                 if rows.sort_column == Some(col) {
                     // 8 px chevron flush with the header top, horizontally centred in the cell
                     // (the Win32 header control's sort arrow), same grey as the captions.
@@ -5329,10 +5277,8 @@ impl FenceChrome {
                         glyph,
                         &self.sort_glyph_format,
                         Rect::from_xywh(x + (w - 12.0) / 2.0, 0.0, 12.0, 10.0),
-                        0x20010 + index as u128,
                         true,
                         1.0,
-                        false,
                     );
                 }
             }
@@ -5370,11 +5316,13 @@ impl FenceChrome {
                 .map_or(avail, |h| (h - header_h).max(0.0));
             let y0 = empty_text_top(placed_by);
             let (x, w) = balanced_wrap_span(text, &self.empty_format, width);
-            session.draw_text(
+            self.draw_caption(
+                session,
                 text,
                 &self.empty_format,
                 &Rect::from_xywh(x, header_h + y0, w, (avail - y0).max(0.0)),
                 &faded,
+                (state.legible).title_fx(theme, theme.text_secondary, alpha),
             );
             if alpha >= 1.0
                 && let Some(action) = rows.empty_action
@@ -5543,11 +5491,13 @@ impl FenceChrome {
             let secondary = session.create_solid_brush(with_alpha(theme.text_secondary, alpha))?;
             let y0 = empty_text_top(content.empty_text_height.unwrap_or(height));
             let (x, w) = balanced_wrap_span(text, &self.empty_format, width);
-            session.draw_text(
+            self.draw_caption(
+                session,
                 text,
                 &self.empty_format,
                 &Rect::from_xywh(x, y0, w, (height - y0).max(0.0)),
                 &secondary,
+                (state.legible).title_fx(theme, theme.text_secondary, alpha),
             );
             if alpha >= 1.0
                 && let Some(action) = content.empty_action
@@ -6225,7 +6175,9 @@ impl FenceChrome {
         };
         let has_footer = footer.is_some_and(|f| !f.is_empty());
         if note_is_empty(lines) {
-            session.draw_text(
+            let legible = Legible::new(session)?;
+            self.draw_caption(
+                session,
                 hint,
                 &tt.body,
                 &Rect::from_xywh(
@@ -6235,6 +6187,7 @@ impl FenceChrome {
                     (height - NOTE_PAD_TOP).max(0.0),
                 ),
                 &secondary,
+                legible.title_fx(theme, theme.text_secondary, 1.0),
             );
             // A note that is being edited shows its hint until the first character, with
             // the caret before it.
@@ -6662,7 +6615,9 @@ impl FenceChrome {
             .height;
         let row_step = line_h + 2.0 * SCRIPT_ROW_PAD_Y;
         if script_is_empty(rows) {
-            session.draw_text(
+            let legible = Legible::new(session)?;
+            self.draw_caption(
+                session,
                 hint,
                 &tt.body,
                 &Rect::from_xywh(
@@ -6672,6 +6627,7 @@ impl FenceChrome {
                     (height - NOTE_PAD_TOP).max(0.0),
                 ),
                 &secondary,
+                legible.title_fx(theme, theme.text_secondary, 1.0),
             );
             return Ok(ScriptDrawn {
                 painted: Records::default(),

@@ -36,7 +36,7 @@ impl TextShadow {
     pub fn built_in(light_text: bool, alpha: f32) -> Self {
         let (c, a, offset, layers) = match light_text {
             true => (0.0, 1.0, 0.7, 3),
-            false => (1.0, 0.8, 0.0, 1),
+            false => (1.0, 0.8, 0.0, 3),
         };
         Self {
             color: ColorF::new(c, c, c, a * alpha),
