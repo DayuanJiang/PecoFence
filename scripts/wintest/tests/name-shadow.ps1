@@ -132,10 +132,10 @@ if ($Part -match 'G') {
   Pf fence set 资料 opacity default | Out-Null
   Pf settings set customTheme builtin:frosted --string | Out-Null; Start-Sleep -Milliseconds 1500; To 'sky'; $a = Names 0
   Check '磨砂玻璃 over the sky: dark names without anything around them' (Plain $a) (Told $a)
-  Pf settings set customTheme halo --string | Out-Null; Start-Sleep -Milliseconds 1500; To 'mixed'; $h = Names 1
-  Check 'a theme file with textHalo: its red halo is around the names' ($h[5] -gt 4 * $few) "$($h[5]) red pixels"
-  Pf settings set customTheme null | Out-Null; Start-Sleep -Milliseconds 1200; Away; $h = Names 1
-  Check 'and gone with the theme' ($h[5] -eq 0) "$($h[5]) red pixels"
+  Pf settings set customTheme halo --string | Out-Null; Start-Sleep -Milliseconds 1500; To 'mixed'; $halo = Names 1
+  Check 'a theme file with textHalo: its red halo is around the names' ($halo[5] -gt 4 * $few) "$($halo[5]) red pixels"
+  Pf settings set customTheme null | Out-Null; Start-Sleep -Milliseconds 1200; Away; $halo = Names 1
+  Check 'and gone with the theme' ($halo[5] -eq 0) "$($halo[5]) red pixels"
 
   Case 'G 文字颜色 黑色'
   Pf settings set labelColor black | Out-Null; To 'sky'; $k = Names 0
