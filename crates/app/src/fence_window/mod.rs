@@ -16,8 +16,8 @@ use crate::layout::{
 };
 use crate::shadow::{ShadowStyle, ShadowWindow};
 use pecofence_core::{
-    CivilDate, DateBucket, FenceId, IconAlign, IconKey, ItemId, ItemKey, SortMode, ViewLayout,
-    date_bucket,
+    CivilDate, DateBucket, FenceId, HorizontalAnchor, IconAlign, IconKey, ItemId, ItemKey,
+    SortMode, ViewLayout, date_bucket,
 };
 use pecofence_platform::dragdrop::{
     self as dragdrop, DragImage, DragPoint, DropEffect, DropHandler, DropImage,
@@ -141,6 +141,7 @@ mod zoom;
 pub use api::FenceWindow;
 pub use dnd::{filter_folder_paths, shell_drop_landed};
 pub use frame::FrameHandle;
+pub(crate) use roll::{compact_left_for_width, expanded_span_for_width};
 pub use state::{DesktopArea, PluginDrops, WindowsIconPlaces};
 
 use self::consts::*;
@@ -872,6 +873,17 @@ pub struct ScriptCellView {
     /// A plugin cell's look under the pointer, and whether the wheel over it is the plugin's.
     pub hover: Option<host_view::Hover>,
     pub wheel: bool,
+    /// The cell is a text box (`input=`) of a script, drawn as one; true: it is empty and its
+    /// text is the hint.
+    pub field: Option<bool>,
+}
+
+/// The action of a script's text box, which the box is known by.
+fn box_action(r: &pecofence_core::script_output::ScriptRow) -> Option<String> {
+    match (&r.input, &r.action) {
+        (Some(_), Some(pecofence_core::script_output::RowAction::Script(a))) => Some(a.clone()),
+        _ => None,
+    }
 }
 
 impl ScriptRowView {
@@ -914,9 +926,11 @@ impl ScriptRowView {
                     cells: cells
                         .into_iter()
                         .map(|c| ScriptCellView {
+                            id: box_action(&c),
+                            field: c.input.as_ref().map(String::is_empty),
                             tip: c.tooltip.clone().or_else(|| c.target().map(str::to_string)),
                             clickable: c.clickable(),
-                            text: c.text,
+                            text: c.input.filter(|v| !v.is_empty()).unwrap_or(c.text),
                             color: c.color,
                             slider: c.slider,
                             width: c.width,
@@ -936,6 +950,13 @@ impl ScriptRowView {
                     ..Self::default()
                 },
                 ScriptLine::Row(r) => Self {
+                    id: box_action(&r),
+                    input: r.input.clone().map(|value| host_view::Input {
+                        kind: "line".into(),
+                        value,
+                        placeholder: r.text.clone(),
+                        ..host_view::Input::default()
+                    }),
                     tip: r.tooltip.clone().or_else(|| r.target().map(str::to_string)),
                     clickable: r.clickable(),
                     opens: matches!(r.action, Some(RowAction::Href(_) | RowAction::Open(_))),
@@ -954,6 +975,23 @@ impl ScriptRowView {
                 },
             })
             .collect()
+    }
+
+    /// The text box of `action` among a script's `rows` shows `text`: what the user typed
+    /// there, until the script prints again.
+    pub fn set_typed(rows: &mut [Self], action: &str, text: &str) {
+        for row in rows {
+            if row.id.as_deref() == Some(action)
+                && let Some(input) = &mut row.input
+            {
+                input.value = text.to_string();
+            }
+            let boxes = row.cells.iter_mut().filter(|c| c.field.is_some());
+            for cell in boxes.filter(|c| c.id.as_deref() == Some(action)) {
+                cell.text = text.to_string();
+                cell.field = Some(text.is_empty());
+            }
+        }
     }
 }
 
