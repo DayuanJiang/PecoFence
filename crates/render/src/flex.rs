@@ -741,7 +741,7 @@ impl FenceChrome {
         size: (f32, f32),
         band: (f32, f32),
         pointer: (&[((usize, usize), f32)], Option<(usize, usize)>),
-        fx: (Option<&ToolHalo>, &RefCell<crate::bitmaps::BitmapCache>),
+        fx: (Option<ToolEdge>, &RefCell<crate::bitmaps::BitmapCache>),
         (painted, clip): (&mut Records, u16),
         (tops, regions, thumbs): (&mut Vec<f32>, &mut Vec<RegionDrawn>, f32),
     ) -> Result<f32> {
@@ -1175,7 +1175,7 @@ struct RowPaint<'a> {
     line_h: f32,
     hover: &'a [((usize, usize), f32)],
     pressed: Option<(usize, usize)>,
-    halo: Option<&'a ToolHalo>,
+    halo: Option<ToolEdge>,
     bitmaps: &'a RefCell<crate::bitmaps::BitmapCache>,
     brush: &'a Brush,
 }
@@ -1284,7 +1284,7 @@ impl FenceChrome {
             return self.paint_edit(p.session, looks, (i, edit), &layout, spot, rooms, color);
         }
         if let (Some(halo), None) = (p.halo, row.color) {
-            self.draw_tool_halo(p.session, halo, &layout, text, &format, spot);
+            self.draw_edge(p.session, halo, &layout, text, &format, spot);
         }
         p.brush.set_color(color);
         p.session.draw_text_layout_color(spot, &layout, p.brush);
@@ -1427,7 +1427,7 @@ impl FenceChrome {
                 // The kept text's own name, and the pieces left out.
                 let left_out: Vec<_> = tints.iter().map(|(m, _)| (m.start, m.len)).collect();
                 let name = format!("{:?} {left_out:?}", t.leaf);
-                self.draw_tool_halo(p.session, halo, &leaf.layout, &name, &p.tt.body, spot);
+                self.draw_edge(p.session, halo, &leaf.layout, &name, &p.tt.body, spot);
             }
             for (m, tint) in &tints {
                 leaf.layout.set_range_brush(m.start, m.len, tint);
@@ -1506,7 +1506,7 @@ impl FenceChrome {
                     self.draw_text_blurred(p.session, &l, &shown, f, spot, c, reveal)?;
                 } else {
                     if let (Some(halo), None) = (bare, own) {
-                        self.draw_tool_halo(p.session, halo, &l, &shown, f, spot);
+                        self.draw_edge(p.session, halo, &l, &shown, f, spot);
                     }
                     p.brush.set_color(own.unwrap_or(color));
                     p.session.draw_text_layout_color(spot, &l, p.brush);

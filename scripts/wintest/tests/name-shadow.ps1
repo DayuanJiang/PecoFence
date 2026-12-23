@@ -1,12 +1,13 @@
-# The names' soft shadow and the text colour over a wallpaper that is bright and dark (feedback #396,
-# #382, #348, GitHub #64). The wallpaper: a light sky, on the left with dark trees below it, on the right
-# all dark. A fence of two rows of icons stands with its first names on the sky and the second ones on the
-# trees, then on the sky alone, then on the dark part.
-#   G  Liquid Glass: white names with a shadow over sky and trees (0.5.6: dark ones with a white line), dark
-#      ones without any line over the sky, white ones without a shadow over the dark; moved across, the
-#      text colour turns once each way; 文字颜色 白色 over the sky and 黑色 over the dark get their edge;
-#      a theme file's textHalo is drawn as it says.
-#   F  Fluent in light and in dark mode over the same places; a fully transparent fence.
+# The names of files as on the Windows desktop (feedback #396, #382, #348, GitHub #64). The wallpaper: a
+# light sky, on the left with dark trees below it, on the right all dark. A fence of two rows of icons
+# stands with its first names on the sky and the second ones on the trees, then on the sky alone, then on
+# the dark part.
+#   G  Liquid Glass: white names with Windows' shadow everywhere, in the icon, list and details view, with
+#      a white title; a row under the pointer and a selected one show over the sky; 文字颜色 黑色 is black
+#      without anything around it; a theme file's textHalo is drawn as it says; 更厚实 and 磨砂玻璃 have a
+#      plate of their own and dark names over the sky. (0.5.6: dark names with a white line.)
+#   F  Fluent in light and in dark mode over the same places: dark names plain, white ones with the shadow.
+#      A fully transparent fence: white names everywhere. A note keeps dark text over the sky.
 #   --var Part=...    default GF
 #   --var Scale=150   at 150 %, run by tests/free-placement.sh --part GF --steps name-shadow.ps1
 if (-not $Part) { $Part = 'GF' }
@@ -77,70 +78,101 @@ function Names($row) {
   $b = [Px]::Grab($f.x + (S 12), $f.y + (S (44 + 96 * $row + 58)), $f.w - (S 24), (S 32)); $r = [Nh]::Read($b); $b.Dispose(); return $r
 }
 function Told($r) { return "white $($r[0]), brighter than the ground $($r[1]), darker $($r[2]), ground $($r[3]), darkest $($r[4])" }
-function Turns() { return LogCount 'text colour picked from the (glass|plate).*dark_text=(true|false)' }
 $few = 60 * $Q * $Q
 
+# White names with a dark shadow; on the dark part the shadow does not show.
+function White($r) { return $r[0] -gt $few }
+function Shadowed($r) { return $r[0] -gt $few -and $r[2] -gt 4 * $few }
+function Plain($r) { return $r[4] -lt 70 -and $r[1] -lt 8 }
+
 if ($Part -match 'G') {
-  Case 'G Liquid Glass: over sky and trees'
+  Case 'G Liquid Glass: white names on every ground'
   Style 'liquidGlass' 'light'; To 'mixed'
   $sky = Names 0; $low = Names 1
-  Check 'the names over the trees are white' ($low[0] -gt $few) (Told $low)
-  Check 'the names over the sky are white too, with a dark shadow' ($sky[0] -gt $few -and $sky[2] -gt $few) (Told $sky)
+  Check 'over the sky white with a shadow' (Shadowed $sky) (Told $sky)
+  Check 'over the trees white' (White $low) (Told $low)
   Shot 'nh-glass-mixed'
-  $r = Names 0; Away
+  foreach ($mode in 'light', 'dark') {
+    Style 'liquidGlass' $mode; To 'sky'; $a = Names 0; $b = Names 1
+    Check "in $mode mode over the sky alone too" ((Shadowed $a) -and (Shadowed $b)) "$(Told $a); $(Told $b)"
+    Shot "nh-glass-sky-$mode"
+  }
   $f = (FenceGet 资料).windowRect
-  [G]::MoveTo([int]($f.x + (S 42)), [int]($f.y + (S 76))); Start-Sleep -Milliseconds 700
-  $under = Names 0
-  Check 'with the pointer over an icon its name keeps colour and shadow' ($under[0] -gt $few -and $under[2] -gt $few) (Told $under)
-  Away
+  $b = [Px]::Grab($f.x + (S 12), $f.y + (S 8), (S 60), (S 22)); $title = [Nh]::Read($b); $b.Dispose()
+  Check 'the title as well' ($title[0] -gt $few / 4 -and $title[2] -gt $few) (Told $title)
+  To 'dark'; $c = Names 0
+  Check 'over the dark white' (White $c) (Told $c)
 
-  Case 'G over the sky alone, and over the dark'
-  $t0 = Turns; To 'sky'; $a = Names 0; $b = Names 1; $t1 = Turns
-  Check 'the names are dark, and nothing around them is lighter than the glass' ($a[4] -lt 70 -and $b[4] -lt 70 -and $a[1] -lt 8 -and $b[1] -lt 8) "$(Told $a); $(Told $b)"
-  Shot 'nh-glass-sky'
-  To 'dark'; $c = Names 0; $t2 = Turns
-  Check 'the names are white without a shadow' ($c[0] -gt $few -and $c[2] -lt 8) (Told $c)
-  Check 'the text colour turned once on each way' (($t1 - $t0) -eq 1 -and ($t2 - $t1) -ge 1) "to the sky $($t1 - $t0), to the dark $($t2 - $t1)"
+  Case 'G a row under the pointer and a selected one over the sky'
+  Style 'liquidGlass' 'light'
+  foreach ($view in 'list', 'details') {
+    Pf fence set 资料 layout $view | Out-Null; To 'sky'
+    $f = (FenceGet 资料).windowRect
+    $first = if ($view -eq 'details') { 76 } else { 44 }
+    # The end of a row, right of its texts, and the row's name.
+    $end = { param($i) $m = MeanRgb ([Px]::Grab($f.x + (S 318), $f.y + (S ($first + 14 + 28 * $i)) - 3, 6, 6)); return ($m[0] + $m[1] + $m[2]) / 3 }
+    $text = { param($i) $b = [Px]::Grab($f.x + (S 44), $f.y + (S ($first + 28 * $i)), (S 90), (S 26)); $r = [Nh]::Read($b); $b.Dispose(); return $r }
+    $rest = & $text 1
+    Check "$($view): white names with a shadow" (Shadowed $rest) (Told $rest)
+    $plain = & $end 1
+    [G]::MoveTo([int]($f.x + (S 100)), [int]($f.y + (S ($first + 14 + 28)))); Start-Sleep -Milliseconds 700
+    $hot = & $end 1; $name = & $text 1
+    Check "$($view): the row under the pointer shows and its name reads" ([math]::Abs($hot - $plain) -ge 3 -and (Shadowed $name)) "row $([math]::Round($plain, 1)) -> $([math]::Round($hot, 1)); $(Told $name)"
+    [G]::Click([int]($f.x + (S 100)), [int]($f.y + (S ($first + 14 + 28)))); Away
+    $picked = & $end 1; $name = & $text 1
+    Check "$($view): the selected row shows and its name reads" ([math]::Abs($picked - $plain) -ge 8 -and (Shadowed $name)) "row $([math]::Round($plain, 1)) -> $([math]::Round($picked, 1)); $(Told $name)"
+    Shot "nh-glass-$view"
+    DeskClick 1500 800 | Out-Null
+  }
+  Pf fence set 资料 layout icons | Out-Null
 
-  Case 'G a colour that is set by hand'
-  Pf settings set labelColor black | Out-Null; Start-Sleep -Milliseconds 1200; $k = Names 0
-  Check '黑色 over the dark has a light edge' ($k[1] -gt 4 * $few -and $k[0] -lt $few) (Told $k)
-  Shot 'nh-glass-black'
-  Pf settings set labelColor white | Out-Null; To 'sky'; $w = Names 0
-  Check '白色 over the sky has a dark shadow' ($w[0] -gt $few -and $w[2] -gt 4 * $few) (Told $w)
-  Shot 'nh-glass-white'
-  Pf settings set labelColor auto | Out-Null
-
-  Case 'G a theme file with textHalo'
+  Case 'G looks with a plate of their own'
+  Pf fence set 资料 opacity solid | Out-Null; To 'sky'; $a = Names 0
+  Check '更厚实 over the sky: dark names without anything around them' (Plain $a) (Told $a)
+  Pf fence set 资料 opacity default | Out-Null
+  Pf settings set customTheme builtin:frosted --string | Out-Null; Start-Sleep -Milliseconds 1500; To 'sky'; $a = Names 0
+  Check '磨砂玻璃 over the sky: dark names without anything around them' (Plain $a) (Told $a)
   Pf settings set customTheme halo --string | Out-Null; Start-Sleep -Milliseconds 1500; To 'mixed'; $h = Names 1
-  Check 'its red halo is around the names' ($h[5] -gt 4 * $few) "$($h[5]) red pixels"
+  Check 'a theme file with textHalo: its red halo is around the names' ($h[5] -gt 4 * $few) "$($h[5]) red pixels"
   Pf settings set customTheme null | Out-Null; Start-Sleep -Milliseconds 1200; Away; $h = Names 1
   Check 'and gone with the theme' ($h[5] -eq 0) "$($h[5]) red pixels"
+
+  Case 'G 文字颜色 黑色'
+  Pf settings set labelColor black | Out-Null; To 'sky'; $k = Names 0
+  Check 'black names without anything around them' (Plain $k) (Told $k)
+  Pf settings set labelColor auto | Out-Null
 }
 
 if ($Part -match 'F') {
   foreach ($mode in 'light', 'dark') {
     Case "F Fluent in $mode mode"
     Style 'fluent' $mode
-    foreach ($place in 'mixed', 'sky', 'dark') {
-      To $place; $r = @((Names 0), (Names 1))
-      # White text on a ground of middle brightness has its shadow; dark text stands off by itself.
-      $ok = $true
-      foreach ($n in $r) { if ($n[0] -gt $few) { $clear = $n[3] -lt 130 -or $n[2] -gt 4 * $few } else { $clear = $n[3] - $n[4] -ge 90 }; if (-not $clear) { $ok = $false } }
-      Check "over $place both rows of names stand clear of the plate" $ok "$(Told $r[0]); $(Told $r[1])"
-      Shot "nh-fluent-$mode-$place"
-    }
+    To 'sky'; $a = Names 0
+    Check 'on the light plate over the sky dark names without anything around them' (Plain $a) (Told $a)
+    Shot "nh-fluent-$mode-sky"
+    To 'dark'; $a = Names 0
+    Check 'on the plate over the dark white names' (White $a) (Told $a)
+    To 'mixed'; $r = @((Names 0), (Names 1))
+    # White text on a ground of middle brightness has its shadow; dark text stands off by itself.
+    $ok = $true
+    foreach ($n in $r) { if (White $n) { $clear = $n[3] -lt 130 -or $n[2] -gt 4 * $few } else { $clear = $n[3] - $n[4] -ge 90 }; if (-not $clear) { $ok = $false } }
+    Check 'over sky and trees both rows of names stand clear of the plate' $ok "$(Told $r[0]); $(Told $r[1])"
+    Shot "nh-fluent-$mode-mixed"
   }
   Case 'F a fully transparent fence'
-  Style 'liquidGlass' 'light'
-  Pf fence set 资料 opacity transparent | Out-Null; To 'mixed'
-  $sky = Names 0; $low = Names 1
-  Check 'white names over sky and trees, with a shadow over the sky' ($low[0] -gt $few -and $sky[0] -gt $few -and $sky[2] -gt $few) "$(Told $sky); $(Told $low)"
-  Shot 'nh-clear-mixed'
-  To 'sky'; $a = Names 0
-  Check 'dark names over the sky' ($a[4] -lt 70) (Told $a)
+  Pf fence set 资料 opacity transparent | Out-Null
+  foreach ($style in 'fluent', 'liquidGlass') {
+    Style $style 'light'; To 'sky'; $a = Names 0
+    Check "$($style): white names with a shadow over the sky" (Shadowed $a) (Told $a)
+  }
   Shot 'nh-clear-sky'
   Pf fence set 资料 opacity default | Out-Null
+
+  Case 'F a note'
+  Pf fence create --tool note --title 便签 --text '今天要做的事' --rect "$($places.sky + (S 380)),$top,$(S 240),$(S 140)" | Out-Null
+  Start-Sleep -Milliseconds 1200; Away
+  $f = (FenceGet 便签).windowRect; $b = [Px]::Grab($f.x + (S 14), $f.y + (S 40), (S 120), (S 26)); $n = [Nh]::Read($b); $b.Dispose()
+  Check 'keeps dark text over the sky in Liquid Glass' (Plain $n) (Told $n)
 }
 PfQuit
 Check 'no errors in the log' (@(PfLogErrors).Count -eq 0) "$(@(PfLogErrors) | Select-Object -First 2)"

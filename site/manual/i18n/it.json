@@ -913,7 +913,7 @@
   "颜色模式": "Modalità colore",
   "跟随 Windows 模式": "Segui la modalità di Windows",
   "文字颜色": "Colore del testo",
-  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：每个栅栏按它背后壁纸的明暗选深色或浅色": "Le etichette delle icone, e i titoli e le schede dei riquadri il cui colore del titolo è «Segui il tema». Automatico: ogni riquadro sceglie testo scuro o chiaro in base allo sfondo che ha dietro",
+  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸的栅栏用白字，和 Windows 桌面图标一样；有底色的栅栏按底色选深色或浅色": "Le etichette delle icone, e i titoli e le schede dei riquadri il cui colore del titolo è «Segui il tema». Automatico: testo bianco, come le icone del desktop di Windows, dove si vede lo sfondo del desktop; nei riquadri con uno sfondo proprio, testo scuro o chiaro in base a questo",
   "自动": "Automatico",
   "标题对齐": "Allineamento del titolo",
   "左对齐": "A sinistra",

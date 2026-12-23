@@ -1,9 +1,9 @@
-//! The soft shadow of text that stands on the wallpaper or on a plate too weak for it: built in
-//! ([`TextShadow::built_in`]) and a theme file's (`textShadow`). Each caption's blurred shape is
-//! drawn once into a small alpha mask and kept, so a redraw (a hover fade, a scroll frame) only
-//! fills the cached masks in the shadow colour, and a fence at rest costs nothing. The masks share
-//! pages of one bitmap each: a driver gives every bitmap a block of memory of its own, several
-//! times the size of a small mask. The masks a frame lacks are best made together
+//! The shadow of light text: Windows' own, as under the names of its desktop icons
+//! ([`TextShadow::windows`]), or a theme file's (`textShadow`). Each caption's shape is drawn once
+//! into a small alpha mask and kept, so a redraw (a hover fade, a scroll frame) only fills the
+//! cached masks in the shadow colour, and a fence at rest costs nothing. The masks share pages of
+//! one bitmap each: a driver gives every bitmap a block of memory of its own, several times the
+//! size of a small mask. The masks a frame lacks are best made together
 //! ([`TextShadows::prepare`]): one by one each pays for its own begin and end of drawing.
 
 use crate::gpu_bindings as b;
@@ -11,7 +11,8 @@ use crate::name_pictures::NameText;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
-use windows_canvas::{ColorF, DrawingSession, Matrix3x2, Rect, TextFormat, Vector2};
+use std::time::{Duration, Instant};
+use windows_canvas::{ColorF, DrawingSession, Matrix3x2, TextFormat, Vector2};
 use windows_core::{Interface, Result};
 
 /// Masks kept for all fences together; past this many, the half drawn longest ago goes.
@@ -19,36 +20,67 @@ const MAX_MASKS: usize = 1024;
 /// Side of a page of masks, in pixels (256 KB, about 50 labels at 100 %).
 const PAGE: u32 = 512;
 
-/// A caption's shadow: its colour, its blur (the Gaussian's standard deviation) and how far it
-/// falls below the text, in DIPs, and how many times it is laid on (one layer of a thin
-/// stroke's blur is faint).
+/// A text that changes (a clock, a script's rows) leaves a mask behind with every change: one
+/// that was not drawn for this long goes when the next one is made.
+const PASSING: Duration = Duration::from_secs(5);
+
+/// A caption's shadow.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextShadow {
     pub color: ColorF,
-    pub blur: f32,
-    pub offset: f32,
-    pub layers: u8,
+    /// A theme file's: the blur (the Gaussian's standard deviation) and how far it falls below
+    /// the text, in DIPs. None: Windows' own.
+    pub soft: Option<(f32, f32)>,
+    /// The text changes by itself (`PASSING`).
+    pub passing: bool,
+}
+
+/// How a mask is made of the text's pixels: copies of them moved across and then down, each with
+/// its weight, added up (never over full). `touched`: a pixel the text only touches counts in
+/// full. `reach`: how far past the text the result goes. All in pixels.
+struct Kernel {
+    across: Vec<(f32, f32)>,
+    down: Vec<(f32, f32)>,
+    touched: bool,
+    reach: f32,
 }
 
 impl TextShadow {
-    /// The shadow of light text, as Windows gives the names of its desktop icons; dark text has
-    /// a light one, which does not show on a bright ground.
-    pub fn built_in(light_text: bool, alpha: f32) -> Self {
-        let (c, a, offset, layers) = match light_text {
-            true => (0.0, 1.0, 0.7, 3),
-            false => (1.0, 0.8, 0.0, 3),
-        };
+    /// The shadow Windows draws under the names of its desktop icons, measured at 100, 125, 150
+    /// and 175 %: each pixel the text touches darkens the 4 x 5 pixels around the one below and
+    /// half a pixel right of it by a sixteenth, at every scale.
+    pub fn windows(alpha: f32) -> Self {
         Self {
-            color: ColorF::new(c, c, c, a * alpha),
-            blur: 1.4,
-            offset,
-            layers,
+            color: ColorF::new(0.0, 0.0, 0.0, alpha),
+            soft: None,
+            passing: false,
         }
     }
 
-    /// How far past the text it reaches, in DIPs.
+    /// How far past the text it reaches, in DIPs at 100 % or more.
     pub fn reach(&self) -> f32 {
-        (self.blur * 3.0).ceil() + self.offset.ceil()
+        self.soft
+            .map_or(3.0, |(blur, offset)| (blur * 3.0).ceil() + offset.ceil())
+    }
+
+    fn kernel(&self, scale: f32) -> Kernel {
+        match self.soft {
+            None => Kernel {
+                across: [-1.0, 0.0, 1.0, 2.0].map(|d| (d, 0.25)).into(),
+                down: [-1.0, 0.0, 1.0, 2.0, 3.0].map(|d| (d, 0.25)).into(),
+                touched: true,
+                reach: 3.0,
+            },
+            Some((blur, _)) => {
+                let taps = gaussian(blur * scale);
+                Kernel {
+                    across: taps.clone(),
+                    reach: (taps.len() / 2) as f32,
+                    down: taps,
+                    touched: false,
+                }
+            }
+        }
     }
 }
 
@@ -96,12 +128,51 @@ struct Mask {
     text: String,
     /// Holds the format, so its address stays its name while the mask lives.
     format: TextFormat,
-    size: [u32; 5],
+    size: [u32; 4],
     /// The page holding the mask and its pixels there; None: no glyphs to shadow.
     bitmap: Option<(Rc<Page>, b::D2D_RECT_F)>,
-    /// Where the mask lies, in DIPs from the text's top left in its layout box.
-    rect: Rect,
+    /// From the text's top left to the mask's, in pixels.
+    offset: Vector2,
     used: u64,
+    passing: bool,
+    drawn: Instant,
+}
+
+/// Where a context draws: its transform, the pixels to a unit of it, and to a DIP of the text
+/// (in steps of 1/64, so that a mask serves a press that shrinks an icon a little).
+struct Place {
+    transform: Matrix3x2,
+    unit: f32,
+    scale: f32,
+}
+
+impl Place {
+    fn of(context: &b::ID2D1DeviceContext) -> Self {
+        let (mut transform, mut dpi) = (Matrix3x2::identity(), (96.0, 96.0));
+        unsafe {
+            context.GetTransform(&mut transform);
+            context.GetDpi(&mut dpi.0, &mut dpi.1);
+        }
+        let unit = dpi.0 / 96.0;
+        let size = transform.m11.hypot(transform.m12) * unit;
+        Self {
+            transform,
+            unit,
+            scale: ((size * 64.0).round() / 64.0).max(0.25),
+        }
+    }
+
+    /// `p` moved to the nearest whole pixel, where the text is not turned.
+    fn on_pixel(&self, p: Vector2) -> Vector2 {
+        let t = &self.transform;
+        if t.m12 != 0.0 || t.m21 != 0.0 || t.m11 == 0.0 || t.m22 == 0.0 {
+            return p;
+        }
+        let snap = |v: f32, by: f32, plus: f32| {
+            (((v * by + plus) * self.unit).round() / self.unit - plus) / by
+        };
+        Vector2::new(snap(p.x, t.m11, t.m31), snap(p.y, t.m22, t.m32))
+    }
 }
 
 /// A mask still to draw on its page, with the top left of its caption's layout box there.
@@ -207,17 +278,15 @@ impl Maker {
         unsafe { self.context.CreateBitmap(size, first, pitch, &properties) }
     }
 
-    /// Draws the masks of `new`, all on one page, at `scale`: the glyphs, blurred by `blur`
-    /// DIPs and laid on `layers` times. The blur is a Gaussian of weighted copies of the glyphs
-    /// added up, across and then down: plain bitmap draws, which need none of the memory a
-    /// Direct2D blur effect keeps once it has run. The passes run in colour bitmaps (Direct2D
-    /// does not add up alpha-only ones); only the page is alpha-only.
+    /// Draws the masks of `new`, all on one page, at `scale`: the glyphs, then `kernel`'s copies
+    /// of them: plain bitmap draws, which need none of the memory a Direct2D blur effect keeps
+    /// once it has run. The passes run in colour bitmaps (Direct2D does not add up alpha-only
+    /// ones); only the page is alpha-only.
     fn render(
         &mut self,
         new: &[(&New<'_>, &Rc<Page>, b::D2D_RECT_F)],
         scale: f32,
-        blur: f32,
-        layers: u8,
+        kernel: &Kernel,
     ) -> Result<()> {
         let Some((_, page, first)) = new.first() else {
             return Ok(());
@@ -238,8 +307,12 @@ impl Maker {
             right: a.right.max(r.right),
             bottom: a.bottom.max(r.bottom),
         });
-        let weights = gaussian(blur * scale);
-        let r = (weights.len() / 2) as f32;
+        // Six times the double: a pixel that is 1/64 full is full.
+        let double = [(0.0, 1.0); 2];
+        let touched = if kernel.touched { 6 } else { 0 };
+        let passes = (std::iter::repeat_n(&double[..], touched))
+            .map(|taps| (taps, 0.0, 0.0))
+            .chain([(&kernel.across[..], 1.0, 0.0), (&kernel.down[..], 0.0, 1.0)]);
         let clear = color(ColorF::TRANSPARENT);
         let nearest = b::D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
         let context = &self.context;
@@ -265,11 +338,11 @@ impl Maker {
             }
             context.SetTransform(&Matrix3x2::identity());
             context.SetPrimitiveBlend(b::D2D1_PRIMITIVE_BLEND_ADD);
-            for (from, to, dx, dy) in [(glyphs, across, 1.0, 0.0), (across, glyphs, 0.0, 1.0)] {
+            let (mut from, mut to) = (glyphs, across);
+            for (taps, dx, dy) in passes {
                 context.SetTarget(to);
                 context.Clear(Some(&clear));
-                for (i, weight) in weights.iter().enumerate() {
-                    let d = i as f32 - r;
+                for (d, weight) in taps {
                     let dest = b::D2D_RECT_F {
                         left: part.left + d * dx,
                         top: part.top + d * dy,
@@ -278,13 +351,12 @@ impl Maker {
                     };
                     context.DrawBitmap(from, Some(&dest), *weight, nearest, Some(&part), None);
                 }
+                std::mem::swap(&mut from, &mut to);
             }
             context.SetPrimitiveBlend(b::D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
             // The masks that lie in this part already keep their pixels: nothing is drawn there.
             context.SetTarget(&page.0);
-            for _ in 0..layers {
-                context.DrawBitmap(glyphs, Some(&part), 1.0, nearest, Some(&part), None);
-            }
+            context.DrawBitmap(from, Some(&part), 1.0, nearest, Some(&part), None);
             let ended = context.EndDraw(None, None);
             context.SetTarget(None::<&b::ID2D1Image>);
             ended.ok()?;
@@ -301,25 +373,25 @@ impl Maker {
     }
 }
 
-/// Normalised weights of a Gaussian with standard deviation `sigma` pixels, out to three of
-/// them on each side; a single tap when it is too narrow to blur.
-fn gaussian(sigma: f32) -> Vec<f32> {
+/// A Gaussian with standard deviation `sigma` pixels as copies and their weights, out to three of
+/// them on each side; a single one when it is too narrow to blur.
+fn gaussian(sigma: f32) -> Vec<(f32, f32)> {
     if sigma < 0.3 {
-        return vec![1.0];
+        return vec![(0.0, 1.0)];
     }
     let r = (sigma * 3.0).ceil() as i32;
-    let taps: Vec<f32> = (-r..=r)
-        .map(|d| (-((d * d) as f32) / (2.0 * sigma * sigma)).exp())
+    let taps: Vec<(f32, f32)> = (-r..=r)
+        .map(|d| (d as f32, (-((d * d) as f32) / (2.0 * sigma * sigma)).exp()))
         .collect();
-    let sum: f32 = taps.iter().sum();
-    taps.iter().map(|t| t / sum).collect()
+    let sum: f32 = taps.iter().map(|t| t.1).sum();
+    taps.iter().map(|t| (t.0, t.1 / sum)).collect()
 }
 
 /// The name of `caption`'s mask, and what else tells it from others: its layout box (0 x 0 for
-/// one line that fits it), DPI scale, blur and layers, as bits. One line that fits its box has
+/// one line that fits it), scale and blur, as bits. One line that fits its box has
 /// the same glyphs in any box it fits: only where they sit changes (alignment), so a tab or
 /// title that widens or narrows keeps its mask.
-fn name(caption: NameText<'_>, scale: f32, shadow: TextShadow) -> (u64, [u32; 5]) {
+fn name(caption: NameText<'_>, scale: f32, shadow: TextShadow) -> (u64, [u32; 4]) {
     let m = caption.layout.metrics();
     let fits = m.line_count <= 1
         && m.width_including_trailing_whitespace <= m.layout_width
@@ -328,7 +400,7 @@ fn name(caption: NameText<'_>, scale: f32, shadow: TextShadow) -> (u64, [u32; 5]
         true => (0.0, 0.0),
         false => (m.layout_width, m.layout_height),
     };
-    let size = [w, h, scale, shadow.blur, f32::from(shadow.layers)].map(f32::to_bits);
+    let size = [w, h, scale, shadow.soft.map_or(-1.0, |s| s.0)].map(f32::to_bits);
     let mut hasher = DefaultHasher::new();
     (caption.text, caption.format.raw().as_raw() as usize, size).hash(&mut hasher);
     (hasher.finish(), size)
@@ -358,9 +430,7 @@ impl TextShadows {
         shadow: TextShadow,
     ) {
         if shadow.color.a > 0.0 {
-            self.on_device(context, |s, scale| {
-                s.try_draw(context, scale, caption, origin, shadow)
-            });
+            self.on_device(context, |s| s.try_draw(context, caption, origin, shadow));
         }
     }
 
@@ -372,15 +442,17 @@ impl TextShadows {
         shadow: TextShadow,
     ) {
         if let Ok(context) = session.raw().cast() {
-            self.on_device(&context, |s, scale| s.make(captions, scale, shadow));
+            self.on_device(&context, |s| {
+                s.make(captions, Place::of(&context).scale, shadow)
+            });
         }
     }
 
-    /// Runs `work` with the masks of the context's device and its DPI scale.
+    /// Runs `work` with the masks of the context's device.
     fn on_device(
         &mut self,
         context: &b::ID2D1DeviceContext,
-        work: impl FnOnce(&mut Self, f32) -> Result<()>,
+        work: impl FnOnce(&mut Self) -> Result<()>,
     ) {
         let Ok(device) = (unsafe { context.GetDevice() }) else {
             return;
@@ -400,9 +472,7 @@ impl TextShadows {
                     shelf: None,
                 });
             }
-            let mut dpi = (96.0, 96.0);
-            unsafe { context.GetDpi(&mut dpi.0, &mut dpi.1) };
-            work(self, dpi.0 / 96.0)
+            work(self)
         };
         if let Err(error) = run() {
             tracing::warn!(%error, "text shadow unavailable; drawing text without it");
@@ -411,7 +481,7 @@ impl TextShadows {
         }
     }
 
-    fn has(&self, key: u64, caption: NameText<'_>, size: [u32; 5]) -> bool {
+    fn has(&self, key: u64, caption: NameText<'_>, size: [u32; 4]) -> bool {
         self.masks.get(&key).is_some_and(|mask| {
             mask.text == caption.text
                 && mask.format.raw().as_raw() == caption.format.raw().as_raw()
@@ -422,11 +492,12 @@ impl TextShadows {
     fn try_draw(
         &mut self,
         context: &b::ID2D1DeviceContext,
-        scale: f32,
         caption: NameText<'_>,
         origin: Vector2,
         shadow: TextShadow,
     ) -> Result<()> {
+        let place = Place::of(context);
+        let scale = place.scale;
         let (key, size) = name(caption, scale, shadow);
         self.clock += 1;
         if !self.has(key, caption, size) {
@@ -435,17 +506,21 @@ impl TextShadows {
         let Some(mask) = self.masks.get_mut(&key) else {
             return Ok(());
         };
-        mask.used = self.clock;
+        (mask.used, mask.drawn) = (self.clock, Instant::now());
         let (Some((page, source)), Some(device)) = (&mask.bitmap, &self.device) else {
             return Ok(());
         };
         let m = caption.layout.metrics();
-        let (x, y) = (origin.x + m.left, origin.y + m.top + shadow.offset);
+        let down = shadow.soft.map_or(0.0, |(_, offset)| offset);
+        let at = place.on_pixel(Vector2::new(
+            origin.x + m.left + mask.offset.x / scale,
+            origin.y + m.top + mask.offset.y / scale + down,
+        ));
         let dest = b::D2D_RECT_F {
-            left: x + mask.rect.left,
-            top: y + mask.rect.top,
-            right: x + mask.rect.right,
-            bottom: y + mask.rect.bottom,
+            left: at.x,
+            top: at.y,
+            right: at.x + (source.right - source.left) / scale,
+            bottom: at.y + (source.bottom - source.top) / scale,
         };
         unsafe {
             device.fill.SetColor(&color(shadow.color));
@@ -459,7 +534,8 @@ impl TextShadows {
     }
 
     fn make(&mut self, captions: &[NameText<'_>], scale: f32, shadow: TextShadow) -> Result<()> {
-        let started = std::time::Instant::now();
+        let started = Instant::now();
+        let kernel = shadow.kernel(scale);
         let mut new: Vec<New<'_>> = Vec::new();
         for &caption in captions {
             let (key, size) = name(caption, scale, shadow);
@@ -467,17 +543,18 @@ impl TextShadows {
                 continue;
             }
             let m = caption.layout.metrics();
-            // The blur reaches three standard deviations; a little more holds glyph overhangs.
-            let pad = (shadow.blur * 3.0).ceil() + 2.0;
-            let (left, top) = ((m.left - pad).floor(), (m.top - pad).floor());
+            // In pixels from the layout box's corner, which stands on a whole one. A little more
+            // than the shadow's reach holds glyph overhangs.
+            let pad = kernel.reach + (2.0 * scale).ceil();
+            let (text_x, text_y) = (m.left * scale, m.top * scale);
+            let (left, top) = (text_x.floor() - pad, text_y.floor() - pad);
             let (w, h) = (
-                (m.left + m.width + pad).ceil() - left,
-                (m.top + m.height + pad).ceil() - top,
+                (text_x + m.width * scale).ceil() + pad - left,
+                (text_y + m.height * scale).ceil() + pad - top,
             );
             let bitmap = match &mut self.device {
                 Some(device) if !caption.text.trim().is_empty() && m.width > 0.0 => {
-                    let px = |v: f32| (v * scale).ceil() as u32;
-                    Some(device.place((px(w), px(h)))?)
+                    Some(device.place((w as u32, h as u32))?)
                 }
                 _ => None,
             };
@@ -485,15 +562,16 @@ impl TextShadows {
             new.push(New {
                 key,
                 caption,
-                at: Vector2::new(corner.0 - left * scale, corner.1 - top * scale),
+                at: Vector2::new(corner.0 - left, corner.1 - top),
                 mask: Mask {
                     text: caption.text.to_string(),
                     format: caption.format.clone(),
                     size,
                     bitmap,
-                    // From the top left of the text, which the next layouts may place elsewhere.
-                    rect: Rect::from_xywh(left - m.left, top - m.top, w, h),
+                    offset: Vector2::new(left - text_x, top - text_y),
                     used: self.clock,
+                    passing: shadow.passing,
+                    drawn: started,
                 },
             });
         }
@@ -505,7 +583,7 @@ impl TextShadows {
                 .filter_map(|n| n.mask.bitmap.as_ref().map(|(page, r)| (n, page, *r)))
                 .collect();
             for on_a_page in drawn.chunk_by(|a, b| Rc::ptr_eq(a.1, b.1)) {
-                (device.maker()?).render(on_a_page, scale, shadow.blur, shadow.layers)?;
+                (device.maker()?).render(on_a_page, scale, &kernel)?;
             }
         }
         // Once per caption (the mask is kept): the first ones of a device also pay for the
@@ -516,6 +594,10 @@ impl TextShadows {
             masks = self.masks.len(),
             "caption shadow masks made"
         );
+        if shadow.passing {
+            self.masks
+                .retain(|_, m| !m.passing || m.drawn.elapsed() < PASSING);
+        }
         if self.masks.len() + new.len() > MAX_MASKS {
             self.forget_older_half();
         }
@@ -557,14 +639,12 @@ impl TextShadows {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_canvas::{GpuDevice, TextAlignment, TextLayout};
+    use windows_canvas::{GpuDevice, Rect, TextAlignment, TextLayout};
 
-    fn soft(layers: u8) -> TextShadow {
+    fn soft() -> TextShadow {
         TextShadow {
-            color: ColorF::BLACK,
-            blur: 3.0,
-            offset: 4.0,
-            layers,
+            soft: Some((3.0, 4.0)),
+            ..TextShadow::windows(1.0)
         }
     }
 
@@ -582,7 +662,7 @@ mod tests {
             text,
             format,
         };
-        shadows.draw(s, caption, Vector2::new(rect.left, rect.top), soft(1));
+        shadows.draw(s, caption, Vector2::new(rect.left, rect.top), soft());
     }
 
     /// Alpha of the pixel at (x, y) of a premultiplied BGRA read-back `width` pixels wide.
@@ -737,18 +817,18 @@ mod tests {
                 format: &format,
             })
             .collect();
-        let draw = |together: bool, layers: u8| {
+        let draw = |together: bool, kind: TextShadow| {
             let mut shadows = TextShadows::default();
             target
                 .draw(|s| {
                     s.clear(ColorF::TRANSPARENT);
                     if together {
-                        shadows.prepare(s, &captions, soft(layers));
+                        shadows.prepare(s, &captions, kind);
                         assert_eq!(shadows.len(), texts.len());
                     }
                     for (i, caption) in captions.iter().enumerate() {
                         let at = Vector2::new(20.0 + 110.0 * (i % 2) as f32, 50.0 * (i / 2) as f32);
-                        shadows.draw(s, *caption, at, soft(layers));
+                        shadows.draw(s, *caption, at, kind);
                     }
                     assert_eq!(shadows.len(), texts.len());
                     Ok(())
@@ -756,29 +836,73 @@ mod tests {
                 .unwrap();
             target.read_pixels().unwrap()
         };
-        let once = draw(false, 1);
-        assert!(once.iter().any(|v| *v > 0));
-        assert!(draw(true, 1) == once, "the same pixels");
-        // Three layers: as if the shadow was drawn three times.
-        let thrice = draw(true, 3);
-        for (one, three) in once.chunks(4).zip(thrice.chunks(4)) {
-            let clear = 1.0 - f32::from(one[3]) / 255.0;
-            let expected = (1.0 - clear.powi(3)) * 255.0;
-            assert!(
-                (f32::from(three[3]) - expected).abs() < 4.0,
-                "{one:?} {three:?}"
-            );
+        for kind in [soft(), TextShadow::windows(1.0)] {
+            let once = draw(false, kind);
+            assert!(once.iter().any(|v| *v > 0));
+            assert!(draw(true, kind) == once, "the same pixels");
+        }
+    }
+
+    #[test]
+    fn the_shadow_of_windows_is_a_sixteenth_for_each_pixel_the_text_touches() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = GpuDevice::new_or_warp().unwrap();
+        let (w, h) = (200, 60);
+        let target = gpu.create_render_target(w, h).unwrap();
+        let format = TextFormat::new("Segoe UI", 12.0).unwrap();
+        let text = "季度 final";
+        let layout = TextLayout::new(text, &format, 80.0, 20.0).unwrap();
+        let caption = NameText {
+            layout: &layout,
+            text,
+            format: &format,
+        };
+        for zoom in [1.0, 1.5] {
+            let draw = |shadow: bool| {
+                let mut shadows = TextShadows::default();
+                target
+                    .draw(|s| {
+                        s.clear(ColorF::TRANSPARENT);
+                        s.set_transform(&Matrix3x2::scale(zoom, zoom));
+                        let at = Vector2::new(10.0, 8.0);
+                        if shadow {
+                            shadows.draw(s, caption, at, TextShadow::windows(1.0));
+                        } else {
+                            let black = s.create_solid_brush(ColorF::BLACK)?;
+                            s.draw_text_layout(at, &layout, &black);
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                target.read_pixels().unwrap()
+            };
+            let (text, shadow) = (draw(false), draw(true));
+            let touched = |x: i32, y: i32| {
+                let inside = x >= 0 && y >= 0 && x < w as i32 && y < h as i32;
+                inside && alpha(&text, w, x as u32, y as u32) > 4
+            };
+            for (x, y) in (0..h as i32).flat_map(|y| (0..w as i32).map(move |x| (x, y))) {
+                let near = (-1..=3)
+                    .flat_map(|dy| (-1..=2).map(move |dx| (dx, dy)))
+                    .filter(|(dx, dy)| touched(x - dx, y - dy));
+                let expected = (near.count() as f32 / 16.0).min(1.0) * 255.0;
+                let drawn = f32::from(alpha(&shadow, w, x as u32, y as u32));
+                assert!(
+                    (drawn - expected).abs() < 4.0,
+                    "at {x},{y}, zoom {zoom}: {drawn}, expected {expected}"
+                );
+            }
         }
     }
 
     #[test]
     fn the_blur_weights_are_a_normalised_gaussian() {
-        assert_eq!(gaussian(0.0), vec![1.0]);
+        assert_eq!(gaussian(0.0), vec![(0.0, 1.0)]);
         let w = gaussian(2.0);
         assert_eq!(w.len(), 13);
-        assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-5);
-        assert_eq!(w[0], w[12]);
-        assert!(w[6] > w[5] && w[5] > w[0]);
+        assert!((w.iter().map(|t| t.1).sum::<f32>() - 1.0).abs() < 1e-5);
+        assert_eq!((w[0].0, w[12].0, w[0].1), (-6.0, 6.0, w[12].1));
+        assert!(w[6].1 > w[5].1 && w[5].1 > w[0].1);
     }
 
     #[test]

@@ -284,12 +284,8 @@ impl NamePictures {
         let ((px, step_x), (py, step_y)) = (split(at.0), split(at.1));
         let m = name.layout.metrics();
         let (halo_color, halo_w) = edge.halo.unwrap_or((ColorF::TRANSPARENT, 0.0));
-        let shadow = edge.shadow.unwrap_or(TextShadow {
-            color: ColorF::TRANSPARENT,
-            blur: 0.0,
-            offset: 0.0,
-            layers: 0,
-        });
+        let shadow = edge.shadow.unwrap_or(TextShadow::windows(0.0));
+        let (blur, offset) = shadow.soft.unwrap_or((-1.0, 0.0));
         let look = [
             m.layout_width,
             m.layout_height,
@@ -309,8 +305,8 @@ impl NamePictures {
             shadow.color.g,
             shadow.color.b,
             shadow.color.a,
-            shadow.blur * f32::from(shadow.layers),
-            shadow.offset,
+            blur,
+            offset,
         ]
         .map(f32::to_bits);
         let (text, format) = (name.text, name.format.raw().as_raw() as usize);
@@ -332,7 +328,7 @@ impl NamePictures {
                 return Ok(Drawn::No);
             }
             // The edge's reach; a little more holds glyph overhangs.
-            let pad = halo_w.ceil().max(shadow.reach()) + 2.0;
+            let pad = halo_w.ceil().max(edge.shadow.map_or(0.0, |s| s.reach())) + 2.0;
             let phase = (at.0 - px, at.1 - py);
             let x0 = ((m.left - pad) * scale + phase.0).floor();
             let y0 = ((m.top - pad) * scale + phase.1).floor();
@@ -657,7 +653,7 @@ mod tests {
     fn edge() -> NameEdge {
         NameEdge {
             halo: Some((ColorF::new(1.0, 1.0, 1.0, 0.55), 0.75)),
-            shadow: Some(TextShadow::built_in(true, 1.0)),
+            shadow: Some(TextShadow::windows(1.0)),
         }
     }
 
@@ -744,12 +740,10 @@ mod tests {
                             Ok(())
                         })
                         .unwrap();
-                    // The shadow is a stretched mask at 150 %: a step of rounding may differ.
-                    let copied = copy_target.read_pixels().unwrap();
-                    let off = (copied.iter().zip(&as_drawn))
-                        .map(|(a, b)| a.abs_diff(*b))
-                        .max();
-                    assert!(off <= Some(1), "at {x}, {y}, zoom {zoom}: {off:?}");
+                    assert!(
+                        copy_target.read_pixels().unwrap() == as_drawn,
+                        "at {x}, {y}, zoom {zoom}"
+                    );
                 }
             }
         }

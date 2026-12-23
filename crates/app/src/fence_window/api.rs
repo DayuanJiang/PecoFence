@@ -293,7 +293,6 @@ impl FenceWindow {
             dpi,
             theme,
             glass_dark_text: Cell::new(None),
-            plate_halo: Cell::new(false),
             backing_logged: Cell::new(0.0),
             crop_serial: 0,
             plate_kept: RefCell::new(None),
@@ -3998,7 +3997,6 @@ impl FenceWindow {
             v.backdrops = backdrops;
             v.glass_dark_text.set(None);
             v.bare_dark_text.set(None);
-            v.plate_halo.set(false);
             v.invalidate_backdrop();
             // The content only follows the backdrop through its ink (as in `on_move`).
             let result = if old_ink != v.material_foreground().label_look()
@@ -4336,7 +4334,6 @@ impl FenceWindow {
             if v.theme.liquid_glass != theme.liquid_glass || v.theme.mode != theme.mode {
                 v.glass_dark_text.set(None);
                 v.bare_dark_text.set(None);
-                v.plate_halo.set(false);
             }
             v.theme = theme;
             // A theme may bring its own title font: the tabs are measured again.

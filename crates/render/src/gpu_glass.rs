@@ -669,6 +669,13 @@ impl GpuGlass {
         self.text_inks.clone_from(&other.text_inks);
     }
 
+    /// Selected tabs still own their inactive lens: it stays warm for the next switch.
+    pub fn keep_lens(&mut self, key: u128) {
+        if let Some(control) = self.controls.get_mut(&key) {
+            control.frame = self.stats.frames;
+        }
+    }
+
     pub fn control_foreground(
         &mut self,
         key: u128,
@@ -681,10 +688,6 @@ impl GpuGlass {
     ) -> crate::Theme {
         if self.failed {
             return theme;
-        }
-        // Selected tabs still own their inactive lens. Keep it warm for the next switch.
-        if let Some(control) = self.controls.get_mut(&key) {
-            control.frame = self.stats.frames;
         }
         // Over a live wallpaper's frame the ink follows the picture as it is now.
         let sample = (live.and_then(|live| live.sample_under(area)))

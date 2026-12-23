@@ -378,7 +378,7 @@ impl FenceChrome {
         cells: &[ScriptCellDraw<'_>],
         laid: &CellsLaid,
         pointer: (&[((usize, usize), f32)], Option<(usize, usize)>),
-        (bitmaps, halo): (&RefCell<crate::bitmaps::BitmapCache>, Option<&ToolHalo>),
+        (bitmaps, halo): (&RefCell<crate::bitmaps::BitmapCache>, Option<ToolEdge>),
         (painted, clip, parent): (&mut Records, u16, Option<u32>),
     ) -> Result<()> {
         let primary = session.create_solid_brush(theme.text_primary)?;
@@ -640,7 +640,7 @@ impl FenceChrome {
                     // command's label stands on its plate and has none).
                     let plated = cell.clickable && cell.shape == CellShape::Command;
                     if let (Some(halo), None, false) = (halo.filter(|_| !plated), &own, icon) {
-                        self.draw_tool_halo(session, halo, layout, text, format, at);
+                        self.draw_edge(session, halo, layout, text, format, at);
                     }
                     session.draw_text_layout_color(at, layout, own.as_ref().unwrap_or(&primary));
                 }
