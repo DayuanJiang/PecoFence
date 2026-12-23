@@ -782,7 +782,7 @@ impl FenceViewState {
             let _ = self.redraw_chrome_only();
         }
         // 图标融入背景: the icons of the fence the pointer is in show as they are.
-        if !self.items.is_empty() && self.icons.borrow().calm() {
+        if !self.items.is_empty() && self.blend_icons && self.icons.borrow().calm() {
             tracing::debug!(fence = %self.fence_id, inside, "calm icons follow the pointer");
             let _ = self.redraw_content();
         }
@@ -797,9 +797,10 @@ impl FenceViewState {
         }
     }
 
-    /// 图标融入背景 shows on this fence now: the switch is on and the pointer is elsewhere.
+    /// 图标融入背景 shows on this fence now: the switch is on, also for this fence, and the
+    /// pointer is elsewhere.
     pub(super) fn calm_icons(&self) -> bool {
-        !self.mouse_inside && self.icons.borrow().calm()
+        self.blend_icons && !self.mouse_inside && self.icons.borrow().calm()
     }
 
     /// Marquee rectangle in content-local DIPs (visual coordinates, already scrolled).

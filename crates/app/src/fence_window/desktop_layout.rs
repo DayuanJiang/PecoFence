@@ -974,6 +974,7 @@ mod tests {
             spacing,
             icon_align: pecofence_core::IconAlign::Left,
             layout: ViewLayout::Icons,
+            blend_icons: true,
         };
         let work = rect(0, 0, 1000, 404);
         let rows = |g: GridSpec| {
@@ -1010,6 +1011,7 @@ mod tests {
             spacing: 0,
             icon_align: pecofence_core::IconAlign::Left,
             layout: ViewLayout::Icons,
+            blend_icons: true,
         }
         .metrics(16.0);
         let cell = CellRect {

@@ -62,7 +62,7 @@ const fixture = {
 };
 
 // 排序方式 of each fence, as the host sends it.
-fixture.fences.forEach((f, i) => Object.assign(f, { sort: i === 1 ? 'date' : 'manual', sortOrder: 'ascending', foldersFirst: i === 2 }));
+fixture.fences.forEach((f, i) => Object.assign(f, { sort: i === 1 ? 'date' : 'manual', sortOrder: 'ascending', foldersFirst: i === 2, blendIcons: true }));
 
 function bridge() {
   const state = JSON.parse(document.getElementById('fixture').textContent);
@@ -4873,7 +4873,7 @@ async function runTests() {
   // Six fences: Work with its tab Plans (the state lists the tab after another fence), Apps,
   // Photos (tinted, title in the tint, locked), the note Todo and 「桌面」 arranged like the desktop.
   const listFences = (w, more = 0) => {
-    const base = { kind: 'virtual', host: null, iconSize: 48, spacing: 'normal', spacingPx: 0, labelLines: 2, layout: 'icons', iconAlign: 'left', sort: 'manual', sortOrder: 'ascending', foldersFirst: false, autoHeight: false, locked: false, excludeFromQuickHide: false, hideWhenEmpty: false, expandUpward: false, opacity: 'default', tint: null, tintTitleOnly: false, transparentOnHover: false, titleColor: 'theme', titleSize: 'normal', titleOnHover: 'default', textSize: 'normal', openFoldersInside: false, portal: null, virtualDesktops: [] };
+    const base = { kind: 'virtual', host: null, iconSize: 48, spacing: 'normal', spacingPx: 0, labelLines: 2, layout: 'icons', iconAlign: 'left', sort: 'manual', sortOrder: 'ascending', foldersFirst: false, blendIcons: true, autoHeight: false, locked: false, excludeFromQuickHide: false, hideWhenEmpty: false, expandUpward: false, opacity: 'default', tint: null, tintTitleOnly: false, transparentOnHover: false, titleColor: 'theme', titleSize: 'normal', titleOnHover: 'default', textSize: 'normal', openFoldersInside: false, portal: null, virtualDesktops: [] };
     const mk = (id, title, also = {}) => ({ ...base, id, title, hostId: id, ...also });
     w.testState.fences = [
       mk('a', 'Work', { tabbed: true }), mk('c', 'Apps', { opacity: 'clear', iconSize: 32 }), mk('b', 'Plans', { host: 'Work', hostId: 'a', tabbed: true, layout: 'list' }),
@@ -4972,6 +4972,33 @@ async function runTests() {
     fenceRow(doc, 'c').click(); await settle();
     assert(!doc.querySelector('#fenceBody .fence-mixed-indicator, #fenceBody option[data-mixed], #fenceBody .toggle.mixed, #fenceBody .scope-hidden'), 'Something of the several fences stayed on the rows of one');
     assert(opacity.value === 'clear' && lock.getAttribute('role') === 'switch' && lock.getAttribute('aria-checked') === 'false' && doc.getElementById('fenceLabelLines').options[0].textContent === '不显示', 'One fence again: ' + opacity.value);
+  });
+
+  await test('栅栏: 图标融入背景 of a fence is offered only while the setting is on, for one fence and for several, and 应用到所有栅栏 does not copy it (GitHub #222)', async () => {
+    await openList();
+    fenceRow(doc, 'c').click(); await settle();
+    const card = doc.getElementById('fenceBlendIcons'), box = card.querySelector('.toggle');
+    const messages = () => win().testMessages.filter(m => m.type === 'setFence');
+    assert(card.hidden, 'Offered while the setting is off');
+    current().settings.icons.chameleon = true; win().testRefresh(); await settle();
+    assert(!card.hidden && box.getAttribute('aria-checked') === 'true', 'Not offered, or not on, with the setting on');
+    box.click(); await settle();
+    const one = messages().at(-1);
+    assert(one.id === 'c' && one.prop === 'blendIcons' && one.value === false && fenceOf('c').blendIcons === false, 'Posted: ' + JSON.stringify(one));
+    doc.getElementById('fenceLayoutAllBtn').click(); await settle();
+    assert(!lastBatch().changes.some(c => c.prop === 'blendIcons') && fenceOf('d').blendIcons === true, '应用到所有栅栏 copied it: ' + JSON.stringify(lastBatch().changes));
+    doc.getElementById('toastUndo').click(); await settle();
+    // Several fences, a note and 「桌面」 arranged like the desktop among them: the note has no icons.
+    boxOf('d').click(); boxOf('n').click(); boxOf('inbox').click(); await settle();
+    assert(rowShown('blendIcons') && box.classList.contains('mixed'), 'Not a shared row, or not shown as mixed');
+    box.click(); await settle();
+    assert(lastBatch().changes.map(c => c.id + c.value).join() === 'ctrue', 'On again for several: ' + JSON.stringify(lastBatch().changes));
+    box.click(); await settle();
+    assert(lastBatch().changes.map(c => c.id + c.value).sort().join() === 'cfalse,dfalse,inboxfalse' && !box.classList.contains('mixed'), 'Off for several: ' + JSON.stringify(lastBatch().changes));
+    doc.getElementById('toastUndo').click(); await settle();
+    current().settings.icons.chameleon = false; win().testRefresh(); await settle();
+    assert(!rowShown('blendIcons'), 'Offered for several while the setting is off');
+    fenceRow(doc, 'c').click(); await settle();
   });
 
   await test('栅栏: a change of several fences is one setFences with a change per fence, a window\'s option once per window, and 撤销 sets back what each had', async () => {

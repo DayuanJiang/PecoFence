@@ -883,6 +883,8 @@ pub struct FenceViewState {
     pub(super) spacing: i32,
     /// 图标对齐 of the icon grid (FenceView.icon_align).
     pub(super) icon_align: IconAlign,
+    /// 图标融入背景 takes in this fence (FenceView.blend_icons).
+    pub(super) blend_icons: bool,
     /// Keyboard/selection anchor: the last item clicked or moved to with the arrow keys.
     pub(super) anchor_index: Option<usize>,
     /// Start of a Shift range selection.
@@ -1106,6 +1108,7 @@ impl FenceViewState {
             spacing: self.spacing,
             icon_align: self.icon_align,
             layout: self.wanted_layout,
+            blend_icons: self.blend_icons,
         }
     }
 
@@ -1132,6 +1135,7 @@ impl FenceViewState {
         self.label_lines = grid.label_lines;
         self.spacing = grid.spacing;
         self.icon_align = grid.icon_align;
+        self.blend_icons = grid.blend_icons;
         self.wanted_layout = grid.layout;
         self.layout = layout;
         if reload {

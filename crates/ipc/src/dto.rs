@@ -297,6 +297,9 @@ pub struct FenceDto {
     /// Folders above files in any sorted order (not manual, not grouped by date).
     #[serde(default)]
     pub folders_first: bool,
+    /// 图标融入背景 (the setting `icons.chameleon`) takes in this fence's icons.
+    #[serde(default)]
+    pub blend_icons: bool,
     /// Lines of the label under each icon in the icons layout, 0 to 3 (0: no labels).
     pub label_lines: u8,
     /// Regular fences: double-clicking a folder or a folder shortcut opens it inside the fence

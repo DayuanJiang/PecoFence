@@ -227,6 +227,7 @@ impl NewFences {
                 column_widths: None,
                 columns_visible: None,
                 group_by_date: false,
+                blend_icons: true,
                 ..fence.view.clone()
             },
             appearance: AppearanceOverride {
@@ -1315,6 +1316,10 @@ pub struct FenceView {
     /// when reversed. Manual order and Group by date turn it off.
     #[serde(default)]
     pub folders_first: bool,
+    /// 图标融入背景 (`icons.chameleon`) takes in this fence's icons (GitHub #222); false: they
+    /// keep their colours while it is on.
+    #[serde(default = "default_true")]
+    pub blend_icons: bool,
     /// 图标对齐 (#154): where a row of icons that does not fill the width sits (icons view only).
     /// The file keeps it in two keys (see `icon_align_keys`).
     #[serde(flatten, with = "icon_align_keys")]
@@ -1393,6 +1398,7 @@ impl Default for FenceView {
             columns_visible: None,
             group_by_date: false,
             folders_first: false,
+            blend_icons: true,
             icon_align: IconAlign::Left,
         }
     }

@@ -237,7 +237,8 @@ pub enum Method {
     /// `tintTitleOnly`, `tabColor` "#RRGGBB"|null, `titleColor`, `titleSize`
     /// small|normal|large|extraLarge, `textSize` (note and script fences, same values),
     /// `titleOnHover` default|hover|always|never, `transparentOnHover`, `layout`
-    /// icons|list|details, `sort`, `reverse`, `groupByDate`, `foldersFirst`, `labelLines`
+    /// icons|list|details, `sort`, `reverse`, `groupByDate`, `foldersFirst`,
+    /// `blendIcons`, `labelLines`
     /// 0|1|2|3, `openFoldersInside`, `portalNavigate`, `portalTitleIcon`, `hideWhenEmpty`,
     /// `desktopLayout`). Result: `{changed, fence}`.
     #[serde(rename = "fences.setOption")]
