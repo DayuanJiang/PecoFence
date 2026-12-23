@@ -1,4 +1,4 @@
-# Stress round 2026-11-27, the three right-click menus: one part per fix, each with a short recording
+﻿# Stress round 2026-11-27, the three right-click menus: one part per fix, each with a short recording
 # (shots\rec-menus-NN, for scripts/wintest/mkanim.py) and a check that fails on df3bcdc6.
 #   O  menus-06  Windows' entries of an icon's menu stand in Explorer's order
 #   S  menus-06  the same order in the menu of a Peek search row
@@ -20,7 +20,7 @@
 #                紧凑): the fence menu and the tray menu in the look of Windows 11's menus (rows 32 DIPs apart and
 #                the rounded highlight, by pixels, light and dark); Windows' classic menus with
 #                PECOFENCE_CLASSIC_MENUS set, which stands in for Windows 10 and a high-contrast theme;
-#                every popup window of these menus has its outer shape (DWM's small round corners) before
+#                every popup window of these menus has its outer shape (DWM's round corners) before
 #                it shows, and no classic shadow window stands beside it
 # The whole file runs with Windows' menu fade and drop shadows on, as on a PC (a Remote Desktop session
 # starts with them off; put back at the end): a menu that fades in draws its rows off screen first.
@@ -45,7 +45,7 @@ public static class SmFx {
   public static int[] Effects() { var r = new int[3]; for (int i = 0; i < 3; i++) { int v = 0; SystemParametersInfoW(GetIds[i], 0, ref v, 0); r[i] = v; } return r; }
   public static void SetEffects(int[] on) { for (int i = 0; i < 3; i++) SystemParametersInfoW(SetIds[i], 0, (IntPtr)on[i], 2); }
   // The visible windows of a class in a process: how many, and each one's corner preference as DWM has it
-  // (DWMWA_WINDOW_CORNER_PREFERENCE; 3: small round corners), as "count:3,3".
+  // (DWMWA_WINDOW_CORNER_PREFERENCE; 2: round corners), as "count:2,2".
   public static string Wins(int pid, string cls) {
     int n = 0; var sb = new StringBuilder(); IntPtr h = IntPtr.Zero;
     while ((h = FindWindowExW(IntPtr.Zero, h, cls, null)) != IntPtr.Zero) {
@@ -625,8 +625,8 @@ if (SmOn 'M') {
     SmEsc
     Check 'M the tray menu has the same rows and highlight, and is on the screen' (($r2.B - $r2.T) -eq $want -and $h2.round -and $mr.T -ge $wa.Top -and $mr.B -le $wa.Bottom -and $mr.R -le $wa.Right) "row $($r2.B - $r2.T) px (wanted $want), corner cut $($h2.round), menu $($mr.L),$($mr.T),$($mr.R),$($mr.B), work area $($wa.Left),$($wa.Top),$($wa.Right),$($wa.Bottom)"
   } else { Check 'M the tray icon is found' $false '' }
-  # The outer shape: every popup window is asked for it before it shows (the log), DWM has the small
-  # round corners for each open one, and no classic shadow window (class SysShadow) stands beside them.
+  # The outer shape: every popup window is asked for it before it shows (the log), DWM has the
+  # round corners of 8 DIPs for each open one, and no classic shadow window (class SysShadow) stands beside them.
   # The fence menu, a submenu, the same submenu a second time (Left, Right), another one by the pointer
   # resting on its row (that one fades in), the tray menu.
   $pfp = [int](Get-Process pecofence | Select-Object -First 1).Id
@@ -655,7 +655,7 @@ if (SmOn 'M') {
   $early = @($asked | Where-Object { $_ -match 'visible=false' -and $_ -match 'corners=true' -and $_ -match 'border=true' })
   $at = @($asked | ForEach-Object { if ($_ -match 'window_message=(\d+)') { $Matches[1] } else { '?' } }) -join ','
   Check 'M every popup window, a submenu opened twice and one that fades in too, got its shape before it showed (the log)' ($asked.Count -eq 5 -and $early.Count -eq 5) "$($asked.Count) windows asked for (wanted 5), $($early.Count) of them not visible yet and granted; at window messages $at (1: as the window is made); menu effects $([SmFx]::Effects() -join ',')"
-  Check 'M each open popup window has DWM''s small round corners, and no classic shadow window is beside it' (($seen -join ' | ') -eq 'menu 1:3 shadow 0: | menu 2:3,3 shadow 0: | menu 2:3,3 shadow 0: | menu 2:3,3 shadow 0: | menu 1:3 shadow 0:') ($seen -join ' | ')
+  Check 'M each open popup window has DWM''s round corners, and no classic shadow window is beside it' (($seen -join ' | ') -eq 'menu 1:2 shadow 0: | menu 2:2,2 shadow 0: | menu 2:2,2 shadow 0: | menu 2:2,2 shadow 0: | menu 1:2 shadow 0:') ($seen -join ' | ')
   # The switch that stands in for Windows 10 and a high-contrast theme.
   PfQuit
   $env:PECOFENCE_CLASSIC_MENUS = '1'
