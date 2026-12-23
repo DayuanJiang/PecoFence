@@ -218,7 +218,6 @@ impl FenceViewState {
             strip: Some(StripLook {
                 open,
                 right: self.docked_right(),
-                square: !self.theme.liquid_glass,
             }),
             ..self.style
         }
@@ -226,12 +225,8 @@ impl FenceViewState {
 
     /// The rounded shape of a strip `w` x `h` px: straight at the edge of the screen.
     pub(super) fn clip_strip(&self, root: &ContainerVisual, w: i32, h: i32) -> Result<()> {
-        let radius = self.theme.corner_radius.min(DOCK_STRIP_W * 0.5) * self.scale();
-        let side = if self.theme.liquid_glass {
-            0.0
-        } else {
-            radius.ceil()
-        };
+        let radius = self.theme.strip_radius * self.scale();
+        let side = radius.ceil();
         let left = if self.docked_right() { 0.0 } else { -side };
         self.motion
             .clip_rounded_at(root, (left, 0.0), w as f32 + side, h as f32, radius)

@@ -619,7 +619,7 @@ impl GpuGlass {
         self.lens = lens;
     }
 
-    /// Draws the plate lens for the screen rect `rect` at surface row `origin_y` (device px;
+    /// Draws the plate lens for the screen rect `rect` at `origin` of the surface (device px;
     /// non-zero while title on hover folds the title row away). `rest_h` is the lens height
     /// (device px) the plate comes to rest at: `rect[3]`, or the end of a title row's glide.
     #[allow(clippy::too_many_arguments)]
@@ -630,7 +630,7 @@ impl GpuGlass {
         sources: &Rc<Vec<MonitorBackdrop>>,
         rect: [i32; 4],
         rest_h: i32,
-        origin_y: f32,
+        origin: Vector2,
         scale: f32,
         radius: f32,
         opacity: f32,
@@ -652,9 +652,9 @@ impl GpuGlass {
             (0x10000..0x40000).contains(key) || *frame + 1 >= self.stats.frames
         });
         session.set_transform(&Matrix3x2::identity());
-        self.origin_y = origin_y;
+        self.origin_y = origin.y;
         let result = self.draw_inner(
-            session, cache, sources, rect, rest_h, origin_y, scale, radius, opacity, hover, live,
+            session, cache, sources, rect, rest_h, origin, scale, radius, opacity, hover, live,
         );
         session.set_transform(&saved);
         if let Err(error) = &result {
@@ -830,7 +830,7 @@ impl GpuGlass {
         sources: &Rc<Vec<MonitorBackdrop>>,
         rect: [i32; 4],
         rest_h: i32,
-        origin_y: f32,
+        origin: Vector2,
         scale: f32,
         radius: f32,
         opacity: f32,
@@ -949,7 +949,7 @@ impl GpuGlass {
         unsafe {
             context.DrawImage(
                 &effects.output.GetOutput()?,
-                Some(&Vector2::new(0.0, origin_y)),
+                Some(&origin),
                 Some(&area),
                 b::D2D1_INTERPOLATION_MODE_LINEAR,
                 b::D2D1_COMPOSITE_MODE_SOURCE_OVER,

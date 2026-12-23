@@ -501,6 +501,11 @@ impl FenceViewState {
             window::kill_timer(self.hwnd, TIMER_SHADOW);
             self.shadow_timer = false;
         }
+        self.shadow.set_radius(if self.strip_shows() {
+            self.theme.strip_radius
+        } else {
+            self.theme.corner_radius
+        });
         let mut r = self.plate_rect();
         // A plate that moves its bottom edge: the shadow ends straight at the height of
         // `shadow_step_rect`, without the edge under the body (`ShadowWindow::set_cut`).
@@ -640,6 +645,15 @@ impl FenceViewState {
         // Square top corners at the screen edge: the shadow is cast by a shape that starts
         // one radius higher, so it runs straight up to the edge beside the plate.
         r.top -= self.square_top_px();
+        // The same for a strip at the side edge.
+        if self.strip_shows() {
+            let by = (self.theme.strip_radius * self.scale()).ceil() as i32;
+            if self.docked_right() {
+                r.right += by;
+            } else {
+                r.left -= by;
+            }
+        }
         r
     }
 
