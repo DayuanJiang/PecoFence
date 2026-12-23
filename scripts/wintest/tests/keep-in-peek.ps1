@@ -4,8 +4,9 @@
 # rolled-up one, one made after the switch, 「桌面」 arranged like the desktop, and after a restart.
 # Between two virtual desktops the fences are then missing from the slide, which Settings says, and
 # stand there again when it ends.
-# Windows ends a peek when a person lets the Windows key go. A key let go by SendInput does not end it on
-# the boxes, so Explorer is started again after each (ShellAgain, 13 s).
+# Windows ends a peek when a person lets the Windows key go. The steps' own keys do not arrive while its
+# window is in front (it belongs to a program with more rights), so Explorer is started again after each
+# peek (ShellAgain, 13 s) and the key let go then: held on, it turned Ctrl+V of the next job into Win+V.
 trap { PfTrap $_; continue }
 $Dwm = 'HKCU:\Software\Microsoft\Windows\DWM'; $Adv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
 $PeekWas = (Get-ItemProperty $Adv).DisablePreviewDesktop
@@ -45,8 +46,7 @@ function KpPeek([string]$name) {
   [L]::ScanKey(0x5B, 0x5B, $false); Start-Sleep -Milliseconds 80; [L]::ScanKey(0xBC, 0x33, $false); Start-Sleep -Milliseconds 60; [L]::ScanKey(0xBC, 0x33, $true)
   Start-Sleep -Milliseconds 1200
   $on = KpOn; $now = KpTake; Shot $name
-  [L]::ScanKey(0x5B, 0x5B, $true)
-  CloseWindows; ShellAgain; ParkMouse 1000 700
+  CloseWindows; ShellAgain; [G]::KeyUp(0x5B); ParkMouse 1000 700
   Check "$($name): Windows shows the desktop peek" $on ''
   return (KpDiff $KpBase $now)
 }
