@@ -87,7 +87,7 @@ if ($LASTEXITCODE -ne 0) { throw "License notice generation failed" }
 if ($LASTEXITCODE -ne 0) { throw "Asset generation failed" }
 
 # Manifest with the Partner Center identity filled in.
-$manifest = Get-Content -LiteralPath "packaging/msix/AppxManifest.xml" -Raw
+$manifest = Get-Content -LiteralPath "packaging/msix/AppxManifest.xml" -Raw -Encoding UTF8
 $manifest = $manifest.Replace("__IDENTITY_NAME__", [string]$id.identityName)
 $manifest = $manifest.Replace("__IDENTITY_PUBLISHER__", [string]$id.publisher)
 $manifest = $manifest.Replace("__PUBLISHER_DISPLAY_NAME__", [string]$id.publisherDisplayName)
