@@ -115,7 +115,7 @@ from a few central places of the program:
 - **`settings.set`**, when the settings window changed a setting, with the setting's name
   (never its value): `rules` for the rules, or one of `language`, `theme`, `menu_color`, `menu_style`, `theme_style`, `fence_corners`, `label_size`,
   `custom_theme`, `label_color`, `title_align`, `tab_bar`, `icon_size`, `new_fences`, `quick_hide.enabled`,
-  `roll_up.hover_peek`, `roll_up.click_to_expand`, `roll_up.hover_speed`, `roll_up.roll_speed`,
+  `roll_up.hover_peek`, `roll_up.click_to_expand`, `roll_up.hover_speed`, `roll_up.roll_speed`, `roll_up.dock_wait_ms`, `roll_up.dock_slide_ms`,
   `roll_up.title_on_hover`, `roll_up.hide_inactive_scrollbar`, `roll_up.push_neighbors`,
   `roll_up.switch_tab_on_hover`, `roll_up.hide_count_and_chevron`, `roll_up.compact_rolled`,
   `zoom.enabled`, `show_desktop`,
@@ -178,7 +178,8 @@ from a few central places of the program:
   `header_menu`, `fence_menu`, `item_menu` (a menu was opened), `clipboard_verb`, `paste`,
   `new_folder`, `step_icon_size`, `item_properties`, `refresh_fence`, `rename_fence`,
   `edit_fence_name`, `rename_item`, `rename_item_commit`, `rename_item_invalid`,
-  `delete_items`, `delete_fence`, `new_fence`, `new_note`, `new_clock`, `new_script`,
+  `delete_items`, `delete_fence`, `new_fence`, `new_fence_from_desktop_menu` (chosen in the menu
+  of a right-click on Windows' desktop, in the Microsoft Store edition), `new_note`, `new_clock`,
   `open_smart_editor`, `open_fence_filter`, `fence_filter_closed`,
   `clear_fence_filter`, `edit_note`, `note_edited`, `toggle_note_line`, `move_note_line`,
   `open_note_link`, `note_edit_menu`, `script_row_clicked`, `empty_action_clicked`,

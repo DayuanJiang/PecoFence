@@ -13,15 +13,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 use windows_core::Result;
 
-/// How long the pointer rests on the strip before it counts: Windows' hover time, as for a
-/// rolled-up fence.
-const REST_MS: u32 = 400;
 const TIMER_REST: usize = 2;
 const TIMER_LOOK: usize = 1;
-const LOOK_MS: u32 = 30;
+const LOOK_MS: u32 = 15;
 /// A pointer that moves further than this along the edge (px) is not at rest. (Across it the
 /// strip is narrower than this.)
-const STILL: i32 = 12;
+const STILL: i32 = 4;
 
 /// Whether a mouse button is down, or was since this was last asked.
 fn pressed() -> bool {
@@ -47,10 +44,11 @@ pub struct EdgeStrip {
 }
 
 impl EdgeStrip {
-    /// A strip at `rect` (screen px): `tell` hears what it notices, `files` gets what is
-    /// dragged over it.
+    /// A strip at `rect` (screen px): `tell` hears what it notices, a pointer at rest after
+    /// `rest_ms`; `files` gets what is dragged over it.
     pub fn create(
         rect: RECT,
+        rest_ms: u32,
         tell: impl Fn(EdgeEvent) + 'static,
         files: Box<dyn DropHandler>,
     ) -> Result<Self> {
@@ -75,7 +73,7 @@ impl EdgeStrip {
                     click_through(hwnd, true);
                     let _ = pressed();
                     window::set_timer(hwnd, TIMER_LOOK, LOOK_MS);
-                    window::set_timer(hwnd, TIMER_REST, REST_MS);
+                    window::set_timer(hwnd, TIMER_REST, rest_ms);
                     at.set(Some(window::cursor_pos()));
                     tell(EdgeEvent::Came);
                     if m != msg::WM_MOUSEMOVE {
@@ -96,17 +94,17 @@ impl EdgeStrip {
                         // the pointer is there for that. It has to leave and come back.
                         window::kill_timer(hwnd, TIMER_REST);
                         at.set(None);
-                    } else if wparam == TIMER_REST {
-                        window::kill_timer(hwnd, TIMER_REST);
-                        at.set(None);
-                        tell(EdgeEvent::Rested);
                     } else if at
                         .get()
                         .is_some_and(|a| (p.x - a.x).abs().max((p.y - a.y).abs()) > STILL)
                     {
                         // On its way along the edge.
                         at.set(Some(p));
-                        window::set_timer(hwnd, TIMER_REST, REST_MS);
+                        window::set_timer(hwnd, TIMER_REST, rest_ms);
+                    } else if wparam == TIMER_REST {
+                        window::kill_timer(hwnd, TIMER_REST);
+                        at.set(None);
+                        tell(EdgeEvent::Rested);
                     }
                     Some(0)
                 }

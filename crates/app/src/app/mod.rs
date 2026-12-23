@@ -593,9 +593,8 @@ pub struct App {
     /// `dnd::DROP_PLACE_FOR` after a drop that was only heard); taken by the first icons
     /// placed.
     desktop_menu_at: Option<(Instant, POINT)>,
-    /// The caption of the entry PecoFence has in Windows' desktop menu now
-    /// (`sync_desktop_menu_entry`).
-    desktop_menu_entry: Option<&'static str>,
+    /// The entry PecoFence has in Windows' desktop menu now (`sync_desktop_menu_entry`).
+    desktop_menu_entry: Option<desktop_menu::DesktopMenuEntry>,
     /// Until when the wait for what the desktop menu's 新建 makes stands, whose name box is
     /// due: from a right-click on the bare desktop until the first new desktop items or
     /// another program's window in front (`name_what_the_desktop_menu_made`, GitHub #314).
@@ -2915,6 +2914,8 @@ impl App {
                 ),
                 hover_speed: std::cell::Cell::new(state.config.settings.roll_up.hover_speed),
                 roll_speed: std::cell::Cell::new(state.config.settings.roll_up.roll_speed),
+                dock_wait_ms: std::cell::Cell::new(state.config.settings.roll_up.dock_wait_ms),
+                dock_slide_ms: std::cell::Cell::new(state.config.settings.roll_up.dock_slide_ms),
                 idle_opacity: std::cell::Cell::new(state.config.settings.idle_opacity),
                 title_on_hover: std::cell::Cell::new(state.config.settings.roll_up.title_on_hover),
                 title_align: std::cell::Cell::new(state.config.settings.title_align),
@@ -4024,7 +4025,11 @@ impl App {
         // thread, and not at the first fence menu.
         if let Err(e) = std::thread::Builder::new()
             .name("new kinds".into())
-            .spawn(pecofence_platform::shell_new::warm)
+            .spawn(|| {
+                pecofence_platform::shell_new::warm();
+                // And the icons of the menus in Windows 11's look.
+                pecofence_platform::windows_icons::start(menus::glyph::FILES);
+            })
         {
             tracing::warn!(error = %e, "new kinds: no thread to read the registry's classes at the start");
         }
@@ -4971,6 +4976,7 @@ impl App {
             }
             Command::DeleteFence(fence) => self.delete_fence(fence),
             Command::NewFence { x, y } => self.new_fence_near(x, y),
+            Command::NewFenceFromDesktopMenu => self.new_fence_from_desktop_menu(),
             Command::NewNote { x, y } => self.new_note_near(x, y),
             Command::NewClock { x, y } => self.new_clock_near(x, y),
             Command::OpenSmartEditor { fence, x, y, by } => {

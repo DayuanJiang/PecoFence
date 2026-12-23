@@ -590,9 +590,6 @@ pub struct FenceViewState {
     pub(super) theme: Theme,
     /// Last contrast choice for a clear plate; interior mutability keeps the draw API read-only.
     pub(super) glass_dark_text: Cell<Option<bool>>,
-    /// Fluent: whether the text had the halo when it was last picked (it keeps its state near
-    /// its threshold, like the colour). Reset with `glass_dark_text`.
-    pub(super) plate_halo: Cell<bool>,
     /// How strong the backing of a script or plugin fence was when it was logged last (its
     /// alpha, negative for the light one): the log gets a line when it changes.
     pub(super) backing_logged: Cell<f32>,
@@ -614,10 +611,10 @@ pub struct FenceViewState {
     /// A script fence: whether its content was last drawn in light text (a plugin's `pf.theme`
     /// is `dark` then).
     pub(super) light_text: Cell<Option<bool>>,
-    /// The text colour and halo the content was last drawn with (`Theme::label_look`): a
+    /// The text colours the content was last drawn with (`Theme::label_look`): a
     /// fully transparent fence draws its content again when its plate comes or goes and the
     /// pick changes (`redraw_chrome_only`).
-    pub(super) content_look: Cell<Option<(ColorF, bool, ColorF)>>,
+    pub(super) content_look: Cell<Option<(ColorF, ColorF, ColorF)>>,
     pub(super) backdrops: Rc<BackdropSets>,
     pub(super) backdrop_crop: Option<Image>,
     /// Counts the crops: what was worked out for one crop is kept until the next.
@@ -684,8 +681,16 @@ pub struct FenceViewState {
     /// The colours its strip was drawn with last, as picked for what lies behind it.
     pub(super) strip_theme: Option<Theme>,
     /// How far its opening has got: 0 the stand-in shows, 1 the picture is out of sight, 2 the
-    /// window is at the open fence's place (`FrameHandle::dock_step`).
+    /// window is at the open fence's place (`FrameHandle::dock_step`). 3: it goes at once, for
+    /// another one that takes its place.
     pub(super) dock_opened: u8,
+    /// When the wait of the pointer that opens it is over, and whether that rests at the edge
+    /// of the screen, over a window that may cover the strip.
+    pub(super) dock_due: Instant,
+    pub(super) dock_from_edge: bool,
+    /// When its roll was asked for, and when its opening slide began (for the log).
+    pub(super) dock_asked: Instant,
+    pub(super) dock_slid: Instant,
     /// The next roll changes places with another docked fence at once (`dock.rs`).
     pub(super) dock_hands_over: bool,
     /// Opening, the docked fence whose place it takes once it is there.

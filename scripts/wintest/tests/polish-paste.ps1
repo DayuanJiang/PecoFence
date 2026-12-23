@@ -6,8 +6,10 @@
 # Part B: the keyboard after the name box over a fence's title closes (Enter, Esc, a new fence,
 #   the menu's 重命名, a click on another window) and after 删除栅栏 from the fence menu; the
 #   command line takes the keyboard from nobody.
-# Part C: the selection of pasted files gives way to the user: a file the fence's filter hid is
-#   not selected later over another selection, or long after the paste.
+# Part C: a file pasted into a filtered fence: one the filter would hide ends the filter, so it is
+#   seen and selected (until 0.5.6 it came unseen); one that matches leaves it. And the selection of
+#   pasted files gives way to the user: a file that shows only later is not selected over another
+#   selection, or long after the paste.
 # Part D: of two pasted files that arrive one after the other, the second leaves a click on
 #   another icon in between alone (copies a 6 GB file: 12 GB free on the box). The same for an
 #   open name box is a unit test (app/tests.rs): the copy progress window keeps the keyboard.
@@ -386,7 +388,7 @@ if ($Part -match 'C') {
   New-Item -ItemType Directory -Force "$PfRun\pp-src", "$PfRun\pp-filter" | Out-Null
   foreach ($n in 'pf 报告 一月.txt', 'pf 报告 二月.txt', 'pf 预算.txt') { Set-Content -LiteralPath "$PfRun\pp-filter\$n" -Value $n -Encoding ASCII }
   foreach ($n in 'pp 合同 原件.txt', 'pp 发票 原件.txt') { Set-Content -LiteralPath "$PfRun\pp-src\$n" -Value $n -Encoding ASCII }
-  Pf fence create --portal "$PfRun\pp-filter" --title 'PpFilter' --rect '300,460,300,220' | Out-Null
+  Pf fence create --portal "$PfRun\pp-filter" --title 'PpFilter' --rect '300,440,300,380' | Out-Null
   Start-Sleep -Seconds 2
   # The folder fence shows only the 报告 files (Ctrl+F, the text, Enter keeps the filter).
   function PpFilterOn() {
@@ -397,37 +399,43 @@ if ($Part -match 'C') {
     return (FenceGet 'PpFilter').filter
   }
 
-  Case 'C1 a pasted file the filter hides, then another icon selected'
+  Case 'C1 a file pasted into a filtered fence'
+  Set-Content -LiteralPath "$PfRun\pp-src\pp 报告 三月.txt" -Value 'march' -Encoding ASCII
   $f = PpFilterOn
+  PpClip @("$PfRun\pp-src\pp 报告 三月.txt")
+  PpClickEmpty 'PpFilter'
+  CtrlKey 0x56 1500
+  $s = PpWaitSel 'PpFilter' 'pp 报告 三月*' 6
+  $f2 = (FenceGet 'PpFilter').filter
+  Check 'C1 one that matches: the filter stays, the file shows among the matches and is selected' ($f.shown -eq 2 -and $f2.shown -eq 3 -and $s.n -eq 1 -and $s.focus -like 'pp 报告 三月*') "filter before: $($f | ConvertTo-Json -Compress); after the paste: $($f2 | ConvertTo-Json -Compress); $($s.text)"
   PpClip @("$PfRun\pp-src\pp 合同 原件.txt")
   PpClickEmpty 'PpFilter'
   CtrlKey 0x56 1500
+  $s = PpWaitSel 'PpFilter' 'pp 合同 原件*' 6
   $f2 = (FenceGet 'PpFilter').filter
-  Check 'C1 setup: the file is pasted into the folder and the filter hides it' ($f.shown -eq 2 -and $f2.shown -eq 2 -and (Test-Path -LiteralPath "$PfRun\pp-filter\pp 合同 原件.txt")) "filter before: $($f | ConvertTo-Json -Compress); after the paste: $($f2 | ConvertTo-Json -Compress)"
+  $shown = [int](DumpVal (DumpOf 'PpFilter' 3) 'items')
+  Shot 'C1-pasted-file-seen'
+  Check 'C1 one that does not: the filter ends, so the file is seen, and it is selected' (-not $f2 -and $shown -eq 5 -and $s.n -eq 1 -and $s.focus -like 'pp 合同 原件*') "filter: $($f2 | ConvertTo-Json -Compress); icons shown: $shown; $($s.text)"
+
+  # A pasted file that does not show yet: one with the attribute "hidden", which is taken off later.
+  function PpHidden($name) { $src = "$PfRun\pp-src\$name"; Set-Content -LiteralPath $src -Value 'x' -Encoding ASCII; [IO.File]::SetAttributes($src, 'Hidden'); PpClip @($src); PpClickEmpty 'PpFilter'; CtrlKey 0x56 1500; return "$PfRun\pp-filter\$name" }
+  function PpShows($path) { [IO.File]::SetAttributes($path, 'Normal'); Start-Sleep -Milliseconds 2500; return (PpSel 'PpFilter') }
+  Case 'C2 a pasted file that shows only later'
+  $h = PpHidden 'pp 藏一.txt'; $s0 = PpSel 'PpFilter'; $there = [IO.File]::Exists($h)
+  $s = PpShows $h
+  Check 'C2 it is selected when it shows a few seconds after the paste' ($there -and $s0.n -eq 0 -and $s.n -eq 1 -and $s.focus -like 'pp 藏一*') "pasted: $there; before: $($s0.text); now $($s.text)"
+  $h = PpHidden 'pp 藏二.txt'; $there = [IO.File]::Exists($h)
   $p = CellPt 'PpFilter' 0; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500
   $mine = (PpSel 'PpFilter').focus
-  [G]::Press(0x1B); Start-Sleep -Milliseconds 900   # the first Esc clears the filter and keeps the selection
-  # The folder changes: the pasted file shows by now, and the user's selection must stay.
-  Set-Content -LiteralPath "$PfRun\pp-filter\pf 新来的.txt" -Value 'new' -Encoding ASCII
-  Start-Sleep -Milliseconds 2000
-  $s = PpSel 'PpFilter'
+  $s = PpShows $h
   $shown = [int](DumpVal (DumpOf 'PpFilter' 3) 'items')
-  Shot 'C1-own-selection-kept'
-  Check 'C1 the icon selected after the paste stays selected when the folder changes' ($mine -and $s.n -eq 1 -and $s.focus -eq $mine -and $shown -ge 5) "selected '$mine' before; now $($s.text); icons shown: $shown"
-
-  Case 'C2 a pasted file the filter hides, shown a long time later'
-  $f = PpFilterOn
-  PpClip @("$PfRun\pp-src\pp 发票 原件.txt")
-  PpClickEmpty 'PpFilter'
-  CtrlKey 0x56 1500
-  $s0 = PpSel 'PpFilter'
-  Check 'C2 setup: pasted, hidden by the filter, nothing selected' ((Test-Path -LiteralPath "$PfRun\pp-filter\pp 发票 原件.txt") -and $s0.n -eq 0) "$($s0.text); filter: $((FenceGet 'PpFilter').filter | ConvertTo-Json -Compress)"
+  Shot 'C2-own-selection-kept'
+  Check 'C2 the icon selected after the paste stays selected when the file shows' ($there -and $mine -and $s.n -eq 1 -and $s.focus -eq $mine -and $shown -eq 7) "pasted: $there; selected '$mine' before; now $($s.text); icons shown: $shown"
+  $h = PpHidden 'pp 藏三.txt'; $there = [IO.File]::Exists($h)
   Start-Sleep -Seconds 17   # longer than a paste counts as just done (15 s)
-  [G]::Press(0x1B); Start-Sleep -Milliseconds 900
-  Set-Content -LiteralPath "$PfRun\pp-filter\pf 更晚来的.txt" -Value 'later' -Encoding ASCII
-  Start-Sleep -Milliseconds 2000
-  $s = PpSel 'PpFilter'
-  Check 'C2 a folder change long after the paste selects nothing' ($s.n -eq 0) "$($s.text); filter: $((FenceGet 'PpFilter').filter | ConvertTo-Json -Compress)"
+  $s = PpShows $h
+  $shown = [int](DumpVal (DumpOf 'PpFilter' 3) 'items')
+  Check 'C2 shown long after the paste it is not selected' ($there -and $s.n -eq 0 -and $shown -eq 8) "pasted: $there; $($s.text); icons shown: $shown"
   Pf fence delete 'PpFilter' | Out-Null
 }
 

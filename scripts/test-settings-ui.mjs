@@ -21,7 +21,7 @@ const fixture = {
     showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 'followTheme', labelSize: 'normal', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
-    rollUp: { hoverPeek: true, clickToExpand: false, hoverSpeed: 'normal', rollSpeed: 'normal', pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
+    rollUp: { hoverPeek: true, clickToExpand: false, hoverSpeed: 'normal', rollSpeed: 'normal', dockWaitMs: 100, dockSlideMs: 100, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
     snapping: { enabled: true, gapPx: 8, onePixelGap: false, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false, showSearch: true },
     tools: { enabled: false, clockSeconds: false, dialogJump: false, everything: false, allowSystem: false },
   },
@@ -1320,6 +1320,39 @@ async function runTests() {
     pickFence(doc, 'fence-a');
     change(doc, 'fenceDockSideSel', 'none'); await settle();
   });
+  await test('停靠在屏幕两侧的栅栏 on 常规: shown while a fence is docked, 调整快慢 jumps to it, both times are saved, the search finds them', async () => {
+    const win = frame.contentWindow, group = doc.getElementById('dockTimes'), link = doc.getElementById('dockTimesLink'), wait = doc.querySelector('[data-bind="rollUp.dockWaitMs"]'), slide = doc.querySelector('[data-bind="rollUp.dockSlideMs"]');
+    const choices = s => [...s.options].map(o => o.value + '=' + o.textContent).join(), roll = () => current().settings.rollUp;
+    pickFence(doc, 'fence-a');
+    assert(group.hidden && link.hidden, 'Shown with no docked fence');
+    change(doc, 'fenceDockSideSel', 'left'); await settle();
+    assert(!group.hidden && !link.hidden, 'Hidden with a docked fence');
+    pickFence(doc, 'portal');
+    assert(link.hidden && !group.hidden, 'The link belongs to the docked fence, the card to all');
+    pickFence(doc, 'fence-a'); link.click();
+    assert(doc.querySelector('nav a.sel').dataset.page === 'general' && group.querySelector('.card').classList.contains('found') && wait.offsetHeight > 0, 'The link did not jump to the card');
+    assert(choices(wait) === '100=0.1 秒,200=0.2 秒,400=0.4 秒,1000=1 秒' && wait.value === '100', 'Waits: ' + choices(wait) + ', shown ' + wait.value);
+    assert(choices(slide) === '100=0.1 秒,200=0.2 秒,300=0.3 秒' && slide.value === '100', 'Slides: ' + choices(slide) + ', shown ' + slide.value);
+    for (const [s, v] of [[wait, '200'], [slide, '300']]) { s.value = v; s.dispatchEvent(new win.Event('change', { bubbles: true })); await settle(); }
+    assert(roll().dockWaitMs === 200 && roll().dockSlideMs === 300 && roll().hoverSpeed === 'normal' && roll().rollSpeed === 'normal', 'Posted: ' + JSON.stringify(roll()));
+    Object.assign(roll(), { dockWaitMs: 250, dockSlideMs: 1000 }); win.testRefresh(); await settle();
+    assert(choices(wait) === '100=0.1 秒,200=0.2 秒,250=0.25 秒,400=0.4 秒,1000=1 秒' && wait.value === '250' && slide.selectedOptions[0].textContent === '1 秒', 'A value of the command line: ' + choices(wait) + ' / ' + choices(slide));
+    Object.assign(roll(), { dockWaitMs: 100, dockSlideMs: 100 }); win.testRefresh(); await settle();
+    assert(choices(wait).split(',').length === 4, 'The value that is no choice stayed: ' + choices(wait));
+    const box = doc.getElementById('settingsSearch');
+    for (const word of ['停靠', '侧边', '滑出', '速度', '快慢', '延迟']) {
+      box.value = word; box.dispatchEvent(new win.Event('input', { bubbles: true })); await settle();
+      const found = [...doc.querySelectorAll('#settingsSearchList [role=option] b')].map(b => b.textContent);
+      assert(found.includes('鼠标停多久滑出') && found.includes('滑出用多久'), 'Found by ' + word + ': ' + found.join());
+    }
+    box.value = ''; box.dispatchEvent(new win.Event('input', { bubbles: true })); await settle();
+    change(doc, 'rollExpand', 'click'); await settle();
+    assert(doc.getElementById('dockWaitCard').hidden && slide.offsetHeight > 0, 'The wait of a hover shows with 单击标题时');
+    change(doc, 'rollExpand', 'hover'); await settle();
+    doc.querySelector('[data-page=fences]').click(); pickFence(doc, 'fence-a');
+    change(doc, 'fenceDockSideSel', 'none'); await settle();
+    assert(group.hidden && link.hidden, 'Still shown with no docked fence');
+  });
   await test('Fence controls post setFence and keep the selection across a host refresh', async () => {
     const messages = () => frame.contentWindow.testMessages.filter(m => m.type === 'setFence');
     pickFence(doc, 'fence-a');
@@ -1431,7 +1464,7 @@ async function runTests() {
   await test('菜单样式 offers 紧凑 (the default) and Windows 11, says behind its info mark what they are, posts the choice, and is off with the reason where the menus are compact anyway', async () => {
     doc = await reset();
     const sel = doc.querySelector('[data-bind=menuStyle]'), card = doc.getElementById('menuStyleCard'), note = card.querySelector('.s'), mark = card.querySelector('.info');
-    const info = '栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角';
+    const info = '右键菜单和托盘菜单的样式。“紧凑”是 Windows 的经典样子；“Windows 11”的行更高，高亮带圆角，图标菜单里的剪切、复制、重命名和删除是一排按钮';
     assert([...sel.options].map(o => o.value + '=' + o.textContent).join() === 'compact=紧凑,windows11=Windows 11', 'Options: ' + [...sel.options].map(o => o.value + '=' + o.textContent).join());
     assert(sel.value === 'compact' && !sel.disabled && !card.classList.contains('disabled'), 'Default not shown, or off: ' + sel.value);
     assert(card.previousElementSibling.querySelector('[data-bind=menuColor]'), 'Not right under 菜单颜色');
@@ -3092,11 +3125,18 @@ async function runTests() {
     const rate = doc.getElementById('rateStore'), rateCard = doc.getElementById('rateCard'), star = doc.getElementById('starRepo'), manual = doc.getElementById('openManual');
     current().storeEdition = false;
     frame.contentWindow.testRefresh(); await settle();
+    const menuHelp = doc.querySelector('#desktopMenuCard .s');
+    assert(!menuHelp.hidden && menuHelp.textContent.includes('显示更多选项'), 'The desktop menu switch does not say where Windows 11 has the entry');
     assert(rateCard.hidden && rate.offsetWidth === 0 && !star.hidden, 'Rating offered outside the Store edition');
     current().storeEdition = true;
     frame.contentWindow.testRefresh(); await settle();
     assert(!rate.hidden && rate.offsetWidth > 0, 'Rating button missing in the Store edition');
-    assert(doc.getElementById('desktopMenuCard').hidden, 'The desktop menu switch shows in the Store edition, which cannot have the entry');
+    assert(!doc.getElementById('desktopMenuCard').hidden && menuHelp.hidden, 'The desktop menu switch is not there in the Store edition, or sends its reader to 显示更多选项');
+    current().desktopMenu = false;
+    frame.contentWindow.testRefresh(); await settle();
+    assert(doc.getElementById('desktopMenuCard').hidden, 'The desktop menu switch shows where Windows has no such entry for the Store edition');
+    current().desktopMenu = true;
+    frame.contentWindow.testRefresh(); await settle();
     const actions = () => frame.contentWindow.testMessages.filter(m => m.type === 'action').map(m => m.name);
     manual.click(); rate.click(); star.click(); await settle();
     assert(actions().slice(-3).join() === 'openManual,rateInStore,openRepository', 'About buttons did not post their actions');

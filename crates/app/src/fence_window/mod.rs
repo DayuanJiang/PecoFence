@@ -217,6 +217,9 @@ pub struct Behavior {
     pub hover_speed: std::cell::Cell<pecofence_core::HoverSpeed>,
     /// How long a fence takes to open and to roll up (`rollUp.rollSpeed`).
     pub roll_speed: std::cell::Cell<pecofence_core::RollSpeed>,
+    /// The same two for docked fences, in ms (`rollUp.dockWaitMs`, `rollUp.dockSlideMs`).
+    pub dock_wait_ms: std::cell::Cell<u32>,
+    pub dock_slide_ms: std::cell::Cell<u32>,
     /// Title row drawn only while hovered; at rest the plate starts at the content.
     pub title_on_hover: std::cell::Cell<bool>,
     /// Title (or tab strip) position in the title row (`titleAlign`).
@@ -429,15 +432,36 @@ impl Behavior {
     /// The wait before the rolled fence the pointer came to expands: the hover delay of
     /// 「悬停等待时间」, or the short wait once a hover has expanded a rolled fence.
     /// With whether it is the short wait, which counts only while the pointer rests
-    /// (`handler::arm_peek_open`).
-    pub fn peek_open_wait(&self, hwnd: HWND) -> (u32, bool) {
+    /// (`handler::arm_peek_open`). So does every wait on the strip of a `docked` fence.
+    pub fn peek_open_wait(&self, hwnd: HWND, docked: bool) -> (u32, bool) {
         self.note_rolled_title_pointer(true);
         // (The pointer on a strip beside that of an open docked fence.)
         let edge = window::window_rect(hwnd).left;
         let quick = self.roll_quick.get() || self.dock_open.get().is_some_and(|o| o.1 == edge);
-        let ms = tab_hover_wait_ms(self.hover_open_ms(), quick);
-        tracing::debug!(ms, quick, "hover expand armed");
-        (ms, quick)
+        let ms = tab_hover_wait_ms(self.open_wait_ms(docked), quick);
+        tracing::debug!(ms, quick, docked, "hover expand armed");
+        (ms, quick || docked)
+    }
+
+    /// The first wait before a rolled fence opens, under the pointer or a dragged file.
+    pub fn open_wait_ms(&self, docked: bool) -> u32 {
+        if docked {
+            self.dock_rest_ms()
+        } else {
+            self.hover_open_ms()
+        }
+    }
+
+    /// `dock_wait_ms` less the three frames that pass before the slide is seen (`dock_step`):
+    /// the fence comes when the wait is over.
+    pub fn dock_rest_ms(&self) -> u32 {
+        self.dock_wait_ms.get() - self.dock_frames_ms()
+    }
+
+    /// The time of those three frames, or all of the wait when it is shorter.
+    pub fn dock_frames_ms(&self) -> u32 {
+        let frames = 3 * pecofence_platform::frameclock::refresh_interval();
+        self.dock_wait_ms.get().min(frames.as_millis() as u32)
     }
 
     /// A rolled fence expanded under the pointer: the next ones wait the short time.

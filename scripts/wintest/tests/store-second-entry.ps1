@@ -45,7 +45,7 @@ New-Item -ItemType Directory -Force $Pkg | Out-Null
 New-Item -ItemType Directory -Force "$Pkg\Assets" | Out-Null
 Copy-Item "$PfBin\*.exe", "$PfBin\*.dll" $Pkg -Force
 Add-Type -AssemblyName System.Drawing
-$bmp = New-Object Drawing.Bitmap 150, 150; $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::RoyalBlue); $g.Dispose()
+$bmp = New-Object Drawing.Bitmap 150, 150; $g = [Drawing.Graphics]::FromImage($bmp); $g.DrawImage([Drawing.Icon]::ExtractAssociatedIcon("$PfBin\pecofence.exe").ToBitmap(), 0, 0, 150, 150); $g.Dispose()
 foreach ($n in 'StoreLogo', 'Square150x150Logo', 'Square44x44Logo', 'Wide310x150Logo', 'SmallTile', 'LargeTile', 'SplashScreen') { $bmp.Save("$Pkg\Assets\$n.png", [Drawing.Imaging.ImageFormat]::Png) }
 $bmp.Dispose()
 $ver = (Get-Item "$Pkg\pecofence.exe").VersionInfo.ProductVersion -replace '^(\d+\.\d+\.\d+).*$', '$1'
@@ -60,7 +60,7 @@ Check 'the build''s files are registered as a loose package with the Store''s id
 Start-Sleep -Seconds 5
 $man = Get-AppxPackageManifest $p
 $appList = @($man.Package.Applications.Application | ForEach-Object { "$($_.Id)=$($_.Executable) [$($_.Parameters)]: $((@($_.Extensions.ChildNodes | Where-Object { $_.NodeType -eq 'Element' }) | ForEach-Object { $_.Category + ' -> ' + $_.Executable }) -join '; ')" }) -join ' || '
-Check 'two Applications: the main program with its alias, and the settings entry with the command line program''s alias; no startup task in this run' ($appList -eq 'PecoFence=pecofence.exe []: windows.appExecutionAlias -> pecofence.exe || PecoFenceSettings=pecofence.exe [--open-settings]: windows.appExecutionAlias -> pecofence-cli.exe') $appList
+Check 'two Applications: the main program with its alias and the desktop menu''s command, and the settings entry with the command line program''s alias; no startup task in this run' ($appList -eq 'PecoFence=pecofence.exe []: windows.appExecutionAlias -> pecofence.exe; windows.comServer -> ; windows.fileExplorerContextMenus ->  || PecoFenceSettings=pecofence.exe [--open-settings]: windows.appExecutionAlias -> pecofence-cli.exe') $appList
 $start = (@(Get-StartApps | Where-Object { $_.AppID -like "$Pfn*" } | ForEach-Object { "$($_.Name) = $($_.AppID)" }) | Sort-Object) -join '; '
 Check 'the Start menu lists PecoFence and PecoFence Settings' ($start -eq "PecoFence = $Pfn!PecoFence; PecoFence Settings = $Pfn!PecoFenceSettings") $start
 $s = StartAt

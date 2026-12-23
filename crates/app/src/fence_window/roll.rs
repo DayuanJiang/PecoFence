@@ -501,6 +501,11 @@ impl FenceViewState {
             window::kill_timer(self.hwnd, TIMER_SHADOW);
             self.shadow_timer = false;
         }
+        self.shadow.set_radius(if self.strip_shows() {
+            self.theme.strip_radius
+        } else {
+            self.theme.corner_radius
+        });
         let mut r = self.plate_rect();
         // A plate that moves its bottom edge: the shadow ends straight at the height of
         // `shadow_step_rect`, without the edge under the body (`ShadowWindow::set_cut`).
@@ -640,6 +645,15 @@ impl FenceViewState {
         // Square top corners at the screen edge: the shadow is cast by a shape that starts
         // one radius higher, so it runs straight up to the edge beside the plate.
         r.top -= self.square_top_px();
+        // The same for a strip at the side edge.
+        if self.strip_shows() {
+            let by = (self.theme.strip_radius * self.scale()).ceil() as i32;
+            if self.docked_right() {
+                r.right += by;
+            } else {
+                r.left -= by;
+            }
+        }
         r
     }
 
@@ -1445,8 +1459,22 @@ impl FenceViewState {
             self.expanded_h_px = self.title_h_px() + (200.0 * self.scale()) as i32;
         }
         self.start_roll_anim(false);
+        // (A docked fence: once its wait is over, `dock_step`.)
+        if self.dock.is_none() {
+            self.hover_opens();
+        }
+    }
+
+    /// The fence opens under the pointer or a dragged file from this moment.
+    pub(super) fn hover_opens(&mut self) {
         // The rolled fences the pointer comes to next follow after the short wait.
-        self.behavior.rolled_fence_hover_expanded();
+        if self.pointer_peek {
+            self.behavior.rolled_fence_hover_expanded();
+            if self.dock.is_some() {
+                // (By now the pointer is on the window of the strip, off the title row.)
+                self.behavior.note_rolled_title_pointer(false);
+            }
+        }
         // Above the other fences while it is open: a neighbour the push cannot clear (it stops
         // at the bottom of the screen) must not cover it (#197).
         self.hover_raised = true;

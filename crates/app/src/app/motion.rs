@@ -244,6 +244,7 @@ impl App {
         }
         // Before the trim, which then frees the GPU memory of the bitmaps dropped here.
         self.prune_icons();
+        self.read_docked_icons();
         self.ctx.bitmaps.borrow_mut().prune_wallpapers();
         // Diagnostic: keep every GPU cache (compare glitches with and without the trim).
         if pecofence_core::brand::var_os("PECOFENCE_NO_GPU_TRIM").is_none() {
@@ -566,6 +567,16 @@ impl App {
             // back when the first is due.
             let ms = d.as_millis().clamp(50, 600_000) as u32;
             window::set_timer(self.control.hwnd(), TIMER_ICONS, ms);
+        }
+        self.read_docked_icons();
+    }
+
+    /// The icons of docked fences are read before they open, or a fence slid out in 0.1 s
+    /// without them the first time: a few at a time, one fence after the other, while no other
+    /// icon is asked for. It goes on with each batch that has come in.
+    fn read_docked_icons(&self) {
+        if !self.ctx.icons.borrow().reading() {
+            let _ = self.fences.values().any(|w| w.read_icons_ahead());
         }
     }
 

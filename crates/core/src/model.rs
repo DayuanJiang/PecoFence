@@ -266,9 +266,8 @@ pub struct Settings {
     /// entries Windows adds, their tips), on their own or following `theme`.
     #[serde(default)]
     pub menu_color: MenuColor,
-    /// 菜单样式: the fence menu and the tray menu compact, as Windows draws its own menus and
-    /// the menu of an icon (the default, so the three look alike), or in the look of Windows
-    /// 11's menus. 0.5.4, the first version with the setting, had the Windows 11 look as the
+    /// 菜单样式: the menu of an icon, the fence menu and the tray menu compact, as Windows draws
+    /// its classic menus (the default), or in the look of Windows 11's own menus. 0.5.4, the first version with the setting, had the Windows 11 look as the
     /// default and saved it into every file: `windows11` in a file that 0.5.4 saved is read as
     /// `compact`, once.
     #[serde(default)]
@@ -334,8 +333,7 @@ pub struct Settings {
     /// 「在此显示文件夹…」 buttons at its corner.
     #[serde(default = "default_true")]
     pub offer_new_fence: bool,
-    /// 「新建栅栏」 stands in the menu of Windows' bare desktop while PecoFence runs (not in the
-    /// Store edition).
+    /// 「新建栅栏」 stands in the menu of Windows' bare desktop while PecoFence runs.
     #[serde(default = "default_true")]
     pub desktop_menu_new_fence: bool,
     /// 预览桌面 (Win+逗号) 时保持栅栏可见: the fences stay while Windows' desktop peek hides the
@@ -782,8 +780,7 @@ pub enum MenuColor {
     Dark,
 }
 
-/// 菜单样式. The item menu is Windows' classic menu in both: most of its entries are Windows'
-/// and other programs'. So are all menus on Windows 10 and under a high-contrast theme.
+/// 菜单样式. On Windows 10 and under a high-contrast theme all menus are compact.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -791,7 +788,8 @@ pub enum MenuStyle {
     /// 紧凑. The menus Windows draws: the compact ones of every version before 0.5.2.
     #[default]
     Compact,
-    /// Rows 32 DIPs tall with a rounded highlight, as Windows 11 draws its own menus.
+    /// Rows 32 DIPs tall with a rounded highlight, and buttons side by side for 剪切, 复制,
+    /// 重命名, 共享 and 删除 in the menu of an icon, as Windows 11 draws its own menus.
     Windows11,
 }
 
@@ -964,6 +962,15 @@ impl RollSpeed {
     }
 }
 
+/// (Out of range the nearest value, as `idle_opacity_in_range`.)
+fn dock_wait_in_range<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(f64::deserialize(d)?.clamp(0.0, 2000.0) as u32)
+}
+
+fn dock_slide_in_range<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(f64::deserialize(d)?.clamp(50.0, 1000.0) as u32)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", default)]
@@ -992,6 +999,13 @@ pub struct RollUpSettings {
     /// How long the animation of a fence that opens or rolls up takes (feedback #280).
     #[serde(default)]
     pub roll_speed: RollSpeed,
+    /// How long the pointer rests on the strip of a fence docked at the side of the screen
+    /// before the fence slides out (ms, 0 to 2000).
+    #[serde(deserialize_with = "dock_wait_in_range")]
+    pub dock_wait_ms: u32,
+    /// How long it slides out (ms, 50 to 1000); back it takes half of that, but at least 83 ms.
+    #[serde(deserialize_with = "dock_slide_in_range")]
+    pub dock_slide_ms: u32,
     /// Draw the title (and tabs) only while the mouse is over the fence; a fence's
     /// `appearance.titleOnHover` overrides it.
     #[serde(default)]
@@ -1028,6 +1042,8 @@ impl Default for RollUpSettings {
             click_to_expand: false,
             hover_speed: HoverSpeed::Normal,
             roll_speed: RollSpeed::Normal,
+            dock_wait_ms: 100,
+            dock_slide_ms: 100,
             title_on_hover: false,
             hide_inactive_scrollbar: false,
             push_neighbors: true,
@@ -4035,6 +4051,25 @@ mod tests {
         let back: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(back.roll_up.roll_speed.time(open), 2 * open);
         assert_eq!(RollSpeed::Fast.time(2 * open), open);
+    }
+
+    /// The two times of docked fences: missing in a file from before them, and edited by hand.
+    #[test]
+    fn dock_times_missing_or_out_of_range() {
+        let read = |wait: Option<f64>, slide: Option<f64>| {
+            let mut json = serde_json::to_value(Settings::default()).unwrap();
+            let roll_up = json["rollUp"].as_object_mut().unwrap();
+            for (key, value) in [("dockWaitMs", wait), ("dockSlideMs", slide)] {
+                roll_up.remove(key);
+                roll_up.extend(value.map(|v| (key.to_string(), v.into())));
+            }
+            let s: Settings = serde_json::from_value(json).unwrap();
+            (s.roll_up.dock_wait_ms, s.roll_up.dock_slide_ms)
+        };
+        assert_eq!(read(None, None), (100, 100));
+        assert_eq!(read(Some(0.0), Some(150.0)), (0, 150));
+        assert_eq!(read(Some(-5.0), Some(0.0)), (0, 50));
+        assert_eq!(read(Some(1e9), Some(1e9)), (2000, 1000));
     }
 
     /// Settings from before `rollUp.hideCountAndChevron` keep the count and chevron; the switch

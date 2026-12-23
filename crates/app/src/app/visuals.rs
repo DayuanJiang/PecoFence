@@ -40,6 +40,7 @@ pub(super) fn theme_for(
     };
     if corners == pecofence_core::FenceCorners::Square {
         theme.corner_radius = 0.0;
+        theme.strip_radius = 0.0;
     }
     theme
 }
@@ -183,8 +184,8 @@ pub(super) fn apply_menu_colors(menu: pecofence_core::MenuColor, mode: ThemeMode
     tray::set_dark_menus(dark);
 }
 
-/// 菜单样式: the fence menu and the tray menu in Windows 11's look or as Windows' classic menus,
-/// from the next menu that opens. `reason`: what keeps them classic whatever the setting says.
+/// 菜单样式: the menus in Windows 11's look or as Windows' classic menus, from the next menu that
+/// opens. `reason`: what keeps them classic whatever the setting says.
 pub(super) fn apply_menu_style(style: pecofence_core::MenuStyle) {
     let reason = pecofence_platform::menu_w11::forced_classic().unwrap_or("none");
     tracing::info!(?style, reason, "menu style set");
@@ -2353,6 +2354,7 @@ mod ready_theme_tests {
                 assert_eq!(square.corner_radius, 0.0);
                 let rounded_again = Theme {
                     corner_radius: radius,
+                    strip_radius: 8.0,
                     ..square
                 };
                 assert_eq!(rounded_again, round);

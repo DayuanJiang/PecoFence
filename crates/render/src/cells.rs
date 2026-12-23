@@ -378,7 +378,7 @@ impl FenceChrome {
         cells: &[ScriptCellDraw<'_>],
         laid: &CellsLaid,
         pointer: (&[((usize, usize), f32)], Option<(usize, usize)>),
-        (bitmaps, halo): (&RefCell<crate::bitmaps::BitmapCache>, Option<&(Brush, f32)>),
+        (bitmaps, halo): (&RefCell<crate::bitmaps::BitmapCache>, Option<ToolEdge>),
         (painted, clip, parent): (&mut Records, u16, Option<u32>),
     ) -> Result<()> {
         let primary = session.create_solid_brush(theme.text_primary)?;
@@ -621,16 +621,16 @@ impl FenceChrome {
                     let icon = is_icon_text(cell.text);
                     let top = ty + (line_h - layout.metrics().height) / 2.0;
                     let at = Vector2::new(text_x, if icon { top } else { ty });
+                    let format = if cell.bold {
+                        &tt.bold
+                    } else if icon {
+                        &tt.icon
+                    } else {
+                        &tt.body
+                    };
+                    let text = shown.as_deref().unwrap_or(cell.text);
                     if cell.blur {
                         // Blurred until the pointer is on it (a password in a clipboard history).
-                        let format = if cell.bold {
-                            &tt.bold
-                        } else if icon {
-                            &tt.icon
-                        } else {
-                            &tt.body
-                        };
-                        let text = shown.as_deref().unwrap_or(cell.text);
                         let color = cell.color.unwrap_or(theme.text_primary);
                         let reveal = fade_of(hover, (row, c));
                         self.draw_text_blurred(session, layout, text, format, at, color, reveal)?;
@@ -639,10 +639,8 @@ impl FenceChrome {
                     // Text in the fence's own colour gets its halo, as a plain row's does (a
                     // command's label stands on its plate and has none).
                     let plated = cell.clickable && cell.shape == CellShape::Command;
-                    if let (Some((halo, down)), None, false) =
-                        (halo.filter(|_| !plated), &own, icon)
-                    {
-                        session.draw_text_layout(Vector2::new(at.x, at.y + down), layout, halo);
+                    if let (Some(halo), None, false) = (halo.filter(|_| !plated), &own, icon) {
+                        self.draw_edge(session, halo, layout, text, format, at);
                     }
                     session.draw_text_layout_color(at, layout, own.as_ref().unwrap_or(&primary));
                 }

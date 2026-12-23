@@ -6,14 +6,15 @@ use crate::backdrop::Image;
 use crate::bitmaps::BitmapCache;
 use crate::control_look as look;
 use crate::gpu_bindings as b;
-use crate::name_pictures::{Drawn, NamePictures, NameText, halo_ways};
+use crate::name_pictures::{Drawn, NameEdge, NamePictures, NameText, halo_ways};
 use crate::painted::{PaintClip, Part, Records};
 use crate::panel::Clip;
 use crate::text::TextLayouts;
-use crate::text_shadow::TextShadows;
+use crate::text_shadow::{TextShadow, TextShadows};
 use crate::theme::{TextFx, Theme, font_display, font_small, font_text, lerp, with_alpha};
 use pecofence_platform::shell::CloudMark;
 use pecofence_plugin_host::view::{Canvas, Chart, Span};
+use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell};
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
@@ -378,11 +379,6 @@ pub struct RowsDraw<'a> {
     pub insert_caret_alpha: f32,
     /// 0 = accent selection (active window), 1 = neutral grey (another window is active).
     pub selection_inactive: f32,
-    /// Window position (DIPs) of the surface's top-left corner: the left tab column's width
-    /// and the title row's height (0 beside a left tab column). The glass behind the text is
-    /// sampled in window coordinates.
-    pub origin_x: f32,
-    pub origin_y: f32,
     /// The rows end here (surface DIPs): 「调整大小时按整行整列对齐」 leaves the height under
     /// the whole rows empty. `f32::INFINITY` = the surface's bottom.
     pub rows_bottom: f32,
@@ -504,7 +500,11 @@ pub struct StripLook {
     pub open: bool,
     /// The strip lies at the right edge of the screen; its corners there are square.
     pub right: bool,
-    pub square: bool,
+}
+
+/// Stands upright in a name that runs from top to bottom: Chinese, Japanese, Korean.
+fn upright(c: char) -> bool {
+    c >= '\u{2E80}'
 }
 
 /// How far down a title row at the bottom is drawn, in DIPs: a whole number of device pixels,
@@ -1321,35 +1321,21 @@ fn header_foreground(
         ..
     } = backdrop
     {
-        // A fully transparent fence (its captions have the halo; on Liquid Glass nothing
-        // else sets it) in a theme file whose glass has a tint of its own: the header keeps
-        // the fence's own pick, the wallpaper while the plate is hidden and the plate while
-        // it shows, as the content does. The sample under a control is of the tinted glass,
-        // which is not drawn while the plate is hidden: an ink picked from it was white on a
-        // white wallpaper in dark mode. The built-in glass has no tint, so its sample is the
-        // wallpaper itself and each control goes on picking its own ink.
-        let tinted = theme.material.color.a > 0.0 || theme.material.luminosity_opacity > 0.0;
-        if theme.text_halo && tinted {
-            return *theme;
+        // One text colour for the whole fence. Under a thick veil (「更厚实」) the shown tab's
+        // lens is lighter or darker than the plate (`lens_opacity`): there each picks its own.
+        let mut material = material.borrow_mut();
+        material.keep_lens(key);
+        if opacity > 1.0 {
+            let area = [
+                rect[0] + (area.left * scale).round() as i32,
+                rect[1] + (area.top * scale).round() as i32,
+                (area.width() * scale).round().max(1.0) as i32,
+                (area.height() * scale).round().max(1.0) as i32,
+            ];
+            return material
+                .control_foreground(key, *theme, wallpaper, area, opacity, tint, live.as_ref())
+                .with_label_color(theme.label_color);
         }
-        // A fixed 「文字颜色」 keeps its text; the sample still keeps the lens warm.
-        return material
-            .borrow_mut()
-            .control_foreground(
-                key,
-                *theme,
-                wallpaper,
-                [
-                    rect[0] + (area.left * scale).round() as i32,
-                    rect[1] + (area.top * scale).round() as i32,
-                    (area.width() * scale).round().max(1.0) as i32,
-                    (area.height() * scale).round().max(1.0) as i32,
-                ],
-                opacity,
-                tint,
-                live.as_ref(),
-            )
-            .with_label_color(theme.label_color);
     }
     *theme
 }
@@ -1410,7 +1396,15 @@ fn draw_plate(
             // built for the height it ends at and stretched.
             let inset = (plate_top * scale).round() as i32;
             let folded = ((height - outer.height()) * scale).round() as i32;
-            let lens = [rect[0], rect[1] + inset, rect[2], (rect[3] - folded).max(1)];
+            // (The lens of a strip reaches beyond the edge of the screen too: no rim there.)
+            let out = ((shape.left - outer.left) * scale).round() as i32;
+            let wide = rect[2] + ((shape.width() - outer.width()) * scale).round() as i32;
+            let lens = [
+                rect[0] + out,
+                rect[1] + inset,
+                wide,
+                (rect[3] - folded).max(1),
+            ];
             let rest_h = (rect[3] - (rest_top * scale).round() as i32).max(1);
             material.borrow_mut().set_lens(theme.lens);
             let result = material.borrow_mut().draw(
@@ -1419,7 +1413,7 @@ fn draw_plate(
                 wallpaper,
                 lens,
                 rest_h,
-                inset as f32,
+                Vector2::new(out as f32, inset as f32),
                 scale,
                 radius,
                 opacity.min(1.0) * plate_a,
@@ -1648,107 +1642,57 @@ fn draw_plate(
 impl StripLook {
     /// `r` with its square corners `by` beyond the screen's edge, where the surface cuts them.
     fn squared(&self, r: Rect, by: f32) -> Rect {
-        let by = if self.square { by } else { 0.0 };
         let left = if self.right { 0.0 } else { by };
         Rect::from_xywh(r.left - left, r.top, r.width() + by, r.height())
     }
 }
 
-/// Halo under a caption drawn in `ink` straight over wallpaper (Liquid Glass labels, a fully
-/// transparent plate): the theme file's for that text, else a dark rim under light text and a
-/// light one under dark text (`soft`: the lighter halo of list and details rows).
-fn halo_color(theme: &Theme, ink: ColorF, alpha: f32, soft: bool) -> ColorF {
-    if let Some(c) = theme.text_fx(ink).halo {
-        return with_alpha(c, alpha);
+/// What a text in `ink` at `alpha` is drawn over: light text the shadow Windows gives the names
+/// of its desktop icons, dark text nothing (nor a light title of its own on a light plate). A
+/// theme file's own halo and shadow take that place: the halo in its colour, else dark under
+/// light text and light under dark text (`soft`: fainter, in list and details rows).
+fn text_edge(theme: &Theme, ink: ColorF, alpha: f32, soft: bool) -> NameEdge {
+    let light = ink.r > 0.5;
+    let fx = theme.text_fx(ink);
+    if fx == TextFx::NONE {
+        return NameEdge {
+            halo: None,
+            shadow: (light && theme.text_primary.r > 0.5).then(|| TextShadow::windows(alpha)),
+        };
     }
-    let (dark, light) = if soft { (0.28, 0.28) } else { (0.38, 0.55) };
-    if ink.r > 0.5 {
-        ColorF::new(0.0, 0.0, 0.0, dark * alpha)
-    } else {
-        ColorF::new(1.0, 1.0, 1.0, light * alpha)
-    }
-}
-
-/// The halo of a note's lines and a script's rows in a fence that has it (`Theme::text_halo`:
-/// part of its plate is weak for its text), as a list row has it: the line once more in the
-/// soft halo colour, one device pixel lower. The brush and that offset in DIPs; None without
-/// the halo.
-fn tool_halo(
-    session: &DrawingSession<'_>,
-    theme: &Theme,
-    scale: f32,
-) -> Result<Option<(Brush, f32)>> {
-    if !theme.text_halo {
-        return Ok(None);
-    }
-    let brush = session.create_solid_brush(halo_color(theme, theme.text_primary, 1.0, true))?;
-    Ok(Some((brush, 1.0 / scale.max(1.0))))
-}
-
-/// The halo brush of captions straight over wallpaper, recoloured per caption by
-/// [`Legible::fx`].
-struct Legible {
-    halo: Brush,
-}
-
-/// What one caption straight over wallpaper is drawn over: the halo (its brush, in the
-/// caption's halo colour, and the outline width) and a theme file's soft shadow.
-#[derive(Clone, Copy)]
-struct CaptionFx<'a> {
-    halo: Option<(&'a Brush, f32)>,
-    shadow: Option<TextShadow>,
-}
-
-#[derive(Clone, Copy)]
-struct TextShadow {
-    color: ColorF,
-    blur: f32,
-    offset: f32,
-}
-
-impl Legible {
-    fn new(session: &DrawingSession<'_>) -> Result<Self> {
-        Ok(Self {
-            halo: session.create_solid_brush(ColorF::TRANSPARENT)?,
-        })
-    }
-
-    /// The halo and shadow of a caption in `ink` at `alpha` (`soft`: a list or details row).
-    fn fx(&self, theme: &Theme, ink: ColorF, alpha: f32, soft: bool) -> CaptionFx<'_> {
-        let fx = theme.text_fx(ink);
-        let width = fx.halo_width.unwrap_or(TextFx::HALO_WIDTH);
-        let halo = (width > 0.0).then(|| {
-            self.halo.set_color(halo_color(theme, ink, alpha, soft));
-            (&self.halo, width)
-        });
-        let shadow = fx.shadow.map(|c| TextShadow {
+    let halo = fx.halo.unwrap_or(match (light, soft) {
+        (true, false) => ColorF::new(0.0, 0.0, 0.0, 0.38),
+        (true, true) => ColorF::new(0.0, 0.0, 0.0, 0.28),
+        (false, false) => ColorF::new(1.0, 1.0, 1.0, 0.55),
+        (false, true) => ColorF::new(1.0, 1.0, 1.0, 0.28),
+    });
+    let width = fx.halo_width.unwrap_or(TextFx::HALO_WIDTH);
+    NameEdge {
+        halo: (width > 0.0).then(|| (with_alpha(halo, alpha), width)),
+        shadow: fx.shadow.map(|c| TextShadow {
             color: with_alpha(c, alpha),
-            blur: fx.shadow_blur.unwrap_or(TextFx::SHADOW_BLUR),
-            offset: fx.shadow_offset.unwrap_or(TextFx::SHADOW_OFFSET),
-        });
-        CaptionFx { halo, shadow }
+            soft: Some((
+                fx.shadow_blur.unwrap_or(TextFx::SHADOW_BLUR),
+                fx.shadow_offset.unwrap_or(TextFx::SHADOW_OFFSET),
+            )),
+            passing: false,
+            moving: false,
+        }),
     }
 }
 
-/// The halo under text that is already laid out and sits straight on the wallpaper: a note's,
-/// a script fence's or a clock's on a fully transparent fence (`Theme::text_halo`), where
-/// titles and item names have it. The outline `draw_caption` gives a title, in the halo
-/// colour for `ink`; the text is drawn over it afterwards.
-fn draw_layout_halo(
-    session: &DrawingSession<'_>,
-    theme: &Theme,
-    legible: Option<&Legible>,
-    layout: &TextLayout,
-    at: Vector2,
-    ink: ColorF,
-) {
-    let Some(legible) = legible else {
-        return;
-    };
-    if let Some((halo, width)) = legible.fx(theme, ink, 1.0, false).halo {
-        for (dx, dy) in [(-width, 0.0), (width, 0.0), (0.0, -width), (0.0, width)] {
-            session.draw_text_layout(Vector2::new(at.x + dx, at.y + dy), layout, halo);
+/// [`text_edge`] of the texts of a note, a script or a clock, and how far below the text a
+/// theme file's halo goes (`draw_edge`). None on a backing, which makes the text read.
+#[derive(Clone, Copy)]
+struct ToolEdge(NameEdge, Option<f32>);
+
+impl ToolEdge {
+    fn of(theme: &Theme, below: Option<f32>) -> Option<Self> {
+        let mut edge = text_edge(theme, theme.text_primary, 1.0, below.is_some());
+        if let Some(shadow) = &mut edge.shadow {
+            shadow.passing = true;
         }
+        (theme.backing.a <= 0.0).then_some(Self(edge, below))
     }
 }
 
@@ -1864,6 +1808,20 @@ pub struct ContentDraw<'a> {
     /// one part of a pixel, and a name in motion stands at another one in every frame, so
     /// each frame made new pictures and none was used twice (`name_pictures`).
     pub names_as_text: bool,
+    /// Icons are gliding: the shadows of the names go by whole pixels (`TextShadow::moving`).
+    pub gliding: bool,
+}
+
+impl ContentDraw<'_> {
+    /// Where the name of `cell` goes: as many lines as names have here, or `unfolded` ones.
+    fn label_rect(&self, cell: &ItemCell<'_>, unfolded: u32) -> Rect {
+        Rect::from_xywh(
+            cell.x + cell.label_inset,
+            cell.y + self.icon_top + self.icon_size + self.label_gap,
+            (cell.w - cell.label_inset * 2.0).max(1.0),
+            self.line_h * (unfolded as f32).max(f32::from(self.label_lines)),
+        )
+    }
 }
 
 /// See [`ContentDraw::corner_mark`]: its text, where it is (surface DIPs, as
@@ -1879,10 +1837,13 @@ pub struct CornerMark<'a> {
 const CORNER_MARK_H: f32 = 20.0;
 const CORNER_MARK_PAD: f32 = 8.0;
 
-/// How far outside its rectangle a cell may leave ink (DIPs): the keyboard ring, and the halo
-/// and soft shadow of its name, which a theme file can make as wide as 3 + 4 + three times 8.
+/// How far outside its rectangle a cell may leave ink (DIPs): the keyboard ring, and the soft
+/// shadow of its name or a theme file's edge, which can be as wide as 3 + 4 + three times 8.
 pub fn cell_ink_margin(theme: &Theme) -> f32 {
     let reach = |fx: &TextFx| {
+        if *fx == TextFx::NONE {
+            return TextShadow::windows(1.0).reach();
+        }
         let shadow = fx.shadow.map_or(0.0, |_| {
             fx.shadow_offset.unwrap_or(TextFx::SHADOW_OFFSET)
                 + 3.0 * fx.shadow_blur.unwrap_or(TextFx::SHADOW_BLUR)
@@ -2006,8 +1967,6 @@ struct StateBrushes {
     /// fading in cost no brush allocations per frame.
     scratch_a: Brush,
     scratch_b: Brush,
-    /// The label halo over wallpaper (Liquid Glass, text_halo), recoloured per cell.
-    legible: Legible,
 }
 
 impl StateBrushes {
@@ -2020,7 +1979,6 @@ impl StateBrushes {
             focus_inner: session.create_solid_brush(theme.focus_inner)?,
             scratch_a: session.create_solid_brush(theme.text_primary)?,
             scratch_b: session.create_solid_brush(theme.text_secondary)?,
-            legible: Legible::new(session)?,
         })
     }
 
@@ -2565,9 +2523,7 @@ fn test_text_font(size: f32) {
 }
 
 impl FenceChrome {
-    /// Draws `text` in `rect` over what `fx` gives a caption straight on wallpaper: a theme's
-    /// soft shadow, then the halo outline (¾ DIP four ways built in; eight ways when a theme
-    /// makes it wider than a DIP).
+    /// Draws `text` in `rect` over its `edge` ([`text_edge`]).
     fn draw_caption(
         &self,
         session: &DrawingSession<'_>,
@@ -2575,7 +2531,23 @@ impl FenceChrome {
         format: &TextFormat,
         rect: &Rect,
         brush: &Brush,
-        fx: Option<CaptionFx<'_>>,
+        edge: NameEdge,
+    ) {
+        self.draw_row_text(session, text, format, rect, brush, edge, None);
+    }
+
+    /// [`Self::draw_caption`] of a list or details row: a theme file's halo is one copy `below`
+    /// the text.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_row_text(
+        &self,
+        session: &DrawingSession<'_>,
+        text: &str,
+        format: &TextFormat,
+        rect: &Rect,
+        brush: &Brush,
+        edge: NameEdge,
+        below: Option<f32>,
     ) {
         // Shaped once for all passes and kept for the next frames: `draw_text` lays the text
         // out anew on every call.
@@ -2583,47 +2555,60 @@ impl FenceChrome {
             session.draw_text(text, format, rect, brush);
             return;
         };
-        let Some(fx) = fx.filter(|f| f.halo.is_some() || f.shadow.is_some()) else {
-            session.draw_text_layout(Vector2::new(rect.left, rect.top), &layout, brush);
-            return;
-        };
-        if let Some(shadow) = fx.shadow {
-            self.draw_text_shadow(session, &layout, text, format, rect, shadow);
-        }
-        if let Some((halo, width)) = fx.halo {
-            let (ways, n) = halo_ways(width);
-            for (dx, dy) in &ways[..n] {
-                let at = Vector2::new(rect.left + dx, rect.top + dy);
-                session.draw_text_layout(at, &layout, halo);
-            }
-        }
-        session.draw_text_layout(Vector2::new(rect.left, rect.top), &layout, brush);
+        let at = Vector2::new(rect.left, rect.top);
+        self.draw_edge(session, ToolEdge(edge, below), &layout, text, format, at);
+        session.draw_text_layout(at, &layout, brush);
     }
 
-    /// A list or details row's text over wallpaper: a theme's soft shadow, then the halo as a
-    /// copy `spread` below the text.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_legible_text(
+    /// The edge of `text` (laid out as `layout`), which is drawn at `at` afterwards: the shadow,
+    /// then a theme file's halo (four ways; eight when it is wider than a DIP; or one copy as
+    /// far below as the edge says).
+    fn draw_edge(
         &self,
         session: &DrawingSession<'_>,
+        ToolEdge(edge, below): ToolEdge,
+        layout: &TextLayout,
         text: &str,
+        format: &TextFormat,
+        at: Vector2,
+    ) {
+        if let Some(shadow) = edge.shadow
+            && let Ok(mut shadows) = self.text_shadows.try_borrow_mut()
+        {
+            let caption = NameText {
+                layout,
+                text,
+                format,
+            };
+            shadows.draw(session, caption, at, shadow);
+        }
+        if let Some((color, width)) = edge.halo
+            && let Ok(halo) = session.create_solid_brush(color)
+        {
+            let (mut ways, mut n) = halo_ways(width);
+            if let Some(below) = below {
+                (ways[0], n) = ((0.0, below), 1);
+            }
+            for (dx, dy) in &ways[..n] {
+                session.draw_text_layout(Vector2::new(at.x + dx, at.y + dy), layout, &halo);
+            }
+        }
+    }
+
+    /// A glyph of the title row or the tab column, over the edge the title beside it has.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_glyph(
+        &self,
+        session: &DrawingSession<'_>,
+        theme: &Theme,
+        glyph: &str,
         format: &TextFormat,
         rect: &Rect,
         brush: &Brush,
-        fx: Option<CaptionFx<'_>>,
-        spread: f32,
+        alpha: f32,
     ) {
-        let Ok(layout) = self.layout(text, format, rect) else {
-            session.draw_text(text, format, rect, brush);
-            return;
-        };
-        if let Some(shadow) = fx.and_then(|f| f.shadow) {
-            self.draw_text_shadow(session, &layout, text, format, rect, shadow);
-        }
-        if let Some((halo, _)) = fx.and_then(|f| f.halo) {
-            session.draw_text_layout(Vector2::new(rect.left, rect.top + spread), &layout, halo);
-        }
-        session.draw_text_layout(Vector2::new(rect.left, rect.top), &layout, brush);
+        let edge = text_edge(theme, theme.text_primary, alpha, false);
+        self.draw_caption(session, glyph, format, rect, brush, edge);
     }
 
     /// `text` shortened to `max_width` with an ellipsis, as worked out for an earlier frame.
@@ -2690,28 +2675,6 @@ impl FenceChrome {
             true => self.fit_width(text, format, (width - over).max(1.0)),
             false => shown,
         })
-    }
-
-    /// A theme's soft shadow under `text` (laid out as `layout` in `rect`), from its mask.
-    fn draw_text_shadow(
-        &self,
-        session: &DrawingSession<'_>,
-        layout: &TextLayout,
-        text: &str,
-        format: &TextFormat,
-        rect: &Rect,
-        shadow: TextShadow,
-    ) {
-        self.text_shadows.borrow_mut().draw(
-            session,
-            layout,
-            text,
-            format,
-            Vector2::new(rect.left, rect.top),
-            shadow.blur,
-            shadow.offset,
-            shadow.color,
-        );
     }
 
     /// Drawing has gone quiet: lets go of what only new text shadows and new pictures of
@@ -3257,13 +3220,11 @@ impl FenceChrome {
     fn draw_count_capsule(
         &self,
         session: &DrawingSession<'_>,
-        theme: &Theme,
         foreground: &Theme,
         count: &str,
         width: f32,
         title_h: f32,
         alpha: f32,
-        legible: Option<&Legible>,
     ) -> Result<()> {
         let r = self.count_capsule_box(count, width, title_h);
         // The capsule is the number's ground. Under a light number it is a dark wash, so the
@@ -3279,7 +3240,7 @@ impl FenceChrome {
         let fill = session.create_solid_brush(with_alpha(wash, alpha))?;
         session.fill_rounded_rect(&RoundedRect::uniform(r, COUNT_CAPSULE_H * 0.5), &fill);
         let ink = session.create_solid_brush(with_alpha(foreground.text_secondary, alpha))?;
-        let fx = legible.map(|l| l.fx(theme, foreground.text_secondary, alpha, false));
+        let fx = text_edge(foreground, foreground.text_secondary, alpha, false);
         self.draw_caption(session, count, &self.badge_format, &r, &ink, fx);
         Ok(())
     }
@@ -3302,7 +3263,8 @@ impl FenceChrome {
         let r = Rect::from_xywh(x + 8.0, title_h * 0.5 - 2.0, 12.0, 12.0);
         let center = Vector2::new(r.left + 6.0, r.top + 6.0);
         let layer = push_cut_out(session, slot, center, 7.5)?;
-        session.draw_text("\u{E8B7}", &self.title_glyph_format, &slot, folder);
+        let glyph = &self.title_glyph_format;
+        self.draw_glyph(session, theme, "\u{E8B7}", glyph, &slot, folder, alpha);
         pop_strip_fade(session, layer);
         // `theme` is the title's foreground: the magnifier takes the accent as a link does,
         // in the shade that goes with the text picked for the plate.
@@ -3392,7 +3354,6 @@ impl FenceChrome {
         tag: (&str, &str, &str),
         title_count: Option<&str>,
         alpha: f32,
-        legible: Option<&Legible>,
     ) -> Result<()> {
         let Some(fit) = self.filter_tag_fit(width, title_h, tag, title_count) else {
             return Ok(());
@@ -3404,7 +3365,7 @@ impl FenceChrome {
         // The accent in the shade that goes with the title's colour: the dark mode's light one
         // could not be read on a light plate.
         let ink = foreground.link_ink();
-        let accent_fx = || legible.map(|l| l.fx(theme, ink, alpha, false));
+        let accent_edge = text_edge(foreground, ink, alpha, false);
         let tint = session.create_solid_brush(with_alpha(theme.accent, 0.14 * alpha))?;
         session.fill_rounded_rect(&RoundedRect::uniform(r, TAG_H * 0.5), &tint);
         let accent = session.create_solid_brush(with_alpha(ink, alpha))?;
@@ -3427,7 +3388,7 @@ impl FenceChrome {
                 &self.badge_format,
                 &chip,
                 &accent,
-                accent_fx(),
+                accent_edge,
             );
         }
         let text_x = r.left + 22.0 + kind_w;
@@ -3438,7 +3399,7 @@ impl FenceChrome {
             &self.tag_format,
             &Rect::from_xywh(text_x, r.top, text_w + 2.0, TAG_H),
             &accent,
-            accent_fx(),
+            accent_edge,
         );
         if !count.is_empty() {
             let cw = crate::text::measure_width(count, &self.count_format);
@@ -3449,7 +3410,7 @@ impl FenceChrome {
                 &self.count_format,
                 &Rect::from_xywh(text_x + text_w + gap, r.top, cw + 2.0, TAG_H),
                 &dim,
-                legible.map(|l| l.fx(theme, foreground.text_secondary, alpha, false)),
+                text_edge(foreground, foreground.text_secondary, alpha, false),
             );
         }
         // Cancel (E711): a click clears the filter.
@@ -3782,13 +3743,13 @@ impl FenceChrome {
         } else {
             Rect::from_xywh(0.0, plate_top, width, height - plate_top)
         };
-        // (A square corner takes no width: the strip of a docked fence has room for whole ones.)
-        let round_w =
-            (style.strip).map_or(width, |s| s.squared(outer, theme.corner_radius).width());
-        let radius = theme
-            .corner_radius
-            .min(round_w.min(outer.height()) * 0.5)
-            .max(0.0);
+        let radius = if style.strip.is_some() {
+            theme.strip_radius
+        } else {
+            (theme.corner_radius)
+                .min(width.min(outer.height()) * 0.5)
+                .max(0.0)
+        };
         // Title-row reveal ("title on hover"); a rolled fence always shows its title row.
         let title_a = if rolled_up {
             1.0
@@ -3898,11 +3859,6 @@ impl FenceChrome {
             );
         }
         if column {
-            let legible = if theme.text_halo {
-                Some(Legible::new(session)?)
-            } else {
-                None
-            };
             self.draw_tab_list(
                 session,
                 &backdrop,
@@ -3912,7 +3868,6 @@ impl FenceChrome {
                 style.tint,
                 tabs,
                 pill,
-                legible.as_ref(),
                 style.tab_rail,
                 height,
                 1.0 - roll_t.clamp(0.0, 1.0),
@@ -3987,12 +3942,6 @@ impl FenceChrome {
             opacity,
             style.tint,
         );
-        // Captions over bare wallpaper (a fully transparent plate) get a halo.
-        let legible = if theme.text_halo {
-            Some(Legible::new(session)?)
-        } else {
-            None
-        };
         // The fence's own 「标题颜色」, else the theme's title colour, else the text colour.
         let title_ink = style
             .title_color
@@ -4221,11 +4170,15 @@ impl FenceChrome {
                     ta
                 };
                 let brush = session.create_solid_brush(with_alpha(color, ca))?;
-                let fx = legible.as_ref().map(|l| l.fx(theme, color, ca, false));
+                let fx = text_edge(&foreground, color, ca, false);
+                let glyph = |glyph: &str, slot: &Rect, brush: &Brush| {
+                    let format = &self.title_glyph_format;
+                    self.draw_glyph(session, &foreground, glyph, format, slot, brush, ca);
+                };
                 if tab.desktop_icon {
                     let slot =
                         Rect::from_xywh(caption_x - TAB_ICON_W - 2.0, 0.0, TAB_ICON_W, title_h);
-                    session.draw_text(DESKTOP_GLYPH, &self.title_glyph_format, &slot, &brush);
+                    glyph(DESKTOP_GLYPH, &slot, &brush);
                 }
                 if tab.folder_icon {
                     let slot = Rect::from_xywh(caption_x - icon_w - 2.0, 0.0, TAB_ICON_W, title_h);
@@ -4244,14 +4197,14 @@ impl FenceChrome {
                             },
                             ca,
                         ))?;
-                        session.draw_text("\u{E74A}", &self.title_glyph_format, &slot, &ink);
+                        glyph("\u{E74A}", &slot, &ink);
                     } else {
                         // At the root the shown tab's glyph opens the folder in Explorer.
                         if tab.active {
                             let box_r = glyph_up_square(tab_glyph_centre(caption_x), title_h);
                             draw_up_box_fill(session, &backdrop, theme, scale, box_r, state, ta)?;
                         }
-                        session.draw_text("\u{E8B7}", &self.title_glyph_format, &slot, &brush);
+                        glyph("\u{E8B7}", &slot, &brush);
                     }
                 }
                 self.draw_caption(
@@ -4300,15 +4253,20 @@ impl FenceChrome {
                 // fading in on hover, SubtleFillColorTertiary + tertiary glyph while pressed.
                 let box_r = TitleDeco::up_box(title_h);
                 draw_up_box_fill(session, &backdrop, theme, scale, box_r, state, title_a)?;
-                session.draw_text(
+                let brush = if state.up_pressed {
+                    &tertiary
+                } else {
+                    &secondary
+                };
+                let format = &self.glyph_format;
+                self.draw_glyph(
+                    session,
+                    &foreground,
                     "\u{E74A}",
-                    &self.glyph_format,
+                    format,
                     &box_r,
-                    if state.up_pressed {
-                        &tertiary
-                    } else {
-                        &secondary
-                    },
+                    brush,
+                    swap_a,
                 );
             }
             // The folder glyph travels with the title to the chosen alignment; a separate up
@@ -4323,6 +4281,10 @@ impl FenceChrome {
                 deco,
                 title_reserve,
             );
+            let glyph = |glyph: &str, slot: &Rect, brush: &Brush| {
+                let format = &self.title_glyph_format;
+                self.draw_glyph(session, &foreground, glyph, format, slot, brush, swap_a);
+            };
             if deco.folder_icon {
                 // Folder glyph (E8B7) aligned with the title baseline. Inside a subfolder it is
                 // the up button (E74A), as in a folder tab; at the root it opens the folder in
@@ -4343,13 +4305,12 @@ impl FenceChrome {
                 } else {
                     let box_r = glyph_up_square(x + 8.0, title_h);
                     draw_up_box_fill(session, &backdrop, theme, scale, box_r, state, title_a)?;
-                    session.draw_text(
+                    glyph(
                         if deco.up_button {
                             "\u{E74A}"
                         } else {
                             "\u{E8B7}"
                         },
-                        &self.title_glyph_format,
                         &slot,
                         if state.up_pressed {
                             &tertiary
@@ -4362,12 +4323,10 @@ impl FenceChrome {
             }
             if deco.desktop_icon {
                 let slot = Rect::from_xywh(x - 2.0, 0.0, 20.0, title_h);
-                session.draw_text(DESKTOP_GLYPH, &self.title_glyph_format, &slot, &secondary);
+                glyph(DESKTOP_GLYPH, &slot, &secondary);
                 x += TitleDeco::ICON_W;
             }
-            let fx = legible
-                .as_ref()
-                .map(|l| l.fx(theme, title_ink, swap_a, false));
+            let fx = text_edge(&foreground, title_ink, swap_a, false);
             self.draw_caption(
                 session,
                 &fitted,
@@ -4381,25 +4340,15 @@ impl FenceChrome {
                 text.set_color(with_alpha(title_ink, title_a));
                 secondary.set_color(with_alpha(foreground.text_secondary, title_a));
             }
-            // The capsule's and the tag's texts get a halo as the title does, and on Liquid
-            // Glass too (their washes are faint over a bright or busy wallpaper).
-            let chip_legible = if legible.is_none() && theme.liquid_glass {
-                Some(Legible::new(session)?)
-            } else {
-                None
-            };
-            let chip_legible = legible.as_ref().or(chip_legible.as_ref());
             // 智能栅栏: the number of files shown, in its capsule at the right end.
             if let Some(count) = title_count {
                 self.draw_count_capsule(
                     session,
-                    theme,
                     &foreground,
                     count,
                     width - end_w,
                     title_h,
                     title_a,
-                    chip_legible,
                 )?;
             }
             if let Some(tag) = filter_tag {
@@ -4412,7 +4361,6 @@ impl FenceChrome {
                     tag,
                     title_count,
                     title_a,
-                    chip_legible,
                 )?;
             }
         }
@@ -4430,9 +4378,7 @@ impl FenceChrome {
                 header_foreground(&backdrop, theme, 6, count_rect, scale, opacity, style.tint);
             let count =
                 session.create_solid_brush(with_alpha(foreground.text_tertiary, count_a))?;
-            let fx = legible
-                .as_ref()
-                .map(|l| l.fx(theme, foreground.text_tertiary, count_a, false));
+            let fx = text_edge(&foreground, foreground.text_tertiary, count_a, false);
             self.draw_caption(
                 session,
                 caption,
@@ -4492,9 +4438,10 @@ impl FenceChrome {
     /// each upright character, which else stand on each other without any.
     fn strip_text(&self, name: &str) -> (f32, String) {
         let mut text = String::new();
-        for c in name.trim().chars() {
+        let mut chars = name.trim().chars().peekable();
+        while let Some(c) = chars.next() {
             text.push(c);
-            if c >= '\u{2E80}' {
+            if upright(c) && chars.peek().is_some_and(|next| *next != ' ') {
                 text.push('\u{200A}');
             }
         }
@@ -4543,7 +4490,7 @@ impl FenceChrome {
         let pill = Rect::from_xywh(2.0, 2.0, width - 4.0, (height - 4.0).max(0.0));
         let brush = session.create_solid_brush(fill)?;
         session.fill_rounded_rect(
-            &RoundedRect::uniform(pill, header_control_radius(theme, pill)),
+            &RoundedRect::uniform(pill, theme.strip_radius * 0.5),
             &brush,
         );
         let area = Rect::from_xywh(0.0, DOCK_STRIP_PAD, width, height - 2.0 * DOCK_STRIP_PAD);
@@ -4561,15 +4508,22 @@ impl FenceChrome {
         }
         let (mut h, mut shown) = self.strip_text(name);
         let mut kept: Vec<char> = name.chars().collect();
+        // Arabic and Hebrew run from the bottom to the top here: their end, where the ellipsis
+        // belongs, is at the top (the mark after it says so).
+        let to_top = name.chars().any(|c| ('\u{590}'..'\u{900}').contains(&c));
+        let end = if to_top { "…\u{200F}" } else { "…" };
         while h > area.height() + 0.5 && kept.pop().is_some() {
-            (h, shown) = self.strip_text(&(kept.iter().collect::<String>() + "…"));
+            (h, shown) = self.strip_text(&(kept.iter().collect::<String>() + end));
         }
-        let legible = if theme.text_halo {
-            Some(Legible::new(session)?)
+        // Turned Latin and Cyrillic letters have their middle left of the line's.
+        let turned = !to_top && !name.chars().any(upright);
+        let dx = if turned {
+            (0.5 * scale).round() / scale
         } else {
-            None
+            0.0
         };
-        let fx = legible.as_ref().map(|l| l.fx(theme, ink, 1.0, false));
+        let area = Rect::from_xywh(area.left + dx, area.top, width, area.height());
+        let fx = text_edge(&foreground, ink, 1.0, false);
         let format = &self.title_fonts.borrow().strip;
         self.draw_caption(session, &shown, format, &area, &text, fx);
         Ok(())
@@ -4593,9 +4547,18 @@ impl FenceChrome {
             return Ok(());
         }
         let foreground = header_foreground(backdrop, theme, 8, box_r, scale, opacity, tint);
-        let ink =
-            session.create_solid_brush(with_alpha(foreground.text_secondary, alpha.min(1.0)))?;
-        session.draw_text(LOCK_GLYPH, &self.glyph_format, &box_r, &ink);
+        let alpha = alpha.min(1.0);
+        let ink = session.create_solid_brush(with_alpha(foreground.text_secondary, alpha))?;
+        let format = &self.glyph_format;
+        self.draw_glyph(
+            session,
+            &foreground,
+            LOCK_GLYPH,
+            format,
+            &box_r,
+            &ink,
+            alpha,
+        );
         Ok(())
     }
 
@@ -4636,7 +4599,8 @@ impl FenceChrome {
             foreground.text_secondary
         };
         let ink = session.create_solid_brush(with_alpha(color, alpha))?;
-        session.draw_text(view.glyph, &self.glyph_format, &r, &ink);
+        let format = &self.glyph_format;
+        self.draw_glyph(session, &foreground, view.glyph, format, &r, &ink, alpha);
         Ok(())
     }
 
@@ -4705,7 +4669,16 @@ impl FenceChrome {
         );
         let turn = chevron_turn(roll_t, state.peek);
         session.set_transform(&(Matrix3x2::rotation_around(chevron_angle(turn), centre) * saved));
-        session.draw_text(glyph, &self.glyph_format, &box_r, &brush);
+        let format = &self.glyph_format;
+        self.draw_glyph(
+            session,
+            &foreground,
+            glyph,
+            format,
+            &box_r,
+            &brush,
+            chevron_a,
+        );
         session.set_transform(&saved);
         Ok(())
     }
@@ -4728,7 +4701,6 @@ impl FenceChrome {
         tint: Option<ColorF>,
         tabs: &[TabDraw<'_>],
         pill: Option<(f32, f32)>,
-        legible: Option<&Legible>,
         rail_w: f32,
         height: f32,
         expanded: f32,
@@ -4736,8 +4708,8 @@ impl FenceChrome {
         state: TitleState,
     ) -> Result<()> {
         let px = Px::new(scale);
-        // Hairlines in the text's colour: the plate is dark where the text is light.
-        let dark = theme.text_primary.r > 0.5;
+        // Hairlines that show on the ground.
+        let dark = theme.on_dark();
         let line = |alpha: f32| {
             if dark {
                 ColorF::new(1.0, 1.0, 1.0, alpha)
@@ -4884,33 +4856,22 @@ impl FenceChrome {
             let up = tab.active && deco.up_button;
             let room = self.rail_title_room(rail_w, colored, (folders, desktops), tab.badge, up);
             let caption = Rect::from_xywh(rect.left + text_left, rect.top, room, rect.height());
+            let glyph = |glyph: &str, x: f32, brush: &Brush| {
+                let slot = Rect::from_xywh(x, rect.top, TAB_ICON_W, rect.height());
+                let format = &self.title_glyph_format;
+                self.draw_glyph(session, &foreground, glyph, format, &slot, brush, ta);
+            };
             if tab.folder_icon {
                 let brush = session.create_solid_brush(with_alpha(color, ta))?;
-                session.draw_text(
+                glyph(
                     "\u{E8B7}",
-                    &self.title_glyph_format,
-                    &Rect::from_xywh(
-                        caption.left - tab_icon_w(desktops) - TAB_ICON_W - 2.0,
-                        rect.top,
-                        TAB_ICON_W,
-                        rect.height(),
-                    ),
+                    caption.left - tab_icon_w(desktops) - TAB_ICON_W - 2.0,
                     &brush,
                 );
             }
             if tab.desktop_icon {
                 let brush = session.create_solid_brush(with_alpha(color, ta))?;
-                session.draw_text(
-                    DESKTOP_GLYPH,
-                    &self.title_glyph_format,
-                    &Rect::from_xywh(
-                        caption.left - TAB_ICON_W - 2.0,
-                        rect.top,
-                        TAB_ICON_W,
-                        rect.height(),
-                    ),
-                    &brush,
-                );
+                glyph(DESKTOP_GLYPH, caption.left - TAB_ICON_W - 2.0, &brush);
             }
             // The shown tab's semibold caption cross-fades to the others' regular weight as the
             // fence collapses to the column.
@@ -4926,7 +4887,7 @@ impl FenceChrome {
                     continue;
                 }
                 let brush = session.create_solid_brush(with_alpha(color, a))?;
-                let fx = legible.map(|l| l.fx(theme, color, a, false));
+                let fx = text_edge(&foreground, color, a, false);
                 let fmt = &self.rail_title_format(tab.title_size, strong);
                 let fitted = crate::text::fit_width(tab.title, fmt, room);
                 self.draw_caption(session, &fitted, fmt, &caption, &brush, fx);
@@ -4956,7 +4917,16 @@ impl FenceChrome {
                     },
                     up_a,
                 ))?;
-                session.draw_text("\u{E74A}", &self.glyph_format, &box_r, &glyph);
+                let format = &self.glyph_format;
+                self.draw_glyph(
+                    session,
+                    &foreground,
+                    "\u{E74A}",
+                    format,
+                    &box_r,
+                    &glyph,
+                    up_a,
+                );
             }
             if let Some(badge) = tab.badge {
                 let badge_w = self.tab_badge_width(badge) - TAB_BADGE_GAP;
@@ -4992,7 +4962,7 @@ impl FenceChrome {
     /// header (if any) is fixed at the top; `rows` are already offset by the scroll position
     /// and positioned below the header.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_rows(
+    pub fn draw_rows<'a>(
         &self,
         session: &DrawingSession<'_>,
         clip: Option<&Clip<'_>>,
@@ -5001,8 +4971,7 @@ impl FenceChrome {
         bitmaps: &mut BitmapCache,
         width: f32,
         height: f32,
-        rows: &RowsDraw<'_>,
-        backdrop: Option<(&Backdrop<'_>, f32, Option<ColorF>)>,
+        rows: &'a RowsDraw<'a>,
     ) -> Result<()> {
         session.clear(ColorF::TRANSPARENT);
         let px = Px::new(scale);
@@ -5014,63 +4983,57 @@ impl FenceChrome {
         let header_h = rows.header_h;
         let fonts = self.label_font.borrow();
         let (row_format, row_format_right) = (&fonts.row, &fonts.row_right);
-        let legible = (theme.liquid_glass || theme.text_halo).then_some(&state.legible);
-        let spread = 1.0 / scale.max(1.0);
-        let paint_text = |text: &str,
-                          format: &TextFormat,
-                          rect: Rect,
-                          key: u128,
-                          muted: bool,
-                          alpha: f32,
-                          right: bool| {
-            // Only the glass backdrop samples under the text; measuring builds a layout.
-            let foreground = backdrop.map_or(*theme, |(background, opacity, tint)| {
-                let measured = self
-                    .layout(text, format, &Rect::from_xywh(0.0, 0.0, 10_000.0, 10_000.0))
-                    .map_or(0.0, |l| l.metrics().width_including_trailing_whitespace)
-                    .min(rect.width())
-                    .max(1.0);
-                let area = Rect::from_xywh(
-                    rows.origin_x
-                        + if right {
-                            rect.right - measured
-                        } else {
-                            rect.left
-                        },
-                    rect.top + rows.origin_y,
-                    measured,
-                    rect.height(),
-                );
-                header_foreground(background, theme, key, area, scale, opacity, tint)
-            });
+        let below = Some(1.0 / scale.max(1.0));
+        let paint_text = |text: &str, format: &TextFormat, rect: Rect, muted: bool, alpha: f32| {
             let color = if muted {
-                foreground.text_secondary
+                theme.text_secondary
             } else {
-                foreground.text_primary
+                theme.text_primary
             };
             let brush = state.a(with_alpha(color, alpha));
-            let fx = legible.map(|l| l.fx(theme, color, alpha, true));
-            self.draw_legible_text(session, text, format, &rect, brush, fx, spread);
+            let edge = text_edge(theme, color, alpha, true);
+            self.draw_row_text(session, text, format, &rect, brush, edge, below);
         };
         // Dates, types, sizes and the column captions end in an ellipsis when their column is
         // too narrow, as in Explorer, and stay clipped to it so they never run into the next.
-        let paint_clipped = |text: &str,
-                             format: &TextFormat,
-                             rect: Rect,
-                             key: u128,
-                             alpha: f32,
-                             right: bool|
-         -> Result<()> {
-            let fitted = self.fit_width(text, format, rect.width());
-            let paint = || {
-                paint_text(&fitted, format, rect, key, true, alpha, right);
-                Ok(())
+        let paint_clipped =
+            |text: &str, format: &TextFormat, rect: Rect, alpha: f32| -> Result<()> {
+                let fitted = self.fit_width(text, format, rect.width());
+                let paint = || {
+                    paint_text(&fitted, format, rect, true, alpha);
+                    Ok(())
+                };
+                match clip {
+                    Some(clip) => clip.scoped(&rect, paint),
+                    None => paint(),
+                }
             };
-            match clip {
-                Some(clip) => clip.scoped(&rect, paint),
-                None => paint(),
-            }
+
+        // A row's texts: the name, then its columns, which are clipped.
+        let texts_of = |row: &'a RowCell<'a>| {
+            let text_x = cols.name_x + rows.icon_size + 8.0;
+            let name_w = (cols.name_x + cols.name_w - text_x).max(0.0);
+            let place = |x, w| Rect::from_xywh(x, row.y, w, row.h);
+            let column =
+                |text, format, at: Option<(f32, f32)>| at.map(|(x, w)| (text, format, place(x, w)));
+            let columns = [
+                column(row.date, row_format, cols.date),
+                column(row.type_name, row_format, cols.type_),
+                column(row.size, row_format_right, cols.size),
+            ];
+            ((row.name, row_format, place(text_x, name_w)), columns)
         };
+        if let Some(shadow) = text_edge(theme, theme.text_primary, 1.0, true).shadow {
+            let in_view = (rows.rows.iter())
+                .filter(|r| r.y + r.h > header_h && r.y <= height)
+                .flat_map(|r| {
+                    let ((name, format, rect), columns) = texts_of(r);
+                    let columns = (columns.into_iter().flatten())
+                        .map(|(t, f, r)| (Cow::Owned(self.fit_width(t, f, r.width())), f, r));
+                    std::iter::once((Cow::Borrowed(name), format, rect)).chain(columns)
+                });
+            self.prepare_shadows(session, shadow, in_view);
+        }
 
         let mut paint_rows = || -> Result<()> {
             // Section headers scroll with the rows, under the fixed column header. The caption
@@ -5079,7 +5042,7 @@ impl FenceChrome {
                 let line = session.create_solid_brush(theme.hairline())?;
                 let text_x = cols.name_x;
                 let right = width - 8.0;
-                for (i, h) in rows.group_headers.iter().enumerate() {
+                for h in rows.group_headers {
                     if h.y + h.h <= header_h || h.y > height {
                         continue;
                     }
@@ -5090,15 +5053,12 @@ impl FenceChrome {
                         h.text,
                         &self.group_format,
                         Rect::from_xywh(text_x, h.y, text_w, h.h),
-                        0x30000 + i as u128,
                         true,
                         1.0,
-                        false,
                     );
                     draw_group_rule(session, px, h, text_x + text_w, right, &line);
                 }
             }
-            let mut visible_slot = 0u128;
             for row in rows.rows {
                 if row.y + row.h <= header_h || row.y > height {
                     continue;
@@ -5145,51 +5105,11 @@ impl FenceChrome {
                     row.cloud,
                     px,
                 )?;
-                let text_x = icon_x + rows.icon_size + 8.0;
-                let name_w = (cols.name_x + cols.name_w - text_x).max(0.0);
-                // Contrast follows each visible text cell, not the average of the whole
-                // fence. Stable viewport slots bound the hysteresis cache while scrolling.
-                let key = 0x10000 + visible_slot * 8;
-                paint_text(
-                    row.name,
-                    row_format,
-                    Rect::from_xywh(text_x, row.y, name_w, row.h),
-                    key,
-                    row.dimmed,
-                    alpha,
-                    false,
-                );
-                if let Some((x, w)) = cols.date {
-                    paint_clipped(
-                        row.date,
-                        row_format,
-                        Rect::from_xywh(x, row.y, w, row.h),
-                        key + 1,
-                        alpha,
-                        false,
-                    )?;
+                let ((name, format, rect), columns) = texts_of(row);
+                paint_text(name, format, rect, row.dimmed, alpha);
+                for (text, format, rect) in columns.into_iter().flatten() {
+                    paint_clipped(text, format, rect, alpha)?;
                 }
-                if let Some((x, w)) = cols.type_ {
-                    paint_clipped(
-                        row.type_name,
-                        row_format,
-                        Rect::from_xywh(x, row.y, w, row.h),
-                        key + 2,
-                        alpha,
-                        false,
-                    )?;
-                }
-                if let Some((x, w)) = cols.size {
-                    paint_clipped(
-                        row.size,
-                        row_format_right,
-                        Rect::from_xywh(x, row.y, w, row.h),
-                        key + 3,
-                        alpha,
-                        true,
-                    )?;
-                }
-                visible_slot += 1;
             }
             Ok(())
         };
@@ -5261,7 +5181,7 @@ impl FenceChrome {
                     true,
                 ));
             }
-            for (index, (x, w, text, col, right)) in captions.into_iter().enumerate() {
+            for (x, w, text, col, right) in captions {
                 // The 名称 cell still starts 8 DIPs from the edge, where its hit area does
                 // (`DetailColumns::column_at`): only its caption moved to the title's edge.
                 let left = if col == HeaderColumn::Name {
@@ -5284,14 +5204,7 @@ impl FenceChrome {
                     session.fill_rounded_rect(&cell, &b);
                 }
                 let fmt = if right { row_format_right } else { row_format };
-                paint_clipped(
-                    text,
-                    fmt,
-                    Rect::from_xywh(x, 0.0, w, header_h - 1.0),
-                    0x20000 + index as u128,
-                    1.0,
-                    right,
-                )?;
+                paint_clipped(text, fmt, Rect::from_xywh(x, 0.0, w, header_h - 1.0), 1.0)?;
                 if rows.sort_column == Some(col) {
                     // 8 px chevron flush with the header top, horizontally centred in the cell
                     // (the Win32 header control's sort arrow), same grey as the captions.
@@ -5304,10 +5217,8 @@ impl FenceChrome {
                         glyph,
                         &self.sort_glyph_format,
                         Rect::from_xywh(x + (w - 12.0) / 2.0, 0.0, 12.0, 10.0),
-                        0x20010 + index as u128,
                         true,
                         1.0,
-                        false,
                     );
                 }
             }
@@ -5345,11 +5256,13 @@ impl FenceChrome {
                 .map_or(avail, |h| (h - header_h).max(0.0));
             let y0 = empty_text_top(placed_by);
             let (x, w) = balanced_wrap_span(text, &self.empty_format, width);
-            session.draw_text(
+            self.draw_caption(
+                session,
                 text,
                 &self.empty_format,
                 &Rect::from_xywh(x, header_h + y0, w, (avail - y0).max(0.0)),
                 &faded,
+                text_edge(theme, theme.text_secondary, alpha, false),
             );
             if alpha >= 1.0
                 && let Some(action) = rows.empty_action
@@ -5402,9 +5315,7 @@ impl FenceChrome {
             // first so an unfolded label may overdraw them like it overdraws the row below.
             if !content.group_headers.is_empty() {
                 let line = session.create_solid_brush(theme.hairline())?;
-                // The same local halo the labels get over mixed wallpaper.
-                let legible = (theme.liquid_glass || theme.text_halo).then_some(&state.legible);
-                let spread = 1.0 / scale.max(1.0);
+                let below = Some(1.0 / scale.max(1.0));
                 let text_x = TEXT_LEFT;
                 let right = width - 8.0;
                 for h in content.group_headers {
@@ -5415,15 +5326,15 @@ impl FenceChrome {
                         .min((right - text_x).max(1.0))
                         .max(1.0);
                     let rect = Rect::from_xywh(text_x, h.y, text_w, h.h);
-                    let fx = legible.map(|l| l.fx(theme, theme.text_secondary, 1.0, true));
-                    self.draw_legible_text(
+                    let edge = text_edge(theme, theme.text_secondary, 1.0, true);
+                    self.draw_row_text(
                         session,
                         h.text,
                         &self.group_format,
                         &rect,
                         &label_dim,
-                        fx,
-                        spread,
+                        edge,
+                        below,
                     );
                     draw_group_rule(session, px, h, text_x + text_w, right, &line);
                 }
@@ -5431,6 +5342,7 @@ impl FenceChrome {
 
             // The cell whose label unfolds is painted after every other cell: like the desktop's
             // focused icon it overdraws the row below.
+            self.prepare_name_shadows(session, theme, content, height);
             let mut deferred: Option<&ItemCell<'_>> = None;
             let mut waiting: Vec<&ItemCell<'_>> = Vec::new();
             for cell in content.items {
@@ -5451,8 +5363,11 @@ impl FenceChrome {
             // The names without a picture yet: the pictures are made together, then each name
             // is drawn (from its picture, or as text when it got none).
             if !waiting.is_empty() {
-                if let Ok(mut names) = self.name_pictures.try_borrow_mut() {
-                    names.make(session);
+                if let (Ok(mut names), Ok(mut shadows)) = (
+                    self.name_pictures.try_borrow_mut(),
+                    self.text_shadows.try_borrow_mut(),
+                ) {
+                    names.make(session, &mut shadows);
                 }
                 for cell in waiting {
                     self.draw_cell_name(
@@ -5514,11 +5429,13 @@ impl FenceChrome {
             let secondary = session.create_solid_brush(with_alpha(theme.text_secondary, alpha))?;
             let y0 = empty_text_top(content.empty_text_height.unwrap_or(height));
             let (x, w) = balanced_wrap_span(text, &self.empty_format, width);
-            session.draw_text(
+            self.draw_caption(
+                session,
                 text,
                 &self.empty_format,
                 &Rect::from_xywh(x, y0, w, (height - y0).max(0.0)),
                 &secondary,
+                text_edge(theme, theme.text_secondary, alpha, false),
             );
             if alpha >= 1.0
                 && let Some(action) = content.empty_action
@@ -6177,7 +6094,7 @@ impl FenceChrome {
         let link = session.create_solid_brush(theme.link_ink())?;
         let link_dim =
             session.create_solid_brush(with_alpha(theme.link_ink(), theme.text_secondary.a))?;
-        let halo = tool_halo(session, theme, scale)?;
+        let halo = ToolEdge::of(theme, Some(1.0 / scale.max(1.0)));
         let w = (width - 2.0 * NOTE_PAD_X).max(1.0);
         let height = match footer.filter(|f| !f.is_empty()) {
             Some(footer) => {
@@ -6186,8 +6103,9 @@ impl FenceChrome {
                 let top = (height - h - 8.0).max(0.0);
                 let at = Vector2::new(NOTE_PAD_X, top);
                 // The footer's halo, as the lines above have it.
-                if let Some((halo, down)) = &halo {
-                    session.draw_text_layout(Vector2::new(at.x, at.y + down), &layout, halo);
+                if let Some(halo) = halo {
+                    let format = &self.note_footer_format;
+                    self.draw_edge(session, halo, &layout, footer, format, at);
                 }
                 session.draw_text_layout(at, &layout, &secondary);
                 (top - 4.0).max(0.0)
@@ -6196,7 +6114,8 @@ impl FenceChrome {
         };
         let has_footer = footer.is_some_and(|f| !f.is_empty());
         if note_is_empty(lines) {
-            session.draw_text(
+            self.draw_caption(
+                session,
                 hint,
                 &tt.body,
                 &Rect::from_xywh(
@@ -6206,6 +6125,7 @@ impl FenceChrome {
                     (height - NOTE_PAD_TOP).max(0.0),
                 ),
                 &secondary,
+                text_edge(theme, theme.text_secondary, 1.0, false),
             );
             // A note that is being edited shows its hint until the first character, with
             // the caret before it.
@@ -6229,6 +6149,23 @@ impl FenceChrome {
             let moved = drag.and_then(|d| d.offsets.get(i)).copied().unwrap_or(0.0);
             NOTE_PAD_TOP + row.y - scroll + moved
         };
+        if let Some(shadow) = halo.and_then(|h| h.0.shadow)
+            && let Ok(mut masks) = self.text_shadows.try_borrow_mut()
+        {
+            let lines: Vec<(NameText<'_>, Vector2)> = (rows.iter().zip(lines).enumerate())
+                .map(|(i, (row, line))| (row, line, top_of(i, row)))
+                .filter(|(row, _, y)| *y < height && y + row.h > 0.0)
+                .map(|(row, line, y)| {
+                    let caption = NameText {
+                        layout: &row.layout,
+                        text: line.text,
+                        format: &tt.body,
+                    };
+                    (caption, Vector2::new(row.x, y))
+                })
+                .collect();
+            masks.prepare(session, &lines, shadow);
+        }
         // The lifted line of a drag comes last, over the others, on its plate; the others
         // are not drawn where it is.
         let lifted = drag
@@ -6340,8 +6277,9 @@ impl FenceChrome {
             if row.inked.replace(false) {
                 row.layout.clear_range_marks();
             }
-            if let Some((halo, down)) = &halo {
-                session.draw_text_layout(Vector2::new(row.x, y + down), &row.layout, halo);
+            if let Some(halo) = halo {
+                let at = Vector2::new(row.x, y);
+                self.draw_edge(session, halo, &row.layout, line.text, &tt.body, at);
             }
             // After the halo, which stays the fence text's: the links take their ink.
             if edit.is_none() {
@@ -6611,7 +6549,7 @@ impl FenceChrome {
         let tt = self.tool_text(text_size);
         let primary = session.create_solid_brush(theme.text_primary)?;
         let secondary = session.create_solid_brush(theme.text_secondary)?;
-        let halo = tool_halo(session, theme, scale)?;
+        let halo = ToolEdge::of(theme, Some(1.0 / scale.max(1.0)));
         let w = (width - 2.0 * NOTE_PAD_X).max(1.0);
         let has_footer = !footer.is_empty();
         let height = if has_footer {
@@ -6620,8 +6558,9 @@ impl FenceChrome {
             let top = (height - h - 8.0).max(0.0);
             let at = Vector2::new(NOTE_PAD_X, top);
             // The footer's halo, as the lines above have it.
-            if let Some((halo, down)) = &halo {
-                session.draw_text_layout(Vector2::new(at.x, at.y + down), &layout, halo);
+            if let Some(halo) = halo {
+                let format = &self.note_footer_format;
+                self.draw_edge(session, halo, &layout, footer, format, at);
             }
             session.draw_text_layout(at, &layout, &secondary);
             (top - 4.0).max(0.0)
@@ -6633,7 +6572,8 @@ impl FenceChrome {
             .height;
         let row_step = line_h + 2.0 * SCRIPT_ROW_PAD_Y;
         if script_is_empty(rows) {
-            session.draw_text(
+            self.draw_caption(
+                session,
                 hint,
                 &tt.body,
                 &Rect::from_xywh(
@@ -6643,6 +6583,7 @@ impl FenceChrome {
                     (height - NOTE_PAD_TOP).max(0.0),
                 ),
                 &secondary,
+                text_edge(theme, theme.text_secondary, 1.0, false),
             );
             return Ok(ScriptDrawn {
                 painted: Records::default(),
@@ -6818,7 +6759,7 @@ impl FenceChrome {
                     (w, line_h),
                     (if in_band { band_top } else { 0.0 }, height),
                     (hover, pressed),
-                    (halo.as_ref(), bitmaps),
+                    (halo, bitmaps),
                     (&mut painted, clip),
                     (&mut tops, &mut regions, scroll.thumbs),
                 )?;
@@ -6922,7 +6863,7 @@ impl FenceChrome {
                     row.cells,
                     &laid,
                     (hover, pressed),
-                    (bitmaps, halo.as_ref()),
+                    (bitmaps, halo),
                     (&mut painted, clip, own),
                 )?;
                 y += h + 2.0 * SCRIPT_ROW_PAD_Y;
@@ -7170,8 +7111,8 @@ impl FenceChrome {
                     if row.blur {
                         self.draw_text_blurred(session, &l, &shown, f, spot, c, reveal)?;
                     } else {
-                        if let (Some((halo, down)), None, None) = (&halo, &own, row.color) {
-                            session.draw_text_layout(Vector2::new(sx, at.y + down), &l, halo);
+                        if let (Some(halo), None, None) = (halo, &own, row.color) {
+                            self.draw_edge(session, halo, &l, &shown, f, spot);
                         }
                         let b = session.create_solid_brush(c)?;
                         session.draw_text_layout_color(spot, &l, &b);
@@ -7190,8 +7131,8 @@ impl FenceChrome {
                 self.paint_edit(session, looks, (i, edit), &layout, at, (room, field), color)?;
             } else {
                 // A row in a colour of its own keeps it bare: the halo is the fence text's.
-                if let (Some((halo, down)), None) = (&halo, &own) {
-                    session.draw_text_layout(Vector2::new(at.x, at.y + down), &layout, halo);
+                if let (Some(halo), None) = (halo, &own) {
+                    self.draw_edge(session, halo, &layout, text, &format, at);
                 }
                 session.draw_text_layout_color(at, &layout, brush);
             }
@@ -7343,16 +7284,18 @@ impl FenceChrome {
         if reveal < 1.0 {
             let blurred = with_alpha(color, color.a * (1.0 - reveal));
             if let Ok(mut masks) = self.text_shadows.try_borrow_mut() {
-                masks.draw(
-                    session,
+                let caption = NameText {
                     layout,
                     text,
                     format,
-                    at,
-                    PLUGIN_BLUR_DIP,
-                    0.0,
-                    blurred,
-                );
+                };
+                let shape = TextShadow {
+                    color: blurred,
+                    soft: Some((PLUGIN_BLUR_DIP, 0.0)),
+                    passing: true,
+                    moving: false,
+                };
+                masks.draw(session, caption, at, shape);
             }
         }
         if reveal > 0.0 {
@@ -7750,36 +7693,20 @@ impl FenceChrome {
         let secondary = session.create_solid_brush(theme.text_secondary)?;
         // As wide as the sizes were fitted to, from the texts' left edge.
         let w = (width - 2.0 * CLOCK_FIT_PAD_X).max(1.0);
-        // On a fully transparent fence the text sits on the wallpaper: it gets the halo.
-        let legible = if theme.text_halo {
-            Some(Legible::new(session)?)
-        } else {
-            None
-        };
+        let halo = ToolEdge::of(theme, None);
         let layout = TextLayout::new(time, &fonts.time_format, w, f32::MAX)?;
         let time_h = layout.metrics().height;
         let time_at = Vector2::new(NOTE_PAD_X, 0.0);
-        draw_layout_halo(
-            session,
-            theme,
-            legible.as_ref(),
-            &layout,
-            time_at,
-            theme.text_primary,
-        );
+        if let Some(halo) = halo {
+            self.draw_edge(session, halo, &layout, time, &fonts.time_format, time_at);
+        }
         session.draw_text_layout(time_at, &layout, &primary);
         let top = time_h + 2.0 * time_dip / CLOCK_TIME_DIP;
-        if legible.is_some() {
+        if let Some(halo) = halo {
             let date_layout =
                 TextLayout::new(shown_date, &fonts.date_format, w, (height - top).max(0.0))?;
-            draw_layout_halo(
-                session,
-                theme,
-                legible.as_ref(),
-                &date_layout,
-                Vector2::new(NOTE_PAD_X, top),
-                theme.text_secondary,
-            );
+            let (format, at) = (&fonts.date_format, Vector2::new(NOTE_PAD_X, top));
+            self.draw_edge(session, halo, &date_layout, shown_date, format, at);
         }
         session.draw_text(
             shown_date,
@@ -7873,6 +7800,60 @@ impl FenceChrome {
         ))
     }
 
+    /// Makes the shadows the names in view still lack, all in one go.
+    fn prepare_name_shadows(
+        &self,
+        session: &DrawingSession<'_>,
+        theme: &Theme,
+        content: &ContentDraw<'_>,
+        height: f32,
+    ) {
+        let edge = text_edge(theme, theme.text_primary, 1.0, false);
+        let Some(mut shadow) = edge.shadow.filter(|_| content.label_lines > 0) else {
+            return;
+        };
+        shadow.moving = content.gliding;
+        let fonts = self.label_font.borrow();
+        let names = (content.items.iter())
+            .filter(|c| c.y + c.h >= 0.0 && c.y <= height && c.full_label.is_none())
+            .map(|c| {
+                (
+                    Cow::Borrowed(c.label),
+                    &fonts.format,
+                    content.label_rect(c, 0),
+                )
+            });
+        self.prepare_shadows(session, shadow, names);
+    }
+
+    /// Makes the shadows `texts` (each with its format and box) still lack, all in one go.
+    fn prepare_shadows<'a>(
+        &self,
+        session: &DrawingSession<'_>,
+        shadow: TextShadow,
+        texts: impl Iterator<Item = (Cow<'a, str>, &'a TextFormat, Rect)>,
+    ) {
+        let texts: Vec<_> = texts
+            .filter_map(|(text, format, rect)| {
+                let layout = self.layout(&text, format, &rect).ok()?;
+                Some((layout, text, format, Vector2::new(rect.left, rect.top)))
+            })
+            .collect();
+        let captions: Vec<(NameText<'_>, Vector2)> = (texts.iter())
+            .map(|(layout, text, format, at)| {
+                let caption = NameText {
+                    layout,
+                    text,
+                    format,
+                };
+                (caption, *at)
+            })
+            .collect();
+        if let Ok(mut shadows) = self.text_shadows.try_borrow_mut() {
+            shadows.prepare(session, &captions, shadow);
+        }
+    }
+
     /// The name of an icon cell under its icon (`unfold` as for [`Self::draw_cell`], already
     /// without a fence that shows no names). A name at rest with nothing under it is copied
     /// from its kept picture (`name_pictures`). True: there is no picture yet and `may_wait`,
@@ -7892,14 +7873,7 @@ impl FenceChrome {
         may_wait: bool,
     ) -> bool {
         let alpha = cell.alpha.clamp(0.0, 1.0);
-        let base_lines = content.label_lines as f32;
-        let lines = unfold.map_or(base_lines, |(_, n)| (n as f32).max(base_lines));
-        let label_rect = Rect::from_xywh(
-            cell.x + cell.label_inset,
-            cell.y + content.icon_top + content.icon_size + content.label_gap,
-            (cell.w - cell.label_inset * 2.0).max(1.0),
-            content.line_h * lines,
-        );
+        let label_rect = content.label_rect(cell, unfold.map_or(0, |(_, n)| n));
         let text = unfold.map_or(cell.label, |(t, _)| t);
         let resting = if cell.dimmed { label_dim } else { label };
         // A fading cell recolours the scratch brush instead of allocating one per frame.
@@ -7913,13 +7887,13 @@ impl FenceChrome {
         } else {
             resting
         };
-        // A local halo protects labels over mixed light/dark wallpaper (Liquid Glass, a fully
-        // transparent plate). It does not frost or darken the glass between icons.
-        let fx = (theme.liquid_glass || theme.text_halo)
-            .then(|| state.legible.fx(theme, theme.text_primary, alpha, false));
+        let mut edge = text_edge(theme, theme.text_primary, alpha, false);
+        if let Some(shadow) = &mut edge.shadow {
+            shadow.moving = content.gliding;
+        }
         let fonts = self.label_font.borrow();
-        // Nothing under the name (no state plate, no drop wash), full strength and no soft
-        // shadow: the picture is the same pixels as the text drawn again.
+        // Nothing under the name (no state plate, no drop wash) and full strength: the picture is
+        // the same pixels as the text drawn again.
         let plain = alpha >= 1.0
             && unfold.is_none()
             && cell.hover <= 0.0
@@ -7928,8 +7902,7 @@ impl FenceChrome {
             && !cell.pressed
             && !cell.focused
             && content.drop_highlight <= 0.0
-            && !content.names_as_text
-            && fx.is_none_or(|f| f.shadow.is_none());
+            && !content.names_as_text;
         if plain
             && let Ok(layout) = self.layout(text, &fonts.format, &label_rect)
             && let Ok(mut names) = self.name_pictures.try_borrow_mut()
@@ -7939,22 +7912,19 @@ impl FenceChrome {
             } else {
                 theme.text_primary
             };
-            let halo = fx
-                .and_then(|f| f.halo)
-                .map(|(_, width)| (halo_color(theme, theme.text_primary, 1.0, false), width));
             let name = NameText {
                 layout: &layout,
                 text,
                 format: &fonts.format,
             };
             let origin = Vector2::new(label_rect.left, label_rect.top);
-            match names.draw(session, name, origin, ink, halo, may_wait) {
+            match names.draw(session, name, origin, ink, edge, may_wait) {
                 Drawn::Yes => return false,
                 Drawn::Waits => return true,
                 Drawn::No => {}
             }
         }
-        self.draw_caption(session, text, &fonts.format, &label_rect, brush, fx);
+        self.draw_caption(session, text, &fonts.format, &label_rect, brush, edge);
         false
     }
 }
@@ -8280,8 +8250,7 @@ mod tests {
             return;
         }
         let chrome = FenceChrome::new().unwrap();
-        let mut theme = Theme::dark();
-        theme.text_halo = true;
+        let theme = Theme::dark();
         let bitmaps = RefCell::new(crate::bitmaps::BitmapCache::new());
         // The fence of legacy-pixels.ps1 at 100 %: its content is 420 x 524.
         let (w, h) = (420usize, 524usize);

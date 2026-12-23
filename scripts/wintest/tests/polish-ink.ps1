@@ -1,7 +1,7 @@
 # Fence polish 2026-11-12, package ink (visual review V1 and V6).
 # V1: in the Fluent style with 文字颜色 = 自动 the text of a fence takes its colour from the plate
 #     it is drawn on (the wallpaper shows through it), so it reads in dark mode over a light
-#     wallpaper and in light mode over a dark one; a fence over light and dark gets the halo.
+#     wallpaper and in light mode over a dark one; a fence over light and dark gets white text.
 # V6: a title in the fence's own tint reads on the band washed with that tint.
 # Parts (run.sh --var Part=...): A contrast of every kind of text, both modes over five
 # wallpapers; B hover and selection fills on the flipped text; C a fence moved from a light to
@@ -15,11 +15,12 @@ using System; using System.Drawing; using System.Drawing.Imaging; using System.R
 // The text in a crop that holds a plate and one kind of text: the plate is the median pixel by
 // luminance, the ink the pixel farthest from it; their WCAG contrast. A halo shows as pixels on
 // the other side of the plate from the ink (a dark rim around light text): its contrast too.
+// For text known to be white or black (side 1 or -1) the ink is the farthest pixel on that side.
 public static class PInk {
   static double Lin(int v) { double c = v / 255.0; return c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4); }
   static double Lum(int c) { return 0.2126 * Lin((c >> 16) & 255) + 0.7152 * Lin((c >> 8) & 255) + 0.0722 * Lin(c & 255); }
   static string Rgb(int c) { return ((c >> 16) & 255) + "," + ((c >> 8) & 255) + "," + (c & 255); }
-  public static string Read(Bitmap b) {
+  public static string Read(Bitmap b, int side) {
     var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
     var px = new int[b.Width * b.Height]; Marshal.Copy(d.Scan0, px, 0, px.Length); b.UnlockBits(d);
     var lum = new double[px.Length];
@@ -28,9 +29,9 @@ public static class PInk {
     double med = sorted[sorted.Length / 2];
     int plate = 0, ink = 0; double near = 9, far = -1;
     for (int i = 0; i < px.Length; i++) {
-      double diff = Math.Abs(lum[i] - med);
+      double diff = Math.Abs(lum[i] - med), to = side == 0 ? diff : side * (lum[i] - med);
       if (diff < near) { near = diff; plate = i; }
-      if (diff > far) { far = diff; ink = i; }
+      if (to > far) { far = to; ink = i; }
     }
     bool dark = lum[ink] < lum[plate];
     double rim = lum[plate];
@@ -113,9 +114,9 @@ $PiAll = $PiDocs + $PiList + $PiTab1 + $PiTab2 + $PiRoll + $PiLoose + $PiDet + $
 function PiClean() { foreach ($n in $PiAll) { Remove-Item -LiteralPath (Join-Path $PfDesk $n) -Force -ErrorAction SilentlyContinue } }
 function Win($t) { return (FenceGet $t).windowRect }
 # One reading: contrast, plate, ink, dark or light; a line in ink.tsv; the crop when asked.
-function InkAt($tag, $x, $y, $w, $h, [switch]$Save) {
+function InkAt($tag, $x, $y, $w, $h, [switch]$Save, [int]$Side = 0) {
   $b = [Px]::Grab([int]$x, [int]$y, [int]$w, [int]$h)
-  $r = [PInk]::Read($b)
+  $r = [PInk]::Read($b, $Side)
   if ($Save) { $b.Save("$PfShots\crop-$($tag -replace '[^\w.-]', '_').png") }
   $b.Dispose()
   $p = $r -split '\|'
@@ -197,12 +198,14 @@ if ($Part -match 'A') {
           Check "V1 $mode mode, $wall wallpaper: $($q[0]) reads" (Reads $m $q[5]) "$($m.Text) (needs $($q[5]) : 1, or 2.6 : 1 with a halo)"
         }
       }
-      # A wallpaper of light and dark blocks: every fence lies over both and gets the halo.
+      # A wallpaper of light and dark blocks: every fence lies over both. In dark mode the plate stays
+      # dark under the dark blocks, and dark text could not be read there.
       Case "V1 $mode mode, busy wallpaper"
       Wall 'busy'; Park
       Shot "A-$mode-busy"
-      $halo = @(PfLogAll | Where-Object { $_ -match 'text colour picked from the plate' -and $_ -match 'halo=true' })
-      Check "V1 $mode mode, busy wallpaper: fences over light and dark get the halo" ($halo.Count -ge 1) "log lines with halo=true: $($halo.Count)"
+      $picks = @{}
+      foreach ($line in PfLogAll) { if ($line -match 'text colour picked from the plate fence=(\S+).* dark_text=(\w+)') { $picks[$Matches[1]] = $Matches[2] } }
+      if ($mode -eq 'dark') { Check 'V1 dark mode, busy wallpaper: a fence over light and dark has white text' ($picks['文档'] -eq 'false') "last picks, dark text: $(($picks.Keys | ForEach-Object { "$_ $($picks[$_])" }) -join ', ')" }
     }
   }
   PartA
@@ -395,12 +398,12 @@ if ($Part -match 'C') {
     Case 'V1 fixed text colours'
     Pf settings set labelColor white | Out-Null; Start-Sleep -Seconds 2; Park
     $c = CellPt '文档' 0
-    $m = InkAt 'forced white/light wallpaper/icon name' ($c[0] - 36) ($c[1] + 28) 72 30
-    Check 'V1 白色 stays white on a light wallpaper' (-not $m.Dark) $m.Text
+    $m = InkAt 'forced white/light wallpaper/icon name' ($c[0] - 36) ($c[1] + 28) 72 30 -Side 1
+    Check 'V1 白色 stays white on a light wallpaper, with a dark edge' ($m.Ink -match '^2[45]\d,2[45]\d,2[45]\d$' -and $m.Halo) $m.Text
     Pf settings set labelColor black | Out-Null
     SolidWall 18 20 26 dark; Start-Sleep -Seconds 8; Park
-    $m = InkAt 'forced black/dark wallpaper/icon name' ($c[0] - 36) ($c[1] + 28) 72 30
-    Check 'V1 黑色 stays black on a dark wallpaper' $m.Dark $m.Text
+    $m = InkAt 'forced black/dark wallpaper/icon name' ($c[0] - 36) ($c[1] + 28) 72 30 -Side -1
+    Check 'V1 黑色 stays black on a dark wallpaper, with nothing around it' ($m.Ink -match '^[1-3]?\d,[1-3]?\d,[1-3]?\d$' -and -not $m.Halo) $m.Text
     Pf settings set labelColor auto | Out-Null
 
     # ---- Loose icons (像桌面一样排列) keep the white names of the Windows desktop.

@@ -246,6 +246,8 @@ const REPORTED_SETTINGS: &[&str] = &[
     "rollUp.clickToExpand",
     "rollUp.hoverSpeed",
     "rollUp.rollSpeed",
+    "rollUp.dockWaitMs",
+    "rollUp.dockSlideMs",
     "rollUp.titleOnHover",
     "rollUp.hideInactiveScrollbar",
     "rollUp.pushNeighbors",

@@ -693,7 +693,8 @@
   .about-head .brand-mark { width: 56px; height: 56px; }
   .about-head .name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 20px; line-height: 28px; font-weight: 600; }
   .about-head .s { color: var(--text2); font-size: 12px; line-height: 16px; margin-top: 2px; }
-  .about-head .name button.link, .about-head .name button.link:active { min-width: 0; height: 20px; padding: 0 2px; border: 0; background: none; box-shadow: none; color: var(--accent); font-size: 13px; line-height: 20px; font-weight: 400; text-decoration: underline; }
+  .about-head .name button.link, .about-head .name button.link:active, #dockTimesLink, #dockTimesLink:active { min-width: 0; height: 20px; padding: 0 2px; border: 0; background: none; box-shadow: none; color: var(--accent); font-size: 13px; line-height: 20px; font-weight: 400; text-decoration: underline; }
+  #dockTimesLink:not([hidden]) { display: block; margin-left: -2px; }
   #ver { font-size: 12px; line-height: 18px; font-weight: 400; color: var(--text2); border: 1px solid var(--control-stroke); padding: 0 6px; border-radius: 4px; }
   code { font: 12px/16px "Cascadia Mono", Consolas, monospace; color: var(--text2); overflow-wrap: anywhere; user-select: text; }
 
@@ -894,9 +895,9 @@
         <select data-bind="theme"><option value="followWindowsMode">跟随 Windows 模式</option><option value="followAppMode">跟随应用模式</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE700;</span><div><div class="t">菜单颜色</div><div class="s">托盘菜单，以及栅栏和图标的右键菜单</div></div></div>
         <select data-bind="menuColor"><option value="followMode">跟随颜色模式</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
-      <div class="card" id="menuStyleCard"><div class="l"><span class="ic">&#xE8FD;</span><div><div class="t">菜单样式</div><div class="s">栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角</div></div></div>
+      <div class="card" id="menuStyleCard"><div class="l"><span class="ic">&#xE8FD;</span><div><div class="t">菜单样式</div><div class="s">右键菜单和托盘菜单的样式。“紧凑”是 Windows 的经典样子；“Windows 11”的行更高，高亮带圆角，图标菜单里的剪切、复制、重命名和删除是一排按钮</div></div></div>
         <select data-bind="menuStyle"><option value="compact">紧凑</option><option value="windows11">Windows 11</option></select></div>
-      <div class="card"><div class="l"><span class="ic">&#xE8D3;</span><div><div class="t">文字颜色</div><div class="s">图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：每个栅栏按它背后壁纸的明暗选深色或浅色</div></div></div>
+      <div class="card"><div class="l"><span class="ic">&#xE8D3;</span><div><div class="t">文字颜色</div><div class="s">图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸的栅栏用白字，和 Windows 桌面图标一样；有底色的栅栏按底色选深色或浅色</div></div></div>
         <select data-bind="labelColor"><option value="auto">自动</option><option value="white">白色</option><option value="black">黑色</option></select></div>
       <div class="card"><div class="l"><span class="ic">&#xE8E4;</span><div><div class="t">标题对齐</div></div></div>
         <select data-bind="titleAlign"><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select></div>
@@ -956,6 +957,13 @@
       </div>
       <div class="card"><div class="l"><span class="ic">&#xEC4A;</span><div><div class="t">展开动画快慢</div><div class="s">栅栏展开和收起的动画放得快一些还是慢一些，悬停展开和单击展开都一样。Windows 的动画效果关闭时没有动画</div></div></div>
         <select data-bind="rollUp.rollSpeed"><option value="fast">快</option><option value="normal">默认</option><option value="slow">慢</option></select></div>
+      <div class="group" id="dockTimes" hidden>
+        <div class="card"><div class="l"><span class="ic">&#xE90C;</span><div><div class="t">停靠在屏幕两侧的栅栏</div><div class="s">鼠标停在屏幕边缘的细条上，栅栏从旁边滑出来，移开后收回去。这两项只对停靠在左侧或右侧的栅栏有效</div></div></div></div>
+        <div class="card child" id="dockWaitCard"><div class="l"><div><div class="t" id="dockWaitTitle">鼠标停多久滑出</div></div></div>
+          <select data-bind="rollUp.dockWaitMs" aria-labelledby="dockWaitTitle"><option value="100"></option><option value="200"></option><option value="400"></option><option value="1000"></option></select></div>
+        <div class="card child"><div class="l"><div><div class="t" id="dockSlideTitle">滑出用多久</div></div></div>
+          <select data-bind="rollUp.dockSlideMs" aria-labelledby="dockSlideTitle"><option value="100"></option><option value="200"></option><option value="300"></option></select></div>
+      </div>
       <div class="card"><div class="l"><span class="ic">&#xE74B;</span><div><div class="t">展开时把下面的栅栏推开</div><div class="s">收起后它们会回到原位</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.pushNeighbors"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE73F;</span><div><div class="t">收起时缩到标题的宽度</div><div class="s">收起的栅栏只有名称或标签页那么宽，展开后恢复原来的宽度</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.compactRolled"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE740;</span><div><div class="t">双击空白处放大栅栏</div><div class="s">双击栅栏里没有图标的地方，或用鼠标中键点栅栏里任意位置（图标上也行），栅栏放大到屏幕正中，图标一起变大；再双击空白处或再点一下中键回到原位。放大时不能拖动，也不能改大小；“像桌面一样排列”的栅栏不参与</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="zoom.enabled"></div></div>
@@ -1078,7 +1086,7 @@
       <div class="card" id="fenceDesktopLayout"><div class="l"><span class="ic">&#xE80A;</span><div><div class="t">像桌面一样排列</div><div class="s">图标像 Windows 桌面上一样从屏幕左上角一列一列往下排，绕开其他栅栏。关闭后“桌面”变回普通栅栏，可以移动和调整大小</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="desktopLayout"></div></div>
       <div class="card" id="fenceFreePlacement"><div class="l"><span class="ic" data-alt="&#xE759;">&#xE7C2;</span><div><div class="t">自由摆放</div><div class="s">图标拖到桌面上哪里，就停在哪个格子里，像 Windows 桌面关闭“自动排列图标”时一样。关闭后图标按顺序排列</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="freePlacement"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE74A;</span><div><div class="t">停靠到屏幕顶部</div><div class="s">贴到屏幕顶边并收起，鼠标悬停时展开，像一个下拉抽屉</div></div></div><button id="fenceDock">停靠</button></div>
-      <div class="card" id="fenceDockSide"><div class="l"><span class="ic">&#xE90C;</span><div><div class="t">停靠到屏幕两侧</div><div class="s">收起时在屏幕边缘露出写着名称的细条，鼠标停在上面或点一下，栅栏就在旁边展开。把展开的栅栏拖离边缘，就不再停靠</div></div></div>
+      <div class="card" id="fenceDockSide"><div class="l"><span class="ic">&#xE90C;</span><div><div class="t">停靠到屏幕两侧</div><div class="s">收起时在屏幕边缘露出写着名称的细条，鼠标停在上面或点一下，栅栏就在旁边展开。把展开的栅栏拖离边缘，就不再停靠</div><button type="button" class="link" id="dockTimesLink">调整快慢</button></div></div>
         <select id="fenceDockSideSel" data-fence="dock"><option value="none">不停靠</option><option value="left">左侧</option><option value="right">右侧</option></select></div>
       <div class="card" id="fenceRaiseOnHover"><div class="l"><span class="ic">&#xE74A;</span><div><div class="t">悬停展开时显示在窗口前面</div><div class="s">收起的栅栏被鼠标悬停展开时，临时显示在普通窗口前面，鼠标移开后回到窗口下面；键盘焦点留在原窗口。停靠到屏幕两侧时默认打开：别的窗口盖住细条，鼠标停在屏幕边缘也能展开</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="raiseOnHover"></div></div>
       <div class="card" id="fenceOpenFolders"><div class="l"><span class="ic">&#xE838;</span><div><div class="t">双击文件夹或文件夹快捷方式时在此栅栏内打开</div><div class="s">在栅栏里显示文件夹的内容，点向上箭头或按 Backspace 回到原来的图标</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="openFoldersInside"></div></div>
@@ -1453,7 +1461,7 @@
     menuStyleWhy.textContent = forced === 'windows10' ? t("Windows 10 的菜单都是紧凑样式")
       : forced === 'highContrast' ? t("高对比度主题下，菜单都是紧凑样式")
       : forced === 'env' ? t("设置了环境变量 PECOFENCE_CLASSIC_MENUS，菜单都是紧凑样式")
-      : t("栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角");
+      : t("右键菜单和托盘菜单的样式。“紧凑”是 Windows 的经典样子；“Windows 11”的行更高，高亮带圆角，图标菜单里的剪切、复制、重命名和删除是一排按钮");
     // 实时帧率 has a say only while 动态壁纸实时渲染 is on.
     document.getElementById('liveRealtimeCard').hidden = !glass;
     document.getElementById('liveFpsCard').hidden = !glass || !(settings.liveWallpaper && settings.liveWallpaper.realtime);
@@ -1735,6 +1743,8 @@
     ['#rollExpand', t("搜索别名\x04折叠|卷起|收缩|悬停展开|点击展开")],
     // Its name up to 0.5.6.
     ['[data-bind="rollUp.hoverSpeed"]', t("展开快慢")],
+    ['[data-bind="rollUp.dockWaitMs"]', t("搜索别名\x04停靠|侧边|边缘|速度|快慢|延迟")],
+    ['[data-bind="rollUp.dockSlideMs"]', t("搜索别名\x04停靠|侧边|边缘|速度|快慢|延迟")],
     ['[data-bind="snapping.enabled"]', t("搜索别名\x04磁吸|贴边|网格|自动对齐")],
     ['[data-bind="snapping.gapPx"]', t("搜索别名\x04间隔|边距|缝隙")],
     ['[data-bind="peek.enabled"]', t("搜索别名\x04速览|预览|置顶|显示在最前")],
@@ -2159,10 +2169,18 @@
           // 「0.5 px」 is stored as gapPx 1 together with onePixelGap true.
           if (path === 'snapping.gapPx' && root.snapping.onePixelGap) cur = 0.5;
           const value = String(cur);
+          const times = path.startsWith('rollUp.dock');
+          if (times) {
+            const label = ms => tf("{0} 秒", (ms / 1000).toLocaleString(document.documentElement.lang || undefined));
+            for (const o of el.options) o.textContent = label(Number(o.value));
+            ensureOption(el, value, label(cur));
+          }
           if (path === 'snapping.gapPx') {
             el.closest('.card').querySelector('.s').textContent = cur === 0.5 ? t("栅栏之间、栅栏与屏幕边缘只留一个屏幕像素；缩放低于 150% 的屏幕上和 1 px 一样") : t("移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离");
             ensureOption(el, value, tf("{0} px", cur));
-            // A gap that is no preset stands among the presets by its size: 5 px after 4 px,
+          }
+          if (times || path === 'snapping.gapPx') {
+            // A value that is no preset stands among the presets by its size: 5 px after 4 px,
             // and 64 px before 「自定义…」, which stays last.
             const custom = el.querySelector('[data-custom]');
             if (custom) el.insertBefore(custom, [...el.options].find(o => !(Number(o.value) <= cur)) || null);
@@ -3247,6 +3265,9 @@
     clear.hidden = !kept;
     clear.onclick = () => { send({ type: 'setNewFences', id: null }); toast(t("以后新建的栅栏恢复为默认的外观和布局")); };
     document.getElementById('fenceDockSide').hidden = deskLike;
+    const times = document.getElementById('dockTimesLink');
+    times.hidden = !f.dock || f.dock === 'none';
+    times.onclick = () => openSearchHit({ page: 'general', card: document.querySelector('#dockTimes .card') });
     document.getElementById('fenceDock').onclick = () => { setFence(f.id, 'dockTop', null); toast(t("已停靠到屏幕顶部")); };
     // 在哪个虚拟桌面显示: once there is more than one desktop; 「桌面」 shows on every one.
     const desktops = state.virtualDesktops || [];
@@ -4141,7 +4162,11 @@
   // 「鼠标悬停时切换标签页」: shown while either is on.
   function renderHoverSpeed() {
     const r = state.settings.rollUp;
-    reveal(document.getElementById('hoverSpeedCard'), !!((r.hoverPeek && !r.clickToExpand) || r.switchTabOnHover));
+    const hovers = r.hoverPeek && !r.clickToExpand;
+    reveal(document.getElementById('hoverSpeedCard'), !!(hovers || r.switchTabOnHover));
+    // The times of docked fences: while there is one.
+    reveal(document.getElementById('dockTimes'), state.fences.some(f => f.dock && f.dock !== 'none'));
+    reveal(document.getElementById('dockWaitCard'), !!hovers);
   }
   function bindRollExpand() {
     const r = state.settings.rollUp, select = document.getElementById('rollExpand');
@@ -4827,8 +4852,11 @@
       document.getElementById('ver').textContent = 'v' + m.version;
       // Only the Store edition has the Store's rating dialog.
       document.getElementById('rateCard').hidden = !m.storeEdition;
-      // What a Store package writes for Windows' desktop menu stays inside the package.
-      document.getElementById('desktopMenuCard').hidden = m.storeEdition;
+      // The Microsoft Store edition cannot have 新建栅栏 (New fence) in the desktop's right-click menu
+      // before Windows 11 22H2. From there on it is in the menu itself, not under Windows 11's "Show
+      // more options", which the help text under the switch names.
+      document.getElementById('desktopMenuCard').hidden = m.desktopMenu === false;
+      document.querySelector('#desktopMenuCard .s').hidden = m.storeEdition;
       renderWorkspaceSummary(m.fences.length, m.itemCount);
       document.getElementById('cfgPath').textContent = m.configPath;
       bindAll(); bindThemeStyle(); bindCustomTheme(); bindFont(); bindDesktopIcons(); bindRollExpand(); bindIconTint(); renderDependents(); renderFences(); renderRules(); renderLayout(); renderTools(); updateKind(); renderAppearance(); renderDesktopIconsStatus(); renderStartupNote(); renderWindowsDesktopHotkey();

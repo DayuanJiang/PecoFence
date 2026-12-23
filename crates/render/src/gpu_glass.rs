@@ -575,9 +575,6 @@ pub struct GpuGlass {
     stats: Stats,
     controls: HashMap<u128, Control>,
     text_inks: HashMap<u128, (bool, u64)>,
-    /// Where each row's ink was picked over a live frame: its area on screen, the opacity and
-    /// the tint (`row_inks_changed`).
-    ink_areas: HashMap<u128, ([i32; 4], f32, Option<windows_canvas::ColorF>)>,
     lens: Lens,
 }
 
@@ -619,7 +616,7 @@ impl GpuGlass {
         self.lens = lens;
     }
 
-    /// Draws the plate lens for the screen rect `rect` at surface row `origin_y` (device px;
+    /// Draws the plate lens for the screen rect `rect` at `origin` of the surface (device px;
     /// non-zero while title on hover folds the title row away). `rest_h` is the lens height
     /// (device px) the plate comes to rest at: `rect[3]`, or the end of a title row's glide.
     #[allow(clippy::too_many_arguments)]
@@ -630,7 +627,7 @@ impl GpuGlass {
         sources: &Rc<Vec<MonitorBackdrop>>,
         rect: [i32; 4],
         rest_h: i32,
-        origin_y: f32,
+        origin: Vector2,
         scale: f32,
         radius: f32,
         opacity: f32,
@@ -645,16 +642,12 @@ impl GpuGlass {
         let saved = session.transform();
         self.controls
             .retain(|key, control| *key < 5 || control.frame + 1 >= self.stats.frames);
-        // Rows, column captions and section headers (keys 0x10000 to 0x3FFFF) are drawn on
-        // the content surface, which does not count frames: chrome-only frames (a title hover)
-        // must not forget their ink. Visible slots bound how many there are.
-        self.text_inks.retain(|key, (_, frame)| {
-            (0x10000..0x40000).contains(key) || *frame + 1 >= self.stats.frames
-        });
+        self.text_inks
+            .retain(|_, (_, frame)| *frame + 1 >= self.stats.frames);
         session.set_transform(&Matrix3x2::identity());
-        self.origin_y = origin_y;
+        self.origin_y = origin.y;
         let result = self.draw_inner(
-            session, cache, sources, rect, rest_h, origin_y, scale, radius, opacity, hover, live,
+            session, cache, sources, rect, rest_h, origin, scale, radius, opacity, hover, live,
         );
         session.set_transform(&saved);
         if let Err(error) = &result {
@@ -676,6 +669,13 @@ impl GpuGlass {
         self.text_inks.clone_from(&other.text_inks);
     }
 
+    /// Selected tabs still own their inactive lens: it stays warm for the next switch.
+    pub fn keep_lens(&mut self, key: u128) {
+        if let Some(control) = self.controls.get_mut(&key) {
+            control.frame = self.stats.frames;
+        }
+    }
+
     pub fn control_foreground(
         &mut self,
         key: u128,
@@ -689,10 +689,6 @@ impl GpuGlass {
         if self.failed {
             return theme;
         }
-        // Selected tabs still own their inactive lens. Keep it warm for the next switch.
-        if let Some(control) = self.controls.get_mut(&key) {
-            control.frame = self.stats.frames;
-        }
         // Over a live wallpaper's frame the ink follows the picture as it is now.
         let sample = (live.and_then(|live| live.sample_under(area)))
             .unwrap_or_else(|| crate::liquid_glass::foreground_sample(sources, area));
@@ -700,27 +696,7 @@ impl GpuGlass {
         let foreground = theme.over_glass_with_previous_ink(&sample, opacity, tint, previous);
         self.text_inks
             .insert(key, (foreground.text_primary.r < 0.5, self.stats.frames));
-        if live.is_some() && (0x10000..0x40000).contains(&key) {
-            self.ink_areas.insert(key, (area, opacity, tint));
-        }
         foreground
-    }
-
-    /// Whether a row drawn over a live frame would pick the other ink from `live`'s sample as
-    /// it is now: only then is the content worth drawing again. The rows that would are
-    /// forgotten here; the redraw brings back those still shown.
-    pub fn row_inks_changed(&mut self, theme: crate::Theme, live: &LiveGlass) -> bool {
-        let (mut changed, inks) = (false, &self.text_inks);
-        self.ink_areas.retain(|key, &mut (area, opacity, tint)| {
-            let (Some(&(dark, _)), Some(sample)) = (inks.get(key), live.sample_under(area)) else {
-                return false;
-            };
-            let now = theme.over_glass_with_previous_ink(&sample, opacity, tint, Some(dark));
-            let same = (now.text_primary.r < 0.5) == dark;
-            changed |= !same;
-            same
-        });
-        changed
     }
 
     /// A small lens samples the already-refracted fence surface, before its opacity and
@@ -830,7 +806,7 @@ impl GpuGlass {
         sources: &Rc<Vec<MonitorBackdrop>>,
         rect: [i32; 4],
         rest_h: i32,
-        origin_y: f32,
+        origin: Vector2,
         scale: f32,
         radius: f32,
         opacity: f32,
@@ -949,7 +925,7 @@ impl GpuGlass {
         unsafe {
             context.DrawImage(
                 &effects.output.GetOutput()?,
-                Some(&Vector2::new(0.0, origin_y)),
+                Some(&origin),
                 Some(&area),
                 b::D2D1_INTERPOLATION_MODE_LINEAR,
                 b::D2D1_COMPOSITE_MODE_SOURCE_OVER,

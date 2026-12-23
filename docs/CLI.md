@@ -327,7 +327,7 @@ hidden when PecoFence exits, so they do not flash at the next sign-in; default o
 fence shows no window and its items only show among the Windows desktop icons; a tab or a host of
 tabs stays; default off), `offerNewFence` (a rectangle drawn on empty desktop that touches no fence
 and is at least a row or a column of icons (160 x 64 or 80 x 128 at 100 %; the fence is made 160 x 128 or larger) shows two small buttons beside the corner where
-the mouse button went up, 「新建栅栏」 and 「在此显示文件夹…」; default on), `desktopMenuNewFence` (「新建栅栏」 in the menu of a right-click on the empty desktop, while PecoFence runs; Windows 11 shows it under "Show more options"; not in the Store edition, where the setting does nothing; default on),
+the mouse button went up, 「新建栅栏」 and 「在此显示文件夹…」; default on), `desktopMenuNewFence` (「新建栅栏」 in the menu of a right-click on the empty desktop, while PecoFence runs; Windows 11 shows it under "Show more options"; the Store edition has it from Windows 11 22H2 on, in the menu itself; default on),
 `keepInDesktopPeek` (「预览桌面 (Win+逗号) 时保持栅栏可见」: the fences stay while Windows' desktop peek or a
 thumbnail on the taskbar hides the windows; Windows then leaves them out of the animation between
 virtual desktops, so they are gone for half a second there; default off), `featureTips` (「功能提示」: one-time cards in the corner when a
@@ -362,8 +362,8 @@ nothing is typed; off, the box comes with the first letter, as up to 0.5.6; defa
 `menuColor` (「菜单颜色」: followMode/light/dark: the colours of every popup menu of PecoFence, the
 tray menu and the fence and item menus with the entries Windows adds, and their tips; followMode
 takes the light or dark of `theme`; Windows 10 before 1903 keeps light menus; default followMode),
-`menuStyle` (「菜单样式」: compact/windows11: the fence menu and the tray menu compact, as Windows
-draws its own menus and the item menu, or in the look of Windows 11's menus; from the next menu
+`menuStyle` (「菜单样式」: compact/windows11: the item menu, the fence menu and the tray menu compact,
+as Windows draws its classic menus, or in the look of Windows 11's own menus; from the next menu
 that opens; on Windows 10, under a high-contrast theme and with the environment variable
 `PECOFENCE_CLASSIC_MENUS` set the menus are compact whatever it says; default compact; 0.5.4 had
 windows11 as the default and saved it into every configuration, so a configuration that 0.5.4
@@ -371,10 +371,11 @@ saved with windows11 is read as compact once, see docs/UPGRADING.md),
 `idleOpacity` (「闲置时的不透明度」: the strength a fence fades to while the pointer is not over it and
 nothing is being done in it, 0.1 to 1; 1 = fences never fade, the default; the settings page offers 1,
 0.7, 0.45 and 0.25),
-`labelColor` (「文字颜色」 on the settings page; auto/white/black: the item names in every fence and view; auto picks dark or light
-names for each fence from the wallpaper behind it, in both styles: a Fluent fence keeps the colour
-mode's names where they read and takes the other ones where they would not, such as dark mode over a
-light wallpaper; white and black
+`labelColor` (「文字颜色」 on the settings page; auto/white/black: the item names in every fence and view; auto writes white
+names with Windows' desktop shadow where the wallpaper shows through (Liquid Glass, fully transparent
+fences), and picks dark or light names on a plate: a Fluent fence keeps the colour mode's names where
+they read and takes the other ones where they would not, such as dark mode over a light wallpaper;
+white and black
 also colour the titles, tabs and item counts of fences whose `titleColor` is `theme`, while a fence
 or tab with a `titleColor` of its own keeps it; default auto),
 `customTheme` (a ready-made theme, `builtin:solid`, `builtin:frosted`, `builtin:warm` or
@@ -411,6 +412,12 @@ pressed),
 up takes, on hover and on a click: `fast` 167 ms open and 83 ms closed, `normal` 333 and 167 ms,
 `slow` 667 and 333 ms; default `normal`; Windows' animation effects switched off take the
 animation away whatever it says),
+`rollUp.dockWaitMs` and `rollUp.dockSlideMs` (the page's 「停靠在屏幕两侧的栅栏」, for the fences
+docked at the left or right edge of the screen, in ms: how long the pointer rests on the strip
+before the fence slides out, 0 to 2000, and how long it slides out, 50 to 1000; both default to
+100; it slides back in half of that time, but in no less than 83 ms; a value out of range is taken
+as the nearest one in it; over a window that covers the right edge the pointer rests for at least
+250 ms),
 `rollUp.pushNeighbors` (an expanded fence pushes the
 fences stacked below it down and they slide back when it rolls up; their `rect` stays where it was;
 when they reach the bottom of the work area, a fence opened by a click or by the command line opens
