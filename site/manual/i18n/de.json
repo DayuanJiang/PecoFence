@@ -269,7 +269,7 @@
   "自己写脚本栅栏": "Einen eigenen Skriptbereich schreiben",
   "脚本栅栏会运行你的脚本，把脚本打印的每一行显示在栅栏里。会一点 PowerShell 或 Python 就能写。不会写，也可以请 AI 助手帮你写。": "Ein Skriptbereich führt dein Skript aus und zeigt jede Zeile, die es ausgibt. Ein wenig PowerShell oder Python reicht dafür. Kannst du nicht programmieren, kann dir ein KI-Assistent das Skript schreiben.",
   "从哪里开始": "So fängst du an",
-  "脚本栅栏已弃用：它照常能用，但以后不再增加新功能。想做新的，请<a href=\"#write-plugins\">写一个插件</a>。": "Skriptbereiche sind veraltet: Sie funktionieren weiter, bekommen aber nichts Neues. <a href=\"#write-plugins\">Schreib ein Plugin</a>, wenn du etwas Neues machen willst.",
+  "脚本栅栏已弃用：已有的脚本照常能用，但以后不再增加新功能。想做新的，写成<a href=\"#write-plugins\">插件</a>更好，用「设置」→「小工具」里的<b>「加载本地插件…」</b>加载。": "Skriptbereiche sind veraltet: Vorhandene Skripte funktionieren weiter, bekommen aber nichts Neues. Für etwas Neues ist ein <a href=\"#write-plugins\">Plugin</a> die bessere Wahl; lade es unter „Einstellungen“ → „Werkzeuge“ mit <b>„Lokales Plugin laden…“</b>.",
   "打开「设置」→「小工具」，在<b>「用自己的脚本」</b>这一行点<b>「选择脚本…」</b>，选一个脚本文件。桌面上会多出一个脚本栅栏，它马上运行一次。托盘菜单里的「新建小工具」→「用自己的脚本（已弃用）…」也一样。": "Öffne „Einstellungen“ → „Werkzeuge“, klick in der Zeile <b>„Eigenes Skript“</b> auf <b>„Skript auswählen…“</b> und wähle eine Skriptdatei. Auf dem Desktop erscheint ein Skriptbereich, der das Skript sofort einmal ausführt. „Neues Werkzeug“ → „Eigenes Skript (veraltet)…“ im Menü des Taskleistensymbols tut dasselbe.",
   "以后想改，右键栅栏，选<b>「编辑脚本」</b>，脚本会在记事本里打开。改好以后保存，再选<b>「立即运行」</b>。": "Um es später zu ändern, klick mit der rechten Maustaste auf den Bereich und wähle <b>„Skript bearbeiten“</b>. Das Skript öffnet sich im Editor. Ändere es, speichere es und wähle dann <b>„Jetzt ausführen“</b>.",
   "能用哪些脚本": "Welche Skripte funktionieren",
