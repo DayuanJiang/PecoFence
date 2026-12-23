@@ -19,10 +19,10 @@
     const FENCES = [
         { x: 16, y: 24, w: 168, h: 124, title: '程序', items: [['url', '项目主页'], ['exe', '截图工具']] },
         { x: 16, y: 160, w: 168, h: 204, title: '文件夹', items: [['folder', '工作资料'], ['folder', '照片'], ['folder', '合同']] },
-        { x: 616, y: 24, w: 168, h: 284, title: '文件与文档', items: [['pdf', '合同.pdf'], ['docx', '周报.docx'],
+        { x: 616, y: 24, w: 168, h: 284, title: '文档', items: [['pdf', '合同.pdf'], ['docx', '周报.docx'],
             ['docx', NAME], ['xlsx', '预算.xlsx'], ['pdf', '发票.pdf'], ['txt', '待办.txt']] },
     ];
-    const HIT = [2, 2];                                       // fence 文件与文档, item 会议记录.docx
+    const HIT = [2, 2];                                       // fence 文档, item 会议记录.docx
     // Everything's rows: name, folder (the row's second line), icon
     const FOUND = [['xlsx', '会议记录 2025.xlsx', 'D:\\项目\\2025'], ['docx', '会议记录模板.docx', 'D:\\模板']];
     // Everything finds these two and the fence's own file: 「共 3 个」 counts all three, and the

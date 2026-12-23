@@ -5,7 +5,7 @@
 (() => {
     'use strict';
     const { E, ramp, lerp, inside, pathAt, firstWhen, el, put, size, show, local, icon, fence, menu, drawMenu,
-        rowY, pointer, drawPointer, drawKeys, taskbar, loopFade, T, PAD, TITLE_H } = PM;
+        rowY, pointer, drawPointer, drawKeys, taskbar, loopFade, T, PAD, TITLE_H, VIEW_LIST, VIEW_ICONS } = PM;
 
     const D = 11.6;
     const F0 = { x: 40, y: 40, w: 480, h: 204, title: '文件与文档' };
@@ -195,6 +195,9 @@
         const dq = ramp(t, VIEW_AT, VIEW_AT + .083, E.lin);
         if (show(r.grid, dq < 1)) r.grid.style.opacity = 1 - dq;
         if (show(r.det, dq > 0)) r.det.style.opacity = dq;
+        // the view button shows the view a click switches to: the list, in 详细信息 the icons
+        const glyph = t >= VIEW_AT ? VIEW_ICONS : VIEW_LIST;
+        if (r.glyph !== glyph) r.F.view.innerHTML = r.glyph = glyph;
         r.icons.forEach((n, i) => {
             n.classList.toggle('icons-s64', big);
             const a = cell(m, MANUAL.indexOf(i)), b = cell(m, BY_TYPE.indexOf(i));

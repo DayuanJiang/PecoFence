@@ -210,7 +210,7 @@
             [0.6, 330, 340], [1.5, 330, 340],                       // over the 常规 page: wheel down
             [1.75, tog.x, tog.y], [2.2, tog.x, tog.y],              // the 标题栏与标签页 switch
             [3.05, 600, 104], [3.35, 600, 104],                     // into 程序
-            [3.85, 712, 62], [4.25, 712, 62],                       // over its title row
+            [3.85, 680, 62], [4.25, 680, 62],                       // over its title row
             [5.05, 650, 292], [5.45, 650, 292],                     // down into 文件与文档
             [6.15, 655, 402], [6.6, 655, 402],                      // out onto the desktop
             [7.2, nav.x, nav.y], [7.45, nav.x, nav.y],
