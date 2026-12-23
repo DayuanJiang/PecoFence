@@ -95,7 +95,7 @@ function Choose($regex, [switch]$Shift) {
   $row = @(Rows $script:Menu | Where-Object { $_.text -match $regex }) | Select-Object -First 1
   if (-not $row) { Log "Choose '$regex': no such entry among $((Rows $script:Menu | ForEach-Object { $_.text }) -join ' | ')"; CloseMenus; return $false }
   $script:Row = $row
-  ClickRow $row
+  $q = MenuPoint $script:Menu $regex; [G]::Click($q[0], $q[1])
   return $true
 }
 # What an entry's command wrote into its file (it may take a moment), without the line end.
@@ -203,14 +203,14 @@ if ($Part -match 'V') {
   Check 'V a DDE entry reaches its program with the folder' ($there -and $got -match '^\[ViewFolder\(' -and $got.Contains($Folder) -and -not (Test-Path "$Out\dde-fallback.txt")) "the DDE server got: $got; box: $(if ($box) { $box } else { 'none' })"
 
   Case 'V entries of Windows'
-  $there = Choose '^(Copy|复制)$'; Start-Sleep -Milliseconds 800
+  $there = Choose '^(Copy|复制)( ~|$)'; Start-Sleep -Milliseconds 800
   $clip = @(ClipFiles)
   Check "V Windows' 复制 puts the folder on the clipboard" ($there -and $clip -contains $Folder) "clipboard: $($clip -join ', ')"
   $there = Choose '^(Create shortcut|创建快捷方式)$'
   $lnk = @()
   for ($i = 0; $i -lt 40 -and -not $lnk.Count; $i++) { Start-Sleep -Milliseconds 200; $lnk = @(Get-ChildItem -LiteralPath $PfDesk -Filter 'mv folder*.lnk' -ErrorAction SilentlyContinue) }
   Check "V Windows' 创建快捷方式 makes the shortcut" ($there -and $lnk.Count -eq 1) "made: $(($lnk | ForEach-Object { $_.Name }) -join ', ')"
-  $there = Choose '^(Properties|属性)$'
+  $there = Choose '^(Properties|属性)( ~|$)'
   $sheet = [IntPtr]::Zero
   for ($i = 0; $i -lt 50 -and $sheet -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 200; $sheet = @(ProcTops '#32770' 'pecofence-shell') | Select-Object -First 1; if (-not $sheet) { $sheet = [IntPtr]::Zero } }
   $title = if ($sheet -ne [IntPtr]::Zero) { [L]::Text($sheet) } else { '' }

@@ -69,7 +69,7 @@ Case 'a shortcut: one Open file location, Windows own'
 $m = RClickItem 'Work' 'Gamma link'; $texts = MenuTexts $m; $dupes = MenuDupes $m
 $loc = @(LocationRows $m)
 Shot 'b01-shortcut-menu'
-Check 'the shortcut menu opens' ($m -ne [IntPtr]::Zero -and $texts -match '^Open') $texts
+Check 'the shortcut menu opens' ($m -ne [IntPtr]::Zero -and $texts -match '(^|\| )Open( ~|\s*\||$)') $texts
 Check 'Open file location once, enabled' ($loc.Count -eq 1 -and -not ($loc[0].state -band 3)) "rows: $(@($loc | ForEach-Object { "$($_.i) state $($_.state)" }) -join ', '); menu: $texts"
 Check 'no entry twice in the shortcut menu' (-not $dupes) "twice: $dupes"
 $row = MenuPick '^Open file location$' $m

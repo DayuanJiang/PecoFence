@@ -57,9 +57,10 @@ if ($Part -match 'M') {
   [G]::RClick($pa[0], $pa[1]); $m = MenuWin 8; Start-Sleep -Milliseconds 400; PpRow $m; PpAt 'M the menu row, one file, the menu opened by a right-click on its icon' $pa[0] $pa[1]
   PpBoth; [G]::RClick($pb[0], $pb[1]); $m = MenuWin 8; Start-Sleep -Milliseconds 400; PpRow $m; PpAt 'M the menu row, two files, the menu opened by a right-click on the second' $pb[0] $pb[1]
   if ($pr) { [G]::RClick($pr[0], $pr[1]); $m = MenuWin 8; Start-Sleep -Milliseconds 400; PpRow $m; PpAt 'M the menu row, the Recycle Bin' $pr[0] $pr[1] }
-  # The menu by the keyboard opens at the selected icon: the sheet comes up where the menu's corner was.
-  PpSel $pa; [G]::MoveTo(900, 600); Start-Sleep -Milliseconds 200; Chord 0x10 0x79; $m = MenuWin 8; Start-Sleep -Milliseconds 400; $mr = Rect $m; PpRow $m
-  PpAt 'M the menu row, the menu opened by Shift+F10 (the point is the menu''s corner, to 6 pixels)' $mr.L $mr.T -near 6
+  # The menu by the keyboard opens at the lower left corner of the selected icon's cell, and the sheet comes up there, also
+  # when the menu had no room below it (Windows 11's look is taller) and stood beside the icon.
+  PpSel $pa; [G]::MoveTo(900, 600); Start-Sleep -Milliseconds 200; Chord 0x10 0x79; $m = MenuWin 8; Start-Sleep -Milliseconds 400; PpRow $m
+  PpAt 'M the menu row, the menu opened by Shift+F10 (the point is the lower left corner of the icon''s cell, to 6 pixels)' ($pa[0] - 40) ($pa[1] + 60) -near 6
 }
 
 if ($Part -match 'P') {
