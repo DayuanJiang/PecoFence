@@ -151,6 +151,12 @@ pub fn wait_for_frame() {
     }
 }
 
+/// The window stays on screen while Windows' desktop peek hides the others.
+pub fn set_excluded_from_peek(hwnd: HWND, excluded: bool) -> Result<()> {
+    let value: i32 = excluded as i32;
+    set_attribute(hwnd, DWMWA_EXCLUDED_FROM_PEEK, &value)
+}
+
 /// Disables DWM's minimize/restore transition animations for this window.
 pub fn set_transitions_disabled(hwnd: HWND, disabled: bool) -> Result<()> {
     let value: i32 = disabled as i32;

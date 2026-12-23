@@ -5,8 +5,9 @@
 # file, the page's picture) sit at the pointer at the monitor's size: shots, and the changed
 # pixels around the pointer. Manual: a Hyper-V guest with the virtual display driver, debug build:
 #   run-hyperv.sh --vm PF-Win11-2 --bin target/wintest-bin-debug --extra <folder with
-#   prepare-guest.ps1, mon.cs and VirtualDisplayDriver\> scripts/wintest/tests/plugin-drag-monitors.ps1
-Add-Type -Path C:\pf\extra\mon.cs
+#   prepare-guest.ps1 and VirtualDisplayDriver\> scripts/wintest/tests/plugin-drag-monitors.ps1
+# or a console box with two virtual monitors (hyperv/vdd-two-monitors.ps1 with First=1920x1080@100, Second=1920x1080@150).
+. C:\pf\kit\mon2.ps1
 $Dr = 'C:\pf\run\drag'
 $script:Config = "$PfApp\config"
 # Input and pictures in physical pixels of the virtual screen (the thread per-monitor aware).
@@ -90,18 +91,20 @@ function DragShot($name, $x1, $y1, $x2, $y2, [switch]$Back) {
 
 Case 'two monitors: 100 % and 150 %'
 CloseWindows
-[Mon]::Topology(4) | Out-Null; Start-Sleep -Seconds 4
-$dpi = [Mon]::Dpi('', 0); Log "displays: $dpi"
-$vdd = ([regex]::Matches($dpi, '(\\\\\.\\DISPLAY\d+) target=\S*(MTT|Virtual|VDD)\S*') | Select-Object -First 1)
-$gdi = if ($vdd) { $vdd.Groups[1].Value } else { '' }
+# A console box comes with two virtual monitors, arranged by hyperv/vdd-two-monitors.ps1.
+$ready = @([Mon2]::Dpi('', 0).Trim() -split "`n" | Where-Object { $_ -match 'MTT|Virtual|VDD' }).Count -ge 2
+if (-not $ready) { [Mon2]::Topology(4) | Out-Null; Start-Sleep -Seconds 4 }
+$dpi = [Mon2]::Dpi('', 0); Log "displays: $dpi"
+$gdi = "$(@($dpi.Trim() -split "`n" | Where-Object { $_ -match 'MTT|Virtual|VDD' } | ForEach-Object { ($_ -split '\|')[0] }) | Select-Object -Last 1)"
 Check 'a second monitor is there' ($gdi -ne '') $dpi
-[Mon]::Res($gdi, 1920, 1080) | Out-Null; Start-Sleep -Seconds 3
-Log ([Mon]::Dpi($gdi, 150)); Start-Sleep -Seconds 4
-$mons2 = [Mon]::List()
-Log "after: $([Mon]::Dpi('', 0)) $mons2"
+if (-not $ready) {
+  [Mon2]::Res($gdi, 1920, 1080) | Out-Null; Start-Sleep -Seconds 3
+  [Mon2]::Dpi($gdi, 150) | Out-Null; Start-Sleep -Seconds 4
+}
+$m2 = @([Windows.Forms.Screen]::AllScreens | Where-Object { -not $_.Primary }) | Select-Object -First 1
+Log "after: $([Mon2]::Dpi('', 0)) second monitor $($m2.Bounds)"
 # Bare desktop near the 150 % monitor's bottom right: where the pictures out are held.
-$m2 = [regex]::Match($mons2, 'mon=\((-?\d+),(-?\d+),(-?\d+),(-?\d+)\) work=\S+ dpi=144')
-$hold = @(([int]$m2.Groups[3].Value - 300), ([int]$m2.Groups[4].Value - 300))
+$hold = @(($m2.Bounds.Right - 300), ($m2.Bounds.Bottom - 300))
 Log "held over the 150 % monitor at $($hold -join ',')"
 New-Item -ItemType Directory -Force $Dr | Out-Null
 [IO.File]::WriteAllText("$Dr\dropped.txt", 'dropped on the page')
