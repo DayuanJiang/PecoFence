@@ -1151,9 +1151,12 @@ fn shield_to_its_place(shield: HWND, desktop_window: Option<HWND>) -> bool {
 
 /// Drags out what a plugin row carries: its data file (a copy, never a move: the file stays
 /// in the plugin's folder) when it really is a data file in its folder, its text, or its link.
-/// True when a target took it.
+/// True when a target took it. (Many programs move a dragged text into theirs unless told
+/// otherwise, and take none that may only be copied: a move is allowed. Nothing is taken away
+/// here, whatever they answer.)
 fn row_drag_out(hwnd: HWND, drag: &RowDrag) -> bool {
     const COPY: u32 = 1;
+    const MOVE: u32 = 2;
     const LINK: u32 = 4;
     let (data, allowed, kind) = match drag {
         RowDrag::File { path, root } => {
@@ -1165,8 +1168,14 @@ fn row_drag_out(hwnd: HWND, drag: &RowDrag) -> bool {
             };
             (dragdrop::data_object_for_paths(&[&real]), COPY, "file")
         }
-        RowDrag::Text(t) => (dragdrop::data_object_for_text(t, false), COPY, "text"),
-        RowDrag::Url(u) => (dragdrop::data_object_for_text(u, true), COPY | LINK, "link"),
+        RowDrag::Text(t) => {
+            let data = dragdrop::data_object_for_text(t, false);
+            (data, COPY | MOVE, "text")
+        }
+        RowDrag::Url(u) => {
+            let data = dragdrop::data_object_for_text(u, true);
+            (data, COPY | MOVE | LINK, "link")
+        }
     };
     let data = match data {
         Ok(data) => data,
