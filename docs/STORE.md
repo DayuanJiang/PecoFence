@@ -8,7 +8,9 @@ package after certification, so no code-signing certificate is needed.
 - `packaging/msix/AppxManifest.xml`: manifest template. `runFullTrust` (desktop hooks,
   icon host, tray), Windows 10 2004 minimum (`10.0.19041.0`), x64, a `windows.startupTask`
   for run-at-logon, the execution aliases of `pecofence.exe` (for the sign-in task, see below)
-  and `pecofence-cli.exe` (an Application entry of its own), tile assets under `Assets\`.
+  and `pecofence-cli.exe` (an Application entry of its own), 「新建栅栏」 in Windows' desktop
+  menu (`windows.comServer` and `windows.fileExplorerContextMenus`), tile assets under
+  `Assets\`.
 - `packaging/msix/identity.json`: the identity Partner Center assigned
   (Product management > Product identity). These values are not secret and must match
   the manifest exactly or the upload is rejected.
@@ -35,7 +37,10 @@ version is `<Cargo.toml version>.0`; the Store requires the fourth part to be 0.
 
 With `-SkipBuild` the script takes four exes from `<TargetDir>/release`: `pecofence.exe`,
 `pecofence-watchdog.exe`, `pecofence-shell.exe` (the shell helper, from 0.5.6 on) and
-`pecofence-cli.exe`; without one of them it stops at the copy. `-TestSign` needs an
+`pecofence-cli.exe`, and from 0.5.7 on `pecofence_menu.dll`; without one of them it stops at
+the copy. The DLL is in no other edition's files: the Release workflow keeps the tag's build of
+it as the artifact `pecofence-store-menu` of its run (90 days; `gh run download <run> -n
+pecofence-store-menu`). `-TestSign` needs an
 interactive session: over ssh `New-SelfSignedCertificate` and `signtool` with a `.pfx` are
 refused (NTE_PERM). The release workflow on GitHub makes the ZIP and the setup only, never
 this package.
@@ -97,6 +102,29 @@ PecoFence first; both builds share the single-instance mutex.
   `PecoFence` and the alias of `pecofence-cli.exe` is on a second entry,
   `PecoFenceSettings`; started through its alias, PecoFence is the application
   `…!PecoFence`, as from the Start menu.
+- 「新建栅栏」 in Windows' desktop menu (from 0.5.7 on): the registry key that the other
+  editions write would stay inside the package, so the manifest declares a command for the item
+  type `DesktopBackground` (`crates/deskmenu`, `pecofence_menu.dll`). Windows 11 shows such a
+  command in the menu itself, the registry's entries only under "Show more options". Windows
+  loads the DLL into a helper process of its own (`dllhost.exe`, which ends some seconds after
+  the last menu) at a right-click on the desktop, never in a folder window. The command shows
+  its row while PecoFence keeps a hidden window of the class `PecoFence.DesktopMenu`, whose
+  title is the row's text; a click posts to that window. The log has `「新建栅栏」 offered to
+  Windows' desktop menu`. An uninstall takes the row along. Steps:
+  `scripts/wintest/tests/store-desktop-menu.ps1`.
+  - Windows 11 shows its menu without waiting for the command: a DLL that answered 4 s late had
+    its row added 4 s after the menu was up. Starting the helper process takes too little time to
+    be seen (the row was there with the menu in 18 of 18 first right-clicks).
+  - The first right-click after an install or an update can lack the row (6 of 11 updates from a
+    package without the command, build 26100): Windows does not ask the command at that one. The
+    next right-click has it.
+  - Windows knows the item type (`desktop10:ItemType`) from Windows 11 22H2 (build 22621) on.
+    An older one leaves the entry out and installs the package all the same (tried on build
+    20348): there the Store edition has no row, and Settings does not show the switch.
+  - The item type of a folder's empty space, `Directory\Background` of `desktop5:ItemType`, is
+    no way around that: build 20348 never asks a command of that type, and Windows 10 does not
+    show Windows Terminal's (microsoft/terminal#14979). Windows 11 asks it in every folder window
+    too.
 - The second Start menu entry: `PecoFenceSettings` is `pecofence.exe --open-settings`,
   and the Start menu shows it under the settings window's title in the display language
   (「PecoFence 设置」, "PecoFence Settings"; `ms-resource:SettingsEntry`, written by
@@ -196,7 +224,7 @@ flight's submission, and a tester account signed in to the Store app on each tes
 The route (decided 2026-12-09):
 
 - The flight's package is the release's own package: made after the tag, from the four exes
-  of the released ZIP on the release page (the build GitHub's Release workflow made for the
+  of the released ZIP on the release page and `pecofence_menu.dll` of the same Release run (the build GitHub's Release workflow made for the
   tag, so the Store's exes are the published ones, byte for byte, and their hashes match the
   release page), with `scripts/make-msix.ps1` (docs/RELEASING.md). Never from a test build
   and never from a CI run of the release's pull request: each build gives other bytes. The

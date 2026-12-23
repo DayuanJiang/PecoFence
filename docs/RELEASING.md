@@ -138,7 +138,8 @@ and uploaded in Partner Center, see
 [STORE.md](STORE.md). The release workflow does not build it. From 0.5.6 on the script
 needs four exes (`pecofence-shell.exe` too, beside `pecofence.exe`, `pecofence-watchdog.exe`
 and `pecofence-cli.exe`): with `-SkipBuild` put all four from the released ZIP into
-`target/package/release`. Its `-TestSign` needs an interactive session (it fails over ssh).
+`target/package/release`. From 0.5.7 on `pecofence_menu.dll` goes there too, from the artifact
+`pecofence-store-menu` of the tag's Release run (it is in neither the ZIP nor the setup). Its `-TestSign` needs an interactive session (it fails over ssh).
 
 Partner Center's package validation is stricter than the certification kit and shows only
 at an upload: the first package of 0.5.6, with a second Application that the Start menu did
@@ -151,7 +152,7 @@ From 0.5.6 on the Store package goes to a package flight first and to everyone a
 (STORE.md, "The sign-in task in a package flight"):
 
 1. After the tag, make the package once, from the four exes of the released ZIP on the
-   release page (the Release workflow's build of the tag; check the ZIP against the page's
+   release page and the DLL of the same Release run (the Release workflow's build of the tag; check the ZIP against the page's
    digest and its `.sha256` asset). Not from a CI run of the pull request and not from a
    test build: a version number can be uploaded once, and each build gives other bytes (a
    package refused at the upload does not use its number up).

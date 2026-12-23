@@ -44,6 +44,8 @@ if (-not $SkipBuild) {
   # feature (schemars) into pecofence.exe.
   cargo build --locked --release -p pecofence-cli --target-dir $TargetDir
   if ($LASTEXITCODE -ne 0) { throw "cargo build (pecofence-cli) failed" }
+  cargo build --locked --release -p pecofence-menu --target-dir $TargetDir
+  if ($LASTEXITCODE -ne 0) { throw "cargo build (pecofence-menu) failed" }
 }
 
 if (-not $Version) {
@@ -64,13 +66,16 @@ if (-not $stage.StartsWith($distRoot + [IO.Path]::DirectorySeparatorChar, [Strin
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage | Out-Null
 
-# Payload: identical to the portable ZIP minus the portable README.
+# Payload: the portable ZIP minus the portable README, plus the menu command.
 $release = Join-Path $TargetDir "release"
 Copy-Item -LiteralPath (Join-Path $release "pecofence.exe") -Destination $stage
 Copy-Item -LiteralPath (Join-Path $release "pecofence-watchdog.exe") -Destination $stage
 # The shell helper: started by pecofence.exe from the package, so it keeps the package's identity.
 Copy-Item -LiteralPath (Join-Path $release "pecofence-shell.exe") -Destination $stage
 Copy-Item -LiteralPath (Join-Path $release "pecofence-cli.exe") -Destination $stage
+# The command in Windows' desktop menu, declared by the manifest. It is in no other edition's
+# files: the Release workflow keeps it as the artifact pecofence-store-menu.
+Copy-Item -LiteralPath (Join-Path $release "pecofence_menu.dll") -Destination $stage
 Copy-Item -LiteralPath "third_party/webview2/WebView2Loader.x64.dll" -Destination (Join-Path $stage "WebView2Loader.dll")
 Copy-Item -LiteralPath "third_party/webview2/LICENSE.txt" -Destination (Join-Path $stage "LICENSE-WebView2Loader.txt")
 Copy-Item -LiteralPath "LICENSE" -Destination (Join-Path $stage "LICENSE.txt")
