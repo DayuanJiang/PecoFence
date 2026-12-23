@@ -409,8 +409,9 @@ impl App {
             offer = ?offer,
             "welcome notices"
         );
-        if saved.whats_new < WHATS_NEW {
-            // Once, whether or not it is clicked.
+        // Once, whether or not it is clicked. Where the menus cannot have the look today (Windows
+        // 10, a high-contrast theme) it is not used up.
+        if saved.whats_new < WHATS_NEW && (first_run || !compact || !forced) {
             saved.whats_new = WHATS_NEW;
             self.save_notices(&saved);
         }

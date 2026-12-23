@@ -144,7 +144,9 @@ function PartW() {
     PfStartPlain
     Remove-Item Env:\PECOFENCE_CLASSIC_MENUS -ErrorAction SilentlyContinue
     $n = WaitNotice 8
-    Check "no card: $why" ($n -eq [IntPtr]::Zero) "title='$(NoticeTitle)' menuStyle $(Pf settings get menuStyle)"
+    # Where the menus cannot have the look today the card is kept for the day they can.
+    $seen = (ReadJson 'notices.json').whatsNew
+    Check "no card: $why" ($n -eq [IntPtr]::Zero -and $seen -eq $(if ($why -match 'draw') { 2 } else { 3 })) "title='$(NoticeTitle)' menuStyle $(Pf settings get menuStyle) whatsNew $seen"
     Pf settings set menuStyle $(if ($why -match 'draw') { 'windows11' } else { 'compact' }) | Out-Null
   }
 

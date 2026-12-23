@@ -1205,11 +1205,12 @@ impl PopupMenu {
     /// for buttons are not where they are drawn.
     pub fn command_row_place(&self, (x, y): (i32, i32)) -> Option<bool> {
         let monitor = crate::monitors::query(crate::monitors::monitor_from_point(x, y))?;
-        let (height, least) = crate::menu_w11::heights_with_band(self.hmenu.0);
         let room = monitor.work_area.bottom - monitor.work_area.top;
-        let fits = (least * monitor.scale()) as i32 <= room;
+        let (height, least) =
+            crate::menu_w11::heights_with_band(self.hmenu.0, monitor.scale(), room);
+        let fits = least <= room;
         let screen_reader = crate::sysparams::screen_reader();
-        let upwards = y + (height * monitor.scale()) as i32 > monitor.bounds.bottom;
+        let upwards = y + height > monitor.work_area.bottom;
         tracing::info!(
             fits,
             screen_reader,
@@ -1462,6 +1463,10 @@ impl PopupMenu {
                 let _ = RemoveMenu(self.hmenu, 0, MF_BYPOSITION as u32);
             }
             removed += 1;
+            // The rows of `set_rows` are one higher.
+            if let Some((start, n)) = self.part.get().filter(|(start, _)| *start > 0) {
+                self.part.set(Some((start - 1, n)));
+            }
         }
         tracing::debug!(
             items,

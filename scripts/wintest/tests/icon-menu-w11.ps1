@@ -133,6 +133,10 @@ foreach ($b in Buttons $m) { foreach ($px in 0.05, 0.5, 0.95) { foreach ($py in 
   $h = Hil $m; if ($h -ne $b.name) { $bad += "$($b.name) at $px,$py is '$h'" }
 } } }
 Check 'at every place of the row' ($n -eq 75 -and -not $bad.Count) "$n places; $($bad -join ' ;; ')"
+# The columns are drawn from whole pixels: the first pixel of each is its button's.
+$bad = @(); $b = @(Buttons $m); $item = @(MenuRows $m)[0]; $i = 0
+foreach ($one in $b) { foreach ($off in 0, 1) { [G]::MoveTo([int]($item.L + [math]::Floor(($item.R - $item.L) * $i / $b.Count) + $off), $one.T + 20); Start-Sleep -Milliseconds 120; $h = Hil $m; if ($h -ne $one.name) { $bad += "$($one.name)+$off is '$h'" } }; $i++ }
+Check 'at the first pixels of each button' (-not $bad.Count) "row $($item.L) to $($item.R); $($bad -join ' ;; ')"
 $row = @(MenuRows $m | Where-Object { $_.text -match '^Move to fence' }) | Select-Object -First 1
 [G]::MoveTo($row.L + 60, [int](($row.T + $row.B) / 2)); Start-Sleep -Milliseconds 300
 Check 'and a row when the pointer goes on to it' ((Hil $m) -eq 'Move to fence') (Hil $m)
@@ -180,6 +184,32 @@ Check 'a press on Cut let go beside the menu' ((ClipEffect) -eq -1) "effect $(Cl
 $m = OpenOn 'report.docx'; $b = @(Buttons $m)[1]; [G]::MoveTo([int](($b.L + $b.R) / 2) + 5, $b.T + 20); Start-Sleep -Milliseconds 200; [G]::Press(0x1B); Start-Sleep -Milliseconds 500
 Check 'Esc over Copy' ((ClipEffect) -eq -1 -and -not @([W]::Tops('#32768')).Count) "effect $(ClipEffect)"
 
+Case 'another program''s window over the buttons'
+# A window in front of everything that takes no focus and does not answer: a tip or an overlay of a busy program.
+$flag = "$PfRun\over.txt"; Remove-Item $flag -ErrorAction SilentlyContinue
+@'
+param($flag)
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type 'using System; using System.Runtime.InteropServices; public static class O { [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int g, uint f); [DllImport("user32.dll")] public static extern int SetWindowLongW(IntPtr h, int i, int v); }'
+$f = New-Object Windows.Forms.Form; $f.FormBorderStyle = 'None'; $f.ShowInTaskbar = $false; $f.BackColor = 'Orange'; $h = $f.Handle
+[void][O]::SetWindowLongW($h, -20, 0x08000088)
+while (-not (Test-Path $flag)) { Start-Sleep -Milliseconds 50 }
+$p = (Get-Content $flag) -split ','
+[void][O]::SetWindowPos($h, [IntPtr](-1), $p[0], $p[1], 60, 30, 0x50); Set-Content "$flag.up" x
+# The thread sleeps on and answers nobody.
+[Threading.Thread]::Sleep(12000)
+'@ | Set-Content "$PfRun\over.ps1" -Encoding ASCII
+$over = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PfRun\over.ps1", $flag
+Start-Sleep -Seconds 3
+$m = OpenOn 'report.docx'; $b = @(Buttons $m)[2]
+Set-Content $flag "$($b.L + 5),$($b.T + 10)"; for ($i = 0; $i -lt 100 -and -not (Test-Path "$flag.up"); $i++) { Start-Sleep -Milliseconds 100 }
+$there = [W]::RootClassAt($b.L + 20, $b.T + 20)
+[G]::MoveTo($b.L + 20, $b.T + 20); Start-Sleep -Milliseconds 400; $t = Get-Date; [G]::Press(0x1B)
+for ($i = 0; $i -lt 100 -and @([W]::Tops('#32768')).Count; $i++) { Start-Sleep -Milliseconds 50 }
+$ms = [int]((Get-Date) - $t).TotalMilliseconds
+Check 'the pointer on it does not hold the menu: Esc closes it at once' ($there -match 'WindowsForms' -and $ms -lt 1000) "closed after $ms ms; under the pointer: $there"
+Stop-Process -Id $over.Id -Force; Remove-Item $flag, "$flag.up" -ErrorAction SilentlyContinue; CloseMenus
+
 Case 'keys'
 $m = OpenOn 'report.docx'; [G]::MoveTo([int](1300 * $Z), [int](700 * $Z)); Start-Sleep -Milliseconds 300
 $seen = @(); foreach ($vk in 0x28, 0x26, 0x25, 0x25, 0x27, 0x27, 0x27, 0x27, 0x27, 0x27, 0x28) { [G]::Press($vk); Start-Sleep -Milliseconds 180; $seen += Hil $m }
@@ -196,8 +226,19 @@ foreach ($k in @(@(0x54, 'Cut'), @(0x43, 'Copy'), @(0x44, 'Delete'))) {
 $m = OpenOn 'report.docx'; [Windows.Forms.Clipboard]::Clear(); foreach ($vk in 0x28, 0x26, 0x25, 0x25, 0x25, 0x0D) { [G]::Press($vk); Start-Sleep -Milliseconds 150 }; Start-Sleep -Milliseconds 600
 Check 'Enter on Copy' ((ClipEffect) -eq 5) "effect $(ClipEffect)"
 
+# The pointer rests on a button while the keyboard works: Windows sends a move of the mouse, without one, when a submenu's window comes.
+$m = OpenOn 'report.docx'; $b = @(Buttons $m)[0]; [G]::MoveTo([int](($b.L + $b.R) / 2) + 5, $b.T + 20); Start-Sleep -Milliseconds 900
+$n = 0; while ((Hil $m) -ne 'Move to fence' -and $n++ -lt 12) { [G]::Press(0x28); Start-Sleep -Milliseconds 150 }
+$at = Hil $m; [G]::Press(0x27); Start-Sleep -Milliseconds 1200
+Check 'with the pointer at rest on Cut the keys go to a row and open its submenu, which stays' ($at -eq 'Move to fence' -and @([W]::Tops('#32768')).Count -eq 2 -and (Hil $m) -eq 'Move to fence') "went to '$at'; menus $(@([W]::Tops('#32768')).Count), highlighted '$(Hil $m)'"
+CloseMenus
+
 Case 'where the row is'
 FenceTo 300 520
+$p = Pt 'report.docx'; [G]::Click($p[0], $p[1]); [G]::MoveTo([int](1300 * $Z), [int](300 * $Z)); Start-Sleep -Milliseconds 300; Chord 0x10 0x79; $m = MenuWin 8; Start-Sleep -Milliseconds 500
+$b = @(Buttons $m); [G]::Press(0x26); Start-Sleep -Milliseconds 300
+Check 'the first Up in a menu with the buttons at its bottom goes to Properties, not to Delete' ($b.Count -eq 5 -and $b[0].T -gt (Rect $m).T + 100 -and (Hil $m) -eq 'Properties') "highlighted '$(Hil $m)', buttons at $($b[0].T) in $((Rect $m).T) to $((Rect $m).B)"
+CloseMenus
 $p = Pt 'report.docx'; $m = OpenOn 'report.docx'; $b = @(Buttons $m); $r = Rect $m
 Check 'a menu that comes up over the icon has the buttons at its bottom' ($b.Count -eq 5 -and $b[0].T -gt ($r.T + $r.B) / 2) "buttons $(($b | ForEach-Object { $_.name }) -join '|') at $($b[0].T), menu $($r.T) to $($r.B), icon $($p -join ',')"
 Shot 'bottom'

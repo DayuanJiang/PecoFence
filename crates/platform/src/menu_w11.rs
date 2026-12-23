@@ -357,6 +357,8 @@ thread_local! {
     static PRESSED: Cell<bool> = const { Cell::new(false) };
     /// The command of the button of the command row that was chosen with the mouse.
     static CHOSEN: Cell<u32> = const { Cell::new(0) };
+    /// Where the pointer was at the last message of the mouse ([`band_mouse`]).
+    static POINTER: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
 }
 
 /// 菜单样式 is 紧凑 ([`set_classic`]).
@@ -452,13 +454,33 @@ fn row_height(menus: &[(i32, i32)], scale: f32, max_height: i32) -> i32 {
         .clamp(px(ROW_H_LEAST), px(ROW_H))
 }
 
-/// The height in DIPs that `hmenu` has in this look once it also has a command row, and the least
-/// height, with rows as low as those of a classic menu.
-pub(crate) fn heights_with_band(hmenu: H) -> (f32, f32) {
-    let (rows, separators) = rows_of(hmenu);
-    let rest = (separators + 1) as f32 * SEPARATOR_H + BAND_H + FRAME_H;
-    let height = |row_h: f32| (rows as f32 * row_h + rest) * text_factor();
-    (height(ROW_H), height(ROW_H_LEAST))
+/// The height in pixels that `hmenu` has in this look once it also has a command row, on a screen
+/// of `scale` with a work area `max_height` pixels tall, and the least height, with rows as low
+/// as those of a classic menu.
+pub(crate) fn heights_with_band(hmenu: H, scale: f32, max_height: i32) -> (i32, i32) {
+    let scale = scale * text_factor();
+    let px = |v: f32| (v * scale).round() as i32;
+    let mut menus = Vec::new();
+    menus_of(hmenu, &mut menus);
+    let (rows, separators) = menus[0];
+    let rest = (separators + 1) * px(SEPARATOR_H) + px(BAND_H) + px(FRAME_H);
+    let row_h = row_height(&menus, scale, max_height - px(BAND_H));
+    (rows * row_h + rest, rows * px(ROW_H_LEAST) + rest)
+}
+
+/// The rows and separators of `hmenu`, then of each of its submenus.
+fn menus_of(hmenu: H, menus: &mut Vec<(i32, i32)>) {
+    windows_core::link!("user32.dll" "system" fn GetSubMenu(hmenu: H, pos: i32) -> H);
+    menus.push(rows_of(hmenu));
+    // SAFETY: plain FFI calls on a menu the caller owns.
+    unsafe {
+        for pos in 0..GetMenuItemCount(hmenu) {
+            let sub = GetSubMenu(hmenu, pos);
+            if !sub.is_null() {
+                menus_of(sub, menus);
+            }
+        }
+    }
 }
 
 /// Windows' measures of its own windows on a screen of `dpi`.
@@ -506,8 +528,27 @@ pub(crate) fn begin(hmenu: H, look: &Look) -> Vec<H> {
     SHAPED.with(|w| w.borrow_mut().clear());
     let mut menus = Vec::new();
     let fonts = (font, label_font);
-    convert(hmenu, fonts, look.band, &mut menus);
-    let room = look.max_height - if look.band.1 > 0 { px(BAND_H) } else { 0 };
+    PRESSED.with(|p| p.set(false));
+    CHOSEN.with(|c| c.set(0));
+    let pointer = crate::window::cursor_pos();
+    POINTER.with(|p| p.set((pointer.x, pointer.y)));
+    let hook = match look.band.1 {
+        0 => core::ptr::null_mut(),
+        // SAFETY: a hook of this thread, removed in end().
+        _ => unsafe {
+            SetWindowsHookExW(
+                WH_MSGFILTER,
+                band_hook,
+                core::ptr::null_mut(),
+                GetCurrentThreadId(),
+            )
+        },
+    };
+    BAND_HOOK.with(|h| h.set(hook as usize));
+    // Without the hook that takes the pointer to the buttons they are rows like all others.
+    let band = if hook.is_null() { (0, 0) } else { look.band };
+    convert(hmenu, fonts, band, &mut menus);
+    let room = look.max_height - if band.1 > 0 { px(BAND_H) } else { 0 };
     let row_h = row_height(&menus, scale, room);
     // A list's rows are as tall as its field.
     let row_h = match look.list {
@@ -550,33 +591,7 @@ pub(crate) fn begin(hmenu: H, look: &Look) -> Vec<H> {
         )
     };
     HOOK.with(|h| h.set(hook as usize));
-    if look.band.1 > 0 {
-        PRESSED.with(|p| p.set(false));
-        CHOSEN.with(|c| c.set(0));
-        // SAFETY: as above.
-        let hook = unsafe {
-            SetWindowsHookExW(
-                WH_MSGFILTER,
-                band_hook,
-                core::ptr::null_mut(),
-                GetCurrentThreadId(),
-            )
-        };
-        BAND_HOOK.with(|h| h.set(hook as usize));
-    }
-    let info = MenuInfo {
-        cb_size: size_of::<MenuInfo>() as u32,
-        f_mask: MIM_BACKGROUND | MIM_STYLE | MIM_APPLYTOSUBMENUS,
-        dw_style: MNS_NOCHECK,
-        cy_max: 0,
-        hbr_back: back,
-        dw_context_help_id: 0,
-        dw_menu_data: 0,
-    };
-    // SAFETY: plain FFI call on the caller's menu.
-    unsafe {
-        let _ = SetMenuInfo(hmenu, &info);
-    }
+    set_ground(hmenu, back, MIM_APPLYTOSUBMENUS);
     tracing::info!(
         look = "windows 11",
         rows = ROWS.with(|r| r.borrow().len()),
@@ -591,7 +606,7 @@ pub(crate) fn begin(hmenu: H, look: &Look) -> Vec<H> {
         han_face = look.han_face.is_some(),
         weight,
         smoothing,
-        buttons = look.band.1,
+        buttons = band.1,
         text_factor = factor,
         "popup menu look"
     );
@@ -865,6 +880,24 @@ fn text_width(row: &Row, width: &dyn Fn(&[u16]) -> i32) -> i32 {
     width(&row.text).max(keyed)
 }
 
+/// The ground of a menu (Windows draws a light edge of its own otherwise) and no column for
+/// check marks. `subs`: `MIM_APPLYTOSUBMENUS`, or 0 for this menu alone.
+fn set_ground(hmenu: H, back: H, subs: u32) {
+    let info = MenuInfo {
+        cb_size: size_of::<MenuInfo>() as u32,
+        f_mask: MIM_BACKGROUND | MIM_STYLE | subs,
+        dw_style: MNS_NOCHECK,
+        cy_max: 0,
+        hbr_back: back,
+        dw_context_help_id: 0,
+        dw_menu_data: 0,
+    };
+    // SAFETY: plain FFI call on the caller's menu.
+    unsafe {
+        let _ = SetMenuInfo(hmenu, &info);
+    }
+}
+
 /// Makes the rows of one menu owner-drawn, then those of its submenus; `menus` gets each
 /// menu's count of rows and of separators. `band`: the position of the first row of the command
 /// row and their count.
@@ -991,16 +1024,20 @@ pub(crate) fn expect_rows(hmenu: H, rows: i32, separators: i32, icons: bool) {
                 level.icons |= icons;
                 level.row_h = row_h;
             }
-            None => levels.push(Level {
-                hmenu: hmenu as usize,
-                row_h,
-                icons,
-                text_w: 0,
-                shortcut_w: 0,
-                arrows: false,
-                band: (0, 0),
-                button_w: 0,
-            }),
+            None => {
+                // A submenu made since the menu opened.
+                set_ground(hmenu, style.back, 0);
+                levels.push(Level {
+                    hmenu: hmenu as usize,
+                    row_h,
+                    icons,
+                    text_w: 0,
+                    shortcut_w: 0,
+                    arrows: false,
+                    band: (0, 0),
+                    button_w: 0,
+                });
+            }
         }
     });
 }
@@ -1208,10 +1245,16 @@ unsafe extern "system" fn band_hook(code: i32, wparam: usize, lparam: isize) -> 
     unsafe { CallNextHookEx(core::ptr::null_mut(), code, wparam, lparam) }
 }
 
-/// The menu a popup window shows; null for another window.
+/// The menu that a popup window of this thread shows; null for another window. Another program's
+/// window is not asked: it may not answer.
 fn menu_of(window: H) -> H {
     windows_core::link!("user32.dll" "system" fn SendMessageW(hwnd: H, msg: u32, w: usize, l: isize) -> isize);
+    windows_core::link!("user32.dll" "system" fn GetWindowThreadProcessId(hwnd: H, process: *mut u32) -> u32);
     const MN_GETHMENU: u32 = 0x1E1;
+    // SAFETY: plain FFI calls.
+    if unsafe { GetWindowThreadProcessId(window, core::ptr::null_mut()) != GetCurrentThreadId() } {
+        return core::ptr::null_mut();
+    }
     // SAFETY: plain FFI call; a window that is no menu's answers 0.
     unsafe { SendMessageW(window, MN_GETHMENU, 0, 0) as H }
 }
@@ -1267,7 +1310,10 @@ impl Band {
         if !over || menu_of(unsafe { WindowFromPoint(Point(x, y)) }) != self.hmenu {
             return None;
         }
-        let drawn = (x - r.left) * self.n / (r.right - r.left).max(1);
+        // By the columns the buttons are drawn in.
+        let drawn = (0..self.n)
+            .rfind(|i| x - r.left >= slice(r.right - r.left, self.n, *i).0)
+            .unwrap_or(0);
         // A program that works a menu by its items (Windows' own UI Automation for one) clicks
         // in the middle of the item's place, half a pixel rounded either way. For all five
         // that is the middle of the row, the button in the middle for a hand: such a click
@@ -1320,10 +1366,17 @@ fn band_mouse(m: &Msg) -> bool {
     let Some(band) = Band::open() else {
         return false;
     };
+    let was = POINTER.with(|p| p.replace((m.x, m.y)));
     let Some(pos) = band.button(m.x, m.y) else {
         return false;
     };
-    if up && PRESSED.with(|p| p.get()) && item_state(band.hmenu, pos) & MF_GRAYED == 0 {
+    // Windows sends such a message also when a window comes or goes under a pointer that rests
+    // (a submenu opens, a tip leaves). It says nothing new, and the keyboard has the highlight.
+    if m.message == 0x200 && was == (m.x, m.y) {
+        return true;
+    }
+    let pressed = up && PRESSED.with(|p| p.replace(false));
+    if pressed && item_state(band.hmenu, pos) & MF_GRAYED == 0 {
         let (device, origin) = input_source();
         tracing::debug!(
             button = pos - band.at,
@@ -1396,8 +1449,11 @@ fn post(hwnd: H, message: u32, wparam: usize) {
 /// An arrow key in a menu with a command row. Left and Right go from button to button; Up and
 /// Down take the buttons one after another and then the rows, as in File Explorer's menu, which
 /// is what Windows does by itself. Only the first Down in a menu where nothing is highlighted yet
-/// goes to the first row, 打开, as it does without the buttons. False: the key is the menu's.
+/// goes to the first row, 打开, as it does without the buttons, and the first Up in a menu with
+/// the buttons at its bottom to the last row over them, 属性: it would be 删除. False: the key is
+/// the menu's.
 fn band_key(owner: H, key: usize) -> bool {
+    const VK_UP: usize = 0x26;
     const VK_RIGHT: usize = 0x27;
     const VK_DOWN: usize = 0x28;
     let Some(Band { hmenu, at, n, .. }) = Band::open() else {
@@ -1411,6 +1467,7 @@ fn band_key(owner: H, key: usize) -> bool {
         (VK_DOWN, None) if at == 0 => (n..count)
             .find(|pos| !is_separator(hmenu, *pos))
             .unwrap_or(0),
+        (VK_UP, None) if at > 0 => (0..at).rfind(|pos| !is_separator(hmenu, *pos)).unwrap_or(0),
         _ => return false,
     };
     go_to(owner, to);
