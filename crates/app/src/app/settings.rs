@@ -1864,6 +1864,13 @@ impl App {
             .set(new.roll_up.click_to_expand);
         self.ctx.behavior.hover_speed.set(new.roll_up.hover_speed);
         self.ctx.behavior.roll_speed.set(new.roll_up.roll_speed);
+        let behavior = &self.ctx.behavior;
+        behavior.dock_slide_ms.set(new.roll_up.dock_slide_ms);
+        let wait = new.roll_up.dock_wait_ms;
+        if behavior.dock_wait_ms.replace(wait) != wait {
+            // (`sync_dock_edges` makes them again with the new wait.)
+            self.dock_edges.clear();
+        }
         self.ctx
             .behavior
             .title_on_hover

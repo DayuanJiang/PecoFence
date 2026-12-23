@@ -332,6 +332,8 @@ impl FenceWindow {
             strip_pressed: None,
             strip_theme: None,
             dock_opened: 2,
+            dock_asked: Instant::now(),
+            dock_slid: Instant::now(),
             dock_hands_over: false,
             dock_takes: None,
             _target: target,

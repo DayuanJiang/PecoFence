@@ -686,6 +686,9 @@ pub struct FenceViewState {
     /// How far its opening has got: 0 the stand-in shows, 1 the picture is out of sight, 2 the
     /// window is at the open fence's place (`FrameHandle::dock_step`).
     pub(super) dock_opened: u8,
+    /// When its roll was asked for, and when its opening slide began (for the log).
+    pub(super) dock_asked: Instant,
+    pub(super) dock_slid: Instant,
     /// The next roll changes places with another docked fence at once (`dock.rs`).
     pub(super) dock_hands_over: bool,
     /// Opening, the docked fence whose place it takes once it is there.

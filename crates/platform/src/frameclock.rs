@@ -109,7 +109,7 @@ fn arm_timer(timer: HANDLE, after: Duration) -> bool {
 
 /// The interval the tick timer counts with: the refresh interval the compositor reports
 /// (or [`DEFAULT_REFRESH`]), halved until it is no slower than [`SLOWEST_PACE`].
-fn refresh_interval() -> Duration {
+pub fn refresh_interval() -> Duration {
     let mut info = DWM_TIMING_INFO {
         cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32,
         ..Default::default()

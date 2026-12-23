@@ -354,9 +354,10 @@ pub(super) fn on_timer_peek_open(
                 peek_armed.set(true);
                 return Some(0);
             }
-            if let Some((_, ms, again)) = h.peek_rest.take() {
+            if let Some((_, ms, again, since)) = h.peek_rest.take() {
                 tracing::debug!(
                     ms,
+                    rested_ms = since.elapsed().as_millis(),
                     began_again = again,
                     "hover expand: the pointer rested on the rolled title row for the short wait; opening"
                 );

@@ -10,8 +10,9 @@
 #   I  with 收起时缩到标题的宽度: docked from the narrow row, hover, the setting switched, a restart, undocked
 #   J  long and Latin names, strips that move apart, from one strip to the next, the strip of an open fence
 #   K  a maximised window over the edge: opened from there, presses, the switch, a full-screen program, a file
-#   P  the waits (悬停等待时间 短, 默认, 长), and what opens nothing: a pointer that passes along the strips or
-#      goes to the edge and back, slowly and fast, in sight and under a window; the window's scroll bar
+#   P  the two times of docked fences (鼠标停多久滑出, 滑出用多久) at the default and at other values, and what
+#      opens nothing: a pointer that passes along the strips or goes to the edge and back, slowly and fast,
+#      in sight and under a window; with a wait of 0.4 s the scroll bar of the window over the edge
 #   L  show desktop, virtual desktops, a group dragged with a strip in it, a taskbar that hides itself
 #   H  (free-placement.sh, which can change the screen) another resolution and another scale while docked
 #   G  双击隐藏, 速览, a search in it; a restart with the strip and with it open; dock-top and fence move
@@ -466,6 +467,8 @@ if ($Part -match 'K') {
   Check 'K along the strips the next one opens, in front too' ((At 照片) -match "^$(S 22)," -and (ClassAt (S 100) ($b.T + (S 100))) -match 'PecoFence.Fence' -and (ClassAt (S 8) $y) -match 'PecoFence.Fence') "$(At 照片), over it $(ClassAt (S 100) ($b.T + (S 100))), first strip $(ClassAt (S 8) $y)"
   Away
   Check 'K the pointer gone, all are under the window again' ((ClassAt (S 8) $y) -notmatch 'PecoFence' -and (ClassAt (S 8) $y2) -notmatch 'PecoFence' -and (At 照片) -match '^0,') "$(ClassAt (S 8) $y), $(ClassAt (S 8) $y2)"
+  # (The next checks with 0.4 s: at the default of 0.1 s the fence is there before a hand presses.)
+  Pf settings set rollUp.dockWaitMs 400 | Out-Null; Start-Sleep -Milliseconds 500
   Case 'K presses at the edge'
   $fg = [L]::GetForegroundWindow()
   [G]::Click([int]($work.Right / 2), $work.Bottom + (S 10)); Start-Sleep -Milliseconds 500
@@ -473,7 +476,7 @@ if ($Part -match 'K') {
   Check 'K a click at the edge is the window''s, and opens nothing' ([L]::GetForegroundWindow() -eq $fg -and (At 工作) -match '^0,') "front $([L]::GetForegroundWindow()), the window $fg, $(At 工作)"
   [G]::MoveTo((S 500), (S 500)); Start-Sleep -Milliseconds 200; MDown; Glide (S 500) (S 500) 0 $y 10 14; Start-Sleep -Milliseconds 1200; $held = At 工作; MUp; Start-Sleep -Milliseconds 300
   Check 'K a pointer that comes with the button down opens nothing' ($held -match '^0,') $held
-  Away
+  Pf settings set rollUp.dockWaitMs 100 | Out-Null; Away
   Case 'K switched off'
   Pf fence set 工作 raiseOnHover false | Out-Null
   ToEdge $y
@@ -539,13 +542,15 @@ public static class Ps {
   FreshWork; Dock 工作 left
   Pf fence move 照片 --x (S 950) --y $FY | Out-Null; Dock 照片 right; Away
   $y = $FY + (S 24); $h1 = FWin 工作; $h2 = FWin 照片; $r = $work.Right
-  foreach ($w in @('fast', 50), @('normal', 150), @('slow', 1000)) {
-    Pf settings set rollUp.hoverSpeed $w[0] | Out-Null; Away
+  # (From the program's log: ms from the end of the rest to the first and to the last frame of the slide.)
+  function Frames() { if (@(PfLogAll | Where-Object { $_ -match 'docked fence open' })[-1] -match 'first_frame_ms=(\d+) last_frame_ms=(\d+)') { return @([int]$Matches[1], [int]$Matches[2]) }; return @(-1, -1) }
+  foreach ($w in @(100, 100), @(400, 300), @(1000, 200)) {
+    if ($w[0] -ne 100) { Pf settings set rollUp.dockWaitMs $w[0] | Out-Null; Pf settings set rollUp.dockSlideMs $w[1] | Out-Null; Away }
     [G]::MoveTo((S 300), $y); Start-Sleep -Milliseconds 1300
-    $ms = [Ps]::Opens($h1, $StripW, (S 8), $y, 2500); Away
-    Check "P $($w[0]): the fence begins to open $($w[1]) ms after the pointer came to rest" ($ms -ge $w[1] - 15 -and $ms -le $w[1] + 200) "$ms ms"
+    $ms = [Ps]::Opens($h1, $StripW, (S 8), $y, 2500); Start-Sleep -Milliseconds 500; $f = Frames; Away
+    Check "P the fence comes $($w[0]) ms after the pointer stopped, and slides for $($w[1]) ms" ($ms -ge $w[0] - 25 -and $ms -le $w[0] + 90 -and [Math]::Abs($f[1] - $f[0] - $w[1] - 25) -le 45) "$ms ms; first frame $($f[0]) ms and last frame $($f[1]) ms after the rest"
   }
-  Pf settings set rollUp.hoverSpeed normal | Out-Null; Away
+  Pf settings set rollUp.dockWaitMs 100 | Out-Null; Pf settings set rollUp.dockSlideMs 100 | Out-Null; Away
   Case 'P passing by, the strips in sight'
   foreach ($v in 300, 900, 2500) {
     Start-Sleep -Milliseconds 1200
@@ -568,15 +573,17 @@ public static class Ps {
     Check "P at $v px a second nothing opens under a window either" (-not $a -and -not $b -and -not $c) "along the left $a, along the right $b, there and back $c"
   }
   Case 'P the scroll bar under the edge'
-  # The pointer is thrown to the edge at the height of the strip, waits, and presses there.
-  foreach ($p in 60, 120, 180, 240, 300, 400) {
+  # The pointer is thrown to the edge at the height of the strip, waits, and presses there. (With the default of
+  # 0.1 s the fence comes first.)
+  Pf settings set rollUp.dockWaitMs 400 | Out-Null
+  foreach ($p in 60, 120, 180, 240) {
     [void][Sdp]::SendMessageW($ed, 0xB6, [IntPtr]::Zero, [IntPtr](-5000)); Away
     $came = [Ps]::Pass(@($h2), $StripW, (S 3000), $p, ($r - (S 400)), ($y + (S 200)), ($r - 1), $y)
     MDown; Nap 60; MUp; Start-Sleep -Milliseconds 700; $l = Line0; $o = At 照片
-    if ($p -le 180) { Check "P pressed $p ms after it came, the scroll bar scrolls and nothing opens" ($l -gt 0 -and -not $came -and $o -match "^$($r - $StripW),") "first line $l, 照片 $o" }
-    else { Log "pressed $p ms after it came: opened before the press $came, first line $l, 照片 $o" }
+    Check "P with 0.4 s, pressed $p ms after it came: the scroll bar scrolls and nothing opens" ($l -gt 0 -and -not $came -and $o -match "^$($r - $StripW),") "first line $l, 照片 $o"
     Away; if (-not ((At 照片) -match "^$($r - $StripW),")) { Pf fence roll 照片 | Out-Null; Start-Sleep -Milliseconds 700 }
   }
+  Pf settings set rollUp.dockWaitMs 100 | Out-Null
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 1; Remove-Item -LiteralPath $long -ErrorAction SilentlyContinue
 }
 

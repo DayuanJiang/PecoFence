@@ -115,7 +115,7 @@ from a few central places of the program:
 - **`settings.set`**, when the settings window changed a setting, with the setting's name
   (never its value): `rules` for the rules, or one of `language`, `theme`, `menu_color`, `menu_style`, `theme_style`, `fence_corners`, `label_size`,
   `custom_theme`, `label_color`, `title_align`, `tab_bar`, `icon_size`, `new_fences`, `quick_hide.enabled`,
-  `roll_up.hover_peek`, `roll_up.click_to_expand`, `roll_up.hover_speed`, `roll_up.roll_speed`,
+  `roll_up.hover_peek`, `roll_up.click_to_expand`, `roll_up.hover_speed`, `roll_up.roll_speed`, `roll_up.dock_wait_ms`, `roll_up.dock_slide_ms`,
   `roll_up.title_on_hover`, `roll_up.hide_inactive_scrollbar`, `roll_up.push_neighbors`,
   `roll_up.switch_tab_on_hover`, `roll_up.hide_count_and_chevron`, `roll_up.compact_rolled`,
   `zoom.enabled`, `show_desktop`,

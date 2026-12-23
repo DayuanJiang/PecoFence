@@ -217,6 +217,9 @@ pub struct Behavior {
     pub hover_speed: std::cell::Cell<pecofence_core::HoverSpeed>,
     /// How long a fence takes to open and to roll up (`rollUp.rollSpeed`).
     pub roll_speed: std::cell::Cell<pecofence_core::RollSpeed>,
+    /// The same two for docked fences, in ms (`rollUp.dockWaitMs`, `rollUp.dockSlideMs`).
+    pub dock_wait_ms: std::cell::Cell<u32>,
+    pub dock_slide_ms: std::cell::Cell<u32>,
     /// Title row drawn only while hovered; at rest the plate starts at the content.
     pub title_on_hover: std::cell::Cell<bool>,
     /// Title (or tab strip) position in the title row (`titleAlign`).
@@ -443,10 +446,19 @@ impl Behavior {
     /// The first wait before a rolled fence opens, under the pointer or a dragged file.
     pub fn open_wait_ms(&self, docked: bool) -> u32 {
         if docked {
-            self.hover_speed.get().dock_delay_ms()
+            self.dock_rest_ms()
         } else {
             self.hover_open_ms()
         }
+    }
+
+    /// `dock_wait_ms` less the three frames that pass before the slide is seen (`dock_step`):
+    /// the fence comes when the wait is over.
+    pub fn dock_rest_ms(&self) -> u32 {
+        let frames = 3 * pecofence_platform::frameclock::refresh_interval();
+        self.dock_wait_ms
+            .get()
+            .saturating_sub(frames.as_millis() as u32)
     }
 
     /// A rolled fence expanded under the pointer: the next ones wait the short time.

@@ -16,8 +16,6 @@ const LEAVE_MS: u32 = 60;
 /// How long a fence that takes another one's place is there before that one goes: over the
 /// refreshes in which its first picture may still be on the way.
 const HAND_OVER: Duration = Duration::from_millis(50);
-/// The least time of a slide: at 快 the way back is still seen.
-const SLIDE_MIN: Duration = Duration::from_millis(50);
 
 pub const DOCK_STRIP_CLASS: &str = "PecoFence.DockStrip";
 
@@ -55,12 +53,15 @@ impl StandIn {
                         desktop::hide_window(hwnd);
                     }
                     // As a click on the arrow: a fence the pointer opened stays open, one that
-                    // stays open rolls up. Not with the click that opened it, double-clicked.
+                    // stays open rolls up. The second click of a double-click does nothing.
                     msg::WM_LBUTTONDOWN => {
                         let double = pecofence_platform::sysparams::double_click_time_ms();
-                        let again = (view.upgrade()?.borrow().as_ref()?.strip_pressed)
-                            .is_some_and(|at| at.elapsed().as_millis() < u128::from(double));
-                        if !again {
+                        let view = view.upgrade()?;
+                        let mut view = view.borrow_mut();
+                        let pressed = &mut view.as_mut()?.strip_pressed;
+                        if !pressed.is_some_and(|at| at.elapsed().as_millis() < u128::from(double))
+                        {
+                            *pressed = Some(Instant::now());
                             queue.push(Command::ToggleRollUp(id));
                         }
                     }
@@ -363,6 +364,7 @@ impl FenceViewState {
         let here = (self.hwnd, self.strip_rect().left);
         let mut hands_over = std::mem::take(&mut self.dock_hands_over);
         self.dock_takes = None;
+        self.dock_asked = now;
         if rolled {
             self.keeps_no_place();
         } else if self.peeking
@@ -373,14 +375,13 @@ impl FenceViewState {
             hands_over = true;
             self.dock_takes = Some(other.0);
         }
-        let speed = self.behavior.roll_speed.get();
+        let slide = Duration::from_millis(self.behavior.dock_slide_ms.get().into());
         let (dur, curve) = match rolled {
             true if hands_over => (Duration::ZERO, Curve::Linear),
             false if hands_over => (HAND_OVER, Curve::Linear),
-            // Twice as quick as a title row that rolls.
-            true => (speed.time(motion::FASTER).max(SLIDE_MIN), Curve::Smooth),
-            false if self.theme.liquid_glass => (speed.time(motion::FAST), Curve::Smooth),
-            false => (speed.time(motion::FAST), Curve::Decelerate),
+            true => ((slide / 2).max(motion::FASTER), Curve::Smooth),
+            false if self.theme.liquid_glass => (slide, Curve::Smooth),
+            false => (slide, Curve::Decelerate),
         };
         tracing::debug!(
             fence = %self.fence_id,
@@ -388,7 +389,7 @@ impl FenceViewState {
             peeking = self.peeking,
             hands_over,
             open = ?self.dock_open_rect(),
-            ?speed,
+            ms = dur.as_millis(),
             "roll starts"
         );
         let mut ends = [self.strip_px().1 as f32, self.expanded_h_px as f32];
@@ -510,6 +511,11 @@ impl FrameHandle {
                 }
                 (false, _) => {
                     let other = v.dock_takes.take();
+                    tracing::debug!(
+                        first_frame_ms = (v.dock_slid - v.dock_asked).as_millis(),
+                        last_frame_ms = v.dock_asked.elapsed().as_millis(),
+                        "docked fence open: from the end of the rest"
+                    );
                     drop(guard);
                     self.land(Some(false));
                     if let Some(other) = other {
@@ -525,6 +531,7 @@ impl FrameHandle {
         if let Some(v) = self.view.borrow_mut().as_mut().filter(|v| !v.at_strip) {
             // The way counts from here: drawing the open fence is not part of it.
             let now = Instant::now();
+            v.dock_slid = now;
             let (dur, curve) = v.roll_anim.as_mut().map(|a| a.height.restart(now))?;
             let at_once = v.dock_takes.is_some();
             v.slide(false, if at_once { Duration::ZERO } else { dur }, curve);

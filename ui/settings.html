@@ -693,7 +693,8 @@
   .about-head .brand-mark { width: 56px; height: 56px; }
   .about-head .name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 20px; line-height: 28px; font-weight: 600; }
   .about-head .s { color: var(--text2); font-size: 12px; line-height: 16px; margin-top: 2px; }
-  .about-head .name button.link, .about-head .name button.link:active { min-width: 0; height: 20px; padding: 0 2px; border: 0; background: none; box-shadow: none; color: var(--accent); font-size: 13px; line-height: 20px; font-weight: 400; text-decoration: underline; }
+  .about-head .name button.link, .about-head .name button.link:active, #dockTimesLink, #dockTimesLink:active { min-width: 0; height: 20px; padding: 0 2px; border: 0; background: none; box-shadow: none; color: var(--accent); font-size: 13px; line-height: 20px; font-weight: 400; text-decoration: underline; }
+  #dockTimesLink:not([hidden]) { display: block; margin-left: -2px; }
   #ver { font-size: 12px; line-height: 18px; font-weight: 400; color: var(--text2); border: 1px solid var(--control-stroke); padding: 0 6px; border-radius: 4px; }
   code { font: 12px/16px "Cascadia Mono", Consolas, monospace; color: var(--text2); overflow-wrap: anywhere; user-select: text; }
 
@@ -951,11 +952,18 @@
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE70D;</span><div><div class="t" id="rollExpandTitle">收起的栅栏怎么展开</div><div class="s">停在上面展开的栅栏，鼠标移开后自动收起；单击标题展开的，再单击标题收起；不管选哪种，双击标题或点折叠箭头都能展开和收起</div></div></div>
           <select id="rollExpand" aria-labelledby="rollExpandTitle"><option value="hover">鼠标停在上面时</option><option value="click">单击标题时</option><option value="double">只在双击标题或点箭头时</option></select></div>
-        <div class="card child" id="hoverSpeedCard"><div class="l"><div><div class="t" id="hoverSpeedTitle">悬停等待时间</div><div class="s">鼠标停多久才展开栅栏，悬停切换标签页也等这么久。刚展开或切换过一个后，接着移到的下一个不用等。“默认”跟随 Windows 的鼠标悬停时间。停靠到屏幕两侧的栅栏展开得更快</div></div></div>
+        <div class="card child" id="hoverSpeedCard"><div class="l"><div><div class="t" id="hoverSpeedTitle">悬停等待时间</div><div class="s">鼠标停多久才展开栅栏，悬停切换标签页也等这么久。刚展开或切换过一个后，接着移到的下一个不用等。“默认”跟随 Windows 的鼠标悬停时间</div></div></div>
           <select data-bind="rollUp.hoverSpeed" aria-labelledby="hoverSpeedTitle"><option value="fast">短</option><option value="normal">默认</option><option value="slow">长</option></select></div>
       </div>
       <div class="card"><div class="l"><span class="ic">&#xEC4A;</span><div><div class="t">展开动画快慢</div><div class="s">栅栏展开和收起的动画放得快一些还是慢一些，悬停展开和单击展开都一样。Windows 的动画效果关闭时没有动画</div></div></div>
         <select data-bind="rollUp.rollSpeed"><option value="fast">快</option><option value="normal">默认</option><option value="slow">慢</option></select></div>
+      <div class="group" id="dockTimes" hidden>
+        <div class="card"><div class="l"><span class="ic">&#xE90C;</span><div><div class="t">停靠在屏幕两侧的栅栏</div><div class="s">鼠标停在屏幕边缘的细条上，栅栏从旁边滑出来，移开后收回去。这两项只对停靠在左侧或右侧的栅栏有效</div></div></div></div>
+        <div class="card child" id="dockWaitCard"><div class="l"><div><div class="t" id="dockWaitTitle">鼠标停多久滑出</div></div></div>
+          <select data-bind="rollUp.dockWaitMs" aria-labelledby="dockWaitTitle"><option value="100"></option><option value="200"></option><option value="400"></option><option value="1000"></option></select></div>
+        <div class="card child"><div class="l"><div><div class="t" id="dockSlideTitle">滑出用多久</div></div></div>
+          <select data-bind="rollUp.dockSlideMs" aria-labelledby="dockSlideTitle"><option value="100"></option><option value="200"></option><option value="300"></option></select></div>
+      </div>
       <div class="card"><div class="l"><span class="ic">&#xE74B;</span><div><div class="t">展开时把下面的栅栏推开</div><div class="s">收起后它们会回到原位</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.pushNeighbors"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE73F;</span><div><div class="t">收起时缩到标题的宽度</div><div class="s">收起的栅栏只有名称或标签页那么宽，展开后恢复原来的宽度</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="rollUp.compactRolled"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE740;</span><div><div class="t">双击空白处放大栅栏</div><div class="s">双击栅栏里没有图标的地方，或用鼠标中键点栅栏里任意位置（图标上也行），栅栏放大到屏幕正中，图标一起变大；再双击空白处或再点一下中键回到原位。放大时不能拖动，也不能改大小；“像桌面一样排列”的栅栏不参与</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="zoom.enabled"></div></div>
@@ -1078,7 +1086,7 @@
       <div class="card" id="fenceDesktopLayout"><div class="l"><span class="ic">&#xE80A;</span><div><div class="t">像桌面一样排列</div><div class="s">图标像 Windows 桌面上一样从屏幕左上角一列一列往下排，绕开其他栅栏。关闭后“桌面”变回普通栅栏，可以移动和调整大小</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="desktopLayout"></div></div>
       <div class="card" id="fenceFreePlacement"><div class="l"><span class="ic" data-alt="&#xE759;">&#xE7C2;</span><div><div class="t">自由摆放</div><div class="s">图标拖到桌面上哪里，就停在哪个格子里，像 Windows 桌面关闭“自动排列图标”时一样。关闭后图标按顺序排列</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="freePlacement"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE74A;</span><div><div class="t">停靠到屏幕顶部</div><div class="s">贴到屏幕顶边并收起，鼠标悬停时展开，像一个下拉抽屉</div></div></div><button id="fenceDock">停靠</button></div>
-      <div class="card" id="fenceDockSide"><div class="l"><span class="ic">&#xE90C;</span><div><div class="t">停靠到屏幕两侧</div><div class="s">收起时在屏幕边缘露出写着名称的细条，鼠标停在上面或点一下，栅栏就在旁边展开。把展开的栅栏拖离边缘，就不再停靠</div></div></div>
+      <div class="card" id="fenceDockSide"><div class="l"><span class="ic">&#xE90C;</span><div><div class="t">停靠到屏幕两侧</div><div class="s">收起时在屏幕边缘露出写着名称的细条，鼠标停在上面或点一下，栅栏就在旁边展开。把展开的栅栏拖离边缘，就不再停靠</div><button type="button" class="link" id="dockTimesLink">调整快慢</button></div></div>
         <select id="fenceDockSideSel" data-fence="dock"><option value="none">不停靠</option><option value="left">左侧</option><option value="right">右侧</option></select></div>
       <div class="card" id="fenceRaiseOnHover"><div class="l"><span class="ic">&#xE74A;</span><div><div class="t">悬停展开时显示在窗口前面</div><div class="s">收起的栅栏被鼠标悬停展开时，临时显示在普通窗口前面，鼠标移开后回到窗口下面；键盘焦点留在原窗口。停靠到屏幕两侧时默认打开：别的窗口盖住细条，鼠标停在屏幕边缘也能展开</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="raiseOnHover"></div></div>
       <div class="card" id="fenceOpenFolders"><div class="l"><span class="ic">&#xE838;</span><div><div class="t">双击文件夹或文件夹快捷方式时在此栅栏内打开</div><div class="s">在栅栏里显示文件夹的内容，点向上箭头或按 Backspace 回到原来的图标</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="openFoldersInside"></div></div>
@@ -1735,6 +1743,8 @@
     ['#rollExpand', t("搜索别名\x04折叠|卷起|收缩|悬停展开|点击展开")],
     // Its name up to 0.5.6.
     ['[data-bind="rollUp.hoverSpeed"]', t("展开快慢")],
+    ['[data-bind="rollUp.dockWaitMs"]', t("搜索别名\x04停靠|侧边|边缘|速度|快慢|延迟")],
+    ['[data-bind="rollUp.dockSlideMs"]', t("搜索别名\x04停靠|侧边|边缘|速度|快慢|延迟")],
     ['[data-bind="snapping.enabled"]', t("搜索别名\x04磁吸|贴边|网格|自动对齐")],
     ['[data-bind="snapping.gapPx"]', t("搜索别名\x04间隔|边距|缝隙")],
     ['[data-bind="peek.enabled"]', t("搜索别名\x04速览|预览|置顶|显示在最前")],
@@ -2159,10 +2169,18 @@
           // 「0.5 px」 is stored as gapPx 1 together with onePixelGap true.
           if (path === 'snapping.gapPx' && root.snapping.onePixelGap) cur = 0.5;
           const value = String(cur);
+          const times = path.startsWith('rollUp.dock');
+          if (times) {
+            const label = ms => tf("{0} 秒", (ms / 1000).toLocaleString(document.documentElement.lang || undefined));
+            for (const o of el.options) o.textContent = label(Number(o.value));
+            ensureOption(el, value, label(cur));
+          }
           if (path === 'snapping.gapPx') {
             el.closest('.card').querySelector('.s').textContent = cur === 0.5 ? t("栅栏之间、栅栏与屏幕边缘只留一个屏幕像素；缩放低于 150% 的屏幕上和 1 px 一样") : t("移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离");
             ensureOption(el, value, tf("{0} px", cur));
-            // A gap that is no preset stands among the presets by its size: 5 px after 4 px,
+          }
+          if (times || path === 'snapping.gapPx') {
+            // A value that is no preset stands among the presets by its size: 5 px after 4 px,
             // and 64 px before 「自定义…」, which stays last.
             const custom = el.querySelector('[data-custom]');
             if (custom) el.insertBefore(custom, [...el.options].find(o => !(Number(o.value) <= cur)) || null);
@@ -3247,6 +3265,9 @@
     clear.hidden = !kept;
     clear.onclick = () => { send({ type: 'setNewFences', id: null }); toast(t("以后新建的栅栏恢复为默认的外观和布局")); };
     document.getElementById('fenceDockSide').hidden = deskLike;
+    const times = document.getElementById('dockTimesLink');
+    times.hidden = !f.dock || f.dock === 'none';
+    times.onclick = () => openSearchHit({ page: 'general', card: document.querySelector('#dockTimes .card') });
     document.getElementById('fenceDock').onclick = () => { setFence(f.id, 'dockTop', null); toast(t("已停靠到屏幕顶部")); };
     // 在哪个虚拟桌面显示: once there is more than one desktop; 「桌面」 shows on every one.
     const desktops = state.virtualDesktops || [];
@@ -4141,7 +4162,11 @@
   // 「鼠标悬停时切换标签页」: shown while either is on.
   function renderHoverSpeed() {
     const r = state.settings.rollUp;
-    reveal(document.getElementById('hoverSpeedCard'), !!((r.hoverPeek && !r.clickToExpand) || r.switchTabOnHover));
+    const hovers = r.hoverPeek && !r.clickToExpand;
+    reveal(document.getElementById('hoverSpeedCard'), !!(hovers || r.switchTabOnHover));
+    // The times of docked fences: while there is one.
+    reveal(document.getElementById('dockTimes'), state.fences.some(f => f.dock && f.dock !== 'none'));
+    reveal(document.getElementById('dockWaitCard'), !!hovers);
   }
   function bindRollExpand() {
     const r = state.settings.rollUp, select = document.getElementById('rollExpand');

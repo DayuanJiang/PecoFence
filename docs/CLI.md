@@ -406,13 +406,16 @@ rolled fence the pointer comes to within a second expands 50 ms after the pointe
 rest on its title row (a pointer that only crosses the row opens nothing), and after one tab
 switch the next tabs of the strip follow the pointer after 50 ms; the full wait is back when
 the pointer has been off the rolled titles, or the tabs, for a second or a mouse button was
-pressed; a fence docked at the left or right edge of the screen waits for less, counted from
-where the pointer stops on its strip: `fast` 50 ms, `normal` 150 ms, `slow` 1 s),
+pressed),
 `rollUp.rollSpeed` (the page's 「展开动画快慢」: how long the animation of a fence that opens or rolls
 up takes, on hover and on a click: `fast` 167 ms open and 83 ms closed, `normal` 333 and 167 ms,
-`slow` 667 and 333 ms; a fence docked at the left or right edge of the screen slides out in 83,
-167 or 333 ms and back in 50, 83 or 167 ms; default `normal`; Windows' animation effects switched off take the
+`slow` 667 and 333 ms; default `normal`; Windows' animation effects switched off take the
 animation away whatever it says),
+`rollUp.dockWaitMs` and `rollUp.dockSlideMs` (the page's 「停靠在屏幕两侧的栅栏」, for the fences
+docked at the left or right edge of the screen, in ms: how long the pointer rests on the strip
+before the fence slides out, 0 to 2000, and how long it slides out, 50 to 1000; both default to
+100; it slides back in half of that time, but in no less than 83 ms; a value out of range is taken
+as the nearest one in it),
 `rollUp.pushNeighbors` (an expanded fence pushes the
 fences stacked below it down and they slide back when it rolls up; their `rect` stays where it was;
 when they reach the bottom of the work area, a fence opened by a click or by the command line opens
