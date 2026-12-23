@@ -193,7 +193,8 @@ foreach ($rest in 'Rename', 'Delete') { foreach ($want in @(@('Copy', 5), @('Cut
   Check "$($want[0]) invoked with the pointer at rest on $rest" ((ClipEffect) -eq $want[1] -and (WaitWin 'PecoFence.Rename' 1) -eq [IntPtr]::Zero) "$done; effect $(ClipEffect), wanted $($want[1])"
   CloseMenus; [G]::Press(0x1B); Start-Sleep -Milliseconds 300
 } }
-$p = ItemPt RD 'photo'
+# The name it shows: "photo", or "photo.png" where Windows has no program for pictures.
+$p = ItemPt RD "$((@(PfJson item list --fence RD) | Where-Object { $_.fileName -eq 'photo.png' } | Select-Object -First 1).name)"
 [G]::RClick($p[0], $p[1]); $m = MenuWin 8; Start-Sleep -Milliseconds 700
 $name = @([Reader]::Items($m) | ForEach-Object { ($_ -split ([string][char]9))[1] } | Where-Object { (Spoken $_) -eq 'Delete' }) | Select-Object -First 1
 $done = [Reader]::Invoke($m, $name)
