@@ -1122,3 +1122,6 @@ search-drag        4   ec2    release fb306-search-drag.ps1
 search-drag-ctrl   4   ec2    release fb306-search-drag.ps1          --var Open=ctrl
 search-drag-box    4   ec2    release fb306-search-drag.ps1          --var PeekBox=1
 search-drag-150    5   resize release free-placement.ps1             --part A --steps fb306-search-drag.ps1 --var Scale=150
+# The mouse goes through the tip beside the pointer (up to 0.5.6 a press on an icon that the tip of its neighbour covered went to the tip and did nothing): click, right-click, double-click, drag, wheel and a finger's tap on an icon under a tip that is on screen and under one that is fading out. The tips of a title, a tab, a docked fence, the icon menu and a Peek let the mouse through too.
+tip-clicks         1   ec2    release tip-clicks.ps1
+tip-clicks-150     3   resize release free-placement.ps1             --part A --steps tip-clicks.ps1 --var Scale=150
