@@ -370,6 +370,11 @@ if ($Part -eq 'shots') {
 if ($Part -eq 'readme') {
   trap { PfTrap $_; continue }
   Case 'the picture of the README: the plugin cards and a To-do fence'
+  # The box's own shortcuts leave the desktop for the picture; a few everyday things come in.
+  New-Item -ItemType Directory -Force "$PfRun\kept" | Out-Null
+  Move-Item "$PfDesk\EC2*" "$PfRun\kept"
+  foreach ($n in 'Photos', 'Projects', 'Recipes') { New-Item -ItemType Directory -Force "$PfDesk\$n" | Out-Null }
+  foreach ($n in 'Ideas.txt', 'Shopping list.txt', 'Travel notes.txt') { DeskFile $n | Out-Null }
   PfStart -Lang en
   $script:Config = Split-Path (PfJson status).configPath
   $ok = ToolsPage
@@ -383,7 +388,8 @@ if ($Part -eq 'readme') {
   # The To-do fence under the fences of the first run, at the right edge; the settings window left of them.
   $others = @(@(PfJson fence list) | Where-Object { $_ -and $_.id -and $_.id -ne $todo.id -and $_.windowRect -and $_.windowRect.x -ge 1200 })
   $below = 12 + [int](($others | ForEach-Object { $_.windowRect.y + $_.windowRect.h } | Measure-Object -Maximum).Maximum)
-  Pf fence move $todo.id --rect "1290,$below,280,240" | Out-Null; Start-Sleep -Seconds 1
+  $right = [int](($others | ForEach-Object { $_.windowRect.x + $_.windowRect.w } | Measure-Object -Maximum).Maximum)
+  Pf fence move $todo.id --rect "$($right - 280),$below,280,240" | Out-Null; Start-Sleep -Seconds 1
   $h = WaitWin 'PecoFence.Settings' 2
   [L]::MoveWindow($h, 299, 100, 960, 660, $true) | Out-Null; Start-Sleep -Milliseconds 800
   # Two tasks typed into the fence's top line, the first one ticked.
@@ -403,4 +409,6 @@ if ($Part -eq 'readme') {
   Crop 'readme-plugins' 270 0 1330 777 | Out-Null
   Shot 'readme-screen'
   PfQuit
+  Move-Item "$PfRun\kept\*" $PfDesk
+  foreach ($n in 'Photos', 'Projects', 'Recipes') { Remove-Item "$PfDesk\$n" }
 }
