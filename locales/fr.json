@@ -1086,7 +1086,7 @@
   "菜单颜色": "Couleur des menus",
   "托盘菜单，以及栅栏和图标的右键菜单": "Le menu de la zone de notification et les menus contextuels des groupes et des icônes",
   "菜单样式": "Style des menus",
-  "栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角": "L’apparence du menu contextuel des groupes et du menu de la zone de notification. « Compact » ressemble au menu contextuel des icônes ; « Windows 11 » a des lignes plus hautes et une surbrillance arrondie",
+  "右键菜单和托盘菜单的样式。“紧凑”是 Windows 的经典样子；“Windows 11”的行更高，高亮带圆角，图标菜单里的剪切、复制、重命名和删除是一排按钮": "L’apparence des menus contextuels et du menu de la zone de notification. « Compact » est l’apparence classique de Windows ; « Windows 11 » a des lignes plus hautes, une surbrillance arrondie et, dans le menu d’une icône, une rangée de boutons pour couper, copier, renommer et supprimer",
   "紧凑": "Compact",
   "Windows 10 的菜单都是紧凑样式": "Sous Windows 10, tous les menus sont compacts",
   "高对比度主题下，菜单都是紧凑样式": "Avec un thème à contraste élevé, tous les menus sont compacts",
@@ -1285,5 +1285,6 @@
   "直角": "Carrés",
   "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "Avec « Carrés », tous les groupes ont des coins carrés, quel que soit le thème",
   "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.7": "Cette vue utilise des conteneurs : plugin.json doit indiquer minPecoFence 0.5.7.",
-  "这部分显示不了：{0}": "Cette partie ne peut pas être affichée : {0}"
+  "这部分显示不了：{0}": "Cette partie ne peut pas être affichée : {0}",
+  "共享": "Partager"
 }

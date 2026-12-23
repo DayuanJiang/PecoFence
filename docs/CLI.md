@@ -359,8 +359,8 @@ nothing is typed; off, the box comes with the first letter, as up to 0.5.6; defa
 `menuColor` (「菜单颜色」: followMode/light/dark: the colours of every popup menu of PecoFence, the
 tray menu and the fence and item menus with the entries Windows adds, and their tips; followMode
 takes the light or dark of `theme`; Windows 10 before 1903 keeps light menus; default followMode),
-`menuStyle` (「菜单样式」: compact/windows11: the fence menu and the tray menu compact, as Windows
-draws its own menus and the item menu, or in the look of Windows 11's menus; from the next menu
+`menuStyle` (「菜单样式」: compact/windows11: the item menu, the fence menu and the tray menu compact,
+as Windows draws its classic menus, or in the look of Windows 11's own menus; from the next menu
 that opens; on Windows 10, under a high-contrast theme and with the environment variable
 `PECOFENCE_CLASSIC_MENUS` set the menus are compact whatever it says; default compact; 0.5.4 had
 windows11 as the default and saved it into every configuration, so a configuration that 0.5.4

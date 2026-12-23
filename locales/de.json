@@ -1086,7 +1086,7 @@
   "菜单颜色": "Menüfarbe",
   "托盘菜单，以及栅栏和图标的右键菜单": "Das Menü im Infobereich und die Kontextmenüs der Bereiche und Symbole",
   "菜单样式": "Menüstil",
-  "栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角": "Das Aussehen des Kontextmenüs der Bereiche und des Menüs im Infobereich. „Kompakt“ sieht aus wie das Kontextmenü der Symbole; „Windows 11“ hat höhere Zeilen und eine abgerundete Hervorhebung",
+  "右键菜单和托盘菜单的样式。“紧凑”是 Windows 的经典样子；“Windows 11”的行更高，高亮带圆角，图标菜单里的剪切、复制、重命名和删除是一排按钮": "Das Aussehen der Kontextmenüs und des Menüs im Infobereich. „Kompakt“ ist das klassische Aussehen von Windows; „Windows 11“ hat höhere Zeilen, eine abgerundete Hervorhebung und im Menü eines Symbols eine Reihe von Schaltflächen für Ausschneiden, Kopieren, Umbenennen und Löschen",
   "紧凑": "Kompakt",
   "Windows 10 的菜单都是紧凑样式": "Unter Windows 10 sind alle Menüs kompakt",
   "高对比度主题下，菜单都是紧凑样式": "Bei einem Design mit hohem Kontrast sind alle Menüs kompakt",
@@ -1285,5 +1285,6 @@
   "直角": "Eckig",
   "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "Mit „Eckig“ haben alle Bereiche eckige Ecken, bei jedem Design",
   "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.7": "Diese Ansicht verwendet Container: In plugin.json muss minPecoFence 0.5.7 stehen.",
-  "这部分显示不了：{0}": "Dieser Teil kann nicht angezeigt werden: {0}"
+  "这部分显示不了：{0}": "Dieser Teil kann nicht angezeigt werden: {0}",
+  "共享": "Teilen"
 }
