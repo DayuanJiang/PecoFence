@@ -413,6 +413,15 @@ if ($Part -match 'J') {
   Check 'J from its strip into the open fence it stays open' ((At 照片) -eq $wb) "$(At 照片)"
   Away
   Check 'J and both are strips again' ((At 照片) -eq "0,$($b.T),$StripW,$($b.B - $b.T)" -and (At 工作) -eq "0,$($a.T),$StripW,$($a.B - $a.T)" -and -not (StandIns)) "$(At 工作) $(At 照片) '$(StandIns)'"
+  Case 'J a letter typed in a docked fence that the pointer opened'
+  HoverStrip left ([int](($a.T + $a.B) / 2))
+  $pt = IconPt 工作 '会议记录'; [G]::Click($pt[0], $pt[1]); Start-Sleep -Milliseconds 500; [G]::Press(0x41); Start-Sleep -Milliseconds 700
+  $box = FilterBoxOpen; $one = At 工作; Shot 'J-filter'
+  Away; $kept = At 工作
+  [G]::MoveTo((S 8), [int](($b.T + $b.B) / 2)); Start-Sleep -Milliseconds 40; [G]::MoveTo((S 8), [int](($b.T + $b.B) / 2) + 1); Start-Sleep -Milliseconds 1200
+  Check 'J the fence with the filter box stays open when the pointer leaves it and when it comes to another strip' ($box -and $one -match "^$(S 22)," -and $kept -eq $one -and (At 工作) -eq $one) "box=$box $one, left $kept, on the next strip $(At 工作)"
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 400; [G]::Press(0x1B); Start-Sleep -Milliseconds 400; [G]::Click((S 700), (S 700)); Start-Sleep -Milliseconds 400; Away
+  Check 'J with the filter gone both are strips again' (-not (FilterBoxOpen) -and (At 工作) -match '^0,' -and (At 照片) -match '^0,') "box=$(FilterBoxOpen) $(At 工作) $(At 照片)"
   Case 'J the strip of an open fence'
   $y = [int](($a.T + $a.B) / 2)
   HoverStrip left $y; [G]::Click((S 8), $y); Start-Sleep -Milliseconds 500; Away
