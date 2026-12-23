@@ -204,17 +204,21 @@ pub(crate) fn module_path(module: Option<HMODULE>) -> String {
 windows_core::link!("kernel32.dll" "system" fn GetSystemWindowsDirectoryW(buffer: windows_core::PWSTR, size: u32) -> u32);
 windows_core::link!("kernel32.dll" "system" fn TerminateProcess(process: HANDLE, code: u32) -> windows_core::BOOL);
 
+/// The Windows folder of this PC, on whichever drive it is.
+pub(crate) fn windows_dir() -> String {
+    let mut dir = [0u16; 260];
+    // SAFETY: buffer of the stated length.
+    let n = unsafe { GetSystemWindowsDirectoryW(windows_core::PWSTR(dir.as_mut_ptr()), 260) };
+    String::from_utf16_lossy(&dir[..(n as usize).min(dir.len())])
+}
+
 /// Who ships the module at `path`: `windows`, `pecofence` (next to the program) or `other`,
 /// another program's DLL that loaded into PecoFence (a shell extension, an input method, a
 /// hook). The next start names an `other` module in its notice (feedback #97, GitHub #167).
 pub(crate) fn module_owner(path: &str) -> &'static str {
-    let mut dir = [0u16; 260];
-    // SAFETY: buffer of the stated length.
-    let n = unsafe { GetSystemWindowsDirectoryW(windows_core::PWSTR(dir.as_mut_ptr()), 260) };
-    let windows = String::from_utf16_lossy(&dir[..(n as usize).min(dir.len())]);
     let exe = module_path(None);
     let program = exe.rsplit_once(['\\', '/']).map_or("", |(dir, _)| dir);
-    owner_of(path, &windows, program)
+    owner_of(path, &windows_dir(), program)
 }
 
 /// [`module_owner`] for a module path, the Windows folder and the program's folder. The

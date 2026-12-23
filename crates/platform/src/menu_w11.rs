@@ -366,6 +366,7 @@ static CLASSIC_SETTING: AtomicBool = AtomicBool::new(false);
 /// menu that opens.
 pub fn set_classic(classic: bool) {
     CLASSIC_SETTING.store(classic, Ordering::Relaxed);
+    crate::windows_icons::prepare();
 }
 
 /// Why this PC's menus all stay in Windows' classic drawing, in the log's words; None where they

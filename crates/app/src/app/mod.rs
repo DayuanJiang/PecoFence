@@ -4024,7 +4024,11 @@ impl App {
         // thread, and not at the first fence menu.
         if let Err(e) = std::thread::Builder::new()
             .name("new kinds".into())
-            .spawn(pecofence_platform::shell_new::warm)
+            .spawn(|| {
+                pecofence_platform::shell_new::warm();
+                // And the icons of the menus in Windows 11's look.
+                pecofence_platform::windows_icons::start(menus::glyph::FILES);
+            })
         {
             tracing::warn!(error = %e, "new kinds: no thread to read the registry's classes at the start");
         }

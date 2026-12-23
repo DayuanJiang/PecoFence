@@ -988,6 +988,22 @@
     D2D_RECT_F
     D2D1_ANTIALIAS_MODE_ALIASED
 
+    // ---- the icons of File Explorer's own menu, SVG files of Windows (windows_icons.rs)
+    D2D1CreateFactory
+    D2D1_FACTORY_TYPE_SINGLE_THREADED
+    ID2D1Factory
+    ID2D1DCRenderTarget
+    ID2D1DeviceContext5
+    ID2D1SvgDocument
+    D2D1_RENDER_TARGET_PROPERTIES
+    D2D1_RENDER_TARGET_TYPE_SOFTWARE
+    D2D1_PIXEL_FORMAT
+    D2D1_ALPHA_MODE_PREMULTIPLIED
+    DXGI_FORMAT_B8G8R8A8_UNORM
+    D2D_SIZE_F
+    IStream
+    SHCreateMemStream
+
     // ---- Peek overlay
     VK_SPACE
     GetKeyboardLayout
