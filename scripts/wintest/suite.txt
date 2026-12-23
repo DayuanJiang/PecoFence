@@ -584,6 +584,9 @@ side-dock          8   ec2    debug   side-dock.ps1
 side-dock-150      8   resize debug   free-placement.ps1             --part ABCDEFGIJKL --steps side-dock.ps1 --var Scale=150
 side-dock-screens  3   resize debug   free-placement.ps1             --part H --steps side-dock.ps1
 side-dock-monitors 2   manual debug   side-dock-monitors.ps1
+# The same on a box of the Windows 10 kind (Windows Server 2022), where side-dock.ps1 and side-dock-monitors.ps1 pass too: the taskbar dragged to each side of the screen, one at the left that hides itself, and (--var Part=M, a console box with two virtual monitors) a change of resolution or scale, at which Windows moves the windows itself.
+side-dock-win10    2   manual debug   side-dock-win10.ps1
+side-dock-win10-M  2   manual debug   side-dock-win10.ps1            --var Part=M
 o3-icons-A         2   ec2    release owner3-ux3-icons.ps1           --var Part=A
 o3-icons-B         2   ec2    release owner3-ux3-icons.ps1           --var Part=B
 o3-icons-C         1   ec2    release owner3-ux3-icons.ps1           --var Part=C
