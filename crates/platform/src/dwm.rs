@@ -111,8 +111,8 @@ pub fn set_caption_color(hwnd: HWND, colorref: u32) -> Result<()> {
     set_attribute(hwnd, DWMWA_CAPTION_COLOR, &colorref)
 }
 
-/// The first build that knows the dark title bar attribute under its number of today (20), and
-/// that repaints a title bar as soon as the attribute changes: Windows 10 2004's.
+/// The first build that knows the dark title bar attribute under its number of today (20):
+/// Windows 10 2004's.
 const DARK_TITLE_BAR_BUILD: u32 = 18985;
 
 /// A dark title bar and frame. The builds before Windows 10 2004 (1809 to 1909) know the
@@ -129,12 +129,12 @@ pub fn set_immersive_dark_mode(hwnd: HWND, dark: bool) -> Result<()> {
     set_attribute(hwnd, attribute, &value)
 }
 
-/// For a window on screen whose mode just changed ([`set_immersive_dark_mode`]): the builds
-/// before Windows 10 2004 paint the title bar in its new colour only when the window is
-/// activated or deactivated next (measured on build 17763: a frame change or a frame redraw
-/// does not do it). The frame is told both, ending with its real state.
+/// For a window on screen whose mode just changed ([`set_immersive_dark_mode`]): Windows 10
+/// paints the title bar in its new colour only when the window is activated or deactivated
+/// next (measured on the builds 17763, 19045 and 20348; on 17763 a frame change or a frame
+/// redraw does not do it). The frame is told both, ending with its real state.
 pub fn repaint_title_bar(hwnd: HWND) {
-    if crate::desktop::os_build() >= DARK_TITLE_BAR_BUILD {
+    if crate::desktop::os_build() >= crate::desktop::WINDOWS_11_BUILD {
         return;
     }
     let active = crate::desktop::foreground_window() == hwnd;
