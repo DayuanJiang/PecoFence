@@ -197,8 +197,14 @@ impl Tooltip {
         unsafe {
             let _ = InitCommonControlsEx(&init);
             let hwnd = CreateWindowExW(
-                // Layered: the tip fades in and out by its alpha (`fade_to`).
-                (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED) as u32,
+                // Layered: the tip fades in and out by its alpha (`fade_to`). Transparent: the
+                // mouse, a finger and a pen go to what lies under it, also while it fades out
+                // over the next icon.
+                (WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT) as u32,
                 TOOLTIPS_CLASSW,
                 PCWSTR::null(),
                 WS_POPUP | (TTS_NOPREFIX | TTS_ALWAYSTIP) as u32 | TTS_NOANIMATE | TTS_NOFADE,
