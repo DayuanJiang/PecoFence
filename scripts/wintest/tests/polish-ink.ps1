@@ -1,7 +1,7 @@
 # Fence polish 2026-11-12, package ink (visual review V1 and V6).
 # V1: in the Fluent style with 文字颜色 = 自动 the text of a fence takes its colour from the plate
 #     it is drawn on (the wallpaper shows through it), so it reads in dark mode over a light
-#     wallpaper and in light mode over a dark one; a fence over light and dark gets the halo.
+#     wallpaper and in light mode over a dark one; a fence over light and dark gets white text.
 # V6: a title in the fence's own tint reads on the band washed with that tint.
 # Parts (run.sh --var Part=...): A contrast of every kind of text, both modes over five
 # wallpapers; B hover and selection fills on the flipped text; C a fence moved from a light to
@@ -198,12 +198,13 @@ if ($Part -match 'A') {
           Check "V1 $mode mode, $wall wallpaper: $($q[0]) reads" (Reads $m $q[5]) "$($m.Text) (needs $($q[5]) : 1, or 2.6 : 1 with a halo)"
         }
       }
-      # A wallpaper of light and dark blocks: every fence lies over both and gets the halo.
+      # A wallpaper of light and dark blocks: every fence lies over both and gets white text.
       Case "V1 $mode mode, busy wallpaper"
       Wall 'busy'; Park
       Shot "A-$mode-busy"
-      $halo = @(PfLogAll | Where-Object { $_ -match 'text colour picked from the plate' -and $_ -match 'halo=true' })
-      Check "V1 $mode mode, busy wallpaper: fences over light and dark get the halo" ($halo.Count -ge 1) "log lines with halo=true: $($halo.Count)"
+      $picks = @{}
+      foreach ($line in PfLogAll) { if ($line -match 'text colour picked from the plate fence=(\S+).* dark_text=(\w+)') { $picks[$Matches[1]] = $Matches[2] } }
+      Check "V1 $mode mode, busy wallpaper: a fence over light and dark has white text" ($picks['文档'] -eq 'false') "last picks, dark text: $(($picks.Keys | ForEach-Object { "$_ $($picks[$_])" }) -join ', ')"
     }
   }
   PartA
@@ -401,7 +402,7 @@ if ($Part -match 'C') {
     Pf settings set labelColor black | Out-Null
     SolidWall 18 20 26 dark; Start-Sleep -Seconds 8; Park
     $m = InkAt 'forced black/dark wallpaper/icon name' ($c[0] - 36) ($c[1] + 28) 72 30 -Side -1
-    Check 'V1 黑色 stays black on a dark wallpaper, with a light edge' ($m.Ink -match '^[1-3]\d,[1-3]\d,[1-3]\d$' -and $m.Halo) $m.Text
+    Check 'V1 黑色 stays black on a dark wallpaper, with nothing around it' ($m.Ink -match '^[1-3]?\d,[1-3]?\d,[1-3]?\d$' -and -not $m.Halo) $m.Text
     Pf settings set labelColor auto | Out-Null
 
     # ---- Loose icons (像桌面一样排列) keep the white names of the Windows desktop.
