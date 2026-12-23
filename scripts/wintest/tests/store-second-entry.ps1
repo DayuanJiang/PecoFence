@@ -45,7 +45,7 @@ New-Item -ItemType Directory -Force $Pkg | Out-Null
 New-Item -ItemType Directory -Force "$Pkg\Assets" | Out-Null
 Copy-Item "$PfBin\*.exe", "$PfBin\*.dll" $Pkg -Force
 Add-Type -AssemblyName System.Drawing
-$bmp = New-Object Drawing.Bitmap 150, 150; $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::RoyalBlue); $g.Dispose()
+$bmp = New-Object Drawing.Bitmap 150, 150; $g = [Drawing.Graphics]::FromImage($bmp); $g.DrawImage([Drawing.Icon]::ExtractAssociatedIcon("$PfBin\pecofence.exe").ToBitmap(), 0, 0, 150, 150); $g.Dispose()
 foreach ($n in 'StoreLogo', 'Square150x150Logo', 'Square44x44Logo', 'Wide310x150Logo', 'SmallTile', 'LargeTile', 'SplashScreen') { $bmp.Save("$Pkg\Assets\$n.png", [Drawing.Imaging.ImageFormat]::Png) }
 $bmp.Dispose()
 $ver = (Get-Item "$Pkg\pecofence.exe").VersionInfo.ProductVersion -replace '^(\d+\.\d+\.\d+).*$', '$1'
