@@ -107,9 +107,11 @@ Pf fence create --tool note --title Note --rect '1020,520,260,160' | Out-Null
 Start-Sleep -Seconds 6
 PageClick '#scriptGuide'; Start-Sleep -Seconds 2
 Check 'Write-up opens the manual lesson' ((PfLogAll) -match 'opening the manual url=https://pecofence\.jiang\.jp/manual/#write-scripts') ([regex]::Match((PfLogAll), '.*opening the manual.*').Value)
-PageClick '#pluginGuide'; Start-Sleep -Seconds 2
-Check 'the write-up of a local plugin opens what the manual says about writing one' ((PfLogAll) -match 'opening the manual url=https://pecofence\.jiang\.jp/manual/#write-plugins') ''
 # All of Edge: on a new box its first-run window (another title) covers the settings page.
+Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 1
+PageClick '#pluginGuide'; Start-Sleep -Seconds 2
+Check 'the write-up of a local plugin opens what the manual says about writing one' (@(PfLogAll | Where-Object { $_ -match 'opening the manual url=https://pecofence\.jiang\.jp/manual/#write-plugins' }).Count -gt 0) ''
 Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
 
