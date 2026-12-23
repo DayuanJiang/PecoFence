@@ -132,6 +132,9 @@ wallpaper-read     7   ec2    release wallpaper-read.ps1
 wallpaper-fill-place 2 ec2    release wallpaper-fill-place.ps1
 # The same on Windows 10 with two monitors (feedback #315): there Explorer does it only when it started with two or more monitors, so the steps start it again with both there. Manual: the box needs a second monitor (the steps file's header says how). 0.5.1 and 0.5.5 fail the check marked (new) on builds 17763 and 19045.
 wallpaper-two-mon  3   manual release wallpaper-two-monitors.ps1     --var Left=1 --var Restart=1
+# Explorer started again while PecoFence runs: with nothing changed no fence moves and nothing is laid out, and with a taskbar that hides itself now (or no longer) the fences follow within 3 s. Windows sends no word of that work area: until 0.5.6 the fences stayed where they were. The manual line: a taskbar at the left, which only the Windows 10 kind (Server 2022) has.
+explorer-taskbar   2   ec2    release explorer-restart-taskbar.ps1
+explorer-taskbar-side 2 manual release explorer-restart-taskbar.ps1  --var Part=PHS
 # The reading thread keeps one IDesktopWallpaper object for all its reads (found with feedback #315; a new one at every check made Explorer read its pictures again): changes are still followed (position, colour, picture), Explorer started again or away for 12 s (one new object, one log line), a start while Explorer is away, a picture file that is no picture any more (on build 26100 the fences changed colour at every check and the desktop was plain after the end). E1, E3 and, on build 26100, N1 to N3 fail on the code before. The lock line disconnects the box's RDP session, so it is run by hand.
 wallpaper-kept     3   ec2    release wallpaper-kept-object.ps1
 wallpaper-kept-lock 2  manual release wallpaper-kept-object.ps1      --var Part=L
