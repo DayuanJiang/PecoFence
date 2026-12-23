@@ -1838,8 +1838,8 @@ impl App {
 
     fn read_places_for_icons_of(&mut self, fence: FenceId) {
         let f = self.state.fence(fence).filter(|f| f.holds_items());
-        let icons = f.map_or(0, |f| self.state.own_item_count(f));
-        self.windows_places_for_returning(icons);
+        let back = f.map_or_else(Vec::new, |f| self.state.own_item_ids(f));
+        self.windows_places_for_returning(back);
     }
 
     /// `fence` is about to be deleted and its icons go back to 「桌面」. Arranged like the
