@@ -513,7 +513,8 @@
 
 /* ---------- 7.3 自己写脚本栅栏: a reading lesson, cards of text, code and tables ---------- */
 
-.ws-main { display: grid; gap: 16px }
+/* (One column that a long line of an example does not widen: the example scrolls in its box.) */
+.ws-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px }
 
 .ws-sec {
     padding: 18px 22px 20px;
