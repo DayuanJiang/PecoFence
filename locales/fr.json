@@ -780,7 +780,7 @@
   "收起与展开": "Repli et développement",
   "标题栏与标签页": "Barre de titre et onglets",
   "文字颜色": "Couleur du texte",
-  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸的栅栏用白字，和 Windows 桌面图标一样；有底色的栅栏按底色选深色或浅色": "Nom des icônes, ainsi que titres et onglets des groupes dont la couleur de titre est « Selon le thème ». Automatique : texte blanc, comme les icônes du bureau Windows, là où le fond d’écran est visible ; sur un groupe qui a son propre fond, texte foncé ou clair selon ce fond",
+  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸时，图标的名称用白字，和 Windows 桌面图标一样；列表、详细信息和有底色的栅栏按背后的明暗选深色或浅色": "Nom des icônes, ainsi que titres et onglets des groupes dont la couleur de titre est « Selon le thème ». Automatique : là où le fond d’écran est visible, les noms des icônes sont blancs, comme sur le bureau Windows ; dans les affichages Liste et Détails et sur un groupe qui a son propre fond, texte foncé ou clair selon ce qui se trouve derrière",
   "隐藏（推荐）": "Masquées (recommandé)",
   "显示，也显示“桌面”栅栏": "Affichées, avec le groupe « Bureau »",
   "显示，不显示“桌面”栅栏": "Affichées, sans le groupe « Bureau »",

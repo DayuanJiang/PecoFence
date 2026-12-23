@@ -780,7 +780,7 @@
   "收起与展开": "Contraer y expandir",
   "标题栏与标签页": "Barra de título y pestañas",
   "文字颜色": "Color del texto",
-  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸的栅栏用白字，和 Windows 桌面图标一样；有底色的栅栏按底色选深色或浅色": "Los nombres de los iconos, y los títulos y pestañas de los grupos con el color de título Según el tema. Automático: texto blanco, como los iconos del escritorio de Windows, donde se ve el fondo de pantalla; en los grupos con fondo propio, texto oscuro o claro según ese fondo",
+  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸时，图标的名称用白字，和 Windows 桌面图标一样；列表、详细信息和有底色的栅栏按背后的明暗选深色或浅色": "Los nombres de los iconos, y los títulos y pestañas de los grupos con el color de título Según el tema. Automático: donde se ve el fondo de pantalla, los nombres de los iconos son blancos, como en el escritorio de Windows; en las vistas Lista y Detalles y en los grupos con fondo propio, texto oscuro o claro según lo que haya detrás",
   "隐藏（推荐）": "Ocultos (recomendado)",
   "显示，也显示“桌面”栅栏": "Visibles, con el grupo «Escritorio»",
   "显示，不显示“桌面”栅栏": "Visibles, sin el grupo «Escritorio»",

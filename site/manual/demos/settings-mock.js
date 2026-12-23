@@ -511,7 +511,7 @@
         }
         select(card(g, { ic: '\uE739', t: '栅栏圆角', s: '选“直角”后，所有栅栏的四角都是直角，换主题也不变', textW: g.cardW - sw - 60 }), '跟随主题', sw);
         select(card(g, { ic: '\uE7A1', t: '颜色模式', textW: 120 }), '跟随 Windows 模式', sw);
-        select(card(g, { ic: '\uE8D3', t: '文字颜色', s: '图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸的栅栏用白字，和 Windows 桌面图标一样；有底色的栅栏按底色选深色或浅色', textW: g.cardW - sw - 60 }), '自动', sw);
+        select(card(g, { ic: '\uE8D3', t: '文字颜色', s: '图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸时，图标的名称用白字，和 Windows 桌面图标一样；列表、详细信息和有底色的栅栏按背后的明暗选深色或浅色', textW: g.cardW - sw - 60 }), '自动', sw);
         select(card(g, { ic: '\uE8E4', t: '标题对齐', textW: 120 }), '左对齐', sw);
         select(card(g, { ic: '\uE8E9', t: '字体', s: '栅栏标题、标签页和图标名称。默认：用主题文件里的字体，没有就跟随 Windows', textW: 120 }), '默认', sw);
         select(card(g, { ic: '\uE8C1', t: '图标名称字号', s: '所有栅栏里图标名称的大小，列表和详细信息里的文字也一起变。“标准”和 Windows 桌面上的图标名称一样大', textW: g.cardW - sw - 60 }), '标准', sw);

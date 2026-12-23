@@ -534,15 +534,18 @@ impl FenceViewState {
             return self.theme.desktop_ink();
         }
         let picked = self.picked_ink();
-        match self.see_through() && !self.shows_tool() {
+        // The small text of the list and details views is read like a note: dark where dark
+        // text reads on all of the ground.
+        let dark_rows = self.layout != ViewLayout::Icons && picked.text_primary.r < 0.5;
+        match self.see_through() && !self.shows_tool() && !dark_rows {
             true => picked.with_white_text(),
             false => picked,
         }
     }
 
     /// The fence shows the wallpaper as it is: fully transparent, or Liquid Glass without a
-    /// veil or a tint of its own. Its names are white as on the Windows desktop, whatever is
-    /// behind them.
+    /// veil or a tint of its own. The names of its icons are white as on the Windows desktop,
+    /// whatever is behind them.
     fn see_through(&self) -> bool {
         self.is_clear()
             || (self.theme.clear_glass()

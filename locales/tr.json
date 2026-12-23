@@ -780,7 +780,7 @@
   "收起与展开": "Topla ve genişlet",
   "标题栏与标签页": "Başlık çubuğu ve sekmeler",
   "文字颜色": "Yazı rengi",
-  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸的栅栏用白字，和 Windows 桌面图标一样；有底色的栅栏按底色选深色或浅色": "Simge adları ve başlık rengi Temaya uy olan kutuların başlık ve sekmeleri. Otomatik: duvar kâğıdının göründüğü kutularda Windows masaüstü simgelerindeki gibi beyaz yazı; kendi arka planı olan kutularda bu arka plana göre koyu veya açık yazı",
+  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸时，图标的名称用白字，和 Windows 桌面图标一样；列表、详细信息和有底色的栅栏按背后的明暗选深色或浅色": "Simge adları ve başlık rengi Temaya uy olan kutuların başlık ve sekmeleri. Otomatik: duvar kâğıdının göründüğü yerde simge adları Windows masaüstündeki gibi beyazdır; Liste ve Ayrıntılar görünümlerinde ve kendi arka planı olan kutularda yazı, arkasındakine göre koyu veya açık olur",
   "隐藏（推荐）": "Gizli (önerilir)",
   "显示，也显示“桌面”栅栏": "Gösterilir, Masaüstü kutusuyla",
   "显示，不显示“桌面”栅栏": "Gösterilir, Masaüstü kutusu olmadan",

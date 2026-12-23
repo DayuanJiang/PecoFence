@@ -780,7 +780,7 @@
   "收起与展开": "Recolher e expandir",
   "标题栏与标签页": "Barra de título e abas",
   "文字颜色": "Cor do texto",
-  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸的栅栏用白字，和 Windows 桌面图标一样；有底色的栅栏按底色选深色或浅色": "Os nomes dos ícones, e os títulos e as abas dos grupos com a cor do título Igual ao tema. Automático: texto branco, como nos ícones da área de trabalho do Windows, onde a tela de fundo aparece; em grupos com fundo próprio, texto escuro ou claro conforme esse fundo",
+  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸时，图标的名称用白字，和 Windows 桌面图标一样；列表、详细信息和有底色的栅栏按背后的明暗选深色或浅色": "Os nomes dos ícones, e os títulos e as abas dos grupos com a cor do título Igual ao tema. Automático: onde a tela de fundo aparece, os nomes dos ícones são brancos, como na área de trabalho do Windows; nos modos Lista e Detalhes e em grupos com fundo próprio, texto escuro ou claro conforme o que está atrás",
   "隐藏（推荐）": "Ocultos (recomendado)",
   "显示，也显示“桌面”栅栏": "Visíveis, com o grupo “Área de trabalho”",
   "显示，不显示“桌面”栅栏": "Visíveis, sem o grupo “Área de trabalho”",

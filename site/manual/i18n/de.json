@@ -914,7 +914,7 @@
   "颜色模式": "Farbmodus",
   "跟随 Windows 模式": "Windows-Modus übernehmen",
   "文字颜色": "Schriftfarbe",
-  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸的栅栏用白字，和 Windows 桌面图标一样；有底色的栅栏按底色选深色或浅色": "Symbolunterschriften sowie Titel und Tabs der Bereiche mit der Titelfarbe „Wie Design“. Automatisch: weiße Schrift wie bei den Desktopsymbolen von Windows, wo das Hintergrundbild durchscheint; auf einer eigenen Fläche dunkle oder helle Schrift, je nach deren Farbe",
+  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸时，图标的名称用白字，和 Windows 桌面图标一样；列表、详细信息和有底色的栅栏按背后的明暗选深色或浅色": "Symbolunterschriften sowie Titel und Tabs der Bereiche mit der Titelfarbe „Wie Design“. Automatisch: Wo das Hintergrundbild durchscheint, sind Symbolunterschriften weiß wie bei den Desktopsymbolen von Windows; in den Ansichten „Liste“ und „Details“ und auf einer eigenen Fläche ist die Schrift dunkel oder hell, je nachdem, was dahinter liegt",
   "自动": "Automatisch",
   "标题对齐": "Titelausrichtung",
   "左对齐": "Links",

@@ -780,7 +780,7 @@
   "收起与展开": "Einklappen und Ausklappen",
   "标题栏与标签页": "Titelleiste und Tabs",
   "文字颜色": "Schriftfarbe",
-  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸的栅栏用白字，和 Windows 桌面图标一样；有底色的栅栏按底色选深色或浅色": "Symbolunterschriften sowie Titel und Tabs der Bereiche mit der Titelfarbe „Wie Design“. Automatisch: weiße Schrift wie bei den Desktopsymbolen von Windows, wo das Hintergrundbild durchscheint; auf einer eigenen Fläche dunkle oder helle Schrift, je nach deren Farbe",
+  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸时，图标的名称用白字，和 Windows 桌面图标一样；列表、详细信息和有底色的栅栏按背后的明暗选深色或浅色": "Symbolunterschriften sowie Titel und Tabs der Bereiche mit der Titelfarbe „Wie Design“. Automatisch: Wo das Hintergrundbild durchscheint, sind Symbolunterschriften weiß wie bei den Desktopsymbolen von Windows; in den Ansichten „Liste“ und „Details“ und auf einer eigenen Fläche ist die Schrift dunkel oder hell, je nachdem, was dahinter liegt",
   "隐藏（推荐）": "Ausgeblendet (empfohlen)",
   "显示，也显示“桌面”栅栏": "Angezeigt, mit Bereich „Desktop“",
   "显示，不显示“桌面”栅栏": "Angezeigt, ohne Bereich „Desktop“",
