@@ -144,6 +144,13 @@ fn shell_rows(entries: &[Entry], own: &[(&'static str, u32)]) -> Vec<MenuRow> {
         let send_to = |e: &Entry| {
             e.verb.is_empty() && e.sub.is_some() && next().is_some_and(|n| n.verb == "cut")
         };
+        let glyph = match w11 {
+            true if send_to(e) => Some(glyph::SEND),
+            true => glyph::of_verb(&e.verb),
+            false => None,
+        };
+        // Windows' own picture of such a row (共享) is the one of its classic menu.
+        let icon = e.icon.as_ref().filter(|_| glyph.is_none());
         rows.push(MenuRow {
             id: ours.map_or(e.id, |(_, cmd)| *cmd),
             text: e.text.clone(),
@@ -152,12 +159,8 @@ fn shell_rows(entries: &[Entry], own: &[(&'static str, u32)]) -> Vec<MenuRow> {
             checked: e.checked,
             radio: e.radio,
             default: e.default,
-            icon: e.icon.as_ref().and_then(|p| Some((p.w, p.h, p.pixels()?))),
-            glyph: match w11 {
-                true if send_to(e) => Some(glyph::SEND),
-                true => glyph::of_verb(&e.verb),
-                false => None,
-            },
+            icon: icon.and_then(|p| Some((p.w, p.h, p.pixels()?))),
+            glyph,
             mark: e.mark,
             sub: e.sub.as_ref().map(|s| (s.id, shell_rows(&s.entries, &[]))),
         });
@@ -428,14 +431,15 @@ pub(super) mod glyph {
     pub const CLEAR: char = '\u{E894}';
     pub const MOVE_TO: char = '\u{E8B5}';
     pub const REMOVE: char = '\u{E738}';
-    /// Copy: 复制路径 in the menu of a Peek search result.
     pub const COPY: char = '\u{E8C8}';
+    /// CommandPrompt, a box with a path's signs: 复制路径 in the menu of a Peek search result.
+    pub const COPY_PATH: char = '\u{E756}';
     pub const CUT: char = '\u{E8C6}';
     pub const SHARE: char = '\u{E72D}';
     pub const SEND: char = '\u{E724}';
     /// Windows' own rows in Windows 11's look, by their verbs: People (授予访问权限), OpenWith,
     /// Print, Link, History, Pin, FavoriteStar and those above. All in Segoe MDL2 Assets too.
-    const OF_VERBS: [(&str, char); 17] = [
+    const OF_VERBS: [(&str, char); 23] = [
         ("cut", CUT),
         ("copy", COPY),
         ("paste", PASTE),
@@ -443,16 +447,56 @@ pub(super) mod glyph {
         ("rename", RENAME),
         ("properties", REPAIR),
         ("Windows.Share", '\u{E716}'),
+        ("Windows.ModernShare", SHARE),
+        ("runas", SHIELD),
+        ("unpinfromstartscreen", '\u{E77A}'),
+        ("setdesktopwallpaper", '\u{E91B}'),
+        ("rotate90", '\u{E7AD}'),
+        ("rotate270", '\u{E89E}'),
         ("openas", '\u{E7AC}'),
         ("opencontaining", FOLDER_OPEN),
         ("edit", EDIT),
         ("print", '\u{E749}'),
-        ("copyaspath", COPY),
+        ("copyaspath", COPY_PATH),
         ("link", '\u{E71B}'),
         ("PreviousVersions", '\u{E81C}'),
         ("pintostartscreen", '\u{E718}'),
         ("pintohome", '\u{E718}'),
         ("pintohomefile", '\u{E734}'),
+    ];
+    /// The files of File Explorer's own menu that stand for these glyphs in Windows 11's look
+    /// (`windows_icons`). A glyph that is not here has no such file: 移动到栅栏, 打印, 发送到.
+    pub const FILES: pecofence_platform::windows_icons::Files = &[
+        (OPEN, "windows.openinnewwindow"),
+        (FOLDER_OPEN, "windows.openfolder"),
+        (SHIELD, "RunAsAdmin"),
+        (CLEAR, "windows.recyclebin.empty"),
+        (CUT, "windows.cut"),
+        (COPY, "windows.copy"),
+        (COPY_PATH, "windows.copyaspath"),
+        (PASTE, "windows.paste"),
+        (RENAME, "windows.rename"),
+        (SHARE, "Windows.ModernShare"),
+        (DELETE, "windows.ribbondelete"),
+        (REPAIR, "windows.properties"),
+        (BROOM, "windows.cleanup"),
+        (SETTING, "windows.folderoptions"),
+        (SORT, "SortBy"),
+        (VIEW_ALL, "View"),
+        (ADD, "windows.newitem"),
+        (ADD_TO, "windows.expandall"),
+        (UNDO, "windows.undo"),
+        (REFRESH, "windows.refresh"),
+        (FILTER, "SearchFilter"),
+        (HOME, "addressbar.home"),
+        (MONITOR, "addressbar.desktop"),
+        ('\u{E7AC}', "windows.openwith"),
+        ('\u{E718}', "windows.pintohome"),
+        ('\u{E77A}', "windows.unpinfromstartscreen"),
+        ('\u{E734}', "windows.quickaccess"),
+        ('\u{E91B}', "windows.setdesktopwallpaper"),
+        ('\u{E7AD}', "windows.rotate90"),
+        ('\u{E89E}', "windows.rotate270"),
     ];
     pub fn of_verb(verb: &str) -> Option<char> {
         let found = OF_VERBS.iter().find(|(v, _)| verb.eq_ignore_ascii_case(v));
@@ -520,6 +564,7 @@ pub(super) mod glyph {
             MOVE_TO,
             REMOVE,
             COPY,
+            COPY_PATH,
             CUT,
             SHARE,
             SEND,
