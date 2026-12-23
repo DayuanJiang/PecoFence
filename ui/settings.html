@@ -4852,8 +4852,11 @@
       document.getElementById('ver').textContent = 'v' + m.version;
       // Only the Store edition has the Store's rating dialog.
       document.getElementById('rateCard').hidden = !m.storeEdition;
-      // What a Store package writes for Windows' desktop menu stays inside the package.
-      document.getElementById('desktopMenuCard').hidden = m.storeEdition;
+      // The Microsoft Store edition cannot have 新建栅栏 (New fence) in the desktop's right-click menu
+      // before Windows 11 22H2. From there on it is in the menu itself, not under Windows 11's "Show
+      // more options", which the help text under the switch names.
+      document.getElementById('desktopMenuCard').hidden = m.desktopMenu === false;
+      document.querySelector('#desktopMenuCard .s').hidden = m.storeEdition;
       renderWorkspaceSummary(m.fences.length, m.itemCount);
       document.getElementById('cfgPath').textContent = m.configPath;
       bindAll(); bindThemeStyle(); bindCustomTheme(); bindFont(); bindDesktopIcons(); bindRollExpand(); bindIconTint(); renderDependents(); renderFences(); renderRules(); renderLayout(); renderTools(); updateKind(); renderAppearance(); renderDesktopIconsStatus(); renderStartupNote(); renderWindowsDesktopHotkey();

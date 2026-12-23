@@ -51,6 +51,17 @@ jobs:
         env:
           PACKAGE_REPOSITORY: ${{ github.repository }}
         run: python scripts/test-windows-packaging.py --repository "$env:PACKAGE_REPOSITORY"
+      # The Store package is made by hand from the released exes and this file (docs/STORE.md).
+      - name: Menu command of the Store package
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p pecofence-menu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pecofence-store-menu
+          if-no-files-found: error
+          path: target/release/pecofence_menu.dll
       - name: Publish GitHub Release
         shell: pwsh
         env:

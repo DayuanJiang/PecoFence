@@ -1,24 +1,59 @@
-//! 「新建栅栏」 in the menu of Windows' bare desktop (feedback #359, `platform::desktop_verb`):
-//! the entry is there while PecoFence runs with 「在桌面右键菜单里显示“新建栅栏”」 on.
+//! 「新建栅栏」 in the menu of Windows' bare desktop (feedback #359): the entry is there while
+//! PecoFence runs with 「在桌面右键菜单里显示“新建栅栏”」 on. It is in the registry
+//! (`platform::desktop_verb`); in the Store edition Windows asks the package's own command
+//! (`crates/deskmenu`), which is there while this module's window is.
 
 use super::*;
 use pecofence_platform::desktop_verb;
+
+/// The window the package's command looks for: its title is the row's text, and WM_APP sent to
+/// it says that the row was chosen. (`crates/deskmenu` has the same name.)
+const MENU_CLASS: &str = "PecoFence.DesktopMenu";
+
+/// Windows shows a package's command in the desktop's menu from Windows 11 22H2 on
+/// (`desktop10:ItemType`). The registry's entry is in the menu of every Windows.
+const PACKAGE_COMMAND_BUILD: u32 = 22621;
+
+/// Whether this copy can have the entry.
+pub(super) fn possible() -> bool {
+    !pecofence_platform::process::is_packaged() || desktop::os_build() >= PACKAGE_COMMAND_BUILD
+}
+
+/// What stands for the entry now.
+pub(super) struct DesktopMenuEntry {
+    text: &'static str,
+    /// The Store edition's.
+    _window: Option<(Window, WindowClass)>,
+}
 
 impl App {
     /// The entry follows the setting and the interface language. At the start a copy that was
     /// ended without its exit may have left one. A named instance (developer testing) has none:
     /// Explorer would start the copy without its name.
     pub(super) fn sync_desktop_menu_entry(&mut self, start: bool) {
-        if pecofence_platform::process::is_packaged() || self.instance.is_some() {
+        if self.instance.is_some() || !possible() {
             return;
         }
+        let packaged = pecofence_platform::process::is_packaged();
         let began = Instant::now();
         let on = self.state.config.settings.desktop_menu_new_fence;
         let wanted = on.then(|| pecofence_core::i18n::text("新建栅栏"));
-        if !start && wanted == self.desktop_menu_entry {
+        if !start && wanted == self.desktop_menu_entry.as_ref().map(|e| e.text) {
             return;
         }
+        // (The old window goes first: the command takes the first one it finds.)
+        self.desktop_menu_entry = None;
+        let mut window = None;
         match wanted {
+            Some(text) if packaged => match self.desktop_menu_window(text) {
+                Ok(made) => {
+                    tracing::info!(start, "「新建栅栏」 offered to Windows' desktop menu");
+                    window = Some(made);
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "「新建栅栏」 not offered to the desktop menu")
+                }
+            },
             Some(text) => {
                 let written = desktop_verb::write(text, self.portable);
                 let error = written.err().map(|e| e.to_string());
@@ -33,15 +68,36 @@ impl App {
                     "「新建栅栏」 written into Windows' desktop menu"
                 );
             }
+            None if packaged => {}
             None => desktop_verb::remove(),
         }
-        self.desktop_menu_entry = wanted;
+        self.desktop_menu_entry = wanted.map(|text| DesktopMenuEntry {
+            text,
+            _window: window,
+        });
+    }
+
+    fn desktop_menu_window(&self, text: &str) -> Result<(Window, WindowClass)> {
+        let class = WindowClass::register(MENU_CLASS, ClassOptions::default())?;
+        let queue = self.queue.clone();
+        let window =
+            WindowBuilder::new(&class)
+                .title(text)
+                .create(Box::new(move |_, message, _, _| {
+                    (message == msg::WM_APP).then(|| {
+                        queue.push(Command::NewFenceFromDesktopMenu);
+                        0
+                    })
+                }))?;
+        // PecoFence may run as administrator; Windows' helper process never does.
+        window::allow_message(window.hwnd(), msg::WM_APP);
+        Ok((window, class))
     }
 
     /// PecoFence ends: nothing in Windows' menu that no longer works, and nothing left in the
     /// registry by a copy whose folder is deleted or moved next.
     pub(super) fn drop_desktop_menu_entry(&mut self) {
-        if self.desktop_menu_entry.take().is_some() {
+        if self.desktop_menu_entry.take().is_some() && !pecofence_platform::process::is_packaged() {
             desktop_verb::remove();
         }
     }
