@@ -809,7 +809,7 @@
   "长": "Uzun",
   "展开动画快慢": "Genişleme animasyonunun hızı",
   "栅栏展开和收起的动画放得快一些还是慢一些，悬停展开和单击展开都一样。Windows 的动画效果关闭时没有动画": "Bir kutu genişlerken ve toplanırken animasyonun ne kadar hızlı olduğu; üzerine gelince de tıklayınca da aynıdır. Windows’un animasyon efektleri kapalıysa animasyon olmaz",
-  "鼠标停多久才展开栅栏，悬停切换标签页也等这么久。刚展开或切换过一个后，接着移到的下一个不用等。“默认”跟随 Windows 的鼠标悬停时间": "İşaretçinin toplanmış bir kutunun üzerinde genişlemeden önce ne kadar beklemesi gerektiği; üzerine gelince sekme değiştirme de aynı süreyi bekler. Biri genişledikten veya değiştikten hemen sonra geçtiğiniz sonraki hemen tepki verir. Varsayılan, Windows fare üzerine gelme süresini izler",
+  "鼠标停多久才展开栅栏，悬停切换标签页也等这么久。刚展开或切换过一个后，接着移到的下一个不用等。“默认”跟随 Windows 的鼠标悬停时间。停靠到屏幕两侧的栅栏展开得更快": "İşaretçinin toplanmış bir kutunun üzerinde genişlemeden önce ne kadar beklemesi gerektiği; üzerine gelince sekme değiştirme de aynı süreyi bekler. Biri genişledikten veya değiştikten hemen sonra geçtiğiniz sonraki hemen tepki verir. Varsayılan, Windows fare üzerine gelme süresini izler. Ekranın yanlarına yerleştirilen kutular daha çabuk genişler",
   "快": "Hızlı",
   "慢": "Yavaş",
   "栅栏里一个图标，Windows 桌面上还有一个，两个图标是同一个文件。“桌面”栅栏像桌面一样排列时不显示。要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”": "Bir simge kutuda, bir tane de Windows masaüstünde: iki simge de aynı dosyadır. Masaüstü gibi dizilirken Masaüstü kutusu gösterilmez. İkisini de göstermek için önce Kutular sayfasında onun “Masaüstü gibi diz” ayarını kapatın",
@@ -1095,7 +1095,7 @@
   "菜单颜色": "Menü rengi",
   "托盘菜单，以及栅栏和图标的右键菜单": "Bildirim alanı menüsü ve kutuların ve simgelerin sağ tık menüleri",
   "菜单样式": "Menü stili",
-  "栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角": "Kutuların sağ tık menüsünün ve bildirim alanı menüsünün görünümü. “Sıkışık” simgelerin sağ tık menüsüne benzer; “Windows 11”in satırları daha yüksek ve vurgusu yuvarlaktır",
+  "右键菜单和托盘菜单的样式。“紧凑”是 Windows 的经典样子；“Windows 11”的行更高，高亮带圆角，图标菜单里的剪切、复制、重命名和删除是一排按钮": "Sağ tık menülerinin ve bildirim alanı menüsünün görünümü. “Sıkışık” Windows’un klasik görünümüdür; “Windows 11”in satırları daha yüksek, vurgusu yuvarlaktır ve bir simgenin menüsünde Kes, Kopyala, Yeniden adlandır ve Sil yan yana düğmelerdir",
   "紧凑": "Sıkışık",
   "Windows 10 的菜单都是紧凑样式": "Windows 10'da tüm menüler sıkışıktır",
   "高对比度主题下，菜单都是紧凑样式": "Yüksek karşıtlık temasında tüm menüler sıkışıktır",
@@ -1294,5 +1294,6 @@
   "直角": "Köşeli",
   "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "“Köşeli” seçilince, tema ne olursa olsun bütün kutuların köşeleri köşeli olur",
   "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.7": "Bu görünüm kapsayıcı kullanıyor: plugin.json içinde minPecoFence 0.5.7 yazmalı.",
-  "这部分显示不了：{0}": "Bu bölüm gösterilemiyor: {0}"
+  "这部分显示不了：{0}": "Bu bölüm gösterilemiyor: {0}",
+  "共享": "Paylaş"
 }

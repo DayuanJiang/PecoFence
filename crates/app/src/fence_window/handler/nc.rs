@@ -326,7 +326,7 @@ pub(super) fn on_ncmousemove(
             && !in_size_move.get()
             && !menu_open.get()
         {
-            arm_peek_open(h, hwnd);
+            arm_peek_open(h, hwnd, v.dock.is_some());
         }
         behavior.note_rolled_title_pointer(v.rolled_up || v.peeking);
         if v.peeking {

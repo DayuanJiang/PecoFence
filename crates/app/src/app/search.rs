@@ -839,6 +839,7 @@ impl App {
                 let p = window::cursor_pos();
                 (p.x, p.y)
             });
+        pecofence_platform::tray::menu_opens_at(x, y);
         let menu = PopupMenu::new();
         // Windows' part comes from the shell helper, as in the icon menu of a fence, and goes
         // into the empty menu first with ours above it. Its 剪切, 复制 and 属性 choose our
@@ -921,6 +922,7 @@ impl App {
             .separator()
             .append_again();
         menu.tidy_separators();
+        menu.windows_11_look();
         tracing::info!(
             row = index,
             by,

@@ -1,0 +1,221 @@
+﻿# The menu of an icon in Windows 11's look (菜单样式 Windows 11): its button row and what it
+# shares with every menu. The buttons are items of a Windows menu that has one command per line:
+# each has a part of the row's height for its place and draws its button over the whole height,
+# and PecoFence takes the pointer and the arrow keys to the button the eye sees (menu_w11.rs).
+# Checked, by mouse, touch and pen: the button under the pointer is the highlighted one at every
+# height of the row; a press on its icon and on its label runs its own command and no other
+# (剪切 and 复制 by the clipboard, 重命名 by the name box, 删除 by the file); a press let go
+# elsewhere, Esc and a click beside the menu run none; with a submenu open the row still answers;
+# the letters, the arrow keys, Enter; the row is at the bottom of a menu that comes up over the
+# icon; the Recycle Bin has no buttons and a folder no Share; more rows than the screen is tall and
+# a screen reader get plain rows; no row of the compact menu is missing.
+trap { PfTrap $_; continue }
+Add-Type @'
+using System; using System.Runtime.InteropServices; using System.Threading;
+public static class Ptr {
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; }
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int l, t, r, b; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINTER_INFO { public uint pointerType, pointerId, frameId, pointerFlags; public IntPtr sourceDevice, hwndTarget; public POINT ptPixelLocation, ptHimetricLocation, ptPixelLocationRaw, ptHimetricLocationRaw; public uint dwTime, historyCount; public int InputData; public uint dwKeyStates; public ulong PerformanceCount; public int ButtonChangeType; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINTER_TOUCH_INFO { public POINTER_INFO pointerInfo; public uint touchFlags, touchMask; public RECT rcContact, rcContactRaw; public uint orientation, pressure; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINTER_PEN_INFO { public POINTER_INFO pointerInfo; public uint penFlags, penMask, pressure, rotation; public int tiltX, tiltY; }
+  [StructLayout(LayoutKind.Explicit)] public struct POINTER_TYPE_INFO { [FieldOffset(0)] public uint type; [FieldOffset(8)] public POINTER_TOUCH_INFO touchInfo; [FieldOffset(8)] public POINTER_PEN_INFO penInfo; }
+  [DllImport("user32.dll", SetLastError = true)] static extern bool InitializeTouchInjection(uint maxCount, uint mode);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool InjectTouchInput(uint count, [In] POINTER_TOUCH_INFO[] contacts);
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr CreateSyntheticPointerDevice(uint type, uint maxCount, uint mode);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool InjectSyntheticPointerInput(IntPtr device, [In] POINTER_TYPE_INFO[] info, uint count);
+  static bool touchReady; static IntPtr pen;
+  const uint INRANGE = 0x2, INCONTACT = 0x4, DOWN = 0x10000, UPDATE = 0x20000, UP = 0x40000;
+  static string Touch(int x, int y, uint flags) {
+    if (!touchReady) { if (!InitializeTouchInjection(1, 1)) return "InitializeTouchInjection failed: " + Marshal.GetLastWin32Error(); touchReady = true; }
+    var c = new POINTER_TOUCH_INFO[1];
+    c[0].pointerInfo.pointerType = 2; c[0].pointerInfo.pointerId = 0; c[0].pointerInfo.pointerFlags = flags;
+    c[0].pointerInfo.ptPixelLocation.x = x; c[0].pointerInfo.ptPixelLocation.y = y;
+    c[0].touchMask = 7; c[0].orientation = 90; c[0].pressure = 32000;
+    c[0].rcContact.l = x - 2; c[0].rcContact.r = x + 2; c[0].rcContact.t = y - 2; c[0].rcContact.b = y + 2;
+    return InjectTouchInput(1, c) ? "" : "InjectTouchInput failed: " + Marshal.GetLastWin32Error();
+  }
+  static string Pen(int x, int y, uint flags) {
+    if (pen == IntPtr.Zero) { pen = CreateSyntheticPointerDevice(3, 1, 1); if (pen == IntPtr.Zero) return "CreateSyntheticPointerDevice failed: " + Marshal.GetLastWin32Error(); }
+    var c = new POINTER_TYPE_INFO[1];
+    c[0].type = 3;
+    c[0].penInfo.pointerInfo.pointerType = 3; c[0].penInfo.pointerInfo.pointerFlags = flags;
+    c[0].penInfo.pointerInfo.ptPixelLocation.x = x; c[0].penInfo.pointerInfo.ptPixelLocation.y = y;
+    c[0].penInfo.penMask = 1; c[0].penInfo.pressure = (flags & INCONTACT) != 0 ? 512u : 0u;
+    return InjectSyntheticPointerInput(pen, c, 1) ? "" : "InjectSyntheticPointerInput failed: " + Marshal.GetLastWin32Error();
+  }
+  // A press at x, y held for ms and let go, by a finger (pen = false) or a pen; "" or the first error.
+  public static string Press(bool pen, int x, int y, int ms) {
+    Func<uint, string> send = f => pen ? Pen(x, y, f) : Touch(x, y, f);
+    if (pen) { string h = send(INRANGE | UPDATE); if (h != "") return h; Thread.Sleep(60); }
+    string e = send(DOWN | INRANGE | INCONTACT); if (e != "") return e;
+    for (int t = 0; t < ms; t += 50) { Thread.Sleep(50); e = send(UPDATE | INRANGE | INCONTACT); if (e != "") return e; }
+    e = send(pen ? (UP | INRANGE) : UP); if (e != "") return e;
+    if (pen) { Thread.Sleep(40); send(UPDATE); }
+    return "";
+  }
+}
+'@
+
+function Hil($m) { return ((@(MenuRows $m) | Where-Object { $_.state -band 0x80 } | ForEach-Object { ($_.text -split ' ~ ')[0] }) -join '|') }
+# The buttons of the open menu: the first or last items, each lower than any row is.
+function Buttons($m) {
+  $rows = @(MenuRows $m); $tall = @($rows | Where-Object { $_.text -match '^Open' }) | Select-Object -First 1
+  $b = @($rows | Where-Object { $_.text -and ($_.B - $_.T) -lt 0.7 * ($tall.B - $tall.T) })
+  if (-not $b.Count) { return @() }
+  $top = ($b | ForEach-Object { $_.T } | Measure-Object -Minimum).Minimum; $bottom = ($b | ForEach-Object { $_.B } | Measure-Object -Maximum).Maximum
+  $w = $b[0].R - $b[0].L; $i = 0
+  return @($b | ForEach-Object { [pscustomobject]@{ name = ($_.text -split ' ~ ')[0]; L = [int]($_.L + $w * $i / $b.Count); R = [int]($_.L + $w * ++$i / $b.Count); T = $top; B = $bottom } })
+}
+# ItemPt reckons in px at 100 %: below the fence's top the places grow with the scale.
+$Z = if ($Scale) { [double]$Scale / 100 } else { 1.0 }
+function Pt($name) { $p = ItemPt BM $name; if ($Z -ne 1) { $top = (FenceGet BM).windowRect.y; $p = @($p[0], [int]($top + ($p[1] - $top) * $Z)) }; return $p }
+function OpenOn($name) { CloseMenus; $p = Pt $name; [G]::RClick($p[0], $p[1]); $m = MenuWin 8; Start-Sleep -Milliseconds 500; return $m }
+function FenceTo($x, $y) { Pf fence move BM --rect "$([int]($x * $Z)),$([int]($y * $Z)),$([int](460 * $Z)),$([int](300 * $Z))" | Out-Null; Start-Sleep -Seconds 1 }
+# The last menu's lines: whether it had room for buttons, and its look.
+function Look() { $l = @(PfLogAll); return "$($l | Where-Object { $_ -match 'popup menu: its row of buttons' } | Select-Object -Last 1) $($l | Where-Object { $_ -match 'popup menu look' } | Select-Object -Last 1)" }
+function Put($name) { Set-Content -LiteralPath (Join-Path $PfDesk $name) 'x'; for ($i = 0; $i -lt 40; $i++) { $l = @(@(PfJson item list) | Where-Object { $_.fileName -eq $name }); if ($l.Count) { break }; Start-Sleep -Milliseconds 200 }; Pf item move (Join-Path $PfDesk $name) --to BM | Out-Null; Start-Sleep -Milliseconds 600 }
+# A press on the button by a device at a part of its height; what it did.
+function PressOn($dev, $name, $part) {
+  $m = OpenOn 'report.docx'
+  $b = @(Buttons $m | Where-Object { $_.name -eq $name }) | Select-Object -First 1
+  if (-not $b) { return "no button $name in $(MenuTexts $m)" }
+  $x = [int](($b.L + $b.R) / 2) + 9; $y = [int]($b.T + ($b.B - $b.T) * $part)
+  [Windows.Forms.Clipboard]::Clear()
+  switch ($dev) {
+    'mouse' { [G]::Click($x, $y) }
+    'right button' { [G]::RClick($x, $y) }
+    'touch' { $e = [Ptr]::Press($false, $x, $y, 60); if ($e) { return $e } }
+    'pen' { $e = [Ptr]::Press($true, $x, $y, 60); if ($e) { return $e } }
+  }
+  Start-Sleep -Milliseconds 900
+  $did = @()
+  $effect = ClipEffect; if ($effect -eq 2) { $did += 'Cut' } elseif ($effect -ge 0) { $did += 'Copy' }
+  if (@([W]::Tops('#32768')).Count) { $did += 'the menu is still open'; CloseMenus }
+  if ((WaitWin 'PecoFence.Rename' 1) -ne [IntPtr]::Zero) { $did += 'Rename'; [G]::Press(0x1B); Start-Sleep -Milliseconds 400 }
+  if (-not (Test-Path (Join-Path $PfDesk 'report.docx'))) { $did += 'Delete'; Put 'report.docx' }
+  return ($did -join ' and ')
+}
+
+Case 'setup'
+if ($Z -ne 1) {
+  Set-Content C:\pf\resize-want.txt "$([int](1600 * $Z))x$([int](900 * $Z))@$Scale" -Encoding ASCII
+  for ($k = 0; $k -lt 150 -and (Test-Path C:\pf\resize-want.txt); $k++) { Start-Sleep -Seconds 1 }
+  Start-Sleep -Seconds 10
+  Check "the desktop is at $Scale % (tests/free-placement.sh answers the request: a suite line of the kind resize)" ([G]::GetSystemMetrics(0) -eq [int](1600 * $Z)) "screen $([G]::GetSystemMetrics(0))x$([G]::GetSystemMetrics(1))"
+}
+foreach ($n in 'report.docx', 'photo.png') { Set-Content -LiteralPath (Join-Path $PfDesk $n) 'x' }
+New-Item -ItemType Directory -Force (Join-Path $PfDesk 'project') | Out-Null
+PfStart
+Pf settings set featureTips false | Out-Null
+ClearFences | Out-Null
+Pf fence create --title BM --rect '300,120,460,300' | Out-Null
+FenceTo 300 120
+Pf item move @('report.docx', 'photo.png', 'project' | ForEach-Object { Join-Path $PfDesk $_ }) --to BM | Out-Null
+$null = PfWaitLog 'shell menu prewarmed|shell menu prewarm failed|shell menu not prewarmed' 60
+$compact = @{}
+foreach ($style in 'compact', 'windows11') {
+  CloseMenus
+  Pf settings set menuStyle $style | Out-Null; Start-Sleep -Milliseconds 400
+  foreach ($n in 'report.docx', 'project') {
+    $m = OpenOn $n; Start-Sleep -Milliseconds 500; Shot "$style-$($n -replace '\W', '')"
+    $t = @(MenuRows $m | Where-Object { $_.text } | ForEach-Object { (($_.text -split ' ~ ')[0] -replace '\W+$', '') } | Sort-Object)
+    if ($style -eq 'compact') { $compact[$n] = $t; continue }
+    Check "every row of the compact menu of $n is in it" (-not @(Compare-Object $compact[$n] $t).Count) "compact: $($compact[$n] -join '|') ;; windows11: $($t -join '|')"
+    $b = (@(Buttons $m) | ForEach-Object { $_.name }) -join '|'
+    Check "the buttons of $n" ($b -eq $(if ($n -eq 'project') { 'Cut|Copy|Rename|Delete' } else { 'Cut|Copy|Rename|Share|Delete' })) $b
+  }
+}
+
+Case 'the button under the pointer is the highlighted one'
+$m = OpenOn 'report.docx'; $bad = @(); $n = 0
+foreach ($b in Buttons $m) { foreach ($px in 0.05, 0.5, 0.95) { foreach ($py in 0.05, 0.3, 0.5, 0.75, 0.95) {
+  [G]::MoveTo([int]($b.L + ($b.R - $b.L) * $px), [int]($b.T + ($b.B - $b.T) * $py)); Start-Sleep -Milliseconds 70; $n++
+  $h = Hil $m; if ($h -ne $b.name) { $bad += "$($b.name) at $px,$py is '$h'" }
+} } }
+Check 'at every place of the row' ($n -eq 75 -and -not $bad.Count) "$n places; $($bad -join ' ;; ')"
+$row = @(MenuRows $m | Where-Object { $_.text -match '^Move to fence' }) | Select-Object -First 1
+[G]::MoveTo($row.L + 60, [int](($row.T + $row.B) / 2)); Start-Sleep -Milliseconds 300
+Check 'and a row when the pointer goes on to it' ((Hil $m) -eq 'Move to fence') (Hil $m)
+Start-Sleep -Milliseconds 900
+$subs = @([W]::Tops('#32768')).Count
+$b = @(Buttons $m)[1]; [G]::MoveTo([int](($b.L + $b.R) / 2) + 5, $b.T + 20); Start-Sleep -Milliseconds 700
+Check 'with a submenu open the pointer comes back to a button: the submenu closes' ($subs -eq 2 -and @([W]::Tops('#32768')).Count -eq 1 -and (Hil $m) -eq 'Copy') "menus $subs then $(@([W]::Tops('#32768')).Count), highlighted '$(Hil $m)'"
+Shot 'hover'
+CloseMenus
+
+Case 'a press runs the command of its button'
+foreach ($dev in 'mouse', 'right button', 'touch', 'pen') {
+  foreach ($name in 'Cut', 'Copy', 'Rename', 'Delete') { foreach ($part in 0.3, 0.75) {
+    $did = PressOn $dev $name $part
+    Check "$dev on $name, $(if ($part -lt 0.5) { 'its icon' } else { 'its label' })" ($did -eq $name) "did: '$did'"
+  } }
+}
+
+Case 'what runs nothing'
+$m = OpenOn 'report.docx'; [Windows.Forms.Clipboard]::Clear()
+$b = @(Buttons $m)[0]; $r = Rect $m
+[G]::MoveTo([int](($b.L + $b.R) / 2), $b.T + 20); Start-Sleep -Milliseconds 200; MDown; Start-Sleep -Milliseconds 100; [G]::MoveTo($r.R + 200, $r.T + 40); Start-Sleep -Milliseconds 200; MUp; Start-Sleep -Milliseconds 500
+Check 'a press on Cut let go beside the menu' ((ClipEffect) -eq -1) "effect $(ClipEffect), menus $(@([W]::Tops('#32768')).Count)"
+$m = OpenOn 'report.docx'; $b = @(Buttons $m)[1]; [G]::MoveTo([int](($b.L + $b.R) / 2) + 5, $b.T + 20); Start-Sleep -Milliseconds 200; [G]::Press(0x1B); Start-Sleep -Milliseconds 500
+Check 'Esc over Copy' ((ClipEffect) -eq -1 -and -not @([W]::Tops('#32768')).Count) "effect $(ClipEffect)"
+
+Case 'keys'
+$m = OpenOn 'report.docx'; [G]::MoveTo([int](1300 * $Z), [int](700 * $Z)); Start-Sleep -Milliseconds 300
+$seen = @(); foreach ($vk in 0x28, 0x26, 0x25, 0x25, 0x27, 0x27, 0x27, 0x27, 0x27, 0x27, 0x28) { [G]::Press($vk); Start-Sleep -Milliseconds 180; $seen += Hil $m }
+Check 'Down, Up, Left, Left, Right six times, Down' (($seen -join '|') -eq 'Open|Delete|Share|Rename|Share|Delete|Delete|Delete|Delete|Delete|Open') ($seen -join '|')
+CloseMenus
+foreach ($k in @(@(0x54, 'Cut'), @(0x43, 'Copy'), @(0x44, 'Delete'))) {
+  $m = OpenOn 'report.docx'; [Windows.Forms.Clipboard]::Clear(); [G]::Press($k[0]); Start-Sleep -Milliseconds 900
+  $e = ClipEffect; $did = @(); if ($e -eq 2) { $did += 'Cut' } elseif ($e -ge 0) { $did += 'Copy' }
+  if ((WaitWin 'PecoFence.Rename' 1) -ne [IntPtr]::Zero) { $did += 'Rename'; [G]::Press(0x1B); Start-Sleep -Milliseconds 400 }
+  if (-not (Test-Path (Join-Path $PfDesk 'report.docx'))) { $did += 'Delete'; Put 'report.docx' }
+  Check "the letter $([char]$k[0])" (($did -join ' and ') -eq $k[1]) ($did -join ' and ')
+  CloseMenus
+}
+$m = OpenOn 'report.docx'; [Windows.Forms.Clipboard]::Clear(); foreach ($vk in 0x28, 0x26, 0x25, 0x25, 0x25, 0x0D) { [G]::Press($vk); Start-Sleep -Milliseconds 150 }; Start-Sleep -Milliseconds 600
+Check 'Enter on Copy' ((ClipEffect) -eq 5) "effect $(ClipEffect)"
+
+Case 'where the row is'
+FenceTo 300 520
+$p = Pt 'report.docx'; $m = OpenOn 'report.docx'; $b = @(Buttons $m); $r = Rect $m
+Check 'a menu that comes up over the icon has the buttons at its bottom' ($b.Count -eq 5 -and $b[0].T -gt ($r.T + $r.B) / 2) "buttons $(($b | ForEach-Object { $_.name }) -join '|') at $($b[0].T), menu $($r.T) to $($r.B), icon $($p -join ',')"
+Shot 'bottom'
+$b = $b[1]; [Windows.Forms.Clipboard]::Clear(); [G]::Click([int](($b.L + $b.R) / 2) + 7, $b.T + 40); Start-Sleep -Milliseconds 700
+Check 'and they work there' ((ClipEffect) -eq 5) "effect $(ClipEffect)"
+Check 'the look is said in the log' ((Look) -match 'buttons=5' -and (Look) -match 'fits=true') (Look)
+FenceTo 300 120
+
+Case 'where there are no buttons'
+# A row as tall as the others is no button.
+function Plain($m) { $h = @(MenuRows $m | Where-Object { $_.text -match '^(Cut|Copy|Rename|Share|Delete)( ~|$)' } | ForEach-Object { $_.B - $_.T }); $o = @(MenuRows $m | Where-Object { $_.text -match '^Open ~' }) | Select-Object -First 1; return ($h.Count -eq 5 -and -not @($h | Where-Object { $_ -ne $o.B - $o.T }).Count) }
+Add-Type 'using System; using System.Runtime.InteropServices; public static class Bm { [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint a, uint p, IntPtr v, uint f); [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint a, uint p, byte[] v, uint f); public static void Reader(bool on) { SystemParametersInfoW(0x47, on ? 1u : 0u, IntPtr.Zero, 2); } public static byte[] Metrics() { var b = new byte[504]; BitConverter.GetBytes(504).CopyTo(b, 0); SystemParametersInfoW(0x29, 504, b, 0); return b; } public static void Metrics(byte[] b) { SystemParametersInfoW(0x2A, 504, b, 2); } }'
+[Bm]::Reader($true)
+$m = OpenOn 'report.docx'
+Check 'a screen reader gets the five as rows' ((Plain $m) -and (Look) -match 'buttons=0' -and (Look) -match 'screen_reader=true') "$(MenuTexts $m) ;; $(Look)"
+CloseMenus; [Bm]::Reader($false)
+$many = 0..31 | ForEach-Object { "HKCU:\Software\Classes\*\shell\pfmany$_" }
+foreach ($k in $many) { & reg.exe add $k.Replace(':', '') /ve /d "PF many $($k -replace '\D')" /f | Out-Null; & reg.exe add "$($k.Replace(':', ''))\command" /ve /d 'cmd.exe /c rem' /f | Out-Null }
+$m = OpenOn 'report.docx'; $n = @(MenuRows $m).Count
+Check 'a menu taller than the screen has the five as rows' ((Plain $m) -and (Look) -match 'buttons=0' -and (Look) -match 'fits=false') "$n rows ;; $(Look)"
+Shot 'many'
+CloseMenus
+foreach ($k in $many) { & reg.exe delete $k.Replace(':', '') /f | Out-Null }
+
+Case 'Windows'' text size'
+# The menu font of Windows, 12 px at 100 %, as 设置 › 辅助功能 › 文本大小 makes it larger.
+$was = [Bm]::Metrics(); $big = $was.Clone()
+# lfMenuFont is after the size, five numbers, two fonts of 92 bytes and four numbers.
+$at = 4 + 20 + 92 + 8 + 92 + 8; $h = [BitConverter]::ToInt32($was, $at)
+[BitConverter]::GetBytes([int]($h * 1.5)).CopyTo($big, $at)
+$m = OpenOn 'report.docx'; $r0 = @(MenuRows $m | Where-Object { $_.text -match '^Open ~' }) | Select-Object -First 1; CloseMenus
+[Bm]::Metrics($big); Start-Sleep -Milliseconds 500
+$m = OpenOn 'project'; $r1 = @(MenuRows $m | Where-Object { $_.text -match '^Open ~' }) | Select-Object -First 1; Shot 'large-text'; $look = Look; CloseMenus
+[Bm]::Metrics($was)
+Check 'the rows grow with it' ($look -match 'text_factor=1.5' -and ($r1.B - $r1.T) -gt ($r0.B - $r0.T)) "menu font $h px, rows $($r0.B - $r0.T) then $($r1.B - $r1.T) px; $look"
+
+if ($Z -ne 1) {
+  Case 'the desktop at 100 % again'
+  Set-Content C:\pf\resize-want.txt '1600x900' -Encoding ASCII
+  for ($k = 0; $k -lt 150 -and (Test-Path C:\pf\resize-want.txt); $k++) { Start-Sleep -Seconds 1 }
+  Start-Sleep -Seconds 8
+}

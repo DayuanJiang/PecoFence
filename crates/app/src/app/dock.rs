@@ -12,6 +12,9 @@ use pecofence_render::fence_chrome::{DOCK_GAP, DOCK_STRIP_W};
 const NEAR_EDGE: f32 = 10.0;
 /// How much of the edge (px) notices a pointer over another window.
 const EDGE_PX: i32 = 2;
+/// How long the pointer rests there: longer than on a strip in sight, for a pointer that was
+/// moved to the edge for the window's own scroll bar.
+const EDGE_REST_MS: u32 = 250;
 
 fn area_rect(wa: &WorkArea) -> RECT {
     RECT {
@@ -369,7 +372,7 @@ impl App {
                     queue.push(Command::DockEdgeRested(id));
                 }
             };
-            match EdgeStrip::create(r, tell, w.drop_handler(&self.ctx)) {
+            match EdgeStrip::create(r, EDGE_REST_MS, tell, w.drop_handler(&self.ctx)) {
                 Ok(edge) => {
                     self.dock_edges.insert(id, (r, edge));
                 }

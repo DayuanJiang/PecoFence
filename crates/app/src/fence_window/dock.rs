@@ -16,6 +16,8 @@ const LEAVE_MS: u32 = 60;
 /// How long a fence that takes another one's place is there before that one goes: over the
 /// refreshes in which its first picture may still be on the way.
 const HAND_OVER: Duration = Duration::from_millis(50);
+/// The least time of a slide: at 快 the way back is still seen.
+const SLIDE_MIN: Duration = Duration::from_millis(50);
 
 pub const DOCK_STRIP_CLASS: &str = "PecoFence.DockStrip";
 
@@ -218,7 +220,6 @@ impl FenceViewState {
             strip: Some(StripLook {
                 open,
                 right: self.docked_right(),
-                square: !self.theme.liquid_glass,
             }),
             ..self.style
         }
@@ -226,12 +227,8 @@ impl FenceViewState {
 
     /// The rounded shape of a strip `w` x `h` px: straight at the edge of the screen.
     pub(super) fn clip_strip(&self, root: &ContainerVisual, w: i32, h: i32) -> Result<()> {
-        let radius = self.theme.corner_radius.min(DOCK_STRIP_W * 0.5) * self.scale();
-        let side = if self.theme.liquid_glass {
-            0.0
-        } else {
-            radius.ceil()
-        };
+        let radius = self.theme.strip_radius * self.scale();
+        let side = radius.ceil();
         let left = if self.docked_right() { 0.0 } else { -side };
         self.motion
             .clip_rounded_at(root, (left, 0.0), w as f32 + side, h as f32, radius)
@@ -380,9 +377,10 @@ impl FenceViewState {
         let (dur, curve) = match rolled {
             true if hands_over => (Duration::ZERO, Curve::Linear),
             false if hands_over => (HAND_OVER, Curve::Linear),
-            true => (speed.time(motion::FAST), Curve::Smooth),
-            false if self.theme.liquid_glass => (speed.time(motion::SLOW), Curve::Smooth),
-            false => (speed.time(motion::SLOW), Curve::Decelerate),
+            // Twice as quick as a title row that rolls.
+            true => (speed.time(motion::FASTER).max(SLIDE_MIN), Curve::Smooth),
+            false if self.theme.liquid_glass => (speed.time(motion::FAST), Curve::Smooth),
+            false => (speed.time(motion::FAST), Curve::Decelerate),
         };
         tracing::debug!(
             fence = %self.fence_id,

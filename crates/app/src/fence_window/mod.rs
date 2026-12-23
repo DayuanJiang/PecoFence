@@ -429,15 +429,24 @@ impl Behavior {
     /// The wait before the rolled fence the pointer came to expands: the hover delay of
     /// 「悬停等待时间」, or the short wait once a hover has expanded a rolled fence.
     /// With whether it is the short wait, which counts only while the pointer rests
-    /// (`handler::arm_peek_open`).
-    pub fn peek_open_wait(&self, hwnd: HWND) -> (u32, bool) {
+    /// (`handler::arm_peek_open`). So does every wait on the strip of a `docked` fence.
+    pub fn peek_open_wait(&self, hwnd: HWND, docked: bool) -> (u32, bool) {
         self.note_rolled_title_pointer(true);
         // (The pointer on a strip beside that of an open docked fence.)
         let edge = window::window_rect(hwnd).left;
         let quick = self.roll_quick.get() || self.dock_open.get().is_some_and(|o| o.1 == edge);
-        let ms = tab_hover_wait_ms(self.hover_open_ms(), quick);
-        tracing::debug!(ms, quick, "hover expand armed");
-        (ms, quick)
+        let ms = tab_hover_wait_ms(self.open_wait_ms(docked), quick);
+        tracing::debug!(ms, quick, docked, "hover expand armed");
+        (ms, quick || docked)
+    }
+
+    /// The first wait before a rolled fence opens, under the pointer or a dragged file.
+    pub fn open_wait_ms(&self, docked: bool) -> u32 {
+        if docked {
+            self.hover_speed.get().dock_delay_ms()
+        } else {
+            self.hover_open_ms()
+        }
     }
 
     /// A rolled fence expanded under the pointer: the next ones wait the short time.

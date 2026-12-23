@@ -476,7 +476,17 @@ gh322-pin-start    1   ec2    release gh322-pin-start.ps1
 menu-rows          4   ec2    release menu-rows.ps1                  --extra @shellext
 # The same on the box with the twelve real programs (tests/real-programs.sh <box> install): their rows against the last release's too. Manual, as real-programs.
 menu-rows-programs 6   manual release menu-rows.ps1                  --extra @shellext
-# The same with dark menus in 菜单样式 Windows 11 at 150 %, as on the owner's PC, where two pictures were drawn differently (2026-12-08: 「共享」 dark grey on the dark menu, the cloud of the second 「移动到 OneDrive」 larger): Windows makes a row's picture for the mode of the process it is in, and a picture that is not made for the scale shows whether it is drawn at its own size.
+# The menu of an icon in Windows 11's look (菜单样式 Windows 11, GitHub #180, #345, #354, feedback #144, #251): its rows are the last release's by name, state and submenus.
+menu-rows-w11      4   ec2    release menu-rows.ps1                  --extra @shellext --var Style=windows11
+# Its button row 剪切 复制 重命名 共享 删除: the button under the pointer is the highlighted one at 75 places, a press by mouse, right button, touch and pen on its icon and on its label runs its own command and no other, the letters and the arrow keys, a submenu open over the row, at the bottom of a menu that comes up over the icon; plain rows with a screen reader and in a menu taller than the screen; Windows' text size.
+icon-menu-w11      4   ec2    release icon-menu-w11.ps1
+icon-menu-w11-150  6   resize release free-placement.ps1             --steps icon-menu-w11.ps1 --var Scale=150
+# The menu of an icon as a screen reader reads it, through UI Automation's COM interface as Narrator does: the menu announces itself, every row has its name, shortcut and state, the focus is told as it moves, submenus open, an invoked entry does its own work. With the buttons, with Windows' flag for a screen reader (the buttons are rows then) and with the compact menu Windows draws.
+icon-menu-narrator 2   ec2    release icon-menu-narrator.ps1
+icon-menu-narrator-rows 2 ec2 release icon-menu-narrator.ps1         --var Reader=1
+icon-menu-narrator-compact 2 ec2 release icon-menu-narrator.ps1      --var Style=compact
+# The same with dark menus in 菜单样式 Windows 11 at 150 %, as on the owner's PC, where two pictures were drawn differently (2026-12-08: 「共享」 dark grey on the dark menu, the cloud of the second 「移动到 OneDrive」 larger): Windows makes a row's picture for the mode of the process it is in, and a picture that is not made for the scale shows whether it is drawn at its own size. Since 0.5.7 the Windows 11 style has an arrangement of its own (by name), so the pictures are compared in the compact menu (-compact).
+menu-rows-dark-150-compact 6 resize release free-placement.ps1       --steps menu-rows.ps1 --extra @shellext --var Scale=150 --var Dark=1 --var Style=compact
 menu-rows-dark-150 6   resize release free-placement.ps1             --steps menu-rows.ps1 --extra @shellext --var Scale=150 --var Dark=1 --var Style=windows11
 # Feedback #372 (0.5.6: 「檔案右鍵清單沒有全部出現」, no log, no contact). The shell helper tells the menu extensions the Windows the PC runs: without a manifest entry for Windows 10 they were told version 6.2 (Windows 8) and took their choices for an old Windows (WinRAR: four rows in the icon menu where File Explorer's has one submenu); the kit's test extension writes the version it is told. And the log says how big a menu was: `item menu built` has the rows of Windows' part that are in the menu and all rows, `popup menu closed` the rows, the rows outside the menu's window (a menu taller than the screen), its height and the screen's, each equal to what the menu on screen measures. All three checks fail on the released 0.5.6.
 menu-said          1   ec2    release fb372-menu-said.ps1            --extra @shellext
@@ -584,9 +594,9 @@ hover-front-row    1   ec2    debug   hover-front-row.ps1
 hover-front-any    2   ec2    release hover-front-any.ps1
 hover-front-any-150 3  resize release free-placement.ps1             --part ABCF --steps hover-front-any.ps1 --var Scale=150
 hover-front-any-admin 1 manual release hover-front-any.ps1           --var Part=E
-# 停靠到屏幕两侧 (feedback #192, #98, #297, GitHub #353): the strip with the name at the edge, hover, click, drags along and off the edge with Ctrl+Z, files, tabs, several at one edge and from one strip to the next, a maximised window over the edge, 自动高度, 速览, restarts, a snapshot, 收起时缩到标题的宽度, show desktop, virtual desktops, a hiding taskbar. 0.5.6 has none of it. The manual line: a console box with two virtual monitors.
-side-dock          8   ec2    debug   side-dock.ps1
-side-dock-150      8   resize debug   free-placement.ps1             --part ABCDEFGIJKL --steps side-dock.ps1 --var Scale=150
+# 停靠到屏幕两侧 (feedback #192, #98, #297, GitHub #353): the strip with the name at the edge, hover, click, drags along and off the edge with Ctrl+Z, files, tabs, several at one edge and from one strip to the next, a maximised window over the edge, 自动高度, 速览, restarts, a snapshot, 收起时缩到标题的宽度, show desktop, virtual desktops, a hiding taskbar, and that a pointer that passes over the strips (in sight or under a window) opens nothing. 0.5.6 has none of it. The manual line: a console box with two virtual monitors.
+side-dock          11  ec2    debug   side-dock.ps1
+side-dock-150      11  resize debug   free-placement.ps1             --part ABCDEFGIJKLP --steps side-dock.ps1 --var Scale=150
 side-dock-screens  3   resize debug   free-placement.ps1             --part H --steps side-dock.ps1
 side-dock-monitors 2   manual debug   side-dock-monitors.ps1
 # The same on a box of the Windows 10 kind (Windows Server 2022), where side-dock.ps1 and side-dock-monitors.ps1 pass too: the taskbar dragged to each side of the screen, one at the left that hides itself, and (--var Part=M, a console box with two virtual monitors) a change of resolution or scale, at which Windows moves the windows itself.

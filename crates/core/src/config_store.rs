@@ -1005,8 +1005,7 @@ pub fn migrate(cfg: Config) -> Config {
 
 /// [`migrate`] as version `ours` does it.
 fn migrate_as(mut cfg: Config, ours: &str) -> Config {
-    // 菜单样式 is 紧凑 by default since 0.5.5 (the item menu is always Windows' own, so all three
-    // menus look alike). A file 0.5.4 saved says Windows 11 whether or not the user chose it,
+    // 菜单样式 is 紧凑 by default since 0.5.5. A file 0.5.4 saved says Windows 11 whether or not the user chose it,
     // so it takes the new default, once: the next save is this version's, and from then on
     // the file's value is the user's (`savedBy` is the mark; a return to 0.5.4 sets it back).
     if menu_style_from(&cfg, ours) == MenuStyleFrom::MigratedOnce {

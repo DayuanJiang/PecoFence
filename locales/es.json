@@ -809,7 +809,7 @@
   "长": "Larga",
   "展开动画快慢": "Velocidad de la animación al expandir",
   "栅栏展开和收起的动画放得快一些还是慢一些，悬停展开和单击展开都一样。Windows 的动画效果关闭时没有动画": "La rapidez de la animación cuando un grupo se expande o se contrae, tanto al pasar el cursor como con un clic. Si los efectos de animación de Windows están desactivados, no hay animación",
-  "鼠标停多久才展开栅栏，悬停切换标签页也等这么久。刚展开或切换过一个后，接着移到的下一个不用等。“默认”跟随 Windows 的鼠标悬停时间": "Cuánto tiempo debe quedarse el puntero sobre un grupo contraído antes de que se expanda; el cambio de pestaña al pasar el cursor espera lo mismo. Justo después de que uno se expanda o cambie, el siguiente al que pasas responde enseguida. Predeterminado sigue el tiempo de espera del mouse de Windows",
+  "鼠标停多久才展开栅栏，悬停切换标签页也等这么久。刚展开或切换过一个后，接着移到的下一个不用等。“默认”跟随 Windows 的鼠标悬停时间。停靠到屏幕两侧的栅栏展开得更快": "Cuánto tiempo debe quedarse el puntero sobre un grupo contraído antes de que se expanda; el cambio de pestaña al pasar el cursor espera lo mismo. Justo después de que uno se expanda o cambie, el siguiente al que pasas responde enseguida. Predeterminado sigue el tiempo de espera del mouse de Windows. Los grupos acoplados a los lados de la pantalla se expanden antes",
   "快": "Rápida",
   "慢": "Lenta",
   "栅栏里一个图标，Windows 桌面上还有一个，两个图标是同一个文件。“桌面”栅栏像桌面一样排列时不显示。要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”": "Un icono en el grupo y otro en el escritorio de Windows: los dos iconos son el mismo archivo. El grupo «Escritorio» no se muestra mientras está organizado como el escritorio. Para mostrar ambos, desactiva primero su «Organizar como el escritorio» en la página «Grupos»",
@@ -1095,7 +1095,7 @@
   "菜单颜色": "Color de los menús",
   "托盘菜单，以及栅栏和图标的右键菜单": "El menú de la bandeja y los menús contextuales de los grupos y los iconos",
   "菜单样式": "Estilo de los menús",
-  "栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角": "El aspecto del menú contextual de los grupos y del menú de la bandeja. «Compacto» se ve como el menú contextual de los iconos; «Windows 11» tiene filas más altas y un resaltado redondeado",
+  "右键菜单和托盘菜单的样式。“紧凑”是 Windows 的经典样子；“Windows 11”的行更高，高亮带圆角，图标菜单里的剪切、复制、重命名和删除是一排按钮": "El aspecto de los menús contextuales y del menú de la bandeja. «Compacto» es el aspecto clásico de Windows; «Windows 11» tiene filas más altas, un resaltado redondeado y, en el menú de un icono, una fila de botones para cortar, copiar, cambiar nombre y eliminar",
   "紧凑": "Compacto",
   "Windows 10 的菜单都是紧凑样式": "En Windows 10 todos los menús son compactos",
   "高对比度主题下，菜单都是紧凑样式": "Con un tema de contraste alto todos los menús son compactos",
@@ -1294,5 +1294,6 @@
   "直角": "Rectas",
   "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "Con «Rectas», todos los grupos tienen esquinas rectas, sea cual sea el tema",
   "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.7": "Esta vista usa contenedores: plugin.json debe indicar minPecoFence 0.5.7.",
-  "这部分显示不了：{0}": "Esta parte no se puede mostrar: {0}"
+  "这部分显示不了：{0}": "Esta parte no se puede mostrar: {0}",
+  "共享": "Compartir"
 }

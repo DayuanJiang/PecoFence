@@ -809,7 +809,7 @@
   "长": "Lang",
   "展开动画快慢": "Tempo der Aufklappanimation",
   "栅栏展开和收起的动画放得快一些还是慢一些，悬停展开和单击展开都一样。Windows 的动画效果关闭时没有动画": "Wie schnell die Animation beim Auf- und Einklappen eines Bereichs läuft, beim Daraufzeigen wie beim Klicken. Sind die Animationseffekte in Windows ausgeschaltet, gibt es keine Animation",
-  "鼠标停多久才展开栅栏，悬停切换标签页也等这么久。刚展开或切换过一个后，接着移到的下一个不用等。“默认”跟随 Windows 的鼠标悬停时间": "Wie lange der Mauszeiger auf einem eingeklappten Bereich ruhen muss, bis er aufklappt; der Tabwechsel beim Daraufzeigen wartet ebenso lange. Direkt nachdem einer aufgeklappt oder gewechselt hat, folgt der nächste, auf den du zeigst, sofort. Standard folgt der Mausverweilzeit von Windows",
+  "鼠标停多久才展开栅栏，悬停切换标签页也等这么久。刚展开或切换过一个后，接着移到的下一个不用等。“默认”跟随 Windows 的鼠标悬停时间。停靠到屏幕两侧的栅栏展开得更快": "Wie lange der Mauszeiger auf einem eingeklappten Bereich ruhen muss, bis er aufklappt; der Tabwechsel beim Daraufzeigen wartet ebenso lange. Direkt nachdem einer aufgeklappt oder gewechselt hat, folgt der nächste, auf den du zeigst, sofort. Standard folgt der Mausverweilzeit von Windows. Seitlich am Bildschirmrand angedockte Bereiche klappen schneller auf",
   "快": "Schnell",
   "慢": "Langsam",
   "栅栏里一个图标，Windows 桌面上还有一个，两个图标是同一个文件。“桌面”栅栏像桌面一样排列时不显示。要同时显示，先在“栅栏”页关闭它的“像桌面一样排列”": "Ein Symbol im Bereich und noch eins auf dem Windows-Desktop: Beide Symbole sind dieselbe Datei. Der Bereich „Desktop“ wird nicht angezeigt, solange er wie der Desktop angeordnet ist. Um beides anzuzeigen, schalte zuerst auf der Seite „Bereiche“ sein „Wie den Desktop anordnen“ aus",
@@ -1095,7 +1095,7 @@
   "菜单颜色": "Menüfarbe",
   "托盘菜单，以及栅栏和图标的右键菜单": "Das Menü im Infobereich und die Kontextmenüs der Bereiche und Symbole",
   "菜单样式": "Menüstil",
-  "栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角": "Das Aussehen des Kontextmenüs der Bereiche und des Menüs im Infobereich. „Kompakt“ sieht aus wie das Kontextmenü der Symbole; „Windows 11“ hat höhere Zeilen und eine abgerundete Hervorhebung",
+  "右键菜单和托盘菜单的样式。“紧凑”是 Windows 的经典样子；“Windows 11”的行更高，高亮带圆角，图标菜单里的剪切、复制、重命名和删除是一排按钮": "Das Aussehen der Kontextmenüs und des Menüs im Infobereich. „Kompakt“ ist das klassische Aussehen von Windows; „Windows 11“ hat höhere Zeilen, eine abgerundete Hervorhebung und im Menü eines Symbols eine Reihe von Schaltflächen für Ausschneiden, Kopieren, Umbenennen und Löschen",
   "紧凑": "Kompakt",
   "Windows 10 的菜单都是紧凑样式": "Unter Windows 10 sind alle Menüs kompakt",
   "高对比度主题下，菜单都是紧凑样式": "Bei einem Design mit hohem Kontrast sind alle Menüs kompakt",
@@ -1294,5 +1294,6 @@
   "直角": "Eckig",
   "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "Mit „Eckig“ haben alle Bereiche eckige Ecken, bei jedem Design",
   "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.7": "Diese Ansicht verwendet Container: In plugin.json muss minPecoFence 0.5.7 stehen.",
-  "这部分显示不了：{0}": "Dieser Teil kann nicht angezeigt werden: {0}"
+  "这部分显示不了：{0}": "Dieser Teil kann nicht angezeigt werden: {0}",
+  "共享": "Teilen"
 }
