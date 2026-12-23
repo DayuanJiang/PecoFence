@@ -327,7 +327,10 @@ hidden when PecoFence exits, so they do not flash at the next sign-in; default o
 fence shows no window and its items only show among the Windows desktop icons; a tab or a host of
 tabs stays; default off), `offerNewFence` (a rectangle drawn on empty desktop that touches no fence
 and is at least a row or a column of icons (160 x 64 or 80 x 128 at 100 %; the fence is made 160 x 128 or larger) shows two small buttons beside the corner where
-the mouse button went up, 「新建栅栏」 and 「在此显示文件夹…」; default on), `desktopMenuNewFence` (「新建栅栏」 in the menu of a right-click on the empty desktop, while PecoFence runs; Windows 11 shows it under "Show more options"; not in the Store edition, where the setting does nothing; default on), `featureTips` (「功能提示」: one-time cards in the corner when a
+the mouse button went up, 「新建栅栏」 and 「在此显示文件夹…」; default on), `desktopMenuNewFence` (「新建栅栏」 in the menu of a right-click on the empty desktop, while PecoFence runs; Windows 11 shows it under "Show more options"; not in the Store edition, where the setting does nothing; default on),
+`keepInDesktopPeek` (「预览桌面 (Win+逗号) 时保持栅栏可见」: the fences stay while Windows' desktop peek or a
+thumbnail on the taskbar hides the windows; Windows then leaves them out of the animation between
+virtual desktops, so they are gone for half a second there; default off), `featureTips` (「功能提示」: one-time cards in the corner when a
 feature would help, such as rolling up fences once there are many, showing a folder opened often on
 the desktop, or a rule for files of one type dragged into one fence; each shows once; default on),
 `undoNotices` (「撤销提示」: the card with 撤销 after a fence is deleted from its menu, after

@@ -319,6 +319,8 @@ vd-ui              2   ec2    release vd-ui.ps1
 # current desktop from the thread that keeps it read (no registry read on the UI thread).
 vd-wallpapers      1   ec2    release vd-wallpapers.ps1
 vd-win10           2   vm     release vd-win10.ps1
+# GitHub #275: 预览桌面 (Win+逗号) 时保持栅栏可见. Off, a desktop peek takes every fence with the windows; on, each kind of fence stays with its shadow, one made later and after a restart too; between two virtual desktops the fences are then missing from the animation and stand there at its end.
+keep-in-peek       2   ec2    release keep-in-peek.ps1
 peek-search-menu   3   manual release fb-peek-rclick.ps1             --var Part=hdtk
 peek-menu-clips    1   manual release fb-peek-rclick-rec.ps1
 tool-text-notes    3   ec2    release fb-tool-text-size.ps1          --var Part=N

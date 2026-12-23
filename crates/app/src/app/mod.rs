@@ -1162,6 +1162,7 @@ fn log_start_state(state: &AppState) {
         snapping = s.snapping.enabled,
         offer_new_fence = s.offer_new_fence,
         desktop_menu_new_fence = s.desktop_menu_new_fence,
+        keep_in_desktop_peek = s.keep_in_desktop_peek,
         per_desktop_fences = s.per_desktop_fences,
         feature_tips = s.feature_tips,
         undo_notices = s.undo_notices,
@@ -2830,6 +2831,7 @@ impl App {
             }));
         }
 
+        crate::desktop_peek::set_kept(state.config.settings.keep_in_desktop_peek);
         let motion = Rc::new(Motion::new(&stack)?);
         motion.set_enabled(sysparams::client_area_animation());
         let frames = {
