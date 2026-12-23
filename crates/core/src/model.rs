@@ -934,16 +934,6 @@ impl HoverSpeed {
             Self::Slow => 1000,
         }
     }
-
-    /// The same before the strip of a docked fence opens it: the strip lies at the edge of the
-    /// screen, out of the way of a pointer on its way to something else.
-    pub fn dock_delay_ms(self) -> u32 {
-        match self {
-            Self::Fast => 50,
-            Self::Normal => 150,
-            Self::Slow => 1000,
-        }
-    }
 }
 
 /// 「展开动画快慢」 (feedback #280): how long a fence takes to open and to roll up on the screen,
@@ -970,6 +960,15 @@ impl RollSpeed {
             Self::Slow => normal * 2,
         }
     }
+}
+
+/// (Out of range the nearest value, as `idle_opacity_in_range`.)
+fn dock_wait_in_range<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(f64::deserialize(d)?.clamp(0.0, 2000.0) as u32)
+}
+
+fn dock_slide_in_range<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(f64::deserialize(d)?.clamp(50.0, 1000.0) as u32)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1000,6 +999,13 @@ pub struct RollUpSettings {
     /// How long the animation of a fence that opens or rolls up takes (feedback #280).
     #[serde(default)]
     pub roll_speed: RollSpeed,
+    /// How long the pointer rests on the strip of a fence docked at the side of the screen
+    /// before the fence slides out (ms, 0 to 2000).
+    #[serde(deserialize_with = "dock_wait_in_range")]
+    pub dock_wait_ms: u32,
+    /// How long it slides out (ms, 50 to 1000); back it takes half of that, but at least 83 ms.
+    #[serde(deserialize_with = "dock_slide_in_range")]
+    pub dock_slide_ms: u32,
     /// Draw the title (and tabs) only while the mouse is over the fence; a fence's
     /// `appearance.titleOnHover` overrides it.
     #[serde(default)]
@@ -1036,6 +1042,8 @@ impl Default for RollUpSettings {
             click_to_expand: false,
             hover_speed: HoverSpeed::Normal,
             roll_speed: RollSpeed::Normal,
+            dock_wait_ms: 100,
+            dock_slide_ms: 100,
             title_on_hover: false,
             hide_inactive_scrollbar: false,
             push_neighbors: true,
@@ -4043,6 +4051,25 @@ mod tests {
         let back: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(back.roll_up.roll_speed.time(open), 2 * open);
         assert_eq!(RollSpeed::Fast.time(2 * open), open);
+    }
+
+    /// The two times of docked fences: missing in a file from before them, and edited by hand.
+    #[test]
+    fn dock_times_missing_or_out_of_range() {
+        let read = |wait: Option<f64>, slide: Option<f64>| {
+            let mut json = serde_json::to_value(Settings::default()).unwrap();
+            let roll_up = json["rollUp"].as_object_mut().unwrap();
+            for (key, value) in [("dockWaitMs", wait), ("dockSlideMs", slide)] {
+                roll_up.remove(key);
+                roll_up.extend(value.map(|v| (key.to_string(), v.into())));
+            }
+            let s: Settings = serde_json::from_value(json).unwrap();
+            (s.roll_up.dock_wait_ms, s.roll_up.dock_slide_ms)
+        };
+        assert_eq!(read(None, None), (100, 100));
+        assert_eq!(read(Some(0.0), Some(150.0)), (0, 150));
+        assert_eq!(read(Some(-5.0), Some(0.0)), (0, 50));
+        assert_eq!(read(Some(1e9), Some(1e9)), (2000, 1000));
     }
 
     /// Settings from before `rollUp.hideCountAndChevron` keep the count and chevron; the switch

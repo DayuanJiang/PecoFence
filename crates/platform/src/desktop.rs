@@ -705,18 +705,35 @@ pub fn set_topmost(hwnd: HWND, on: bool) -> Result<()> {
 /// cannot define the insertion point. The window enters the band first: a normal window placed
 /// after the last topmost window of all stays a normal window, above the foreground window at
 /// best (it became topmost only while a hidden topmost window happened to lie further down).
-pub fn raise_below_topmost_windows(hwnd: HWND) -> Result<()> {
+/// Several of them come in one step (`DeferWindowPos`), the last one on top: one by one, a
+/// picture showed some of them and the next one the others.
+pub fn raise_below_topmost_windows(hwnds: &[HWND]) -> Result<()> {
     let foreground = root_ancestor(foreground_window());
     let last_topmost = top_level_windows()
         .into_iter()
         .take_while(|&w| w != foreground || is_topmost(w))
         .filter(|&w| is_topmost(w) && has_visible_surface(w))
         .last();
-    set_topmost(hwnd, true)?;
-    match last_topmost {
-        Some(last_topmost) => insert_after(hwnd, last_topmost),
-        None => Ok(()),
-    }
+    let all_after = |after: HWND| -> Result<()> {
+        // SAFETY: plain FFI calls on caller-supplied handles.
+        unsafe {
+            let mut batch = BeginDeferWindowPos(hwnds.len() as i32);
+            for &hwnd in hwnds {
+                if batch.0.is_null() {
+                    break;
+                }
+                batch = DeferWindowPos(batch, hwnd, Some(after), 0, 0, 0, 0, ANCHOR_FLAGS);
+            }
+            if batch.0.is_null() || !EndDeferWindowPos(batch).as_bool() {
+                for &hwnd in hwnds {
+                    SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, ANCHOR_FLAGS).ok()?;
+                }
+            }
+        }
+        Ok(())
+    };
+    all_after(HWND_TOPMOST)?;
+    last_topmost.map_or(Ok(()), all_after)
 }
 
 /// Raises `hwnd` to the top of whichever band (topmost / normal) it is in.

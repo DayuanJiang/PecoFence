@@ -906,6 +906,11 @@ impl IconCache {
         }
     }
 
+    /// The workers have something to read: more is asked for than what waits for another try.
+    pub fn reading(&self) -> bool {
+        self.pending.len() > self.retry.len()
+    }
+
     /// Re-queues the retries and the re-check pass that are due; returns how long until the
     /// next one (None = nothing outstanding), so the caller can arm a timer.
     pub fn flush_retries(&mut self) -> Option<Duration> {

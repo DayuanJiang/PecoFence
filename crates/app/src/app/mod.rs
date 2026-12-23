@@ -2914,6 +2914,8 @@ impl App {
                 ),
                 hover_speed: std::cell::Cell::new(state.config.settings.roll_up.hover_speed),
                 roll_speed: std::cell::Cell::new(state.config.settings.roll_up.roll_speed),
+                dock_wait_ms: std::cell::Cell::new(state.config.settings.roll_up.dock_wait_ms),
+                dock_slide_ms: std::cell::Cell::new(state.config.settings.roll_up.dock_slide_ms),
                 idle_opacity: std::cell::Cell::new(state.config.settings.idle_opacity),
                 title_on_hover: std::cell::Cell::new(state.config.settings.roll_up.title_on_hover),
                 title_align: std::cell::Cell::new(state.config.settings.title_align),
