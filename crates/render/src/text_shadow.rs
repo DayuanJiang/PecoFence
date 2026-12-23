@@ -166,7 +166,7 @@ impl Place {
     }
 
     /// The pixel `caption`'s text starts in when its layout box has its top left at `origin`, and
-    /// how far into it (in `PHASES`): text that starts at another part of a pixel touches other
+    /// how far into it: text that starts at another part of a pixel touches other
     /// pixels. (Turned text has no pixel: None.)
     fn start(
         &self,
@@ -178,10 +178,15 @@ impl Place {
         if t.m12 != 0.0 || t.m21 != 0.0 || t.m11 == 0.0 || t.m22 == 0.0 {
             return (None, Vector2::zero());
         }
-        let steps = if shadow.moving { 1.0 } else { PHASES };
         let split = |v: f32| {
-            let at = (v * self.unit * steps).round() / steps;
-            (at.floor(), at - at.floor())
+            let px = v * self.unit;
+            match shadow.moving {
+                true => (px.round(), 0.0),
+                false => {
+                    let whole = ((px * PHASES).round() / PHASES).floor();
+                    (whole, px - whole)
+                }
+            }
         };
         let x = split((origin.x + m.left) * t.m11 + t.m31);
         let y = split((origin.y + m.top) * t.m22 + t.m32);
@@ -402,7 +407,7 @@ fn gaussian(sigma: f32) -> Vec<(f32, f32)> {
 }
 
 /// The name of `caption`'s mask, and what else tells it from others: its layout box (0 x 0 for
-/// one line that fits it), scale, blur and the part of a pixel it starts at, as bits. One line that fits its box has
+/// one line that fits it), scale, blur and the part of a pixel it starts at (in `PHASES`), as bits. One line that fits its box has
 /// the same glyphs in any box it fits: only where they sit changes (alignment), so a tab or
 /// title that widens or narrows keeps its mask.
 fn name(caption: NameText<'_>, scale: f32, part: Vector2, shadow: TextShadow) -> (u64, [u32; 6]) {
@@ -415,7 +420,8 @@ fn name(caption: NameText<'_>, scale: f32, part: Vector2, shadow: TextShadow) ->
         false => (m.layout_width, m.layout_height),
     };
     let blur = shadow.soft.map_or(-1.0, |s| s.0);
-    let size = [w, h, scale, blur, part.x, part.y].map(f32::to_bits);
+    let phase = |v: f32| (v * PHASES).round();
+    let size = [w, h, scale, blur, phase(part.x), phase(part.y)].map(f32::to_bits);
     let mut hasher = DefaultHasher::new();
     (caption.text, caption.format.raw().as_raw() as usize, size).hash(&mut hasher);
     (hasher.finish(), size)
