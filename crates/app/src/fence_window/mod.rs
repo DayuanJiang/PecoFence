@@ -145,6 +145,7 @@ pub(crate) use handler::found_file_drag_out;
 pub use api::FenceWindow;
 pub use box_edit::BoxDo;
 pub use dnd::{filter_folder_paths, shell_drop_landed};
+pub use dock::DOCK_STRIP_CLASS;
 pub use frame::FrameHandle;
 pub use hit::view_after_click;
 pub(crate) use roll::left_for_width;

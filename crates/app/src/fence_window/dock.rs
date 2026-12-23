@@ -17,6 +17,8 @@ const LEAVE_MS: u32 = 60;
 /// refreshes in which its first picture may still be on the way.
 const HAND_OVER: Duration = Duration::from_millis(50);
 
+pub const DOCK_STRIP_CLASS: &str = "PecoFence.DockStrip";
+
 /// The strip of a docked fence while its window stands open beside it.
 pub(super) struct StandIn {
     /// (Ended before the window goes.)
@@ -33,7 +35,7 @@ pub(super) struct StandIn {
 
 impl StandIn {
     fn create(ctx: &FenceContext, fence: &FenceWindow) -> Result<Self> {
-        let class = WindowClass::shared("PecoFence.DockStrip")?;
+        let class = WindowClass::shared(DOCK_STRIP_CLASS)?;
         let (queue, id) = (ctx.queue.clone(), fence.id);
         // (The view owns this window.)
         let view = Rc::downgrade(&fence.view);
@@ -73,6 +75,7 @@ impl StandIn {
                 }
                 Some(0)
             }))?;
+        crate::desktop_peek::window_made(window.hwnd());
         let _ = dwm::set_transitions_disabled(window.hwnd(), true);
         let target = ctx.stack.create_target(window.hwnd())?;
         let root = ctx.stack.compositor.create_container_visual();

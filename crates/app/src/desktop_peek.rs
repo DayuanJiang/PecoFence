@@ -11,10 +11,12 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
 }
 
-/// What stands on the desktop: the fences with their shadows, and the boxes typed in on them.
-const CLASSES: [&str; 4] = [
+/// What stands on the desktop: the fences with their shadows, the strips of docked ones, and
+/// the boxes typed in on them.
+const CLASSES: [&str; 5] = [
     crate::anchor::FENCE_CLASS,
     crate::shadow::SHADOW_CLASS,
+    crate::fence_window::DOCK_STRIP_CLASS,
     crate::filter_box::FILTER_CLASS,
     crate::rename::RENAME_CLASS,
 ];
