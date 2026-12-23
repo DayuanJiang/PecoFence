@@ -676,6 +676,9 @@ fb208-title-page   2   ec2    debug   fb208-title-font.ps1           --var Part=
 # 图标名称字号 (feedback #239, #391): 标准 changes no pixel; 小, 大 and 特大 in icons with 1 to 3 name lines, list, details, a fence of a fixed height and 「桌面」 arranged like the desktop: the size of the names, the heights with 自动高度, the name box, a restart, back to 标准; on top of Windows' own icon font at 18 px and of a theme file's labelFontSize.
 name-size          2   ec2    release name-size.ps1
 name-size-150      3   resize release free-placement.ps1             --part A --steps name-size.ps1 --var Scale=150
+# The names over a wallpaper that is bright and dark (feedback #396, #382, #348, GitHub #64): one text colour for the fence that reads on the hardest part, a soft dark shadow under white names where the wallpaper is bright, dark names without a line; Liquid Glass, Fluent, a fully transparent fence, 文字颜色 by hand, a theme file's textHalo, a fence moved across.
+name-shadow        2   ec2    release name-shadow.ps1
+name-shadow-150    3   resize release free-placement.ps1             --part GF --steps name-shadow.ps1 --var Scale=150
 # GitHub #283: 「不显示」 leaves the open fence without a title row: it stands one gap under the fence above it.
 gh283-hidden-title 3  ec2    release gh283-hidden-title.ps1
 # GitHub #269 item 1: a left tab column that rests at the bottom edge (向上展开, 标题对齐 → 靠右) keeps its rows in place.

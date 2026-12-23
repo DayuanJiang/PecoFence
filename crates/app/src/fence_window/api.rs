@@ -293,7 +293,6 @@ impl FenceWindow {
             dpi,
             theme,
             glass_dark_text: Cell::new(None),
-            plate_halo: Cell::new(false),
             backing_logged: Cell::new(0.0),
             crop_serial: 0,
             plate_kept: RefCell::new(None),
@@ -4031,7 +4030,6 @@ impl FenceWindow {
             v.backdrops = backdrops;
             v.glass_dark_text.set(None);
             v.bare_dark_text.set(None);
-            v.plate_halo.set(false);
             v.invalidate_backdrop();
             // The content only follows the backdrop through its ink (as in `on_move`).
             let result = if old_ink != v.material_foreground().label_look()
@@ -4073,14 +4071,9 @@ impl FenceWindow {
             // The wallpaper moved, nobody used PecoFence: these draws leave the memory
             // housekeeping that waits for drawing to go quiet alone.
             let result = pecofence_render::stack::quiet_draws(|| {
-                // Rows pick their text colours from the glass under each of them.
                 let content = resampled
-                    && ((v.content_look.get())
-                        .is_some_and(|drawn| drawn != v.material_foreground().label_look())
-                        || (v.row_metrics().is_some()
-                            && v.live_glass().is_some_and(|live| {
-                                (v.gpu_glass.borrow_mut()).row_inks_changed(v.theme, &live)
-                            })));
+                    && (v.content_look.get())
+                        .is_some_and(|drawn| drawn != v.material_foreground().label_look());
                 if content {
                     v.redraw()
                 } else {
@@ -4374,7 +4367,6 @@ impl FenceWindow {
             if v.theme.liquid_glass != theme.liquid_glass || v.theme.mode != theme.mode {
                 v.glass_dark_text.set(None);
                 v.bare_dark_text.set(None);
-                v.plate_halo.set(false);
             }
             v.theme = theme;
             // A theme may bring its own title font: the tabs are measured again.

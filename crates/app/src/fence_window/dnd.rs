@@ -2514,6 +2514,7 @@ impl FenceViewState {
                     corner_mark: None,
                     // A picture drawn once, for the drag: no kept pictures of names for it.
                     names_as_text: true,
+                    gliding: false,
                 };
                 rt.draw(|session| {
                     session.set_transform(&transform);
@@ -2584,25 +2585,12 @@ impl FenceViewState {
                     insert_caret: None,
                     insert_caret_alpha: 0.0,
                     selection_inactive: 0.0,
-                    // No glass behind a drag image.
-                    origin_x: 0.0,
-                    origin_y: 0.0,
                     rows_bottom: f32::INFINITY,
                     plates_right: f32::INFINITY,
                 };
                 rt.draw(|session| {
                     session.set_transform(&transform);
-                    chrome.draw_rows(
-                        session,
-                        None,
-                        &theme,
-                        scale,
-                        &mut bitmaps,
-                        bw,
-                        bh,
-                        &draw,
-                        None,
-                    )
+                    chrome.draw_rows(session, None, &theme, scale, &mut bitmaps, bw, bh, &draw)
                 })
             }
         };

@@ -590,9 +590,6 @@ pub struct FenceViewState {
     pub(super) theme: Theme,
     /// Last contrast choice for a clear plate; interior mutability keeps the draw API read-only.
     pub(super) glass_dark_text: Cell<Option<bool>>,
-    /// Fluent: whether the text had the halo when it was last picked (it keeps its state near
-    /// its threshold, like the colour). Reset with `glass_dark_text`.
-    pub(super) plate_halo: Cell<bool>,
     /// How strong the backing of a script or plugin fence was when it was logged last (its
     /// alpha, negative for the light one): the log gets a line when it changes.
     pub(super) backing_logged: Cell<f32>,
@@ -614,10 +611,10 @@ pub struct FenceViewState {
     /// A script fence: whether its content was last drawn in light text (a plugin's `pf.theme`
     /// is `dark` then).
     pub(super) light_text: Cell<Option<bool>>,
-    /// The text colour and halo the content was last drawn with (`Theme::label_look`): a
+    /// The text colours the content was last drawn with (`Theme::label_look`): a
     /// fully transparent fence draws its content again when its plate comes or goes and the
     /// pick changes (`redraw_chrome_only`).
-    pub(super) content_look: Cell<Option<(ColorF, bool, ColorF)>>,
+    pub(super) content_look: Cell<Option<(ColorF, ColorF, ColorF)>>,
     pub(super) backdrops: Rc<BackdropSets>,
     pub(super) backdrop_crop: Option<Image>,
     /// Counts the crops: what was worked out for one crop is kept until the next.
