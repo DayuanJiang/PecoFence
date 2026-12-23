@@ -915,7 +915,7 @@
   "颜色模式": "Color mode",
   "跟随 Windows 模式": "Use Windows mode",
   "文字颜色": "Text color",
-  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：每个栅栏按它背后壁纸的明暗选深色或浅色": "Icon names, and the titles and tabs of fences whose title color is Match theme. Automatic: each fence picks dark or light text for the wallpaper behind it",
+  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸的栅栏用白字，和 Windows 桌面图标一样；有底色的栅栏按底色选深色或浅色": "Icon names, and the titles and tabs of fences whose title color is Match theme. Automatic: white text, as Windows writes its desktop icons, where the wallpaper shows through; dark or light text on a fence with a background of its own",
   "自动": "Automatic",
   "标题对齐": "Title alignment",
   "左对齐": "Left",

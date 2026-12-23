@@ -24,16 +24,17 @@ public static class GLook {
   static int Lum(int c) { return (((c >> 16) & 255) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) / 1000; }
   static string Rgb(int c) { return ((c >> 16) & 255) + "," + ((c >> 8) & 255) + "," + (c & 255); }
   // A crop of text on a plate: the plate is the pixel of median brightness, the text the pixel
-  // farthest from it. "plate rgb|text rgb|plate brightness|text brightness".
-  public static string Text(Bitmap b) {
+  // farthest from it; for text known to be white or black (side 1 or -1) the one farthest on that
+  // side, because its edge can be farther on the other. "plate rgb|text rgb|plate brightness|text brightness".
+  public static string Text(Bitmap b, int side) {
     var px = Px(b); var lum = new int[px.Length];
     for (int i = 0; i < px.Length; i++) lum[i] = Lum(px[i]);
     var sorted = (int[])lum.Clone(); Array.Sort(sorted);
     int med = sorted[sorted.Length / 2], plate = 0, ink = 0, near = 999, far = -1;
     for (int i = 0; i < px.Length; i++) {
-      int diff = Math.Abs(lum[i] - med);
+      int diff = Math.Abs(lum[i] - med), to = side == 0 ? diff : side * (lum[i] - med);
       if (diff < near) { near = diff; plate = i; }
-      if (diff > far) { far = diff; ink = i; }
+      if (to > far) { far = to; ink = i; }
     }
     return Rgb(px[plate]) + "|" + Rgb(px[ink]) + "|" + lum[plate] + "|" + lum[ink];
   }
@@ -70,9 +71,9 @@ function GlWallpaper($name) {
   # PecoFence looks at the wallpaper every 5 seconds.
   Start-Sleep -Seconds 8
 }
-function GlRead($kind, $x, $y, $w, $h) {
+function GlRead($kind, $x, $y, $w, $h, $side = 0) {
   $b = [Px]::Grab([int]$x, [int]$y, [int]$w, [int]$h)
-  $r = if ($kind -eq 'box') { [GLook]::Box($b) } else { [GLook]::Text($b) }
+  $r = if ($kind -eq 'box') { [GLook]::Box($b) } else { [GLook]::Text($b, $side) }
   $b.Dispose()
   $p = $r -split '\|'
   return [pscustomobject]@{ Back = $p[0]; Ink = $p[1]; BackLum = [int]$p[2]; InkLum = [int]$p[3]; DarkText = ([int]$p[3] -lt [int]$p[2]); Text = "text $($p[1]) on $($p[0])" }
@@ -136,8 +137,10 @@ if ($Part -match 'R') {
     $w = GlWin '文档'; $c = CellPt '文档' 1
     # Nothing selected: a click on the fence's empty lower part.
     [G]::Click(($w.x + $w.w - 40), ($w.y + $w.h - 30)); GlPark
-    $name = GlRead 'text' ($c[0] - 36) ($c[1] + 28) 72 30
-    $title = GlRead 'text' ($w.x + 12) ($w.y + 8) 120 22
+    # (Liquid Glass writes white names on every wallpaper.)
+    $known = @{ white = 1; black = -1 }[$label]; if ($style -eq 'liquidGlass' -and $label -eq 'auto') { $known = 1 }
+    $name = GlRead 'text' ($c[0] - 36) ($c[1] + 28) 72 30 ([int]$known)
+    $title = GlRead 'text' ($w.x + 12) ($w.y + 8) 120 22 ([int]$known)
     "$tag/name`t$($name.Text)" | Add-Content "$PfShots\boxes.tsv" -Encoding UTF8
     "$tag/title`t$($title.Text)" | Add-Content "$PfShots\boxes.tsv" -Encoding UTF8
     # The item's box (F2 on the selected item).

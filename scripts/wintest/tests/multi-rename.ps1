@@ -204,7 +204,8 @@ $held | ForEach-Object { $_.Close() }
 if (@(@([W]::Tops('OperationStatusWindow')) | Where-Object { [G]::IsWindowVisible($_) }).Count) { [G]::Press(0x0D) }
 $now = MrWait $MrDir '清单.txt=归档 (1).txt; 说明.txt=归档 (2).txt; 会议=会议; 合同=合同; 报价.pdf=报价.pdf; 计算.lnk=计算.lnk' 10
 Check 'let go and tried again, they have their names' ($now -match '清单.txt=归档 \(1\).txt' -and $now -match '说明.txt=归档 \(2\).txt') $now
-Start-Sleep -Seconds 1
+# Windows' progress window keeps the keyboard for up to 1.3 s after the last name (Windows 11, build 26300).
+for ($i = 0; $i -lt 50 -and (Fg) -notmatch 'PecoFence.Fence'; $i++) { Start-Sleep -Milliseconds 100 }; Start-Sleep -Milliseconds 400
 [Windows.Forms.Clipboard]::Clear(); Chord 0x11 0x43; Start-Sleep -Milliseconds 600
 $sel = @(ClipFiles | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object) -join '; '
 Check 'they are still selected' ($sel -ceq '归档 (1).txt; 归档 (2).txt') "selected: $sel; in front: $(Fg)"

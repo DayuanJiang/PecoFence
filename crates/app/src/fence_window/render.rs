@@ -398,7 +398,6 @@ impl FenceViewState {
         );
         self.glass_dark_text.set(None);
         self.bare_dark_text.set(None);
-        self.plate_halo.set(false);
     }
 
     /// The text colours for the plate as it is now ([`Self::material_ink`]); a script or plugin
@@ -531,9 +530,28 @@ impl FenceViewState {
             return self.theme;
         }
         if self.bare() {
-            // 像桌面一样排列: white captions with a halo, as Windows draws desktop icons.
+            // 像桌面一样排列: white captions with a shadow, as Windows draws desktop icons.
             return self.theme.desktop_ink();
         }
+        let picked = self.picked_ink();
+        match self.see_through() && !self.shows_tool() {
+            true => picked.with_white_text(),
+            false => picked,
+        }
+    }
+
+    /// The fence shows the wallpaper as it is: fully transparent, or Liquid Glass without a
+    /// veil or a tint of its own. Its names are white as on the Windows desktop, whatever is
+    /// behind them.
+    fn see_through(&self) -> bool {
+        self.is_clear()
+            || (self.theme.clear_glass()
+                && self.material_opacity() <= 1.0
+                && !self.over_unreadable_wallpaper())
+    }
+
+    /// The text for what is behind the fence now.
+    fn picked_ink(&self) -> Theme {
         // Over a live wallpaper's frames the text follows the picture as it is now.
         let live = self.live_crop();
         match live.as_ref().or(self.backdrop_crop.as_ref()) {
@@ -571,22 +589,28 @@ impl FenceViewState {
                 memory.set(Some(dark_text));
                 foreground
             }
-            None if self.is_clear() => Theme {
-                text_halo: true,
-                ..self.theme
-            },
             Some(image) if self.theme.liquid_glass => {
                 // The GPU renders a complete wallpaper-backed material, so floating
                 // fences do not expose application text through a transparent centre.
-                let theme = self.theme;
-                let foreground = theme.over_glass_with_previous_ink(
+                let previous = self.glass_dark_text.get();
+                let foreground = self.theme.over_glass_with_previous_ink(
                     image,
                     self.material_opacity(),
                     self.style.tint,
-                    self.glass_dark_text.get(),
+                    previous,
                 );
-                self.glass_dark_text
-                    .set(Some(foreground.text_primary.r < 0.5));
+                let dark_text = foreground.text_primary.r < 0.5;
+                if previous != Some(dark_text) {
+                    tracing::debug!(
+                        fence = %self.title,
+                        plate = ?foreground.plate,
+                        ?previous,
+                        dark_text,
+                        see_through = self.see_through(),
+                        "text colour picked from the glass"
+                    );
+                }
+                self.glass_dark_text.set(Some(dark_text));
                 foreground
             }
             Some(image) => {
@@ -595,16 +619,8 @@ impl FenceViewState {
                 let opacity = self.material_opacity();
                 let tint = self.plate_tint();
                 let previous = self.glass_dark_text.get();
-                let previous_halo = self.plate_halo.get();
-                let mut foreground = self.theme.over_acrylic_with_previous(
-                    image,
-                    opacity,
-                    tint,
-                    previous,
-                    previous_halo,
-                );
+                let mut foreground = self.theme.over_acrylic(image, opacity, tint, previous);
                 let dark_text = foreground.text_primary.r < 0.5;
-                let halo = foreground.text_halo;
                 // In a Peek the fence floats over other windows, not over the wallpaper the
                 // text was picked for. Light text needs a dark plate and the windows behind may
                 // well be light, so a light-mode fence that took light text shows the mode's
@@ -612,24 +628,17 @@ impl FenceViewState {
                 if self.light_text_in_light_mode(dark_text) && self.behavior.floating.get() {
                     foreground = self.theme;
                 }
-                if previous != Some(dark_text) || previous_halo != halo {
-                    let (brightness, bright_share, dark_share) =
-                        self.theme.acrylic_plate_stats(image, opacity, tint);
+                if previous != Some(dark_text) {
                     tracing::debug!(
                         fence = %self.title,
-                        brightness,
-                        bright_share,
-                        dark_share,
+                        brightness = self.theme.plate_brightness(image, opacity, tint),
                         opacity,
                         ?previous,
                         dark_text,
-                        previous_halo,
-                        halo,
                         "text colour picked from the plate"
                     );
                 }
                 self.glass_dark_text.set(Some(dark_text));
-                self.plate_halo.set(halo);
                 foreground
             }
             None => self.theme,
@@ -2169,7 +2178,7 @@ impl FenceViewState {
             .iter()
             .copied()
             .find(|top| (top - self.scroll_y).abs() <= near)
-            .unwrap_or(self.scroll_y);
+            .unwrap_or(snap_offset(self.scroll_y, self.scale()));
         (scroll, self.scrollbar_draw_in(&layout, view_h))
     }
 
@@ -2612,7 +2621,7 @@ impl FenceViewState {
         let scale = self.scale();
         let scroll = ScriptScroll {
             pinned_rows,
-            offset: self.scroll_y,
+            offset: snap_offset(self.scroll_y, scale),
             follow_row,
             bar: &bar,
             old_sizes: script.old_sizes,
@@ -3499,6 +3508,7 @@ impl FenceViewState {
             // without the pictures), and their pages were graphics memory that the idle trim
             // did not give back.
             names_as_text: !self.item_motion.is_empty() || !self.behavior.software_rendering.get(),
+            gliding: !self.item_motion.is_empty(),
         };
         let theme = self
             .material_foreground()
@@ -3774,7 +3784,9 @@ impl FenceViewState {
         }
         let cols = self.columns_at(width_dip, scrolls);
         let text_w = (cols.name_w - metrics.icon - 8.0 - 4.0).max(20.0);
-        let scroll = self.scroll_y;
+        // On whole pixels while a glide runs too: a text's shadow is kept for the part of a
+        // pixel it starts at.
+        let scroll = snap_offset(self.scroll_y, self.scale());
         // The rows in view plus one viewport above and below, and the same around where a
         // running glide ends (as in `redraw_content`).
         let target = self.scroll_target();
@@ -3954,8 +3966,6 @@ impl FenceViewState {
             insert_caret: self.insert_caret_dip(metrics.header_h),
             insert_caret_alpha: self.caret_alpha.value_at(now),
             selection_inactive: self.selection_inactive_now(now),
-            origin_x: self.content_x as f32 / self.scale(),
-            origin_y: self.content_y as f32 / self.scale(),
             rows_bottom: metrics.header_h + view_h,
             plates_right: plates_right(width_dip, scrolls),
         };
@@ -3963,27 +3973,6 @@ impl FenceViewState {
         let theme = self.material_foreground().with_label_color(label_color);
         let chrome = self.chrome.clone();
         let bitmaps = self.bitmaps.clone();
-        let wallpaper = self.backdrops.for_mode(self.backdrop_mode()).clone();
-        // The glass is sampled under each text only to pick its ink: a fixed name colour skips it.
-        let backdrop = if self.theme.liquid_glass
-            && !wallpaper.is_empty()
-            && label_color == pecofence_core::LabelColor::Auto
-        {
-            let r = self.backdrop_rect.unwrap_or_else(|| {
-                let r = window::window_rect(self.hwnd);
-                (r.left, r.top, r.right - r.left, r.bottom - r.top)
-            });
-            Some(Backdrop::GpuGlass {
-                material: &self.gpu_glass,
-                wallpaper: &wallpaper,
-                rect: [r.0, r.1, r.2, r.3],
-                scale,
-                live: self.live_glass(),
-            })
-        } else {
-            None
-        };
-        let opacity = self.material_opacity();
         let ok = self
             .content_panel
             .draw_ex(self.dpi, |session, clip, wd, hd| {
@@ -3996,7 +3985,6 @@ impl FenceViewState {
                     wd,
                     hd,
                     &draw,
-                    backdrop.as_ref().map(|b| (b, opacity, self.style.tint)),
                 )
             })?;
         self.note_draw_result(ok);

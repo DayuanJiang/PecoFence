@@ -1,7 +1,7 @@
 # 插件 interface 2, the rest of row 5 of plan v6: drags out of a plugin's rows (assets\drag-demo)
 # and drops into and drags out of a web plugin's page (assets\webdrag).
 # - Rows: a data file of the plugin's folder (a copy into File Explorer, the file stays), a text
-#   and a link (to a test drop target), a file of a folder the user picked; refused: a link to a
+#   and a link (to a test drop target and a rich text box), a file of a folder the user picked; refused: a link to a
 #   host not in links or network, a file of another type (.hta), a file outside the picked folders.
 #   Each drag ends in `dragend` {row, dropped}; a click without moving is no drag.
 # - The page: a text, a file and a link dropped on it reach it as the `drop` event (with the
@@ -75,9 +75,9 @@ function RowPt($row, $title = 'Drag') {
   return @([int]($w.l + [double](DumpVal $w 'content_x') + ($r.l + 40) * $sc), [int]($w.t + [double](DumpVal $w 'content_y') + ($r.t + $r.b) / 2 * $sc))
 }
 # The test drop target: a window that takes a copy or a link of anything and writes what it got.
-function DropTarget($x, $y) {
+function DropTarget($x, $y, $exe = "$Dr\dragdst.exe") {
   Remove-Item "$Dr\dst.txt" -ErrorAction SilentlyContinue
-  $p = Start-Process "$Dr\dragdst.exe" -ArgumentList $x, $y, "$Dr\dst.txt" -PassThru
+  $p = Start-Process $exe -ArgumentList $x, $y, "$Dr\dst.txt" -PassThru
   for ($i = 0; $i -lt 40; $i++) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 250 }
   Start-Sleep -Milliseconds 500
   return $p
@@ -128,6 +128,19 @@ public static class DragDst {
       sb.AppendLine("virtual=" + names);
       File.WriteAllText(a[2], sb.ToString());
     };
+    Application.Run(f);
+  }
+}
+'@
+# The same place with a rich text box in it, as many programs have one: its text goes to the file.
+Add-Type -OutputAssembly "$Dr\dragrich.exe" -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System; using System.Drawing; using System.IO; using System.Windows.Forms;
+public static class DragRich {
+  [STAThread] public static void Main(string[] a) {
+    var f = new Form(); f.Text = "PF rich text"; f.StartPosition = FormStartPosition.Manual;
+    f.Location = new Point(int.Parse(a[0]), int.Parse(a[1])); f.Size = new Size(320, 220); f.TopMost = true;
+    var t = new RichTextBox(); t.Dock = DockStyle.Fill; t.EnableAutoDragDrop = true; f.Controls.Add(t);
+    t.TextChanged += (s, e) => File.WriteAllText(a[2], t.Text);
     Application.Run(f);
   }
 }
@@ -205,6 +218,15 @@ $p = RowPt 2
 Drag $p[0] $p[1] 900 260
 $got = Got
 Check 'a link: the target gets it as a link and as its text' ($got -match 'url=https://example.com/page' -and $got -match 'text=https://example.com/page') $got
+Stop-Process -Id $dst.Id -Force -ErrorAction SilentlyContinue
+Forget
+# A rich text box moves what is dragged into it, and takes nothing that may only be copied.
+$dst = DropTarget 760 160 "$Dr\dragrich.exe"
+foreach ($row in 1, 2) { $p = RowPt $row; Drag $p[0] $p[1] 900 260 "row-$row-over-rich" }
+$got = Got
+Check 'a rich text box takes the text' ($got -match 'text from the plugin') $got
+Check 'and the link' ($got -match 'https://example.com/page') $got
+Check 'dragend: the link row, dropped' (WaitOut 'dragend row=link dropped=true') (Out)
 Stop-Process -Id $dst.Id -Force -ErrorAction SilentlyContinue
 $p = RowPt 1
 Drag $p[0] $p[1] (FreeSpot 1200 700)[0] (FreeSpot 1200 700)[1]
@@ -295,4 +317,4 @@ $z2 = ElPt '#z2'
 $eff = FromSource 'still dropped' 'text' $z2
 Check 'a drop on the page still comes' (WaitPage 'text=still dropped') (PageOut)
 Remove-Item Env:\PECOFENCE_TEST_OLD_WEBVIEW
-Get-Process dragsrc, dragdst -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process dragsrc, dragdst, dragrich -ErrorAction SilentlyContinue | Stop-Process -Force

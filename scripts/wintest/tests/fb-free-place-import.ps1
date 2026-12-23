@@ -239,6 +239,43 @@ if ($Part -eq 'A') {
     DeskFile 'fi-new.fpi' | Out-Null; Start-Sleep -Seconds 3
     Check 'a new file takes the first free cell' ((FiCell 'fi-new.fpi') -eq '0,0') (FiAll)
     Remove-Item -LiteralPath (Join-Path $PfDesk 'fi-new.fpi') -Force
+
+    Case 'what comes to the desktop after a fence was deleted goes where it is pointed'
+    # Two icons of the desktop go into a fence and the fence is deleted: they have their cells there still.
+    # (Until 0.5.7 was finished the next drop, 新建 or paste after that took the first free cell.)
+    foreach ($r in @((PfJson rule list).list)) { Pf rule remove $r.id | Out-Null }
+    $back = @('fi-c.fpi', 'fi-f.fpi'); $own = @($back | ForEach-Object { FiCell $_ }) -join ' '
+    function FiDissolve() {
+      Pf fence create --title Back --rect '900,560,300,200' | Out-Null
+      Pf item move (Join-Path $PfDesk $back[0]) (Join-Path $PfDesk $back[1]) --to Back | Out-Null; Start-Sleep -Milliseconds 700
+      Pf fence delete Back | Out-Null; Start-Sleep -Milliseconds 900
+      return (@($back | ForEach-Object { FiCell $_ }) -join ' ')
+    }
+    function FiCellAt($p) { $g = FiGrid; return "$([math]::Floor(($p[0] - $g.wa[0] - $g.e) / $g.cw)),$([math]::Floor(($p[1] - $g.wa[1] - $g.e) / $g.ch))" }
+    # A row of the desktop's classic menu, opened at a point.
+    function FiDeskMenu($p, $row) { CloseMenus; [G]::KeyDown(0x10); [G]::RClick($p[0], $p[1]); $h = MenuWin 6; [G]::KeyUp(0x10); Start-Sleep -Milliseconds 400; return (MenuPick $row $h) }
+    $dir = "$PfRun\fi-folder"; New-Item -ItemType Directory -Force $dir | Out-Null; Set-Content -LiteralPath "$dir\fi-drop.fpi" 'x' -Encoding ASCII; Set-Content -LiteralPath "$PfRun\fi-paste.fpi" 'x' -Encoding ASCII
+    Pf fence create --portal $dir --rect '900,300,300,220' | Out-Null; Start-Sleep -Seconds 2
+    $now = FiDissolve
+    Check 'the icons of the deleted fence are back in the cells they had' ($now -eq $own) "had $own, now $now"
+    $p = FreeSpot 440 620; $c = CellPt 'fi-folder' 0
+    DragTo $c[0] $c[1] $p[0] $p[1] 20; Start-Sleep -Seconds 3
+    Check 'a file of a folder fence let go on the desktop is in that cell' ((FiCell 'fi-drop.fpi') -eq (FiCellAt $p)) "want $(FiCellAt $p); $(FiAll)"
+    $null = FiDissolve; $p = FreeSpot 600 620
+    $null = FiDeskMenu $p '^New$'; Start-Sleep -Milliseconds 900
+    $sub = @([W]::Tops('#32768')) | Where-Object { (MenuTexts $_) -match 'Text Document' } | Select-Object -First 1
+    if ($sub) { $null = MenuPick '^Text Document$' $sub }; Start-Sleep -Seconds 3; [G]::Press(0x1B); Start-Sleep -Milliseconds 700
+    Check 'New of the desktop''s menu: the file is where the right-click was' ((FiCell 'New Text Document.txt') -eq (FiCellAt $p)) "want $(FiCellAt $p); $(FiAll)"
+    $null = FiDissolve; $p = FreeSpot 760 620
+    $l = New-Object Collections.Specialized.StringCollection; $l.Add("$PfRun\fi-paste.fpi") | Out-Null; [Windows.Forms.Clipboard]::SetFileDropList($l)
+    $null = FiDeskMenu $p '^Paste$'; Start-Sleep -Seconds 3
+    Check 'Paste of the desktop''s menu: the file is where the right-click was' ((FiCell 'fi-paste.fpi') -eq (FiCellAt $p)) "want $(FiCellAt $p); $(FiAll)"
+    $null = FiDissolve; $all = FiCells; $cells = @(FiItems | ForEach-Object { $all["$($_.id)"] }); $grid = FiGrid
+    $free = $null; for ($x = 0; $x -lt $grid.cols -and -not $free; $x++) { for ($y = 0; $y -lt $grid.rows -and -not $free; $y++) { if ($cells -notcontains "$x,$y" -and -not (FiUnder "$x,$y" $grid)) { $free = "$x,$y" } } }
+    DeskFile 'fi-new.fpi' | Out-Null; Start-Sleep -Seconds 3
+    Check 'a new file with no place pointed at takes the first free cell' ((FiCell 'fi-new.fpi') -eq $free) "want $free; $(FiAll)"
+    Check 'the icons that came back are in their cells still' ((@($back | ForEach-Object { FiCell $_ }) -join ' ') -eq $own) (FiAll)
+    foreach ($n in 'fi-drop.fpi', 'New Text Document.txt', 'fi-paste.fpi', 'fi-new.fpi') { Remove-Item -LiteralPath (Join-Path $PfDesk $n) -Force -ErrorAction SilentlyContinue }
     # As the first start left it, for the cases below.
     PfFresh -Script (DumpScript 300 14); Start-Sleep -Seconds 3; Park
 

@@ -915,7 +915,7 @@
   "颜色模式": "Mode de couleur",
   "跟随 Windows 模式": "Suivre le mode Windows",
   "文字颜色": "Couleur du texte",
-  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：每个栅栏按它背后壁纸的明暗选深色或浅色": "Nom des icônes, ainsi que titres et onglets des groupes dont la couleur de titre est « Selon le thème ». Automatique : chaque groupe choisit un texte foncé ou clair selon le fond d’écran derrière lui",
+  "图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸的栅栏用白字，和 Windows 桌面图标一样；有底色的栅栏按底色选深色或浅色": "Nom des icônes, ainsi que titres et onglets des groupes dont la couleur de titre est « Selon le thème ». Automatique : texte blanc, comme les icônes du bureau Windows, là où le fond d’écran est visible ; sur un groupe qui a son propre fond, texte foncé ou clair selon ce fond",
   "自动": "Automatique",
   "标题对齐": "Alignement du titre",
   "左对齐": "À gauche",
