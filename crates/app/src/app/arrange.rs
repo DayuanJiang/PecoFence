@@ -109,7 +109,8 @@ impl App {
     }
 
     /// Screen rectangles of the other fence windows that are showing, and that `id` is ever
-    /// on screen with (a fence of another virtual desktop may take the same spot).
+    /// on screen with (a fence of another virtual desktop may take the same spot). Without the
+    /// docked ones: they limit no other fence.
     pub(super) fn other_fence_rects(&self, id: FenceId) -> Vec<RECT> {
         self.fences
             .iter()
@@ -117,6 +118,7 @@ impl App {
                 **fid != id
                     && pecofence_platform::desktop::is_visible(w.hwnd())
                     && !crate::anchor::is_desktop_fence(w.hwnd())
+                    && w.dock().is_none()
                     && self.share_a_desktop(id, **fid)
             })
             .map(|(_, w)| w.rect())
@@ -274,8 +276,9 @@ impl App {
         let Some(w) = self.fences.get(&id) else {
             return;
         };
-        // 像桌面一样排列 places itself around the others.
-        if w.is_desktop_arranged() {
+        // 像桌面一样排列 places itself around the others; a docked fence has its place
+        // (`dock_follows_drop`).
+        if w.is_desktop_arranged() || w.dock().is_some() {
             return;
         }
         let r = w.resting_rect();
@@ -328,7 +331,10 @@ impl App {
         let fences: Vec<(FenceId, clearance::Resting)> = self
             .fences
             .iter()
-            .filter(|(id, w)| !w.is_desktop_arranged() && self.on_current_desktop(**id))
+            .filter(|(id, w)| {
+                // (A docked fence lies over what is there while it is open.)
+                !w.is_desktop_arranged() && w.dock().is_none() && self.on_current_desktop(**id)
+            })
             .map(|(id, w)| {
                 // A height animation in flight counts with the height it ends at: at startup an
                 // open fence fitted to the gap above the fence below (`rooms_without_push`)
@@ -410,6 +416,7 @@ impl App {
             let (rect, rolled, expanded) = (w.rect(), w.is_rolled(), w.expanded_height_px());
             self.record_bounds(id, rect, rolled, expanded, "unplaced");
         }
+        self.arrange_strips();
         self.schedule_save();
     }
 
@@ -418,7 +425,7 @@ impl App {
     /// so nothing below limits it.
     pub(super) fn growth_limit_below(&self, id: FenceId, r: &RECT) -> Option<i32> {
         let w = self.fences.get(&id)?;
-        if w.row_at_bottom() {
+        if w.row_at_bottom() || w.dock().is_some() {
             return None;
         }
         clearance::limit_below(&self.other_fence_rects(id), r, self.gap_px(w.hwnd()))
@@ -439,7 +446,9 @@ impl App {
     /// row of icons, and the snapping gap. None when no fence below limits it. `obstacles`: the
     /// fences it can run into ([`Self::gap_obstacles`]).
     fn gap_below(&self, id: FenceId, obstacles: &[(FenceId, RECT)]) -> Option<(i32, i32, i32)> {
-        if self.state.fence(id).is_some_and(|f| f.expand_upward) {
+        // (Nor does a docked fence, which opens over what is there.)
+        let free = |f: &pecofence_core::Fence| f.expand_upward || f.dock.is_some();
+        if self.state.fence(id).is_some_and(free) {
             return None;
         }
         let w = self.fences.get(&id)?;
@@ -473,6 +482,7 @@ impl App {
         (self.fences.iter())
             .filter(|(fid, o)| {
                 !o.is_desktop_arranged()
+                    && o.dock().is_none()
                     && !held.contains(&o.hwnd())
                     && self.on_current_desktop(**fid)
             })

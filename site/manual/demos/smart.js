@@ -151,7 +151,7 @@
         r.S = fence(S, { ...S0 });
         el('div', 'sm-glyph', r.S.bar).innerHTML = MARK;
         r.S.name.style.paddingLeft = '22px';
-        r.S.name.style.paddingRight = '64px';
+        r.S.name.style.paddingRight = '28px';
         r.count = el('span', 'sm-count', r.S.bar);
         r.found = FOUND.map(([k, l]) => icon(r.S.body, k, l));
         r.fresh = icon(r.S.body, ...NEW);

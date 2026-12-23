@@ -6,6 +6,9 @@
 
 use crate::bindings::*;
 use crate::wide::to_wide;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
 use windows_core::{Error, PCWSTR, Result};
 
 /// Per-window message handler. Return `Some(result)` to handle the message, `None` to fall
@@ -95,6 +98,22 @@ pub struct WindowClass {
 }
 
 impl WindowClass {
+    /// A plain class for several windows of this thread: registered with the first of them, gone
+    /// with the last.
+    pub fn shared(name: &'static str) -> Result<Rc<Self>> {
+        thread_local! {
+            static SHARED: RefCell<HashMap<&'static str, Weak<WindowClass>>> = RefCell::default();
+        }
+        SHARED.with_borrow_mut(|all| {
+            if let Some(class) = all.get(name).and_then(Weak::upgrade) {
+                return Ok(class);
+            }
+            let class = Rc::new(Self::register(name, ClassOptions::default())?);
+            all.insert(name, Rc::downgrade(&class));
+            Ok(class)
+        })
+    }
+
     pub fn register(name: &str, options: ClassOptions) -> Result<Self> {
         let name = to_wide(name);
         let mut style = 0u32;
@@ -1581,6 +1600,30 @@ pub fn set_window_positions(positions: &[WindowPos]) {
             let (w, h) = p.size.unwrap_or_default();
             let _ = SetWindowPos(p.hwnd, None, p.x, p.y, w, h, flags(p));
         }
+    }
+}
+
+/// Presses the primary (or secondary) button once more where the pointer is: a window that took a
+/// press and has turned click-through since hands it on to the one below. From the first press
+/// to the last release Windows sends everything to the window that took the press, so this one
+/// is let go before the button goes down again; the user's release then follows the new press.
+/// A release that is over already comes with it.
+pub fn press_again(secondary: bool) {
+    // Windows swaps the buttons of a simulated press as it does those of a real one.
+    let right = secondary != crate::rawinput::buttons_swapped();
+    let (vk, down, up) = if right {
+        (VK_RBUTTON, 0x08, 0x10)
+    } else {
+        (VK_LBUTTON, 0x02, 0x04)
+    };
+    let steps = if key_down_async(vk as u32) {
+        [up, down]
+    } else {
+        [down, up]
+    };
+    for step in steps {
+        // SAFETY: plain FFI call.
+        unsafe { mouse_event(step, 0, 0, 0, 0) }
     }
 }
 

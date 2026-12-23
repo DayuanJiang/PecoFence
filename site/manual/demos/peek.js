@@ -14,7 +14,7 @@
     const FENCES = [
         { x: 16, y: 24, w: 168, h: 124, title: '程序', items: [['url', '项目主页'], ['exe', '截图工具']] },
         { x: 16, y: 160, w: 168, h: 204, title: '文件夹', items: [['folder', '工作资料'], ['folder', '照片'], ['folder', '2026 报销']] },
-        { x: 616, y: 24, w: 168, h: 284, title: '文件与文档', items: [['pdf', '合同.pdf'], ['docx', '周报.docx'],
+        { x: 616, y: 24, w: 168, h: 284, title: '文档', items: [['pdf', '合同.pdf'], ['docx', '周报.docx'],
             ['xlsx', '预算.xlsx'], ['txt', '待办.txt'], ['pdf', '发票.pdf'], ['docx', '方案.docx']] },
     ];
     const WIN = { x: 8, y: 14, w: 784, h: 390 };
@@ -148,6 +148,7 @@
         }
         if (show(r.dim, dim > 0)) r.dim.style.opacity = (.302 * dim).toFixed(3);
         r.fences.forEach(f => {
+            f.still = !floating && t >= WIN_OPEN;       // under the windows
             f.n.style.zIndex = floating ? 3 : 1;
             f.n.style.opacity = floating ? dim.toFixed(3) : 1;
         });

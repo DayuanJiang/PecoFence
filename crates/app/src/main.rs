@@ -11,6 +11,7 @@ mod dialog_jump;
 mod double_ctrl;
 mod drag_guides;
 mod drop_preview;
+mod edge_strip;
 mod fence_window;
 mod file_stream;
 mod filter_box;

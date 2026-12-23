@@ -509,6 +509,7 @@
             const help = el('div', 'set-s', style.n, T('主题文件放在 themes 文件夹里，文件保存后栅栏立即更新'));
             Object.assign(help.style, { left: '34px', top: ROW + 28 + 'px', width: g.cardW - 34 - 12 + 'px' });
         }
+        select(card(g, { ic: '\uE739', t: '栅栏圆角', s: '选“直角”后，所有栅栏的四角都是直角，换主题也不变', textW: g.cardW - sw - 60 }), '跟随主题', sw);
         select(card(g, { ic: '\uE7A1', t: '颜色模式', textW: 120 }), '跟随 Windows 模式', sw);
         select(card(g, { ic: '\uE8D3', t: '文字颜色', s: '图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：每个栅栏按它背后壁纸的明暗选深色或浅色', textW: g.cardW - sw - 60 }), '自动', sw);
         select(card(g, { ic: '\uE8E4', t: '标题对齐', textW: 120 }), '左对齐', sw);

@@ -60,7 +60,8 @@ manual_div_ceil = "allow"
 # windows-canvas: vendored 0.100.0 with `TextFormat::with_locale` (upstream hard-codes `en-us`,
 # which makes DirectWrite draw Chinese file names with the Japanese UI font), and with
 # `TextLayout::min_width` and `TextLayout::set_alignment` (the text of a plugin view's
-# containers: its narrowest width, and the lines of a wrapped text centred or at the right).
+# containers: its narrowest width, and the lines of a wrapped text centred or at the right), and
+# with `TextFormat::with_vertical_text` (the names on the strips of docked fences).
 [patch.crates-io]
 windows-composition = { path = "vendor/windows-composition" }
 windows-canvas = { path = "vendor/windows-canvas" }

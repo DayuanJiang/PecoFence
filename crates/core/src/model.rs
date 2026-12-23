@@ -1185,7 +1185,10 @@ pub enum ItemSourceSpec {
 /// The side edge a rolled-up fence keeps when it is only as wide as its title
 /// (`rollUp.compactRolled`): the right one at the right of the screen. A fence in the middle
 /// keeps its left edge like one at the left, so the names of a column there stay in one line.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Also the side edge of the screen a fence is docked at (`Fence::dock`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
 pub enum HorizontalAnchor {
     #[default]
     Left,
@@ -1690,6 +1693,15 @@ pub struct Fence {
     /// its title row sits at the bottom of `geometry` instead of at the top, rolled up and open.
     #[serde(default)]
     pub bottom_anchored: bool,
+    /// Docked at the left or right edge of its monitor's work area (停靠到屏幕两侧):
+    /// `geometry`, the open fence, lies flush with that edge, and rolled up only a strip shows
+    /// there, beside which the fence opens. A window's property, as `raise_on_hover`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dock: Option<HorizontalAnchor>,
+    /// Docked: how far down the work area its strip begins, in DIPs. (The open fence begins
+    /// there too, or higher where it would not fit above the bottom.)
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dock_y: f32,
     /// 像桌面一样排列 (the inbox, and the fence made for another monitor's loose icons, which
     /// follows the inbox's switch): no plate, title row, rim or shadow; the icons stand down
     /// columns from the top-left of the monitor's work area, around the other fences, like the
@@ -1736,7 +1748,16 @@ pub struct Fence {
     pub items: Vec<ItemRef>,
 }
 
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
 impl Fence {
+    /// 向上展开 applies. A docked fence opens sideways: the choice waits until it is not.
+    pub fn opens_upward(&self) -> bool {
+        self.expand_upward && self.dock.is_none()
+    }
+
     pub fn new(title: &str, kind: FenceKind, geometry: NormGeometry) -> Self {
         Self {
             id: Uuid::new_v4(),
@@ -1760,6 +1781,8 @@ impl Fence {
             expand_upward: false,
             raise_on_hover: false,
             bottom_anchored: false,
+            dock: None,
+            dock_y: 0.0,
             desktop_layout: false,
             free_placement: false,
             desktop_cells: BTreeMap::new(),
@@ -2048,6 +2071,7 @@ struct TabPlacement {
     expand_upward: bool,
     bottom_anchored: bool,
     raise_on_hover: bool,
+    dock: (Option<HorizontalAnchor>, f32),
 }
 
 impl TabPlacement {
@@ -2064,6 +2088,7 @@ impl TabPlacement {
             expand_upward: fence.expand_upward,
             bottom_anchored: fence.bottom_anchored,
             raise_on_hover: fence.raise_on_hover,
+            dock: (fence.dock, fence.dock_y),
         }
     }
 
@@ -2078,6 +2103,7 @@ impl TabPlacement {
         fence.expand_upward = self.expand_upward;
         fence.bottom_anchored = self.bottom_anchored;
         fence.raise_on_hover = self.raise_on_hover;
+        (fence.dock, fence.dock_y) = self.dock;
     }
 }
 
@@ -2116,6 +2142,8 @@ impl Layout {
                 fence.tab_host = None;
                 fence.active_tab = None;
                 fence.tab_order.clear();
+                // It goes where it is let go; docked stays the window it left.
+                fence.dock = None;
             } else if remaining.contains(&fence.id) {
                 if fence.id == remaining_host {
                     fence.tab_host = None;
@@ -2129,6 +2157,7 @@ impl Layout {
                         fence.expand_upward = group.expand_upward;
                         fence.bottom_anchored = group.bottom_anchored;
                         fence.raise_on_hover = group.raise_on_hover;
+                        (fence.dock, fence.dock_y) = group.dock;
                     }
                 } else {
                     fence.tab_host = Some(remaining_host);
@@ -2779,7 +2808,8 @@ impl Config {
     /// geometry and roll state `to` saved for it; one `to` has no spot for keeps the one it had
     /// in `from`.
     pub fn carry_fences(&mut self, from: usize, to: usize, now: &[WorkArea]) -> Carried {
-        type Spot = (NormGeometry, bool, f32, bool, BTreeMap<ItemId, [u16; 2]>);
+        type Cells = BTreeMap<ItemId, [u16; 2]>;
+        type Spot = ((NormGeometry, Option<f32>), bool, f32, bool, Cells);
         let spots: HashMap<FenceId, Spot> = self.layouts[to]
             .fences
             .iter()
@@ -2789,7 +2819,7 @@ impl Config {
                 (
                     f.id,
                     (
-                        f.geometry.clone(),
+                        (f.geometry.clone(), f.dock.map(|_| f.dock_y)),
                         f.rolled_up,
                         f.expanded_h,
                         anchored,
@@ -2810,15 +2840,17 @@ impl Config {
         for f in &mut fences {
             let stays = unchanged.contains(&f.geometry.monitor);
             match spots.get(&f.id) {
-                Some((geometry, rolled_up, expanded_h, _, _))
+                Some(((geometry, _), rolled_up, expanded_h, _, _))
                     if stays && geometry.monitor == f.geometry.monitor =>
                 {
                     carried.rearranged |= (geometry, rolled_up, expanded_h)
                         != (&f.geometry, &f.rolled_up, &f.expanded_h);
                     carried.stayed.push(f.id);
                 }
-                Some((geometry, rolled_up, expanded_h, anchored, cells)) => {
+                Some(((geometry, dock_y), rolled_up, expanded_h, anchored, cells)) => {
                     f.geometry = geometry.clone();
+                    // Where its strip was on these monitors, if it was docked there.
+                    f.dock_y = dock_y.unwrap_or(f.dock_y);
                     f.rolled_up = *rolled_up;
                     f.expanded_h = *expanded_h;
                     // The edge the rect hangs from belongs to the rect: a rolled 向上展开
@@ -3242,6 +3274,24 @@ mod tests {
         assert_eq!(saved["raiseOnHover"], true);
         let restored: Fence = serde_json::from_value(saved).unwrap();
         assert!(restored.raise_on_hover);
+    }
+
+    /// A fence that is not docked writes no `dock` field, so files of users who never dock one
+    /// stay as they were.
+    #[test]
+    fn dock_side_round_trips() {
+        let mut fence = Fence::new("Drawer", FenceKind::Virtual, note_geo());
+        let plain = serde_json::to_value(&fence).unwrap();
+        assert!(plain.get("dock").is_none());
+        fence.dock = Some(HorizontalAnchor::Right);
+        let saved = serde_json::to_value(&fence).unwrap();
+        assert_eq!(saved["dock"], "right");
+        assert!(saved.get("dockY").is_none());
+        fence.dock_y = 120.5;
+        let saved = serde_json::to_value(&fence).unwrap();
+        assert_eq!(saved["dockY"], 120.5);
+        let restored: Fence = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.dock, Some(HorizontalAnchor::Right));
     }
 
     /// A fence without a tool writes no `tool` field, so files and snapshots of users who never
@@ -4436,6 +4486,7 @@ mod tests {
                         // Which end of the rect the rolled title row sits at goes with it.
                         fences[0].expand_upward = rolled;
                         fences[0].raise_on_hover = rolled;
+                        fences[0].dock = rolled.then_some(HorizontalAnchor::Right);
                         fences[0].bottom_anchored = rolled;
                         let before = fences.clone();
                         let mut layout = Layout {
@@ -4468,6 +4519,9 @@ mod tests {
                         assert_eq!(group.view.auto_height, before[0].view.auto_height);
                         assert_eq!(group.expand_upward, before[0].expand_upward);
                         assert_eq!(group.raise_on_hover, before[0].raise_on_hover);
+                        assert_eq!(group.dock, before[0].dock);
+                        let torn = layout.fences.iter().find(|f| f.id == tab).unwrap();
+                        assert_eq!(torn.dock, None);
                         assert_eq!(group.bottom_anchored, before[0].bottom_anchored);
                         for old in &before {
                             let current = layout.fences.iter().find(|f| f.id == old.id).unwrap();

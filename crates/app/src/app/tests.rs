@@ -697,6 +697,7 @@ mod ipc {
             "transparentOnHover",
             "expandUpward",
             "raiseOnHover",
+            "dock",
             "portalTitleIcon",
         ] {
             assert!(allowed.as_array().unwrap().contains(&json!(p)), "{allowed}");
@@ -825,6 +826,21 @@ mod ipc {
         assert_eq!(
             parse_fence_prop("raiseOnHover", &json!(true)).unwrap(),
             FenceProp::RaiseOnHover(true)
+        );
+        for (value, side) in [
+            ("left", Some(pecofence_core::HorizontalAnchor::Left)),
+            ("right", Some(pecofence_core::HorizontalAnchor::Right)),
+            ("none", None),
+        ] {
+            assert_eq!(
+                parse_fence_prop("dock", &json!(value)).unwrap(),
+                FenceProp::Dock(side)
+            );
+        }
+        let err = parse_fence_prop("dock", &json!("top")).unwrap_err();
+        assert_eq!(
+            err.details.unwrap()["allowed"],
+            json!(["left", "right", "none"])
         );
         assert_eq!(
             parse_fence_prop("expandUpward", &json!("up"))

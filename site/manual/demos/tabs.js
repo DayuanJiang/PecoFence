@@ -173,6 +173,7 @@
         }
 
         // title row: a plain title, or the strip while 灵感 is one of its tabs
+        r.A.still = t >= PRESS2 && t < TEAR_AT;         // no buttons while a tab is dragged
         const strip = stripOn(t);
         show(r.A.name, !strip);
         if (show(r.strip, strip)) {

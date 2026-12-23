@@ -185,7 +185,13 @@ row goes to the bottom at once and the fence keeps its rect;
 `fence resize --h` and `fence fit` keep), `raiseOnHover` (off by default, temporarily raises a
 rolled-up fence above normal windows while the pointer's hover holds it open, without taking
 keyboard focus, and puts it back under them when it rolls up; a tab uses its host window's
-setting; until 0.5.6 it worked only for a fence docked at the top of its screen), `excludeFromQuickHide`, `opacity`
+setting; until 0.5.6 it worked only for a fence docked at the top of its screen), `dock`
+left/right/none (none by default: the fence goes to that edge of its screen and rolls up to a strip
+with its name there, beside which a hover or a click opens it; `rect` in `fence get` lies flush
+with the edge, its `y` is the strip's and its size the open fence's, `windowRect` is what shows;
+docking switches `raiseOnHover` on, ending it switches that off; `fence resize --w` keeps the edge
+at the screen; `fence move` to a place off
+the edge, `fence dock-top` and `none` end it, and `none` leaves the fence open), `excludeFromQuickHide`, `opacity`
 default/clear/solid/transparent (transparent: no glass, rim or shadow until the pointer is over the
 fence), `tint` `"#RRGGBB"` or `null`, `tintTitleOnly` (the tint washes only the title row),
 `tabColor` `"#RRGGBB"` or `null` (the bar under the fence's tab in a tab strip; `null` follows the

@@ -1995,6 +1995,7 @@ impl App {
         // 「调整大小时按整行整列对齐」 switched on keeps every rectangle: the rows fill any
         // height with whole icons (redrawn above), and rounding would undo fences lined up.
         self.state.config.settings = new;
+        self.sync_dock_edges();
         self.refresh_language();
         self.sync_desktop_menu_entry(false);
         crate::desktop_peek::set_kept(self.state.config.settings.keep_in_desktop_peek);
