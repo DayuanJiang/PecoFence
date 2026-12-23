@@ -32,7 +32,8 @@ reached, the fences stay as they were and keep working. The fences keep their pl
 and name; the text of a note stays where it always was (`notes` in `config.json`). Before the first
 fence moves, PecoFence saves the snapshot 「升级为插件之前」 (Settings › 布局与备份): restoring it
 brings the tools back as they were, until the configuration comes in again at the next start.
-Script fences of your own, and examples you edited, stay script fences (「用自己的脚本」).
+Script fences of your own, and examples you edited, stay script fences (「用自己的脚本」). They are
+deprecated since 0.5.7: they keep running as they are, and you have nothing to do.
 
 Plugins and their data live in the configuration folder: `plugins\<id>\<version>\` and
 `plugins-data\<id>\`. The ZIP edition keeps them in its `config` folder beside the executable.
