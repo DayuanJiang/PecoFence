@@ -811,14 +811,11 @@ pub fn menu_char(wparam: usize, lparam: isize) -> Option<isize> {
     const MNC_EXECUTE: isize = 2;
     const MNC_SELECT: isize = 3;
     // The command row's arrow keys name the item to highlight.
-    if let Some(pos) = ((wparam & 0xFFFF) as u32).checked_sub(crate::menu_w11::GO_TO_ITEM)
-        && pos < 0x100
-    {
+    let ch = (wparam & 0xFFFF) as u32;
+    if let Some(pos) = crate::menu_w11::item_named(ch, lparam as *mut core::ffi::c_void) {
         return Some((MNC_SELECT << 16) | pos as isize);
     }
-    let pressed = char::from_u32((wparam & 0xFFFF) as u32)?
-        .to_uppercase()
-        .next()?;
+    let pressed = char::from_u32(ch)?.to_uppercase().next()?;
     let hmenu = HMENU(lparam as *mut core::ffi::c_void);
     let keys = MENU_KEYS.with(|k| k.try_borrow().map(|k| k.clone()).unwrap_or_default());
     // SAFETY: plain FFI calls on the menu Windows names in the message.
@@ -1205,11 +1202,16 @@ impl PopupMenu {
     /// for buttons are not where they are drawn.
     pub fn command_row_place(&self, (x, y): (i32, i32)) -> Option<bool> {
         let monitor = crate::monitors::query(crate::monitors::monitor_from_point(x, y))?;
-        let (height, least) = crate::menu_w11::heights_with_band(self.hmenu.0);
         let room = monitor.work_area.bottom - monitor.work_area.top;
-        let fits = (least * monitor.scale()) as i32 <= room;
+        let (height, least) =
+            crate::menu_w11::heights_with_band(self.hmenu.0, monitor.scale(), room);
+        let fits = least <= room;
         let screen_reader = crate::sysparams::screen_reader();
-        let upwards = y + (height * monitor.scale()) as i32 > monitor.bounds.bottom;
+        // Without room below it the menu comes up over the point, and without room there either
+        // it stands at the bottom of the screen: its end that is nearer to the point.
+        let area = monitor.work_area;
+        let upwards =
+            y + height > area.bottom && (y - area.top >= height || y > area.bottom - height / 2);
         tracing::info!(
             fits,
             screen_reader,
@@ -1462,6 +1464,10 @@ impl PopupMenu {
                 let _ = RemoveMenu(self.hmenu, 0, MF_BYPOSITION as u32);
             }
             removed += 1;
+            // The rows of `set_rows` are one higher.
+            if let Some((start, n)) = self.part.get().filter(|(start, _)| *start > 0) {
+                self.part.set(Some((start - 1, n)));
+            }
         }
         tracing::debug!(
             items,
@@ -1493,18 +1499,26 @@ impl PopupMenu {
         let keep_clear = KEEP_CLEAR
             .with(|k| k.take())
             .filter(|(_, at)| at.elapsed() < KEEP_CLEAR_FOR)
-            .map(|(rect, _)| TPMPARAMS {
-                cbSize: size_of::<TPMPARAMS>() as u32,
-                rcExclude: rect,
-            });
-        if let Some(p) = &keep_clear {
+            .map(|(rect, _)| rect);
+        if let Some(r) = keep_clear {
             flags |= TPM_VERTICAL;
-            let r = p.rcExclude;
             tracing::debug!(
                 rect = ?(r.left, r.top, r.right, r.bottom),
                 "popup menu keeps clear of a rectangle"
             );
         }
+        // A menu with a command row opens beside the pointer, at its left where it has no room at
+        // the right. Windows slides a menu under the pointer there, onto a button (删除).
+        let pointer = (self.command_row.get().1 > 0).then_some(RECT {
+            left: x - 1,
+            top: y - 1,
+            right: x + 1,
+            bottom: y + 1,
+        });
+        let keep_clear = keep_clear.or(pointer).map(|rect| TPMPARAMS {
+            cbSize: size_of::<TPMPARAMS>() as u32,
+            rcExclude: rect,
+        });
         // A word being composed in a window of this thread (Peek's search box, an icon's name
         // box) is dropped first. Its window loses the keyboard to the menu, the input method
         // then puts the word's letters in, and the menu took them as the letters of its rows:
@@ -1626,8 +1640,9 @@ impl PopupMenu {
             );
             let open = shown.elapsed();
             // A button of the command row ends the menu itself.
+            let button = crate::menu_w11::chosen();
             let cmd = match cmd.0 as u32 {
-                0 => crate::menu_w11::chosen(),
+                0 => button,
                 cmd => cmd,
             };
             // The menu's loop ran the handlers of a shell menu in it (crate::fpu).

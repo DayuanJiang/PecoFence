@@ -266,8 +266,6 @@ Start-Sleep -Seconds 1
 # in the next column: part D then framed other icons than it meant).
 foreach ($n in @('a1.pf3', 'a2.pf3', 'a3.pf3', 'a4.pf3', 'a5.pf3', 'a6.pf3')) { $made += (DeskFile $n) }
 Start-Sleep -Seconds 3
-foreach ($n in @('说明.txt', '预算表.txt')) { $made += (DeskFile $n) }
-Start-Sleep -Seconds 3
 $fq = FreeRect 520 400 700 300
 Check 'setup: a free 520 x 400 piece of desktop' ($null -ne $fq) "rect=$fq"
 $X0 = $fq[0] + 40; $Y0 = $fq[1] + 40
@@ -322,7 +320,10 @@ function PartB() {
   trap { PfTrap $_; continue }
   Case 'B marquee-11: a rectangle over a locked fence'
   Pf fence create --title '已锁定' --rect "$($X0 + 70),$($Y0 + 60),240,150" | Out-Null
-  Start-Sleep -Seconds 2
+  # Files of its own, gone with the fence: left on the desktop they stand where Windows has them,
+  # beside the icons the parts D and Q draw around (feedback #357).
+  $two = @('说明.txt', '预算表.txt' | ForEach-Object { DeskFile $_ }); $script:made += $two
+  Start-Sleep -Seconds 3
   Pf item move '说明.txt' '预算表.txt' --to '已锁定' | Out-Null
   Pf fence set '已锁定' locked true | Out-Null
   Start-Sleep -Seconds 1
@@ -346,6 +347,7 @@ function PartB() {
   $new = @(PfJson fence list) | Where-Object { $_ -and $_.title -eq '新栅栏' } | Select-Object -First 1
   if ($new) { Pf fence delete $new.id | Out-Null }
   Pf fence set '已锁定' locked false | Out-Null
+  Remove-Item -LiteralPath $two -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 1500
   Pf fence delete '已锁定' | Out-Null
   Start-Sleep -Milliseconds 800
 }
@@ -878,6 +880,7 @@ function PartN() {
   # a fence with a text file, left of where the picker will stand
   $fo = FreeRect 240 200 80 420
   Pf fence create --title '开' --rect "$($fo[0]),$($fo[1]),240,200" | Out-Null
+  $note = DeskFile '说明.txt'; $script:made += $note; Start-Sleep -Seconds 3
   Pf item move '说明.txt' --to '开' | Out-Null
   Start-Sleep -Seconds 2
   $ip = ItemPt '开' '说明'
@@ -952,6 +955,7 @@ function PartN() {
   Check 'N the folder picked from the tray menu shows in a fence' ($closed -and [bool]$ff) "picker closed=$closed; fences [$(Titles)]"
   if ($ff) { Pf fence delete 'pfmq-folder' | Out-Null; Start-Sleep -Milliseconds 1200; [G]::Press(0x1B) }
   CloseMenus
+  Remove-Item -LiteralPath $note -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 1500
   Pf fence delete '开' | Out-Null; Start-Sleep -Milliseconds 1200; [G]::Press(0x1B)
   Remove-Item -LiteralPath "$pd\in.txt" -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $pd -Force -ErrorAction SilentlyContinue
 }

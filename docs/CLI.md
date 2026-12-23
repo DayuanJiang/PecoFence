@@ -372,10 +372,11 @@ saved with windows11 is read as compact once, see docs/UPGRADING.md),
 nothing is being done in it, 0.1 to 1; 1 = fences never fade, the default; the settings page offers 1,
 0.7, 0.45 and 0.25),
 `labelColor` (「文字颜色」 on the settings page; auto/white/black: the item names in every fence and view; auto writes white
-names with Windows' desktop shadow where the wallpaper shows through (Liquid Glass, fully transparent
-fences), and picks dark or light names on a plate: a Fluent fence keeps the colour mode's names where
-they read and takes the other ones where they would not, such as dark mode over a light wallpaper;
-white and black
+icon names with Windows' desktop shadow where the wallpaper shows through (Liquid Glass, fully
+transparent fences); a fence in the list or details view there picks dark or light text for all of it
+by the wallpaper behind it, and so does every fence with a plate: a Fluent fence keeps the colour
+mode's names where they read and takes the other ones where they would not, such as dark mode over a
+light wallpaper; white and black
 also colour the titles, tabs and item counts of fences whose `titleColor` is `theme`, while a fence
 or tab with a `titleColor` of its own keeps it; default auto),
 `customTheme` (a ready-made theme, `builtin:solid`, `builtin:frosted`, `builtin:warm` or

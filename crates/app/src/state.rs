@@ -2513,6 +2513,11 @@ impl AppState {
         self.own_members(fence).count()
     }
 
+    /// The items [`Self::own_item_count`] counts.
+    pub fn own_item_ids(&self, fence: &Fence) -> Vec<ItemId> {
+        self.own_members(fence).map(|(_, it)| it.id).collect()
+    }
+
     /// What `fence` holds, in no particular order (orphans hidden): a portal's folder, any other
     /// fence's own icons, also while it shows a folder opened in it. The CLI's view, for callers
     /// that only need the set, without the sort `held_items_of` pays for.

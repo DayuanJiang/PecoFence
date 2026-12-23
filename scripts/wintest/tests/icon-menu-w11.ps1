@@ -23,6 +23,31 @@ public static class Ptr {
   [DllImport("user32.dll", SetLastError = true)] static extern bool InjectTouchInput(uint count, [In] POINTER_TOUCH_INFO[] contacts);
   [DllImport("user32.dll", SetLastError = true)] static extern IntPtr CreateSyntheticPointerDevice(uint type, uint maxCount, uint mode);
   [DllImport("user32.dll", SetLastError = true)] static extern bool InjectSyntheticPointerInput(IntPtr device, [In] POINTER_TYPE_INFO[] info, uint count);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string t);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern uint GetMenuItemID(IntPtr m, int pos);
+  [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
+  [DllImport("user32.dll")] static extern void keybd_event(byte v, byte s, uint f, UIntPtr e);
+  static bool Up() { IntPtr h = IntPtr.Zero; while ((h = FindWindowExW(IntPtr.Zero, h, "#32768", null)) != IntPtr.Zero) if (IsWindowVisible(h)) return true; return false; }
+  static bool Wait(bool up, int ms) { for (int t = 0; t < ms; t += 5) { if (Up() == up) return true; Thread.Sleep(5); } return false; }
+  // The command of the item at a position of an open menu.
+  public static uint Id(IntPtr menu, int pos) { return GetMenuItemID(SendMessageW(menu, 0x1E1, IntPtr.Zero, IntPtr.Zero), pos); }
+  // Opens the menu of the icon at ix, iy once for each point and presses there, by a finger or the mouse; Esc where that left the menu open. How often it did, or -1: no menu came.
+  public static int Each(int ix, int iy, int[] xs, int[] ys, bool finger) {
+    int left = 0;
+    for (int i = 0; i < xs.Length; i++) {
+      SetCursorPos(ix, iy); mouse_event(1, 1, 0, 0, UIntPtr.Zero); mouse_event(1, -1, 0, 0, UIntPtr.Zero); Thread.Sleep(15); mouse_event(8, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(10); mouse_event(16, 0, 0, 0, UIntPtr.Zero);
+      if (!Wait(true, 5000)) return -1;
+      Thread.Sleep(50);
+      if (finger) { string e = Press(false, xs[i], ys[i], 0); if (e != "") throw new Exception(e); }
+      else { SetCursorPos(xs[i], ys[i]); mouse_event(1, 1, 0, 0, UIntPtr.Zero); mouse_event(1, -1, 0, 0, UIntPtr.Zero); Thread.Sleep(20); mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(30); mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
+      if (!Wait(false, 1500)) { left++; keybd_event(0x1B, 0, 0, UIntPtr.Zero); keybd_event(0x1B, 0, 2, UIntPtr.Zero); Wait(false, 2000); }
+      Thread.Sleep(20);
+    }
+    return left;
+  }
   static bool touchReady; static IntPtr pen;
   const uint INRANGE = 0x2, INCONTACT = 0x4, DOWN = 0x10000, UPDATE = 0x20000, UP = 0x40000;
   static string Touch(int x, int y, uint flags) {
@@ -43,6 +68,12 @@ public static class Ptr {
     c[0].penInfo.penMask = 1; c[0].penInfo.pressure = (flags & INCONTACT) != 0 ? 512u : 0u;
     return InjectSyntheticPointerInput(pen, c, 1) ? "" : "InjectSyntheticPointerInput failed: " + Marshal.GetLastWin32Error();
   }
+  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type, pad; public int dx, dy; public uint data, flags, time; public IntPtr extra; }
+  [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] i, int size);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+  static INPUT To(int x, int y) { int w = GetSystemMetrics(0), h = GetSystemMetrics(1); return new INPUT { type = 0, dx = (int)Math.Ceiling(x * 65535.0 / (w - 1)), dy = (int)Math.Ceiling(y * 65535.0 / (h - 1)), flags = 0x8001 }; }
+  // A click at x, y as UI Automation sends it: in one go, and back to where the pointer was.
+  public static void Invoke(int x, int y, int bx, int by) { SendInput(4, new INPUT[] { To(x, y), new INPUT { flags = 2 }, new INPUT { flags = 4 }, To(bx, by) }, Marshal.SizeOf(typeof(INPUT))); }
   // A press at x, y held for ms and let go, by a finger (pen = false) or a pen; "" or the first error.
   public static string Press(bool pen, int x, int y, int ms) {
     Func<uint, string> send = f => pen ? Pen(x, y, f) : Touch(x, y, f);
@@ -83,7 +114,6 @@ function PressOn($dev, $name, $part) {
   [Windows.Forms.Clipboard]::Clear()
   switch ($dev) {
     'mouse' { [G]::Click($x, $y) }
-    'right button' { [G]::RClick($x, $y) }
     'touch' { $e = [Ptr]::Press($false, $x, $y, 60); if ($e) { return $e } }
     'pen' { $e = [Ptr]::Press($true, $x, $y, 60); if ($e) { return $e } }
   }
@@ -105,7 +135,9 @@ if ($Z -ne 1) {
 }
 foreach ($n in 'report.docx', 'photo.png') { Set-Content -LiteralPath (Join-Path $PfDesk $n) 'x' }
 New-Item -ItemType Directory -Force (Join-Path $PfDesk 'project') | Out-Null
+if ($Columns) { $env:PECOFENCE_TEST_MENU_DRY = '1' }
 PfStart
+Remove-Item Env:\PECOFENCE_TEST_MENU_DRY -ErrorAction SilentlyContinue
 Pf settings set featureTips false | Out-Null
 ClearFences | Out-Null
 Pf fence create --title BM --rect '300,120,460,300' | Out-Null
@@ -126,6 +158,67 @@ foreach ($style in 'compact', 'windows11') {
   }
 }
 
+# A menu comes up beside the pointer, at every edge and corner of the screen: where there is no room at the right Windows slid it under the pointer, onto Delete. Two right clicks, the second a little beside the first, run nothing.
+function Commands() { return @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'popup menu closed cmd=' } | ForEach-Object { if ($_ -match 'cmd=(\d+)') { [int]$Matches[1] } }) }
+Case 'at the edges and in the corners of the screen'
+Pf item move @('photo.png', 'project' | ForEach-Object { Join-Path $PfDesk $_ }) --to inbox | Out-Null; Start-Sleep -Seconds 1
+$sw = [G]::GetSystemMetrics(0); $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea; $fw = [int](120 * $Z); $fh = [int](150 * $Z); $bad = @(); $said = @()
+foreach ($e in @('top left', 0, 0), @('top', ([int]($sw / 2)), 0), @('top right', ($sw - $fw), 0), @('right', ($sw - $fw), ([int]($wa.Bottom * 0.4))), @('bottom right', ($sw - $fw), ($wa.Bottom - $fh)), @('bottom', ([int]($sw / 2)), ($wa.Bottom - $fh)), @('bottom left', 0, ($wa.Bottom - $fh)), @('left', 0, ([int]($wa.Bottom * 0.4)))) {
+  Pf fence move BM --rect "$($e[1]),$($e[2]),$fw,$fh" | Out-Null; Start-Sleep -Milliseconds 700
+  $p = Pt 'report.docx'
+  foreach ($off in 0, 30) {
+    # Also a little nearer to the edge, on the icon's name side.
+    $q = @([int]($p[0] + $(if ($e[0] -match 'right') { $off * $Z } elseif ($e[0] -match 'left') { -$off * $Z } else { 0 })), $p[1])
+    CloseMenus; [G]::RClick($q[0], $q[1]); $m = MenuWin 8; Start-Sleep -Milliseconds 350; $r = Rect $m; $b = @(Buttons $m)
+    # Where the pointer really is: the click's place is rounded on its way.
+    $q = @([Windows.Forms.Cursor]::Position.X, [Windows.Forms.Cursor]::Position.Y)
+    $in = $q[0] -ge $r.L -and $q[0] -lt $r.R -and $q[1] -ge $r.T -and $q[1] -lt $r.B
+    $near = if ($b.Count) { [math]::Min([math]::Abs($b[0].T - $q[1]), [math]::Abs($b[0].B - $q[1])) } else { -1 }
+    $mid = ($r.T + $r.B) / 2; $right = ($q[1] -lt $mid) -eq ($b.Count -and $b[0].T -lt $mid)
+    $said += "$($e[0])+$($off): pointer $($q -join ','), menu $($r.L),$($r.T),$($r.R),$($r.B), buttons $near away"
+    if ($in -or $b.Count -ne 5 -or -not $right) { $bad += $said[-1] }
+    if (-not $off) { Shot "edge-$($e[0] -replace ' ')" }
+    CloseMenus; $n = @(Commands).Count
+    [G]::RClick($q[0], $q[1]); Start-Sleep -Milliseconds 120; [G]::RClick($q[0] + $(if ($e[0] -match 'right') { -5 } else { 5 }), $q[1] + $(if ($e[0] -match 'bottom') { -5 } else { 5 })); Start-Sleep -Milliseconds 500; CloseMenus; Start-Sleep -Milliseconds 200
+    $ran = @(Commands | Select-Object -Skip $n | Where-Object { $_ }); if ($ran.Count) { $bad += "$($e[0])+$($off): two right clicks ran $($ran -join ',')" }
+  }
+}
+Log ($said -join ' ;; ')
+Check 'the pointer is beside the menu, the buttons are at its end, and two right clicks run nothing' (-not $bad.Count -and (Test-Path (Join-Path $PfDesk 'report.docx'))) ($bad -join ' ;; ')
+FenceTo 300 120; Pf item move @('photo.png', 'project' | ForEach-Object { Join-Path $PfDesk $_ }) --to BM | Out-Null; Start-Sleep -Seconds 1
+
+# --var Columns=1 (a debug build: the menu's command is noted and not carried out): a finger on every column of
+# pixels of the row, and the mouse on every fourth, with the row at the top and at the bottom of the menu. The
+# button under the finger is the one between the lines in the picture of the row.
+if ($Columns) {
+  foreach ($place in 'top', 'bottom') {
+    Case "every column of the row at the $place"
+    if ($place -eq 'top') { FenceTo 300 120 } else { FenceTo 300 520 }
+    $p = Pt 'report.docx'; $m = OpenOn 'report.docx'; [G]::MoveTo([int](1500 * $Z), [int](20 * $Z)); Start-Sleep -Milliseconds 500
+    $b = @(Buttons $m); $rows = @(MenuRows $m | Where-Object { $_.text -match '^(Cut|Copy|Rename|Share|Delete)( ~|$)' }); $L = $rows[0].L; $R = $rows[0].R; $T = $b[0].T; $h = $b[0].B - $T
+    $ids = @($rows | ForEach-Object { [Ptr]::Id($m, $_.i) })
+    $g = [Px]::Grab($L, $T, $R - $L, $h); $line = @()
+    for ($c = 0; $c -lt $R - $L; $c++) { $v = @(0.3, 0.5, 0.7 | ForEach-Object { $g.GetPixel($c, [int]($h * $_)).R }); if ($v[0] -eq $v[1] -and $v[1] -eq $v[2] -and $v[0] -lt 0xF0 -and $v[0] -gt 0xC0) { $line += $c } }
+    $g.Dispose(); Shot "columns-$place"; CloseMenus
+    # The last column of each line: a line two pixels wide is two of them side by side.
+    $ends = @($line | Where-Object { $line -notcontains ($_ + 1) })
+    Check "$($place): four lines between the five buttons" ($ends.Count -eq 4 -and $rows.Count -eq 5) "row $L to $R, $T to $($T + $h); lines at $($line -join ',')"
+    foreach ($by in 'a finger', 'the mouse') {
+      $step = if ($by -eq 'a finger') { 1 } else { 4 }
+      $cols = @(for ($c = 0; $c -lt $R - $L; $c += $step) { $c }); $k = 0
+      $ys = @($cols | ForEach-Object { $T + ($k++ * 7) % $h })
+      $before = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'popup menu closed cmd=' }).Count
+      $left = [Ptr]::Each($p[0], $p[1], [int[]]@($cols | ForEach-Object { $L + $_ }), [int[]]$ys, $by -eq 'a finger')
+      Start-Sleep 1
+      $ran = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'popup menu closed cmd=' } | Select-Object -Skip $before | ForEach-Object { if ($_ -match 'cmd=(\d+)') { [int]$Matches[1] } })
+      $bad = @(); for ($k = 0; $k -lt $cols.Count; $k++) { $c = $cols[$k]; $want = $ids[@($ends | Where-Object { $_ -lt $c }).Count]; if ($ran[$k] -ne $want) { $bad += "column $c at height $($ys[$k] - $T): $($ran[$k]) for $want" } }
+      Check "$($place): $by on $($cols.Count) columns runs the button that is seen there" ($ran.Count -eq $cols.Count -and $left -eq 0 -and -not $bad.Count) "menus $($ran.Count), left open $left, wrong $($bad.Count): $(($bad | Select-Object -First 8) -join '; '); commands $($ids -join ',')"
+    }
+  }
+  if ($Z -ne 1) { Set-Content C:\pf\resize-want.txt '1600x900' -Encoding ASCII; for ($k = 0; $k -lt 150 -and (Test-Path C:\pf\resize-want.txt); $k++) { Start-Sleep -Seconds 1 }; Start-Sleep -Seconds 8 }
+  return
+}
+
 Case 'the button under the pointer is the highlighted one'
 $m = OpenOn 'report.docx'; $bad = @(); $n = 0
 foreach ($b in Buttons $m) { foreach ($px in 0.05, 0.5, 0.95) { foreach ($py in 0.05, 0.3, 0.5, 0.75, 0.95) {
@@ -133,6 +226,10 @@ foreach ($b in Buttons $m) { foreach ($px in 0.05, 0.5, 0.95) { foreach ($py in 
   $h = Hil $m; if ($h -ne $b.name) { $bad += "$($b.name) at $px,$py is '$h'" }
 } } }
 Check 'at every place of the row' ($n -eq 75 -and -not $bad.Count) "$n places; $($bad -join ' ;; ')"
+# The columns are drawn from whole pixels: the first pixel of each is its button's.
+$bad = @(); $b = @(Buttons $m); $item = @(MenuRows $m)[0]; $i = 0
+foreach ($one in $b) { foreach ($off in 0, 1) { [G]::MoveTo([int]($item.L + [math]::Floor(($item.R - $item.L) * $i / $b.Count) + $off), $one.T + 20); Start-Sleep -Milliseconds 120; $h = Hil $m; if ($h -ne $one.name) { $bad += "$($one.name)+$off is '$h'" } }; $i++ }
+Check 'at the first pixels of each button' (-not $bad.Count) "row $($item.L) to $($item.R); $($bad -join ' ;; ')"
 $row = @(MenuRows $m | Where-Object { $_.text -match '^Move to fence' }) | Select-Object -First 1
 [G]::MoveTo($row.L + 60, [int](($row.T + $row.B) / 2)); Start-Sleep -Milliseconds 300
 Check 'and a row when the pointer goes on to it' ((Hil $m) -eq 'Move to fence') (Hil $m)
@@ -144,29 +241,84 @@ Shot 'hover'
 CloseMenus
 
 Case 'a press runs the command of its button'
-foreach ($dev in 'mouse', 'right button', 'touch', 'pen') {
+foreach ($dev in 'mouse', 'touch', 'pen') {
   foreach ($name in 'Cut', 'Copy', 'Rename', 'Delete') { foreach ($part in 0.3, 0.75) {
     $did = PressOn $dev $name $part
     Check "$dev on $name, $(if ($part -lt 0.5) { 'its icon' } else { 'its label' })" ($did -eq $name) "did: '$did'"
   } }
 }
 
-# Voice control and other programs click in the middle of an item's place, half a pixel rounded either way.
-foreach ($name in 'Cut', 'Delete') { foreach ($round in 'Floor', 'Ceiling') {
-  $m = OpenOn 'report.docx'; $r = @(MenuRows $m | Where-Object { $_.text -match "^$name" }) | Select-Object -First 1; [Windows.Forms.Clipboard]::Clear()
-  [G]::Click([int][math]::$round(($r.L + $r.R) / 2), [int](($r.T + $r.B) / 2)); Start-Sleep -Milliseconds 900
+# The items lie one under the other, and the middle of each is in the middle of the row, on Rename: a finger or a pen that comes down there means Rename, at every height; so does the mouse.
+foreach ($dev in 'touch', 'pen', 'mouse') {
+  $did = @(); $m = OpenOn 'report.docx'; $five = @(MenuRows $m | Where-Object { $_.text -match '^(Cut|Copy|Rename|Share|Delete)( ~|$)' }); CloseMenus
+  foreach ($r in $five) {
+    $m = OpenOn 'report.docx'; [Windows.Forms.Clipboard]::Clear(); $at = @([int][math]::Floor(($r.L + $r.R) / 2), [int](($r.T + $r.B) / 2))
+    $e = if ($dev -eq 'mouse') { [G]::Click($at[0], $at[1]) } else { [Ptr]::Press($dev -eq 'pen', $at[0], $at[1], 60) }; Start-Sleep -Milliseconds 900
+    $one = @(); if ($e) { $one += $e }; if ((ClipEffect) -ge 0) { $one += "effect $(ClipEffect)" }
+    if ((WaitWin 'PecoFence.Rename' 1) -ne [IntPtr]::Zero) { $one += 'Rename'; [G]::Press(0x1B); Start-Sleep -Milliseconds 400 }
+    if (-not (Test-Path (Join-Path $PfDesk 'report.docx'))) { $one += 'Delete'; Put 'report.docx' }
+    $did += $one -join ' and '
+  }
+  Check "$dev in the middle of the button Rename, at five heights" (($did -join ',') -eq 'Rename,Rename,Rename,Rename,Rename') ($did -join ',')
+}
+# Windows' UI Automation (a screen reader, voice control) invokes an item with a click in the middle of its place, sent in one go: there, down, up and back. That click means the item, wherever the pointer rests; the same place under a hand is Rename.
+foreach ($name in 'Cut', 'Delete') { foreach ($rest in 'away', 'on Rename', 'on Delete') {
+  $m = OpenOn 'report.docx'; $r = @(MenuRows $m | Where-Object { $_.text -match "^$name" }) | Select-Object -First 1; $b = @(Buttons $m); [Windows.Forms.Clipboard]::Clear()
+  $at = switch ($rest) { 'away' { @([int](1300 * $Z), [int](700 * $Z)) } 'on Rename' { @(($b[2].L + 12), ($b[2].T + 9)) } default { @(($b[-1].L + 12), ($b[-1].T + 9)) } }
+  [G]::MoveTo($at[0], $at[1]); Start-Sleep -Milliseconds 300
+  [Ptr]::Invoke([int][math]::Floor(($r.L + $r.R) / 2), [int][math]::Floor(($r.T + $r.B) / 2), $at[0], $at[1]); Start-Sleep -Milliseconds 900
   $box = (WaitWin 'PecoFence.Rename' 1) -ne [IntPtr]::Zero; if ($box) { [G]::Press(0x1B); Start-Sleep -Milliseconds 400 }
   $gone = -not (Test-Path (Join-Path $PfDesk 'report.docx')); if ($gone) { Put 'report.docx' }
-  Check "a click in the middle of the item $name ($round)" (-not $box -and $(if ($name -eq 'Cut') { (ClipEffect) -eq 2 } else { $gone })) "item $($r.L),$($r.T),$($r.R),$($r.B); effect $(ClipEffect), deleted $gone, name box $box"
+  Check "the item $name invoked, the pointer $rest" (-not $box -and $(if ($name -eq 'Cut') { (ClipEffect) -eq 2 } else { $gone })) "item $($r.L),$($r.T),$($r.R),$($r.B); effect $(ClipEffect), deleted $gone, name box $box"
 } }
 
 Case 'what runs nothing'
+# The right button chooses a row and no button: where the menu has no room at its right the pointer is on Delete when it opens, and two quick right clicks deleted the file.
+$m = OpenOn 'report.docx'; [Windows.Forms.Clipboard]::Clear()
+foreach ($b in Buttons $m) { [G]::RClick([int](($b.L + $b.R) / 2) + 5, $b.T + 20); Start-Sleep -Milliseconds 150 }
+Check 'the right button on each of them' ((ClipEffect) -eq -1 -and @([W]::Tops('#32768')).Count -eq 1 -and (WaitWin 'PecoFence.Rename' 1) -eq [IntPtr]::Zero -and (Test-Path (Join-Path $PfDesk 'report.docx'))) "effect $(ClipEffect), menus $(@([W]::Tops('#32768')).Count), file there $(Test-Path (Join-Path $PfDesk 'report.docx'))"
+CloseMenus
+Pf fence move BM --rect "$([G]::GetSystemMetrics(0) - [int](110 * $Z)),$([int](120 * $Z)),$([int](120 * $Z)),$([int](300 * $Z))" | Out-Null; Start-Sleep -Seconds 1
+$p = Pt 'report.docx'; [G]::RClick($p[0], $p[1]); Start-Sleep -Milliseconds 160; [G]::RClick($p[0] + 4, $p[1] + 4); Start-Sleep -Milliseconds 700
+$m = MenuWin 2; $r = if ($m -ne [IntPtr]::Zero) { Rect $m }; Shot 'right-edge'
+Check 'two right clicks on an icon at the right edge of the screen' ((Test-Path (Join-Path $PfDesk 'report.docx')) -and (ClipEffect) -eq -1) "icon $($p -join ','), menu $($r.L),$($r.T),$($r.R),$($r.B)"
+CloseMenus; if (-not (Test-Path (Join-Path $PfDesk 'report.docx'))) { Put 'report.docx' }; FenceTo 300 120
+$m = OpenOn 'report.docx'; $b = @(Buttons $m); [Windows.Forms.Clipboard]::Clear()
+[G]::MoveTo([int](($b[0].L + $b[0].R) / 2), $b[0].T + 20); Start-Sleep -Milliseconds 200; MDown; Start-Sleep -Milliseconds 100; [G]::MoveTo([int](($b[1].L + $b[1].R) / 2), $b[1].T + 20); Start-Sleep -Milliseconds 200; MUp; Start-Sleep -Milliseconds 500
+Check 'a press on Cut let go on Copy' ((ClipEffect) -eq -1 -and @([W]::Tops('#32768')).Count -eq 1) "effect $(ClipEffect), menus $(@([W]::Tops('#32768')).Count)"
+CloseMenus
 $m = OpenOn 'report.docx'; [Windows.Forms.Clipboard]::Clear()
 $b = @(Buttons $m)[0]; $r = Rect $m
 [G]::MoveTo([int](($b.L + $b.R) / 2), $b.T + 20); Start-Sleep -Milliseconds 200; MDown; Start-Sleep -Milliseconds 100; [G]::MoveTo($r.R + 200, $r.T + 40); Start-Sleep -Milliseconds 200; MUp; Start-Sleep -Milliseconds 500
 Check 'a press on Cut let go beside the menu' ((ClipEffect) -eq -1) "effect $(ClipEffect), menus $(@([W]::Tops('#32768')).Count)"
 $m = OpenOn 'report.docx'; $b = @(Buttons $m)[1]; [G]::MoveTo([int](($b.L + $b.R) / 2) + 5, $b.T + 20); Start-Sleep -Milliseconds 200; [G]::Press(0x1B); Start-Sleep -Milliseconds 500
 Check 'Esc over Copy' ((ClipEffect) -eq -1 -and -not @([W]::Tops('#32768')).Count) "effect $(ClipEffect)"
+
+Case 'another program''s window over the buttons'
+# A window in front of everything that takes no focus and does not answer: a tip or an overlay of a busy program.
+$flag = "$PfRun\over.txt"; Remove-Item $flag -ErrorAction SilentlyContinue
+@'
+param($flag)
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type 'using System; using System.Runtime.InteropServices; public static class O { [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c); [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int g, uint f); [DllImport("user32.dll")] public static extern int SetWindowLongW(IntPtr h, int i, int v); }'
+[void][O]::SetProcessDpiAwarenessContext([IntPtr](-4)); $f = New-Object Windows.Forms.Form; $f.FormBorderStyle = 'None'; $f.ShowInTaskbar = $false; $f.BackColor = 'Orange'; $h = $f.Handle
+[void][O]::SetWindowLongW($h, -20, 0x08000088)
+while (-not (Test-Path $flag)) { Start-Sleep -Milliseconds 50 }
+$p = (Get-Content $flag) -split ','
+[void][O]::SetWindowPos($h, [IntPtr](-1), $p[0], $p[1], 60, 30, 0x50); Set-Content "$flag.up" x
+# The thread sleeps on and answers nobody.
+[Threading.Thread]::Sleep(12000)
+'@ | Set-Content "$PfRun\over.ps1" -Encoding ASCII
+$over = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PfRun\over.ps1", $flag
+Start-Sleep -Seconds 3
+$m = OpenOn 'report.docx'; $b = @(Buttons $m)[2]
+Set-Content $flag "$($b.L + 5),$($b.T + 10)"; for ($i = 0; $i -lt 100 -and -not (Test-Path "$flag.up"); $i++) { Start-Sleep -Milliseconds 100 }
+$there = [W]::RootClassAt($b.L + 20, $b.T + 20)
+[G]::MoveTo($b.L + 20, $b.T + 20); Start-Sleep -Milliseconds 400; $t = Get-Date; [G]::Press(0x1B)
+for ($i = 0; $i -lt 100 -and @([W]::Tops('#32768')).Count; $i++) { Start-Sleep -Milliseconds 50 }
+$ms = [int]((Get-Date) - $t).TotalMilliseconds
+Check 'the pointer on it does not hold the menu: Esc closes it at once' ($there -match 'WindowsForms' -and $ms -lt 1000) "closed after $ms ms; under the pointer: $there"
+Stop-Process -Id $over.Id -Force; Remove-Item $flag, "$flag.up" -ErrorAction SilentlyContinue; CloseMenus
 
 Case 'keys'
 $m = OpenOn 'report.docx'; [G]::MoveTo([int](1300 * $Z), [int](700 * $Z)); Start-Sleep -Milliseconds 300
@@ -184,8 +336,19 @@ foreach ($k in @(@(0x54, 'Cut'), @(0x43, 'Copy'), @(0x44, 'Delete'))) {
 $m = OpenOn 'report.docx'; [Windows.Forms.Clipboard]::Clear(); foreach ($vk in 0x28, 0x26, 0x25, 0x25, 0x25, 0x0D) { [G]::Press($vk); Start-Sleep -Milliseconds 150 }; Start-Sleep -Milliseconds 600
 Check 'Enter on Copy' ((ClipEffect) -eq 5) "effect $(ClipEffect)"
 
+# The pointer rests on a button while the keyboard works: Windows sends a move of the mouse, without one, when a submenu's window comes.
+$m = OpenOn 'report.docx'; $b = @(Buttons $m)[0]; [G]::MoveTo([int](($b.L + $b.R) / 2) + 5, $b.T + 20); Start-Sleep -Milliseconds 900
+$n = 0; while ((Hil $m) -ne 'Move to fence' -and $n++ -lt 12) { [G]::Press(0x28); Start-Sleep -Milliseconds 150 }
+$at = Hil $m; [G]::Press(0x27); Start-Sleep -Milliseconds 1200
+Check 'with the pointer at rest on Cut the keys go to a row and open its submenu, which stays' ($at -eq 'Move to fence' -and @([W]::Tops('#32768')).Count -eq 2 -and (Hil $m) -eq 'Move to fence') "went to '$at'; menus $(@([W]::Tops('#32768')).Count), highlighted '$(Hil $m)'"
+CloseMenus
+
 Case 'where the row is'
 FenceTo 300 520
+$p = Pt 'report.docx'; [G]::Click($p[0], $p[1]); [G]::MoveTo([int](1300 * $Z), [int](300 * $Z)); Start-Sleep -Milliseconds 300; Chord 0x10 0x79; $m = MenuWin 8; Start-Sleep -Milliseconds 500
+$b = @(Buttons $m); [G]::Press(0x26); Start-Sleep -Milliseconds 300
+Check 'the first Up in a menu with the buttons at its bottom goes to Properties, not to Delete' ($b.Count -eq 5 -and $b[0].T -gt (Rect $m).T + 100 -and (Hil $m) -eq 'Properties') "highlighted '$(Hil $m)', buttons at $($b[0].T) in $((Rect $m).T) to $((Rect $m).B)"
+CloseMenus
 $p = Pt 'report.docx'; $m = OpenOn 'report.docx'; $b = @(Buttons $m); $r = Rect $m
 Check 'a menu that comes up over the icon has the buttons at its bottom' ($b.Count -eq 5 -and $b[0].T -gt ($r.T + $r.B) / 2) "buttons $(($b | ForEach-Object { $_.name }) -join '|') at $($b[0].T), menu $($r.T) to $($r.B), icon $($p -join ',')"
 Shot 'bottom'

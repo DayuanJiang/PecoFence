@@ -165,10 +165,11 @@ built-in styles.
 ### Text on the wallpaper
 
 In Liquid Glass without a tint, and on a fully transparent fence, the names of files sit straight
-on the wallpaper. They are white with the soft dark shadow Windows gives the names of its desktop
-icons, whatever the wallpaper; the shadow is under all light text of a fence, and dark text has
-nothing around it. A Liquid Glass theme with a `tint` has a plate of its own: its text is
-light or dark as the plate needs, as in Fluent. A theme file can give its text an edge of its own
+on the wallpaper. Under icons they are white with the soft dark shadow Windows gives the names of its
+desktop icons, whatever the wallpaper; a fence in the list or details view has dark text where that
+reads on all of the wallpaper behind it, else the same white. The shadow is under all light text of a
+fence, and dark text has nothing around it. A Liquid Glass theme with a `tint` has a plate of its
+own: its text is light or dark as the plate needs, as in Fluent. A theme file can give its text an edge of its own
 instead, a thin outline in a contrasting colour (the halo) and a soft shadow. With any of these
 keys set for a text colour, all text of a fence in that colour has the halo unless
 `textHaloWidth` is 0, and the built-in shadow is gone:

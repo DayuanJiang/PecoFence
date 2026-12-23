@@ -481,6 +481,14 @@ menu-rows-w11      4   ec2    release menu-rows.ps1                  --extra @sh
 # Its button row 剪切 复制 重命名 共享 删除: the button under the pointer is the highlighted one at 75 places, a press by mouse, right button, touch and pen on its icon and on its label runs its own command and no other, the letters and the arrow keys, a submenu open over the row, at the bottom of a menu that comes up over the icon; plain rows with a screen reader and in a menu taller than the screen; Windows' text size.
 icon-menu-w11      4   ec2    release icon-menu-w11.ps1
 icon-menu-w11-150  6   resize release free-placement.ps1             --steps icon-menu-w11.ps1 --var Scale=150
+# Where the menu comes up on two monitors of different scales. Manual: a console box with two virtual monitors.
+icon-menu-monitors 3   manual release icon-menu-monitors.ps1
+# Every column of pixels of the button row under a finger, every fourth under the mouse, with the row at the top and at the bottom: the button seen there in the picture is the command that runs (a debug build notes the command and carries none out).
+icon-menu-columns  5   ec2    debug   icon-menu-w11.ps1              --var Columns=1
+icon-menu-columns-125 7 resize debug  free-placement.ps1             --steps icon-menu-w11.ps1 --var Columns=1 --var Scale=125
+icon-menu-columns-150 8 resize debug  free-placement.ps1             --steps icon-menu-w11.ps1 --var Columns=1 --var Scale=150
+icon-menu-columns-175 9 resize debug  free-placement.ps1             --steps icon-menu-w11.ps1 --var Columns=1 --var Scale=175
+icon-menu-columns-200 10 resize debug free-placement.ps1             --steps icon-menu-w11.ps1 --var Columns=1 --var Scale=200
 # Its icons are File Explorer's own files. Without their folder, or with one file and one that is no picture, the other rows have the icon font's grey glyph and work as before, and the log says how many files there were.
 icon-menu-no-files 1   ec2    debug   icon-menu-no-files.ps1
 # The menu of an icon as a screen reader reads it, through UI Automation's COM interface as Narrator does: the menu announces itself, every row has its name, shortcut and state, the focus is told as it moves, submenus open, an invoked entry does its own work. With the buttons, with Windows' flag for a screen reader (the buttons are rows then) and with the compact menu Windows draws.
@@ -1122,3 +1130,6 @@ search-drag        4   ec2    release fb306-search-drag.ps1
 search-drag-ctrl   4   ec2    release fb306-search-drag.ps1          --var Open=ctrl
 search-drag-box    4   ec2    release fb306-search-drag.ps1          --var PeekBox=1
 search-drag-150    5   resize release free-placement.ps1             --part A --steps fb306-search-drag.ps1 --var Scale=150
+# The mouse goes through the tip beside the pointer (up to 0.5.6 a press on an icon that the tip of its neighbour covered went to the tip and did nothing): click, right-click, double-click, drag, wheel and a finger's tap on an icon under a tip that is on screen and under one that is fading out. The tips of a title, a tab, a docked fence, the icon menu and a Peek let the mouse through too.
+tip-clicks         1   ec2    release tip-clicks.ps1
+tip-clicks-150     3   resize release free-placement.ps1             --part A --steps tip-clicks.ps1 --var Scale=150
