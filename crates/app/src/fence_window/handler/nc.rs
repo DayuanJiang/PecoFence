@@ -140,6 +140,10 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
         return msg::HTCLIENT;
     }
     let rolled = v.rolled_up;
+    // The strip of a docked fence: a press opens the fence (`on_nclbuttondown`).
+    if v.strip_shows() {
+        return msg::HTCAPTION;
+    }
     // Tab headers and the title bar's buttons take clicks (switch / drag out,
     // up, roll); the rest of the title row moves the window, and so does the
     // free part of a left tab column. A fence collapsed to its column has no
@@ -199,8 +203,14 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
         border
     };
     let corner = (RESIZE_CORNER_DIP * scale).round() as i32;
+    // A docked fence is not resized at the side of its strip.
+    let (from_left, from_right) = match v.dock {
+        Some(HorizontalAnchor::Left) => (w, right),
+        Some(HorizontalAnchor::Right) => (left, w),
+        None => (left, right),
+    };
     match resize_edge_at(
-        (left, top, right, bottom),
+        (from_left, top, from_right, bottom),
         (w, h),
         border,
         right_border,
@@ -433,6 +443,14 @@ pub(super) fn on_nclbuttondown(
         let custom = {
             let mut guard = view.borrow_mut();
             if let Some(v) = guard.as_mut() {
+                // The strip of a docked fence is no title to drag by: the press opens the
+                // fence and keeps it open, as a click on the arrow of a rolled title row does.
+                if v.strip_shows() {
+                    v.strip_pressed = Some(Instant::now());
+                    tracing::info!(fence = %h.fence_id, "docked strip pressed: the fence opens");
+                    queue.push(Command::ToggleRollUp(h.fence_id));
+                    return Some(0);
+                }
                 if v.locked {
                     // No drag, but with 「单击标题时展开」 a click on the title still expands it,
                     // or rolls it up again (the drag handed over on a move is refused by
@@ -601,7 +619,8 @@ pub(super) fn on_nclbuttondblclk(
     let fence_id = h.fence_id;
     // A zoomed fence stays where the zoom put it: no title drag, no edge resize, so the
     // rect it goes back to is still the one it came from (`fence_window/zoom.rs`).
-    if view.borrow().as_ref().is_some_and(|v| v.zoom_busy()) {
+    // (Nor does the second click on a strip do anything while the first one opens the fence.)
+    if (view.borrow().as_ref()).is_some_and(|v| v.zoom_busy() || v.strip_shows()) {
         return Some(0);
     }
     // The bottom edge, as Windows' edges stretch a window: the height that shows every icon
@@ -747,11 +766,11 @@ pub(super) fn on_size(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize) 
         let drawn = if v.height_animating() && v.behavior.step_height(hwnd).is_some() {
             // The animation's one resize: the frame draws its steps (`height_step_draw`).
             Ok(())
-        } else if v.height_animating() && v.holds_step() {
+        } else if v.sizes_change() && v.holds_step() {
             // A step without a picture (tests, `held_steps`).
             FenceViewState::trace_height_step(v.fence_id, w, h);
             Ok(())
-        } else if v.height_animating() {
+        } else if v.sizes_change() {
             FenceViewState::trace_height_step(v.fence_id, w, h);
             // Frame-clock resize: the content surface is frozen at its
             // expanded size; only the chrome (backdrop, rim) follows.
@@ -825,15 +844,12 @@ pub(super) fn on_size(h: &HandlerCtx, hwnd: HWND, wparam: usize, lparam: isize) 
     Some(0)
 }
 
-pub(super) fn on_move(
-    h: &HandlerCtx,
-    _hwnd: HWND,
-    _wparam: usize,
-    _lparam: isize,
-) -> Option<isize> {
+pub(super) fn on_move(h: &HandlerCtx, hwnd: HWND, _wparam: usize, _lparam: isize) -> Option<isize> {
     let HandlerCtx { view, .. } = h;
     let mut guard = view.borrow_mut();
+    let mut docked = false;
     if let Some(v) = guard.as_mut() {
+        docked = v.dock.is_some() && v.dragged();
         if h.behavior.defer_backdrop.get() {
             // Moved by a title drag on a mouse move: the next frame redraws the backdrop.
             v.backdrop_stale = true;
@@ -843,6 +859,10 @@ pub(super) fn on_move(
         }
         v.sync_edge_top();
         v.update_shadow();
+    }
+    drop(guard);
+    if docked {
+        dock::sync_stand_in(view, hwnd);
     }
     Some(0)
 }

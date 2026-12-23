@@ -711,6 +711,11 @@ impl std::fmt::Debug for GpuPixels {
 }
 
 impl MonitorBackdrop {
+    /// The point (virtual-screen pixels) lies on its monitor.
+    pub fn holds(&self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.left + self.width && y >= self.top && y < self.top + self.height
+    }
+
     /// Builds the backdrop: map → blur (σ in *screen* pixels) → tint.
     pub fn build(
         wallpaper: &Image,

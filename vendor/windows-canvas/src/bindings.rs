@@ -2334,8 +2334,11 @@ pub struct IDWriteTextFormat_Vtbl {
         *mut core::ffi::c_void,
         DWRITE_WORD_WRAPPING,
     ) -> windows_core::HRESULT,
-    SetReadingDirection: usize,
-    SetFlowDirection: usize,
+    /// PecoFence addition: called by `TextFormat::with_vertical_text`.
+    pub SetReadingDirection:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i32) -> windows_core::HRESULT,
+    pub SetFlowDirection:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i32) -> windows_core::HRESULT,
     SetIncrementalTabStop: usize,
     SetTrimming: usize,
     SetLineSpacing: usize,

@@ -216,6 +216,7 @@ impl App {
             tracing::info!(%fence, why, "filter: this fence shows no icons of its own to filter");
             return;
         }
+        self.open_strip_now(fence);
         if !typed && self.typed_filter == Some(fence) {
             self.typed_filter = None;
         }
