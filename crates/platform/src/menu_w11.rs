@@ -357,6 +357,8 @@ thread_local! {
     static CHOSEN: Cell<u32> = const { Cell::new(0) };
     /// Where the pointer was at the last message of the mouse ([`band_mouse`]).
     static POINTER: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+    /// Where the pointer was when the menu with the command row opened, and when.
+    static OPENED: Cell<(i32, i32, u32)> = const { Cell::new((0, 0, 0)) };
 }
 
 /// 菜单样式 is 紧凑 ([`set_classic`]).
@@ -530,6 +532,10 @@ pub(crate) fn begin(hmenu: H, look: &Look) -> Vec<H> {
     CHOSEN.with(|c| c.set(0));
     let pointer = crate::window::cursor_pos();
     POINTER.with(|p| p.set((pointer.x, pointer.y)));
+    windows_core::link!("kernel32.dll" "system" fn GetTickCount() -> u32);
+    // SAFETY: plain FFI call.
+    let now = unsafe { GetTickCount() };
+    OPENED.with(|o| o.set((pointer.x, pointer.y, now)));
     let hook = match look.band.1 {
         0 => core::ptr::null_mut(),
         // SAFETY: a hook of this thread, removed in end().
@@ -1227,6 +1233,7 @@ unsafe extern "system" fn band_hook(code: i32, wparam: usize, lparam: isize) -> 
         // SAFETY: for WH_MSGFILTER, lParam points to the MSG the menu's loop took.
         let m = unsafe { &*(lparam as *const Msg) };
         let taken = match m.message {
+            0x204..=0x206 if second_right_click(m) => true,
             // The mouse's moves and presses; not its wheel.
             0x200..=0x209 => band_mouse(m),
             WM_KEYDOWN => band_key(m.hwnd, m.wparam),
@@ -1238,6 +1245,17 @@ unsafe extern "system" fn band_hook(code: i32, wparam: usize, lparam: isize) -> 
     }
     // SAFETY: passes the call on, as a hook must.
     unsafe { CallNextHookEx(core::ptr::null_mut(), code, wparam, lparam) }
+}
+
+/// The right button within the double-click time after the menu opened and hardly beside the
+/// place: the second click of two for the same icon. It runs nothing, whichever row lies there.
+fn second_right_click(m: &Msg) -> bool {
+    windows_core::link!("user32.dll" "system" fn GetDoubleClickTime() -> u32);
+    let (x, y, since) = OPENED.with(|o| o.get());
+    let near = (8.0 * STYLE.with(|s| s.get()).map_or(1.0, |s| s.scale)) as i32;
+    // SAFETY: plain FFI call.
+    let soon = m.time.wrapping_sub(since) <= unsafe { GetDoubleClickTime() };
+    soon && (m.x - x).abs() <= near && (m.y - y).abs() <= near
 }
 
 /// The menu that a popup window of this thread shows; null for another window. Another program's

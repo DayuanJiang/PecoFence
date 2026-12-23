@@ -68,7 +68,7 @@ public static class Ptr {
     c[0].penInfo.penMask = 1; c[0].penInfo.pressure = (flags & INCONTACT) != 0 ? 512u : 0u;
     return InjectSyntheticPointerInput(pen, c, 1) ? "" : "InjectSyntheticPointerInput failed: " + Marshal.GetLastWin32Error();
   }
-  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public int dx, dy; public uint data, flags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type, pad; public int dx, dy; public uint data, flags, time; public IntPtr extra; }
   [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] i, int size);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
   static INPUT To(int x, int y) { int w = GetSystemMetrics(0), h = GetSystemMetrics(1); return new INPUT { type = 0, dx = (int)Math.Ceiling(x * 65535.0 / (w - 1)), dy = (int)Math.Ceiling(y * 65535.0 / (h - 1)), flags = 0x8001 }; }
@@ -161,6 +161,7 @@ foreach ($style in 'compact', 'windows11') {
 # A menu comes up beside the pointer, at every edge and corner of the screen: where there is no room at the right Windows slid it under the pointer, onto Delete. Two right clicks, the second a little beside the first, run nothing.
 function Commands() { return @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'popup menu closed cmd=' } | ForEach-Object { if ($_ -match 'cmd=(\d+)') { [int]$Matches[1] } }) }
 Case 'at the edges and in the corners of the screen'
+Pf item move @('photo.png', 'project' | ForEach-Object { Join-Path $PfDesk $_ }) --to inbox | Out-Null; Start-Sleep -Seconds 1
 $sw = [G]::GetSystemMetrics(0); $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea; $fw = [int](120 * $Z); $fh = [int](150 * $Z); $bad = @(); $said = @()
 foreach ($e in @('top left', 0, 0), @('top', ([int]($sw / 2)), 0), @('top right', ($sw - $fw), 0), @('right', ($sw - $fw), ([int]($wa.Bottom * 0.4))), @('bottom right', ($sw - $fw), ($wa.Bottom - $fh)), @('bottom', ([int]($sw / 2)), ($wa.Bottom - $fh)), @('bottom left', 0, ($wa.Bottom - $fh)), @('left', 0, ([int]($wa.Bottom * 0.4)))) {
   Pf fence move BM --rect "$($e[1]),$($e[2]),$fw,$fh" | Out-Null; Start-Sleep -Milliseconds 700
@@ -182,7 +183,7 @@ foreach ($e in @('top left', 0, 0), @('top', ([int]($sw / 2)), 0), @('top right'
 }
 Log ($said -join ' ;; ')
 Check 'the pointer is beside the menu, the buttons are at its end, and two right clicks run nothing' (-not $bad.Count -and (Test-Path (Join-Path $PfDesk 'report.docx'))) ($bad -join ' ;; ')
-FenceTo 300 120
+FenceTo 300 120; Pf item move @('photo.png', 'project' | ForEach-Object { Join-Path $PfDesk $_ }) --to BM | Out-Null; Start-Sleep -Seconds 1
 
 # --var Columns=1 (a debug build: the menu's command is noted and not carried out): a finger on every column of
 # pixels of the row, and the mouse on every fourth, with the row at the top and at the bottom of the menu. The
@@ -297,8 +298,8 @@ $flag = "$PfRun\over.txt"; Remove-Item $flag -ErrorAction SilentlyContinue
 @'
 param($flag)
 Add-Type -AssemblyName System.Windows.Forms
-Add-Type 'using System; using System.Runtime.InteropServices; public static class O { [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int g, uint f); [DllImport("user32.dll")] public static extern int SetWindowLongW(IntPtr h, int i, int v); }'
-$f = New-Object Windows.Forms.Form; $f.FormBorderStyle = 'None'; $f.ShowInTaskbar = $false; $f.BackColor = 'Orange'; $h = $f.Handle
+Add-Type 'using System; using System.Runtime.InteropServices; public static class O { [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c); [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int g, uint f); [DllImport("user32.dll")] public static extern int SetWindowLongW(IntPtr h, int i, int v); }'
+[void][O]::SetProcessDpiAwarenessContext([IntPtr](-4)); $f = New-Object Windows.Forms.Form; $f.FormBorderStyle = 'None'; $f.ShowInTaskbar = $false; $f.BackColor = 'Orange'; $h = $f.Handle
 [void][O]::SetWindowLongW($h, -20, 0x08000088)
 while (-not (Test-Path $flag)) { Start-Sleep -Milliseconds 50 }
 $p = (Get-Content $flag) -split ','
