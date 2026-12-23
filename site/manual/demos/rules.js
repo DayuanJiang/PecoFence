@@ -86,7 +86,8 @@
         tpl.t.style.top = '8px';
         // template chips sized to their labels; they wrap onto more rows when a translation is long
         let cx = 34, cy = 26;
-        [['\uEB9F', '图片'], ['\uE8D6', '音乐'], ['\uE714', '视频'], ['\uE7FC', '游戏'], ['\uF012', '压缩包'], ['\uE7B8', '安装包'], ['\uEA99', '待清理']].forEach(([g, l]) => {
+        [['\uEB9F', '图片'], ['\uE8D6', '音乐'], ['\uE714', '视频'], ['\uE7FC', '游戏'], ['\uE896', '下载'],
+            ['\uF012', '压缩包'], ['\uE7B8', '安装包'], ['\uEA99', '待清理']].forEach(([g, l]) => {
             const c = SM.ctrl(tpl, 'set-btn', 0, 20, { left: cx, top: cy, label: null });
             c.n.style.borderRadius = '10px';
             c.n.style.height = '20px';
