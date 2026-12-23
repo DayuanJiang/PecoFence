@@ -5,9 +5,10 @@
 #   F  an English menu: the text is as wide as Windows' menu font draws it, the log names the family
 #   S  with Windows' font smoothing off the text has no coloured ClearType edges
 #   H  a Chinese menu keeps the Han face
-# Windows stores its menu font with ClearType asked for (lfQuality 5) once the scale has changed in a
-# session; its own menus and PecoFence's keep the colour then whatever the font smoothing is. The steps
-# take that wish out of the menu font for their time.
+# The user's profile asks for ClearType in Windows' menu font (lfQuality 5 in Control Panel\Desktop\
+# WindowMetrics, MenuFont). A new test box has 0 in the session and takes the 5 over later, for example in
+# gh310-allow-overlap.ps1 at 150 %. With 5 the menus Windows draws (Notepad's system menu) keep the coloured
+# edges with font smoothing off, and so do PecoFence's. The steps set 0 while they run.
 # run.sh [--bin <build>] scripts/wintest/tests/fb258-menu-font.ps1      (about 1 minute; F and S fail on 0.5.2)
 trap { PfTrap $_; continue }
 Add-Type -ReferencedAssemblies System.Drawing @'
