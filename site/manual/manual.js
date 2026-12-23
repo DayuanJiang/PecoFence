@@ -144,8 +144,17 @@
     const CHEVRON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 10 8 5.5l4.5 4.5" fill="none" ' +
         'stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
+    // The view button of a fence of icons (GitHub #310): the list a click switches to
+    // (Segoe Fluent E8FD), or in a list the icons (E8A9).
+    const VIEW_LIST = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h.01M2 8h.01M2 12.5h.01" ' +
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M5.5 3.5h9M5.5 8h9M5.5 12.5h9" ' +
+        'stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>';
+    const VIEW_ICONS = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z" ' +
+        'fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>';
+    let built = [];       // the fences of the lesson being built (Player)
+
     // A fence window: glass plate, drop highlight, title row (name / rename box / rolled
-    // count / chevron), empty hint and a clipping body for icons in fence-local coordinates.
+    // count / view button / chevron), empty hint and a clipping body for icons in fence-local coordinates.
     function fence(parent, f) {
         const n = el('div', 'fence', parent);
         const drop = el('div', 'f-drop', n);
@@ -154,17 +163,22 @@
         const bar = el('div', 'f-title', n);
         const pill = el('div', 'f-pill', bar);
         const name = el('span', 'f-name', bar, T(f.title));
+        name.style.marginRight = (f.tool ? 28 : 56) + 'px';     // the arrow's room, and the view button's
         const edit = el('div', 'f-edit', bar);
         const count = el('span', 'f-count', bar);
+        const view = el('span', 'f-view', bar);
+        view.innerHTML = VIEW_LIST;
         const chev = el('span', 'f-chev', bar);
         chev.innerHTML = CHEVRON;
         edit.style.display = 'none';
         pill.style.opacity = 0;
         count.style.opacity = 0;
         chev.style.opacity = 0;
+        view.style.opacity = 0;
         size(n, f.w, f.h);
         put(n, f.x, f.y);
-        return Object.assign(f, { n, drop, body, hint, bar, pill, name, edit, count, chev });
+        built.push(f);
+        return Object.assign(f, { n, drop, body, hint, bar, pill, name, edit, count, view, chev });
     }
 
     function placeFence(f, x, y, w, h, opacity = 1, extra = '') {
@@ -251,6 +265,7 @@
     // pointer), kinds: [[a, b, 'ns' | 'we' | 'nwse' | 'nesw']] (resize cursors, else the arrow),
     // at: t => {x, y} (the pointer path) so a click ring stays where the click happened.
     function drawPointer(c, t, p, { clicks = [], presses = [], chips = [], kinds = [], at = null }) {
+        c.at = u => at ? at(u) : p;
         const pressed = presses.some(([a, b]) => t >= a && t < b);
         const kind = kinds.find(([a, b]) => t >= a && t < b);
         show(c.arrow, !kind);
@@ -279,6 +294,31 @@
         }
 
         drawChip(c.chip, t, chips, p);
+    }
+
+    // The title-row buttons of the open fence the pointer is on (83 ms in and out), for every
+    // lesson alike: the view button over the whole fence, the roll arrow over its title row.
+    // The topmost fence only, none under a menu, while files are dragged, rolled up, or while
+    // its lesson says so (`still`); a tool's fence (`tool`) has no view button. The roll-up
+    // lesson draws the arrow of its rolled fence itself.
+    function drawTitleButtons(fences, ptr, t, inner) {
+        const o = inner.getBoundingClientRect(), k = o.width / SW;
+        const boxOf = n => {
+            const b = n.getBoundingClientRect();
+            return { x: (b.x - o.x) / k, y: (b.y - o.y) / k, w: b.width / k, h: b.height / k };
+        };
+        if ([...inner.querySelectorAll('.ghost, .icons-ghost')].some(n => n.style.display !== 'none')) return;
+        const covers = [...inner.querySelectorAll('.menu')].map(boxOf);
+        for (const f of [...fences].reverse()) {
+            const box = boxOf(f.n);
+            if (!f.still && box.h > TITLE_H + 8) {
+                const on = [0, 1, 2, 3, 4].map(i => ptr.at(Math.max(0, t - i * .021)))
+                    .filter(p => inside(p, box) && !covers.some(c => inside(p, c)));
+                if (!f.tool) f.view.style.opacity = on.length / 5;
+                f.chev.style.opacity = on.filter(p => p.y < box.y + TITLE_H).length / 5;
+            }
+            covers.push(box);
+        }
     }
 
     // Gesture captions. Attached to `at` (the pointer) unless an entry carries absolute
@@ -409,6 +449,7 @@
 
             this.stage = root.querySelector('.stage');
             this.inner = el('div', 'stage-inner', this.stage);
+            this.fences = built = [];
             this.refs = demo.build(this.inner);
 
             this.steps = [...root.querySelectorAll('.steps li')].map(li => ({ li, at: +li.dataset.at }));
@@ -515,7 +556,9 @@
         }
 
         render() {
+            this.fences.forEach(f => [f.view, f.chev].forEach(b => b.style.opacity = 0));
             this.demo.render(this.t, this.refs, { looped: this.looped });
+            drawTitleButtons(this.fences, this.refs.ptr, this.t, this.inner);
             let k = 0;
             this.steps.forEach((s, i) => {
                 if (this.t >= s.at) k = i;
@@ -609,7 +652,7 @@
     window.PM = {
         SW, SH, T, E, bezier, clamp01, ramp, lerp, inside, pathAt, firstWhen, spans, spanFade,
         el, put, size, show, text, CELL_W, CELL_H, PAD, TITLE_H, cols, slot, local, deskCell, icon, fence,
-        placeFence, menu, drawMenu, rowY, pointer, drawPointer, drawChip, drawKeys, notice, noticeBox, drawNotice,
+        VIEW_LIST, VIEW_ICONS, placeFence, menu, drawMenu, rowY, pointer, drawPointer, drawChip, drawKeys, notice, noticeBox, drawNotice,
         guide, drawGuide, taskbar, TRAY, loopFade, register,
     };
     document.addEventListener('DOMContentLoaded', boot);
