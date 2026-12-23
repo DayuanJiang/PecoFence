@@ -88,6 +88,8 @@ struct TitleFonts {
     /// The left tab column's resting captions: regular weight, leading (the shown tab uses
     /// the title format).
     tab_lists: [TextFormat; 4],
+    /// A docked fence's name on its strip: from top to bottom, centred.
+    strip: TextFormat,
     face: Option<String>,
     weight: i32,
     /// Widths of titles measured in `titles` (`title_width`), by size and text: a title row
@@ -477,6 +479,32 @@ pub struct FenceStyle {
     /// that opened upward): the row is drawn as at the top, shifted down ([`title_row_dy`]),
     /// a folded row is cut off at the bottom, and the chevron points the other way.
     pub title_below: bool,
+    /// The fence is docked at this edge of the screen: what is drawn lies over the desktop's
+    /// icons, and the chevron points to the edge.
+    pub dock: Option<pecofence_core::HorizontalAnchor>,
+    /// The strip of a docked fence is drawn, not the fence.
+    pub strip: Option<StripLook>,
+}
+
+/// Width (DIPs) of the strip of a fence docked at a side edge of the screen: the desktop's
+/// icons begin 22 DIPs from it.
+pub const DOCK_STRIP_W: f32 = 20.0;
+/// Its height: as much as the name needs, within these.
+pub const DOCK_STRIP_H: std::ops::RangeInclusive<f32> = 48.0..=140.0;
+/// The room above and below the name on it.
+const DOCK_STRIP_PAD: f32 = 10.0;
+/// How much of the shown tab's fill a strip of clear glass has all over it.
+const STRIP_WASH: f32 = 0.45;
+/// Between the strips and the fence that is open beside them.
+pub const DOCK_GAP: f32 = 2.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StripLook {
+    /// The fence is open beside its strip.
+    pub open: bool,
+    /// The strip lies at the right edge of the screen; its corners there are square.
+    pub right: bool,
+    pub square: bool,
 }
 
 /// How far down a title row at the bottom is drawn, in DIPs: a whole number of device pixels,
@@ -1363,6 +1391,7 @@ fn draw_plate(
     } else {
         outer
     };
+    let shape = style.strip.map_or(shape, |s| s.squared(shape, radius));
     // The crop is anchored at the window's top left and may cover more than the surface (size
     // animation): the surface clips it, and the compositor clip cuts it at a folded top.
     let crop_rect = |crop: &BackdropCrop<'_>| {
@@ -1440,8 +1469,12 @@ fn draw_plate(
             } else {
                 bitmaps.get_or_upload(session, crop.key, crop.image)?
             };
+            // A docked fence opens over the desktop icons at the edge of the screen: they do not
+            // show through it, only the wallpaper does.
             let alpha = if theme.liquid_glass {
                 opacity.min(1.0)
+            } else if style.dock.is_some() {
+                1.0
             } else {
                 glass_alpha(opacity)
             };
@@ -1481,8 +1514,9 @@ fn draw_plate(
         session.fill_rounded_rect(&RoundedRect::uniform(shape, radius), &veil);
     }
     if let Some(mut tint) = style.tint {
-        // Per-fence colour: a translucent wash so the glass still reads as glass.
-        tint.a = 0.22 * plate_a;
+        // Per-fence colour: a translucent wash so the glass still reads as glass. Stronger on
+        // a strip, which has little room to show it.
+        tint.a = if style.strip.is_some() { 0.4 } else { 0.22 } * plate_a;
         if style.tint_title_only && style.tab_rail > 0.0 {
             // A left tab column is the title bar: the plate's rounded left corners, a straight
             // right edge where the icons start.
@@ -1609,6 +1643,15 @@ fn draw_plate(
         session.draw_rounded_rect(&rim_rect, &stroke, px.hair());
     }
     Ok(())
+}
+
+impl StripLook {
+    /// `r` with its square corners `by` beyond the screen's edge, where the surface cuts them.
+    fn squared(&self, r: Rect, by: f32) -> Rect {
+        let by = if self.square { by } else { 0.0 };
+        let left = if self.right { 0.0 } else { by };
+        Rect::from_xywh(r.left - left, r.top, r.width() + by, r.height())
+    }
 }
 
 /// Halo under a caption drawn in `ink` straight over wallpaper (Liquid Glass labels, a fully
@@ -2876,6 +2919,7 @@ impl FenceChrome {
             titles: set(weight, TextAlignment::Leading)?,
             tabs: set(weight, TextAlignment::Center)?,
             tab_lists: set(FontWeight::NORMAL.0, TextAlignment::Leading)?,
+            strip: format(sizes[0], weight, TextAlignment::Center)?.with_vertical_text(),
             face: face.map(str::to_string),
             weight,
             widths: RefCell::new(std::collections::HashMap::new()),
@@ -3738,9 +3782,12 @@ impl FenceChrome {
         } else {
             Rect::from_xywh(0.0, plate_top, width, height - plate_top)
         };
+        // (A square corner takes no width: the strip of a docked fence has room for whole ones.)
+        let round_w =
+            (style.strip).map_or(width, |s| s.squared(outer, theme.corner_radius).width());
         let radius = theme
             .corner_radius
-            .min(width.min(outer.height()) * 0.5)
+            .min(round_w.min(outer.height()) * 0.5)
             .max(0.0);
         // Title-row reveal ("title on hover"); a rolled fence always shows its title row.
         let title_a = if rolled_up {
@@ -3772,6 +3819,21 @@ impl FenceChrome {
                 style,
                 state.edge_top && outer.top <= 0.0,
             )?;
+        }
+        if let Some(strip) = style.strip {
+            let area = (width, height);
+            return self.draw_strip(
+                session,
+                &backdrop,
+                theme,
+                scale,
+                area,
+                title,
+                opacity,
+                style,
+                strip,
+                state.hover,
+            );
         }
         // From here on the title row is drawn, as it stands at the top. One at the bottom is
         // moved down as a whole: the session for everything that draws through it, the
@@ -4412,16 +4474,105 @@ impl FenceChrome {
         let chevron_a = chevron_shown * title_a;
         let box_r = TitleDeco::chevron_box(width, title_h);
         // A row at the bottom opens the fence upward: ChevronDown (E70D) through the same
-        // half turn, so it points up once rolled and down, where it rolls to, while open.
-        let glyph = if style.title_below {
-            "\u{E70D}"
-        } else {
-            "\u{E70E}"
+        // half turn, so it points up once rolled and down, where it rolls to, while open. A
+        // docked fence rolls to its edge of the screen: ChevronLeft or ChevronRight.
+        let glyph = match style.dock {
+            Some(pecofence_core::HorizontalAnchor::Right) => "\u{E76C}",
+            Some(pecofence_core::HorizontalAnchor::Left) => "\u{E76B}",
+            None if style.title_below => "\u{E70D}",
+            None => "\u{E70E}",
         };
         self.draw_chevron(
             session, &backdrop, theme, scale, opacity, style.tint, box_r, glyph, chevron_a, state,
             roll_t,
         )
+    }
+
+    /// How high `name` is from top to bottom (DIPs), and as it is drawn: with a hair space after
+    /// each upright character, which else stand on each other without any.
+    fn strip_text(&self, name: &str) -> (f32, String) {
+        let mut text = String::new();
+        for c in name.trim().chars() {
+            text.push(c);
+            if c >= '\u{2E80}' {
+                text.push('\u{200A}');
+            }
+        }
+        let fonts = self.title_fonts.borrow();
+        let h = TextLayout::new(&text, &fonts.strip, DOCK_STRIP_W, 10_000.0)
+            .map_or(0.0, |l| l.metrics().height);
+        (h, text)
+    }
+
+    /// Height (DIPs) of the strip of a docked fence named `name`.
+    pub fn strip_height(&self, name: &str) -> f32 {
+        let (text, _) = self.strip_text(name);
+        (text + 2.0 * DOCK_STRIP_PAD)
+            .ceil()
+            .clamp(*DOCK_STRIP_H.start(), *DOCK_STRIP_H.end())
+    }
+
+    /// The strip of a docked fence over its plate: the name from top to bottom, cut with an
+    /// ellipsis where it does not fit, or a grip line for a fence without one. The strip of
+    /// the open fence is filled as the tab on show is, one under the pointer as a title row.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_strip(
+        &self,
+        session: &DrawingSession<'_>,
+        backdrop: &Backdrop<'_>,
+        theme: &Theme,
+        scale: f32,
+        (width, height): (f32, f32),
+        name: &str,
+        opacity: f32,
+        style: FenceStyle,
+        strip: StripLook,
+        hover: f32,
+    ) -> Result<()> {
+        let fill = if strip.open {
+            theme.tab_active_fill
+        } else {
+            with_alpha(theme.subtle_hover, hover.clamp(0.0, 1.0))
+        };
+        if theme.liquid_glass && style.tint.is_none() {
+            // Clear glass this narrow has nothing to show but its rim: a light wash is its body.
+            let wash = with_alpha(theme.tab_active_fill, STRIP_WASH * opacity);
+            let body = session.create_solid_brush(wash)?;
+            session.fill_rect(&Rect::from_xywh(0.0, 0.0, width, height), &body);
+        }
+        let pill = Rect::from_xywh(2.0, 2.0, width - 4.0, (height - 4.0).max(0.0));
+        let brush = session.create_solid_brush(fill)?;
+        session.fill_rounded_rect(
+            &RoundedRect::uniform(pill, header_control_radius(theme, pill)),
+            &brush,
+        );
+        let area = Rect::from_xywh(0.0, DOCK_STRIP_PAD, width, height - 2.0 * DOCK_STRIP_PAD);
+        let foreground = header_foreground(backdrop, theme, 11, area, scale, opacity, style.tint);
+        let ink = style
+            .title_color
+            .unwrap_or_else(|| foreground.title_ink(foreground.text_primary));
+        let text = session.create_solid_brush(ink)?;
+        let name = name.trim();
+        if name.is_empty() {
+            let (w, h) = (3.0, 28.0);
+            let line = Rect::from_xywh((width - w) * 0.5, (height - h) * 0.5, w, h);
+            session.fill_rounded_rect(&RoundedRect::uniform(line, w * 0.5), &text);
+            return Ok(());
+        }
+        let (mut h, mut shown) = self.strip_text(name);
+        let mut kept: Vec<char> = name.chars().collect();
+        while h > area.height() + 0.5 && kept.pop().is_some() {
+            (h, shown) = self.strip_text(&(kept.iter().collect::<String>() + "…"));
+        }
+        let legible = if theme.text_halo {
+            Some(Legible::new(session)?)
+        } else {
+            None
+        };
+        let fx = legible.as_ref().map(|l| l.fx(theme, ink, 1.0, false));
+        let format = &self.title_fonts.borrow().strip;
+        self.draw_caption(session, &shown, format, &area, &text, fx);
+        Ok(())
     }
 
     /// The lock glyph of a locked fence in its slot `box_r` at opacity `alpha`, in the

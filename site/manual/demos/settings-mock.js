@@ -24,6 +24,7 @@
         edit: svg('0 0 10 10', `<path d="M6.9 1.4 8.6 3.1 3.3 8.4 1.2 8.8l.4-2.1zM5.9 2.4l1.7 1.7" ${stroke} stroke-width="1"/>`),
         min: svg('0 0 10 10', `<path d="M.5 5h9" ${stroke} stroke-width="1"/>`),
         max: svg('0 0 10 10', `<rect x="1" y="1" width="8" height="8" rx="1" ${stroke} stroke-width="1"/>`),
+        check: svg('0 0 10 10', `<path d="m2 5.2 2 2 4-4.3" ${stroke} stroke-width="1.3"/>`),
         close: svg('0 0 10 10', `<path d="m1 1 8 8M9 1 1 9" ${stroke} stroke-width="1"/>`),
         info: svg('0 0 12 12', `<circle cx="6" cy="6" r="5" ${stroke} stroke-width="1"/><path d="M6 5.5v3" ${stroke} stroke-width="1.1"/><circle cx="6" cy="3.6" r=".7" fill="currentColor"/>`),
         ok: svg('0 0 12 12', '<circle cx="6" cy="6" r="6" fill="#0f7b0f"/><path d="m3.4 6.2 1.7 1.7 3.5-3.6" fill="none" ' +
@@ -152,15 +153,15 @@
     // ---------- page content ----------
 
     function page(w, key) {
-        const pg = { w, key, n: el('div', 'set-page', w.main), blocks: [], scroll: 0, enter: 1 };
+        const pg = { w, key, n: el('div', 'set-page', w.main), blocks: [], scroll: 0, enter: 1, x: CARD_X };
         pg.cardW = w.mainW - CARD_X - CARD_R;
         w.pages[key] = pg;
         return pg;
     }
 
     function block(pg, cls, h, gap) {
-        const b = { pg, n: el('div', cls, pg.n), h, gap, y: 0, on: true, ctrls: [] };
-        size(b.n, pg.cardW, h);
+        const b = { pg, n: el('div', cls, pg.n), x: pg.x, w: pg.cardW, h, gap, y: 0, on: true, ctrls: [] };
+        size(b.n, b.w, h);
         pg.blocks.push(b);
         return b;
     }
@@ -182,7 +183,7 @@
     // title, as the page keeps it: data, a state, a list's own text.
     // `textW` keeps the text clear of the controls on the right.
     function card(pg, { ic, t, s, keep = false, h = 40, textW = 190, indent = 0, gap = 3 }) {
-        const b = block(pg, 'set-card', h, gap);
+        const b = block(pg, 'set-card' + (pg.list ? ' set-narrow' : ''), h, gap);
         const x0 = ic ? 34 : 12 + indent;
         b.x0 = x0;
         b.textW = textW;
@@ -215,19 +216,21 @@
     function placePage(pg) {
         pg.n.style.transform = `translateY(${(8 * (1 - pg.enter) - pg.scroll).toFixed(2)}px)`;
         pg.n.style.opacity = pg.enter;
+        if (pg.list) put(pg.list.n, CARD_X, Math.max(LIST_Y, pg.scroll + 12));   // it stays while the settings scroll
     }
 
     // Card text ends where a control on its line starts (8 px before a switch or button), so a longer
     // translation ellipsizes there instead of running under the control.
     const FIT = ['set-tg', 'set-btn', 'set-sel', 'set-inp', 'set-ibtn', 'set-sl'], GAP = { 'set-tg': 8, 'set-btn': 8, 'set-sl': 8 };
     function fitText(b) {
+        if (b.flows) return flowText(b);
         for (const n of [b.t, b.s]) {
             if (!n) continue;
             const top = parseFloat(n.style.top) || 0, bottom = top + 15;
-            let lim = b.textW, room = b.pg.cardW - b.x0 - 6;   // room: to the card's edge or a control on the line
+            let lim = b.textW, room = b.w - b.x0 - 6;   // room: to the card's edge or a control on the line
             for (const c of b.ctrls) {
                 if (!FIT.some(k => c.n.classList.contains(k)) || c.top >= bottom || c.top + c.h <= top) continue;
-                const x = c.left != null ? c.left : b.pg.cardW - c.right - c.w;
+                const x = c.left != null ? c.left : b.w - c.right - c.w;
                 if (x > b.x0) room = Math.min(room, x - b.x0 - (GAP[c.n.classList[0]] || 0));
             }
             lim = Math.min(lim, room);
@@ -242,16 +245,54 @@
         }
     }
 
+    // Beside the list of the 栅栏 page the text of a card breaks into lines and the card grows with
+    // it, as on the page; the info mark follows the title's last word.
+    function flowText(b) {
+        const line = b.s && b.s.style.display !== 'none';
+        if (!b.word) {   // a list gives way to the title's longest word
+            if (b.info) {   // the mark's room, kept on the line of the title's last word (or Chinese character)
+                const s = b.t.textContent, at = s.charCodeAt(s.length - 1) > 0x2e80 ? s.length - 1 : s.lastIndexOf(' ') + 1;
+                b.t.textContent = s.slice(0, at);
+                b.end = el('span', 'set-end', el('span', 'set-last', b.t, s.slice(at)));
+            }
+            b.t.style.width = b.t.style.maxWidth = 'min-content';
+            b.word = Math.max(b.t.offsetWidth + 2, b.s ? 78 : 0);
+            const c = b.ctrls[0], short = b.word - (b.w - b.x0 - c.right - c.w - 8);
+            if (short > 0 && c.n.classList.contains('set-sel')) size(c.n, c.w = Math.max(64, c.w - short), c.h);
+        }
+        const width = Math.max(40, b.w - b.x0 - Math.max(0, ...b.ctrls.map(c => c.right + c.w + 8)));
+        const key = width + (line ? '+' : '');
+        if (b.flowed === key || !natW(b.t)) return;
+        b.flowed = key;
+        b.t.style.width = b.t.style.maxWidth = width + 'px';
+        const th = b.t.offsetHeight;
+        let h = th;
+        if (line) {
+            b.s.style.width = width + 'px';
+            h += b.s.offsetHeight;
+        }
+        b.h = Math.max(40, h + 14);
+        size(b.n, b.w, b.h);
+        const top = (b.h - h) / 2;
+        b.t.style.top = top + 'px';
+        if (line) b.s.style.top = top + th + 'px';
+        b.n.querySelector('.set-ic').style.top = b.h / 2 - 6.5 + 'px';
+        b.ctrls.forEach(c => { c.top = (b.h - c.h) / 2; c.n.style.top = c.top + 'px'; });
+        if (b.info) {
+            Object.assign(b.info.style, { left: b.x0 + b.end.offsetLeft + 3 + 'px', top: top + th - 13 + 'px' });
+        }
+    }
+
     // Lays out the page's visible blocks top to bottom (from y0) and applies scroll + page-in.
-    // Every block sits CARD_X from the page's left edge (the only horizontal offset: settings.css
-    // gives blocks no left of their own), which is what rect / at / box assume.
+    // Every block sits b.x from the page's left edge (CARD_X, or beside the list of the 栅栏 page; the
+    // only horizontal offset: settings.css gives blocks no left of their own), as rect / at / box assume.
     function stack(pg, y0 = 8) {
         let y = y0;
         for (const b of pg.blocks) {
             if (!show(b.n, b.on)) continue;
             b.y = y;
             if (b.x0 != null) fitText(b);
-            put(b.n, CARD_X, y);
+            put(b.n, b.x, y);
             y += b.h + b.gap;
         }
         placePage(pg);
@@ -320,7 +361,7 @@
 
     // Page coordinates of a control, and its stage centre.
     const rect = c => ({
-        x: CARD_X + (c.left != null ? c.left : c.b.pg.cardW - c.right - c.w),
+        x: c.b.x + (c.left != null ? c.left : c.b.w - c.right - c.w),
         y: c.b.y + c.top,
         w: c.w,
         h: c.h,
@@ -468,6 +509,7 @@
             const help = el('div', 'set-s', style.n, T('主题文件放在 themes 文件夹里，文件保存后栅栏立即更新'));
             Object.assign(help.style, { left: '34px', top: ROW + 28 + 'px', width: g.cardW - 34 - 12 + 'px' });
         }
+        select(card(g, { ic: '\uE739', t: '栅栏圆角', s: '选“直角”后，所有栅栏的四角都是直角，换主题也不变', textW: g.cardW - sw - 60 }), '跟随主题', sw);
         select(card(g, { ic: '\uE7A1', t: '颜色模式', textW: 120 }), '跟随 Windows 模式', sw);
         select(card(g, { ic: '\uE8D3', t: '文字颜色', s: '图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：每个栅栏按它背后壁纸的明暗选深色或浅色', textW: g.cardW - sw - 60 }), '自动', sw);
         select(card(g, { ic: '\uE8E4', t: '标题对齐', textW: 120 }), '左对齐', sw);
@@ -487,6 +529,108 @@
             c.n.classList.toggle('on', i === on);
             c.n.classList.toggle('hot', hover && over(c, p));
         });
+    }
+
+    // ---------- the 栅栏 page (top of it) ----------
+
+    // The fences as a list beside the settings of the picked one (.fence-split): 所有栅栏 with their
+    // number, then a row per fence with a check box, the glyph of its kind, its name and a dot in its
+    // 色调. What is put on the page after it goes into the column beside it.
+    const LIST_Y = 44, LIST_W = 100, LIST_ROW = 22;
+    function fenceList(pg, names) {
+        const l = pg.list = { pg, n: el('div', 'set-fl', pg.n), rows: {} };
+        const row = (name, glyph, y) => {
+            const n = el('div', 'set-fl-i', l.n);
+            n.style.top = y + 'px';
+            el('span', 'set-fl-box', n).innerHTML = ICON.check;
+            el('span', 'set-ic', n, glyph);
+            l.rows[name] = { n, y, name: el('span', 'set-fl-t', n, T(name)), dot: el('span', 'set-fl-dot', n) };
+        };
+        row('所有栅栏', '\uE8A9', 4);
+        el('span', 'set-fl-n', l.rows['所有栅栏'].n, String(names.length));
+        names.forEach((name, i) => row(name, name === '桌面' ? '\uE7F4' : '\uE71D', 35 + i * LIST_ROW));
+        el('div', 'set-fl-hr', l.n);
+        size(l.n, LIST_W, 37 + names.length * LIST_ROW);
+        const foot = el('div', 'set-s set-fl-foot', l.n, T('点方框可以一起选几个'));
+        foot.style.top = 42 + names.length * LIST_ROW + 'px';
+        pg.x += LIST_W + 8;
+        pg.cardW -= LIST_W + 8;
+        return l;
+    }
+    // Stage centre of a fence's row (the list as it stands before the settings are scrolled).
+    const listAt = (l, name) => {
+        const w = l.pg.w;
+        return { x: w.x + w.navW + CARD_X + 60, y: w.y + TITLE_H + LIST_Y + l.rows[name].y + LIST_ROW / 2 - 1 };
+    };
+    // picked: the fence that is edited; tints: { name: hex }.
+    function drawList(l, picked, tints = {}) {
+        for (const [name, o] of Object.entries(l.rows)) {
+            o.n.classList.toggle('sel', name === picked);
+            if (show(o.dot, !!tints[name])) o.dot.style.background = '#' + tints[name];
+        }
+    }
+
+    // 色调 (fence_options.rs TINT_PALETTE), with the swatch for a colour of one's own as the second.
+    const TINTS = [null, 'own', 'E74856', 'F7630C', 'FFB900', '10893E', '00B7C3', '0078D4', '8764B8', 'E3008C', '7A7574'];
+    const OPACITIES = ['全透明', '更透明', '默认', '更厚实'], SIZES = ['小', '标准', '大', '特大'];
+    const TITLE_MODES = ['跟随常规设置', '始终显示', '鼠标悬停时显示', '不显示'];
+    const OPACITY_NOTE = '全透明：平时不显示玻璃，鼠标悬停时显示；收起后只留标题，鼠标移上去才显示玻璃。更透明：底色更淡。更厚实：多一层底色';
+
+    // The list and the first settings, down to 显示标题栏. Draw it with drawFences before the
+    // blocks are laid out: some rows come and go with what is chosen.
+    function fencesPage(w, names) {
+        const f = page(w, 'fences');
+        header(f, '栅栏');
+        const list = fenceList(f, names);
+        const row = o => {
+            const b = card(f, o);
+            b.flows = true;
+            return b;
+        };
+        // As wide as its longest option, like a real one.
+        const pick = (b, options, now) => {
+            const c = select(b, now, 72);
+            const w = Math.max(...options.map(o => { c.v.textContent = T(o); return natW(c.v); }));
+            c.v.textContent = T(now);
+            return grow(c, Math.min(120, Math.ceil(w) + 28));
+        };
+        const r = { f, list };
+        r.name = input(row({ ic: '\uE8AC', t: '栅栏名称' }), '', 98);
+        drawToggle(toggle(row({ ic: '\uE745', t: '自动高度', s: '高度跟随内容行数，内容增减时平滑过渡' })), false);
+        h3(f, '外观');
+        r.opacity = pick(row({ ic: '\uE744', t: '不透明度', s: OPACITY_NOTE }), OPACITIES, '默认');
+        r.stays = row({ ic: '\uE962', t: '鼠标移入时保持透明',
+            s: '鼠标移到栅栏上时，玻璃和隐藏着的标题栏都不出现。按住标题栏原来的位置仍可拖动栅栏，拖动边缘仍可调整大小' });
+        drawToggle(toggle(r.stays), false);
+        // the swatches are a line of their own under the text
+        const tint = card(f, { ic: '\uE790', t: '色调', s: '给玻璃染上一层颜色，标签页的色条随之变化', h: 56 });
+        tint.t.style.top = '8px';
+        tint.n.querySelector('.set-ic').style.top = '9px';
+        r.tints = TINTS.map((hex, i) => {
+            const c = ctrl(tint, 'set-sw' + (hex ? hex === 'own' ? ' own' : '' : ' none'), 15, 15, { left: 12 + i * Math.min(19, (f.cardW - 39) / (TINTS.length - 1)), top: 31, label: null });
+            if (hex && hex !== 'own') c.n.style.background = '#' + hex;
+            c.hex = hex;
+            return c;
+        });
+        r.titleOnly = row({ ic: '\uE737', t: '只给标题栏上色', s: '关闭后，整个栅栏都会染上色调' });
+        r.titleOnlyTog = toggle(r.titleOnly);
+        r.titleColor = row({ ic: '\uE8D2', t: '标题颜色', s: '要跟随色调，请先选一种色调', keep: true });
+        pick(r.titleColor, ['跟随主题', '跟随色调', '白色', '黑色'], '跟随主题');
+        r.titleSize = pick(row({ ic: '\uE8E9', t: '标题字号', s: '栅栏标题和标签页文字的大小' }), SIZES, '标准');
+        r.titleMode = pick(row({ ic: '\uE737', t: '显示标题栏', s: '鼠标悬停时显示：平时隐藏标题栏，鼠标移到栅栏上才出现。不显示：栅栏没有标题栏，按住上边缘可以拖动栅栏；标签页排在顶部时，鼠标移上去仍会出现' }), TITLE_MODES, TITLE_MODES[0]);
+        return r;
+    }
+    // 鼠标移入时保持透明 shows with 全透明 only, 只给标题栏上色 with a 色调 only. The line of 标题颜色 is
+    // the reason why 跟随色调 is greyed for a fence without a 色调: with one the title stands alone.
+    function drawFences(r, { picked, tint = null, titleOnly = false, transparent = false }) {
+        drawList(r.list, picked, { [picked]: tint });
+        drawInput(r.name, T(picked), false, 0);
+        r.stays.on = transparent;
+        r.titleOnly.on = !!tint;
+        r.tints.forEach(c => c.n.classList.toggle('on', c.hex === tint));
+        drawToggle(r.titleOnlyTog, titleOnly);
+        show(r.titleColor.s, !tint);
+        stack(r.f);
     }
 
     // Typed text: one character every `step` seconds from a; with `within`, faster when needed so
@@ -511,6 +655,6 @@
     window.SM = {
         TITLE_H, CARD_X, ICON, win, navAt, drawNav, page, header, h3, card, block, stack, ctrl, select, button,
         input, toggle, slider, iconButton, rect, at, box, over, drawSelect, drawButton, drawInput, drawToggle, popup,
-        drawPopup, popRow, drawToast, typed, generalPage, drawTiles, natW, grow, switchAt, dateTime,
+        drawPopup, popRow, drawToast, typed, generalPage, drawTiles, fencesPage, drawFences, listAt, OPACITIES, SIZES, TITLE_MODES, natW, grow, switchAt, dateTime,
     };
 })();

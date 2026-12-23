@@ -442,8 +442,9 @@ impl App {
             let pushed = self.ctx.behavior.pushed.borrow();
             for (&id, w) in &self.fences {
                 let hwnd = w.hwnd();
-                // 像桌面一样排列 lies under the others: it neither pushes nor is pushed.
-                if w.is_desktop_arranged() {
+                // 像桌面一样排列 lies under the others: it neither pushes nor is pushed. Nor does a
+                // docked fence, which opens over them from the edge of the screen.
+                if w.is_desktop_arranged() || w.dock().is_some() {
                     continue;
                 }
                 let Some((title_h, rest_h)) = w.resting_heights_px() else {
@@ -723,7 +724,7 @@ impl App {
         }
         let (rect, row_bottom, choose, held) = match self.fences.get(&id) {
             Some(w) => {
-                let mut rect = self.ctx.behavior.resting_rect(w.hwnd(), rect);
+                let mut rect = w.layout_rect(self.ctx.behavior.resting_rect(w.hwnd(), rect));
                 // Open, but a roll or height animation is still in flight (a move, a snap or a
                 // save in those few frames): the height it ends at, never a passing one.
                 if !rolled && let Some((h, upward)) = w.animation_end_height_px() {
@@ -767,7 +768,7 @@ impl App {
                 }
                 let choose = rolled
                     && w.rolled_at_rest()
-                    && self.state.fence(id).is_some_and(|f| f.expand_upward);
+                    && self.state.fence(id).is_some_and(|f| f.opens_upward());
                 (rect, w.row_at_bottom(), choose, held)
             }
             None => (rect, false, false, None),

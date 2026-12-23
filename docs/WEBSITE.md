@@ -13,7 +13,7 @@ The product page at <https://pecofence.jiang.jp> is a static site generated from
 | `site/partials/header.html`, `footer.html` | The header (manual and GitHub links, language picker, download button) and footer, shared by the home page and the manual |
 | `site/assets/base.css` | Tokens, header and footer styles, shared by the home page and the manual |
 | `site/assets/site.css`, `site.js`, `mark.svg` | The home page's styles; the hero trailer's play control, accessible feature tabs and their animations, AI prompt and install command copy buttons, language picker (`site.js` runs on the manual too) and favicon |
-| `site/assets/*.mp4`, `*.jpg`, `panel-*.png`, `wallpaper.jpg` | The 30-second trailer (`promo.mp4`, v3; `--promo-only` re-exports just it and its poster), thirteen feature clips, posters, the three hero fences and the wallpaper, exported by `scripts/make-site-media.py` from the local promo project; the clips and posters of search, dialog jump, smart fences, virtual desktops, loose icons, Ctrl+Z and the tools block come from caption-free renders of their manual lessons (`--lessons-only` re-exports just those, `--lessons-only smart tools` only the ones named) |
+| `site/assets/*.mp4`, `*.jpg`, `panel-*.png`, `wallpaper.jpg` | The 30-second trailer (`promo.mp4`, v3; `--promo-only` re-exports just it and its poster), thirteen feature clips, posters, the three hero fences and the wallpaper, exported by `scripts/make-site-media.py` from the local promo project; the clips of making a fence, hiding and sorting rules and the clips and posters of search, dialog jump, smart fences, virtual desktops, loose icons, Ctrl+Z and the tools block come from caption-free renders of their manual lessons (`--lessons-only` re-exports just those, `--lessons-only smart tools` only the ones named); `peek.mp4` and `peek.jpg` were recorded with 0.5.7 on a test box, and the script leaves them alone |
 | `site/assets/showcase-wallpaper.jpg` | The hero's backdrop: the original wallpaper from the revision-2 Store scene |
 | `site/i18n/<language>.json` | Copy for each language; `en.json` is the source and every other file must have the same keys |
 | `site/site.json` | Domain, repository URL and the language list |
@@ -58,10 +58,10 @@ in three rows of four; narrower screens scroll them sideways. Each one plays the
 language (an iframe of `manual/?only=<lesson>&embed`, `FEATURE_LESSONS` in
 `build-site.py`), loaded the first time its tab opens; it plays while in view, has
 its own play / pause button and links to the lesson's steps. With JavaScript disabled
-all twelve recordings appear with native video controls instead. Five of their covers
-come from the revision-2 desktop, Peek, tabs, automatic sorting and folder scenes; the
-hide/show cover remains a frame from its existing recording, and the covers of search, dialog
-jump and the four newest cards are frames of their manual lessons.
+all twelve recordings appear with native video controls instead. Four of their covers
+come from the revision-2 desktop, tabs, automatic sorting and folder scenes; the Peek cover is
+a screenshot of 0.5.7, and the covers of hide/show, search, dialog jump and the four newest
+cards are frames of their manual lessons.
 
 Below the gallery, the tools block (`#tools`) shows the manual's tools lesson the way a gallery card
 does (`manual/?only=tools&embed`: Settings › Tools with the plugin store, a To-do and a Weather plugin
@@ -236,7 +236,8 @@ app: check behaviour and UI strings against the code (`crates/app/src/app/menus.
 ## Refreshing media
 
 `uv run --with pillow python scripts/make-site-media.py` regenerates the clips, posters, panels and
-wallpaper from `extras/pecofence-promo/public/`, which is a local, ignored directory.
+wallpaper from `extras/pecofence-promo/public/`, which is a local, ignored directory. A file whose
+source is not on the computer stays as it is, and the script prints a line that names both.
 Revision-2 scene captures and original wallpaper under `.cache/store-v2/` supply the
 current hero backdrop and feature covers. Add `--stills-only` to update only these images
 without re-encoding the unchanged videos.

@@ -670,6 +670,12 @@ impl GpuGlass {
         result
     }
 
+    /// Begins with the inks `other` has picked: near the threshold a glass keeps the ink it has,
+    /// so the same place drawn by a new one could get the other.
+    pub fn take_inks(&mut self, other: &Self) {
+        self.text_inks.clone_from(&other.text_inks);
+    }
+
     pub fn control_foreground(
         &mut self,
         key: u128,

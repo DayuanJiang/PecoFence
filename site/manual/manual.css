@@ -388,7 +388,18 @@ main > .lesson:first-child { border-top: 0 }
     color: rgba(27, 33, 51, .72);
 }
 
-.f-chev svg { position: static; width: 14px; height: 14px }
+.f-view {
+    right: 36px;
+    top: 2px;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    display: grid;
+    place-items: center;
+    color: rgba(27, 33, 51, .72);
+}
+
+.f-chev svg, .f-view svg { position: static; width: 14px; height: 14px }
 .f-chev.hot { background: rgba(255, 255, 255, .5) }
 
 .f-name {

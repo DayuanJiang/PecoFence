@@ -62,6 +62,9 @@ pub(super) fn on_showwindow(
             v.queue.push(Command::ToolShownChanged);
         }
         v.web_shown(wparam != 0);
+        if v.dock.is_some() {
+            v.queue.push(Command::DockedShown);
+        }
         // A clock hidden for a while shows the time now, not the one from when it went.
         if wparam != 0 && v.clock.is_some() && !v.rolled_up {
             let _ = v.redraw_content();
@@ -184,11 +187,12 @@ pub(super) fn on_app_tab_rail(
     let rail = view
         .try_borrow()
         .ok()
-        // -1: a fence arranged like the desktop (像桌面一样排列) takes no merge. One that shows a
+        // -1: a fence arranged like the desktop (像桌面一样排列) takes no merge, nor does the
+        // strip of a docked one. One that shows a
         // tool does: the fence dropped on its title row becomes a tab beside the tool.
         .and_then(|g| {
             g.as_ref().map(|v| {
-                if v.bare() {
+                if v.bare() || v.strip_shows() {
                     -1
                 } else if v.title_below() {
                     TAB_RAIL_ROW_BELOW

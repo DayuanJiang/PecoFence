@@ -76,6 +76,9 @@
         placeFence(r.F, F0.x, F0.y, F0.w, lerp(F0.h, ROLLED_H, roll));
         r.F.body.style.opacity = 1 - roll;
 
+        // no view button from the roll-up until the pointer moves in the fence kept open again
+        r.F.still = t >= DBL[1] && t < 8.6;
+
         // title row: hover pill, rolled count, chevron (always shown while rolled or rolling)
         const hover = spanFade(t, r.titleHover);
         r.F.pill.style.opacity = hover;

@@ -61,6 +61,7 @@ mod busy;
 mod desktop_import;
 mod desktop_menu;
 mod dnd;
+mod dock;
 mod everything_setup;
 mod ext_rule;
 mod feedback;
@@ -166,6 +167,8 @@ const TIMER_PEEK_FOCUS_RETRY: usize = 49;
 /// The longest the Peek's covered fences wait for the frame clock before they are raised
 /// (`App::peek_raise_overdue`).
 const TIMER_PEEK_RAISE: usize = 79;
+/// Another look whether a program fills the screen (`App::show_dock_edges`).
+const TIMER_DOCK_EDGES: usize = 187;
 /// The Peek has shown: its search box is made ahead of the first letter (`prepare_peek_search`).
 const TIMER_PEEK_SEARCH_READY: usize = 132;
 /// Low-frequency safety net for changes that did not produce a wallpaper notification.
@@ -926,6 +929,13 @@ pub struct App {
     /// The auto-height fence whose window is as tall as a room for dragged icons made it
     /// (`follow_drop_room`): that height is not in the layout.
     drop_room_height: Option<FenceId>,
+    /// `set_fence_dock` sent these fences on their way (`dock_arrived`).
+    docking: HashSet<FenceId>,
+    /// Fences dragged off the side edge they were docked at: which edge, the open rect there and
+    /// whether they were rolled up, for Ctrl+Z.
+    undocked: HashMap<FenceId, (pecofence_core::HorizontalAnchor, RECT, bool)>,
+    /// What notices the pointer at the edge over the strip of a docked fence (`dock.rs`).
+    dock_edges: HashMap<FenceId, (RECT, crate::edge_strip::EdgeStrip)>,
     /// Animation runs and slow commands since the last `activity` line; see `log_memory`.
     activity: Activity,
     /// GitHub #241: the processor time of the last minute, for the busy line (`check_busy`).
@@ -1265,6 +1275,8 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::ResumeHoverFront(_)
             | Command::EndHoverRaise(_)
             | Command::EndHoverFront(_)
+            | Command::DockEdgeRested(_)
+            | Command::DockedShown
             | Command::ZoomEnded(_)
             | Command::DropRoomResized(_)
             | Command::FirstRowsDrawn(..)
@@ -2366,6 +2378,14 @@ impl App {
                                         app.prepare_peek_search();
                                     }
                                 }
+                                TIMER_DOCK_EDGES => {
+                                    window::kill_timer(hwnd, TIMER_DOCK_EDGES);
+                                    if let Ok(guard) = cell.try_borrow()
+                                        && let Some(app) = guard.as_ref()
+                                    {
+                                        app.show_dock_edges();
+                                    }
+                                }
                                 TIMER_PEEK_RAISE => {
                                     window::kill_timer(hwnd, TIMER_PEEK_RAISE);
                                     // Borrowed (a modal loop): the frame clock's beat raises
@@ -2507,6 +2527,9 @@ impl App {
                                     // covered by a maximised window. Its clock keeps ticking, but
                                     // visual effects pause until the fence is visible again.
                                     app.sync_web_occlusion();
+                                    app.show_dock_edges();
+                                    // (A program goes full screen only after that.)
+                                    window::set_timer(hwnd, TIMER_DOCK_EDGES, 1500);
                                     app.name_wait_front(HWND(lparam as *mut core::ffi::c_void));
                                     app.notices_below(HWND(lparam as *mut core::ffi::c_void));
                                     app.watch_typed_filter();
@@ -2916,6 +2939,7 @@ impl App {
                 defer_backdrop: std::cell::Cell::new(false),
                 frame_positions: std::cell::RefCell::new(None),
                 roll_quick: std::cell::Cell::new(false),
+                dock_open: std::cell::Cell::new(None),
                 roll_title_left: std::cell::Cell::new(None),
                 opening: std::cell::Cell::new(0),
                 opening_since: std::cell::Cell::new(None),
@@ -3175,6 +3199,9 @@ impl App {
             last_display_change: None,
             placing_layout: false,
             drop_room_height: None,
+            docking: HashSet::new(),
+            undocked: HashMap::new(),
+            dock_edges: HashMap::new(),
             activity: Activity::default(),
             busy: busy::BusyWatch::default(),
             cut_items: HashSet::new(),
@@ -4375,11 +4402,6 @@ impl App {
                 if let Some(w) = self.fences.get(&fence) {
                     w.redraw_after_move();
                 }
-                let (rolled, expanded) = self
-                    .fences
-                    .get(&fence)
-                    .map(|w| (w.is_rolled(), w.expanded_height_px()))
-                    .unwrap_or((false, rect.bottom - rect.top));
                 let saved = |s: &crate::state::AppState| {
                     s.fence(fence).map(|f| {
                         let r = s.fence_px_rect(f);
@@ -4393,6 +4415,12 @@ impl App {
                     })
                 };
                 let before = saved(&self.state);
+                let rect = self.dock_follows_drop(fence, rect);
+                let (rolled, expanded) = self
+                    .fences
+                    .get(&fence)
+                    .map(|w| (w.is_rolled(), w.expanded_height_px()))
+                    .unwrap_or((false, rect.bottom - rect.top));
                 self.record_bounds(fence, rect, rolled, expanded, "user");
                 // A move or resize (a roll keeps the expanded rect): Ctrl+Z puts it back.
                 if let Some((before, side)) = before
@@ -4407,6 +4435,10 @@ impl App {
                 // Another fence moved or resized: the desktop-arranged one flows around it.
                 self.arrange_desktop_fence();
                 self.sync_light();
+                self.dock_arrived(fence);
+                if self.docked_at(fence).is_some() || self.dock_edges.contains_key(&fence) {
+                    self.arrange_strips();
+                }
             }
             Command::ToolShownChanged => {
                 self.sync_light();
@@ -5100,16 +5132,24 @@ impl App {
                 }
             }
             Command::RaiseForHover(hwnd) => {
-                let above_windows = self.can_raise_hover_front(hwnd);
+                let beside = (self.can_raise_hover_front(hwnd)).then(|| self.strips_beside(hwnd));
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
-                    a.raise_for_hover(hwnd, above_windows);
+                    a.raise_for_hover(hwnd, beside.as_deref());
                 }
             }
             Command::ResumeHoverFront(hwnd) => {
-                if self.can_raise_hover_front(hwnd)
-                    && let Some(a) = self.anchor.borrow_mut().as_mut()
-                {
-                    a.raise_hover_front(hwnd);
+                if self.can_raise_hover_front(hwnd) {
+                    let beside = self.strips_beside(hwnd);
+                    if let Some(a) = self.anchor.borrow_mut().as_mut() {
+                        a.raise_hover_front(hwnd, &beside);
+                    }
+                }
+            }
+            Command::DockEdgeRested(fence) => self.dock_edge_rested(fence),
+            Command::DockedShown => {
+                self.show_dock_edges();
+                for w in self.fences.values() {
+                    w.sync_strip();
                 }
             }
             Command::ZoomEnded(fence) => self.apply_auto_height(fence),
