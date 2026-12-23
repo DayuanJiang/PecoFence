@@ -746,7 +746,9 @@ mod tests {
                         .unwrap();
                     // The shadow is a stretched mask at 150 %: a step of rounding may differ.
                     let copied = copy_target.read_pixels().unwrap();
-                    let off = (copied.iter().zip(&as_drawn)).map(|(a, b)| a.abs_diff(*b)).max();
+                    let off = (copied.iter().zip(&as_drawn))
+                        .map(|(a, b)| a.abs_diff(*b))
+                        .max();
                     assert!(off <= Some(1), "at {x}, {y}, zoom {zoom}: {off:?}");
                 }
             }

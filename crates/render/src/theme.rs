@@ -228,14 +228,14 @@ const INK_KEEP_LIGHT: f32 = 0.62;
 const INK_NEUTRAL: f32 = 0.56;
 /// That is the plate's mean, and a name stands on one part of it: on a plate that is bright and
 /// dark, the dark text of a bright mean could not be read on the dark part (a wallpaper's trees,
-/// 1.0 to 1.4 : 1). So dark text that has less than this on the darkest part of the plate gives
+/// 1.0 to 1.4 : 1). So dark text that has less than 4.5 : 1 on the darkest part of the plate gives
 /// way to light text, where that reads better on the brightest part: its shadow leaves about
 /// `SHADOWED` of the light there. A part is `HARD_PART` of the plate's 256 samples, about what
 /// one name covers in a small fence (with 12, the trees under two names of ten did not count).
-/// The same steps as above keep a fence from switching to and fro: the bar and the lead for a
-/// fence with dark text, with light text, and for one that has not picked yet.
+/// So that a fence does not switch to and fro: dark text gives way where light text is better by
+/// a quarter, and a fence with light text takes dark text again where that reads everywhere.
 const HARD_KEEP_DARK: (f32, f32) = (4.5, 1.25);
-const HARD_KEEP_LIGHT: (f32, f32) = (5.6, 0.8);
+const HARD_KEEP_LIGHT: (f32, f32) = (5.6, 0.0);
 const HARD_NEUTRAL: (f32, f32) = (4.5, 1.0);
 const HARD_PART: usize = 4;
 const SHADOWED: f32 = 0.55;

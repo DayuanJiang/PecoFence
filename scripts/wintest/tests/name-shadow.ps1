@@ -8,7 +8,7 @@
 #      a theme file's textHalo is drawn as it says.
 #   F  Fluent in light and in dark mode over the same places; a fully transparent fence.
 #   --var Part=...    default GF
-#   --var Scale=150   at 150 %, run by tests/free-placement.sh --part A --steps name-shadow.ps1
+#   --var Scale=150   at 150 %, run by tests/free-placement.sh --part GF --steps name-shadow.ps1
 if (-not $Part) { $Part = 'GF' }
 trap { PfTrap $_; continue }
 Add-Type -ReferencedAssemblies System.Drawing @'
