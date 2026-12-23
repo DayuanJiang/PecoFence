@@ -71,18 +71,13 @@ Shot 'a2-fence-menu-new-note'
 Check 'A2 the same message and 重试' ($ok -and $t -match '连不上插件商店' -and $t -match '便签' -and $b -match '重试') "list: $t ; buttons: $b"
 PageClose
 
-Case 'A 新建小工具 › 更多插件… in the tray menu'
-$m = TrayOpen
-$p = MenuPoint $m '新建小工具'
-if ($p) { [G]::MoveTo($p[0] - 20, $p[1]); Start-Sleep -Milliseconds 150; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 900 }
-$sub = MenuWith '更多插件'
-Log "A3 submenu: $(MenuTexts $sub)"
-MenuPick '^更多插件' $sub | Out-Null
+Case 'A 新建小工具… in the tray menu: no plugin is installed, the row opens the plugin list'
+$picked = MenuPick '^新建小工具…$' (TrayOpen)
 $ok = PageOpen
 Start-Sleep -Seconds 8
 $t = ListText; $b = ListButtons
-Shot 'a3-more-plugins'
-Check 'A3 the message and 重试' ($ok -and $t -match '连不上插件商店' -and $b -match '重试') "list: $t ; buttons: $b"
+Shot 'a3-new-tool'
+Check 'A3 the message and 重试' ($picked -and $ok -and $t -match '连不上插件商店' -and $b -match '重试') "list: $t ; buttons: $b"
 PageClose
 PfQuit
 $pl = @(PfUsageEvents | Where-Object { $_ -like 'plugin*' })

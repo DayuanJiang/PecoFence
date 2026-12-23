@@ -507,6 +507,11 @@ pub struct StripLook {
     pub square: bool,
 }
 
+/// Stands upright in a name that runs from top to bottom: Chinese, Japanese, Korean.
+fn upright(c: char) -> bool {
+    c >= '\u{2E80}'
+}
+
 /// How far down a title row at the bottom is drawn, in DIPs: a whole number of device pixels,
 /// the one the app's hit tests subtract (the surface's height less the row's, each rounded to
 /// pixels). 0 for a row at the top.
@@ -4492,9 +4497,10 @@ impl FenceChrome {
     /// each upright character, which else stand on each other without any.
     fn strip_text(&self, name: &str) -> (f32, String) {
         let mut text = String::new();
-        for c in name.trim().chars() {
+        let mut chars = name.trim().chars().peekable();
+        while let Some(c) = chars.next() {
             text.push(c);
-            if c >= '\u{2E80}' {
+            if upright(c) && chars.peek().is_some_and(|next| *next != ' ') {
                 text.push('\u{200A}');
             }
         }
@@ -4561,9 +4567,21 @@ impl FenceChrome {
         }
         let (mut h, mut shown) = self.strip_text(name);
         let mut kept: Vec<char> = name.chars().collect();
+        // Arabic and Hebrew run from the bottom to the top here: their end, where the ellipsis
+        // belongs, is at the top (the mark after it says so).
+        let to_top = name.chars().any(|c| ('\u{590}'..'\u{900}').contains(&c));
+        let end = if to_top { "…\u{200F}" } else { "…" };
         while h > area.height() + 0.5 && kept.pop().is_some() {
-            (h, shown) = self.strip_text(&(kept.iter().collect::<String>() + "…"));
+            (h, shown) = self.strip_text(&(kept.iter().collect::<String>() + end));
         }
+        // Turned Latin and Cyrillic letters have their middle left of the line's.
+        let turned = !to_top && !name.chars().any(upright);
+        let dx = if turned {
+            (0.5 * scale).round() / scale
+        } else {
+            0.0
+        };
+        let area = Rect::from_xywh(area.left + dx, area.top, width, area.height());
         let legible = if theme.text_halo {
             Some(Legible::new(session)?)
         } else {

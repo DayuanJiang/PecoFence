@@ -530,11 +530,6 @@ pub enum Command {
         page: std::rc::Weak<crate::web_plugin::WebFence>,
         failure: crate::web_plugin::Failure,
     },
-    /// 脚本栅栏: pick a script, then a new script fence near the screen point.
-    NewScript {
-        x: i32,
-        y: i32,
-    },
     /// 新建智能栅栏… (`fence` None; the new fence goes near the screen point) or 编辑条件… of a
     /// smart fence: the smart fence editor.
     OpenSmartEditor {

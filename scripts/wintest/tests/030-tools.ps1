@@ -1,4 +1,4 @@
-# 0.3.0 小工具 rework: one switch for all tools (on by default), the 新建小工具 submenu, one clock,
+# 0.3.0 小工具 rework: one switch for all tools (on by default), 新建小工具 in the menus, one clock,
 # 显示秒 in the clock's menu, the settings page list (新建便签, 添加, examples, 写法说明), the
 # 速览与搜索 page with Peek, Everything and dialog jump, and an import that holds scripts back.
 # Needs a debug build (CDP on the settings page).
@@ -29,14 +29,6 @@ function AddToDesktop($h) {
   foreach ($m in @([W]::Tops('#32768'))) { if ((MenuTexts $m) -match '^New fence') { return $m } }
   return $null
 }
-# Opens the 新建小工具 submenu of the open 添加到桌面 submenu; its texts.
-function ToolSubmenu($h) {
-  $p = MenuPoint $h '^New tool'
-  if (-not $p) { return $null }
-  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 700
-  foreach ($m in @([W]::Tops('#32768'))) { if ((MenuTexts $m) -match 'Your own script') { return $m } }
-  return $null
-}
 
 Case 'defaults'
 $t = Tools
@@ -47,25 +39,23 @@ Case 'fence menu: 新建便签 and 新建小工具'
 $f = PlainFence
 $h = AddToDesktop (FenceMenu $f)
 $texts = if ($h) { MenuTexts $h } else { '' }
-Check 'the fence menu has New note and New tool (in Add to desktop)' ($texts -match 'New note' -and $texts -match 'New tool') $texts
+# The tools are plugins from the store (升级为插件). None is installed here: New tool… is a plain row
+# that opens the plugin list (with one installed it is a submenu: fence-menus).
+Check 'the fence menu has New note and New tool… (in Add to desktop)' ($texts -match 'New note' -and $texts -match '\| New tool… \|') $texts
 Check 'no old New clock / New script fence items' ($texts -notmatch 'New clock' -and $texts -notmatch 'New script fence') $texts
-$sub = ToolSubmenu $h
-$subTexts = if ($sub) { MenuTexts $sub } else { '' }
-# The tools are plugins from the store now (升级为插件): the installed plugins (none here), More
-# plugins… and the own script.
-Check 'New tool lists More plugins and Your own script, no plugin is installed' ($subTexts -match '^More plugins' -and $subTexts -match 'Your own script' -and @($subTexts -split ' \| ').Count -eq 2) $subTexts
 Shot 't01-submenu'
-CloseMenus
+MenuPick '^New tool' $h | Out-Null
+$sw = WaitWin 'PecoFence.Settings' 20
+$open = $sw -ne [IntPtr]::Zero -and (CdpOpen)
+$at = if ($open -and (JsWait "document.querySelector('nav a.sel').dataset.page === 'tools' && document.getElementById('plugins').getBoundingClientRect().top < innerHeight" 20)) { 'the plugin list of 小工具' } else { "$(Js "document.querySelector('nav a.sel').dataset.page")" }
+Check 'New tool… opens Settings at the plugin list at once, no submenu' ($at -eq 'the plugin list of 小工具' -and @([W]::Tops('#32768')).Count -eq 0) "open=$open at=$at"
+Shot 't01-plugin-list'
+[W]::PostMessageW($sw, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Seconds 1
 Pf fence create --tool clock --title Clock --rect '900,120,260,140' | Out-Null
 Start-Sleep -Seconds 2
 Check 'a clock from the CLI' ((ToolFences 'clock').Count -eq 1) "clocks=$((ToolFences 'clock').Count)"
 
 Case 'one clock'
-$h = AddToDesktop (FenceMenu (PlainFence))
-$sub = ToolSubmenu $h
-$subTexts = if ($sub) { MenuTexts $sub } else { '' }
-Check 'with a clock on the desktop, New tool has no Clock' ($subTexts -notmatch '^Clock') $subTexts
-CloseMenus
 $r = & "$PfBin\pecofence-cli.exe" fence create --tool clock --title Second 2>&1 | Out-String
 $code = $LASTEXITCODE
 Check 'a second clock from the CLI is refused (limitReached)' ($code -ne 0 -and $r -match 'limitReached|clock already') "exit=$code $r"
@@ -91,10 +81,13 @@ Case 'settings: 小工具 page'
 $ok = PfSettings
 Check 'settings open over CDP' $ok
 PageClick 'nav a[data-page=tools]'; Start-Sleep -Milliseconds 600
-# The built-in tool rows went with the plugins (they come from the plugin list now): the
-# own script stays beside the switch, and the switch for Windows functions is the second.
-$rows = Js "[...document.querySelectorAll('#page-tools .card.child:not(.pl-row) .t')].map(t => t.textContent).join(' / ')"
-Check 'the rows: own script only, then the plugin list' ($rows -eq 'Your own script' -and (Js "!!document.getElementById('pluginList')")) $rows
+# The built-in tool rows went with the plugins (they come from the plugin list now). Since 0.5.7
+# the own script stands under the plugins, below the row that loads a plugin of one's own, with
+# the tag that script fences are deprecated and a sentence in sight that says so.
+$rows = Js "[...document.querySelectorAll('#page-tools .card:not(.child) .t')].map(t => t.textContent).join(' / ')"
+Check 'the rows: the switch, the Windows functions, then a plugin and a script of one''s own' ($rows -eq 'Tools / Let plugins use Windows system functions / Local plugin / Your own script') $rows
+$own = Js "(() => { const o = document.getElementById('ownMade'), s = document.getElementById('scriptDeprecated'); return { head: o.previousElementSibling.textContent, under: !!(document.getElementById('pluginList').compareDocumentPosition(o) & 4), tags: [...o.querySelectorAll('.tag')].map(t => t.previousElementSibling.textContent + '=' + t.textContent), text: s.textContent, shown: s.offsetHeight > 0 }; })()"
+Check 'they stand under the plugins, headed Your own; the script row alone is tagged Deprecated and says why' ($own.under -and $own.head -eq 'Your own' -and "$($own.tags)" -eq 'Your own script=Deprecated' -and $own.shown -and $own.text -match '^Scripts keep working') (ConvertTo-Json $own -Compress)
 Check 'two switches on the page: 小工具 and the Windows functions' ((Js "[...document.querySelectorAll('#page-tools .toggle')].map(t => t.dataset.bind).join(' ')") -eq 'tools.enabled tools.allowSystem')
 Shot 't03-tools-page'
 # What the page's rows made before, for the next case: a streaming script fence and a note.
@@ -105,6 +98,10 @@ Start-Sleep -Seconds 6
 PageClick '#scriptGuide'; Start-Sleep -Seconds 2
 Check 'Write-up opens the manual lesson' ((PfLogAll) -match 'opening the manual url=https://pecofence\.jiang\.jp/manual/#write-scripts') ([regex]::Match((PfLogAll), '.*opening the manual.*').Value)
 # All of Edge: on a new box its first-run window (another title) covers the settings page.
+Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 1
+PageClick '#pluginGuide'; Start-Sleep -Seconds 2
+Check 'the write-up of a local plugin opens what the manual says about writing one' (@(PfLogAll | Where-Object { $_ -match 'opening the manual url=https://pecofence\.jiang\.jp/manual/#write-plugins' }).Count -gt 0) ''
 Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
 

@@ -1,10 +1,11 @@
 // 7.1 从插件商店添加小工具 (lesson id tools): 设置 → 小工具 (ui/settings.html #page-tools): the
-// 小工具 switch (on; the page's lede and the 用自己的脚本 row are left out to make room), then 插件,
+// 小工具 switch (on; the page's lede, and the switch and the group 自己写的 under the plugins, are
+// left out to make room), then 插件,
 // the store's plugins sorted by name as cards, three in a row: the picture (the store's
 // picture, the whole of it fitted into a 16:10 area; assets/plugins has the pictures of 便签,
-// 时钟 and 天气 as JPEG files, the Chinese ones (.zh.jpg, the store's screenshot.zh.png) for the
+// 待办, 时钟 and 天气 as JPEG files, the Chinese ones (.zh.jpg, the store's screenshot.zh.png) for the
 // lessons in 简体中文 and 繁體中文 and the English ones (the store's screenshot.png) for the
-// others; 待办 has none and shows the plugin glyph), the name, the author and
+// others; a plugin without one shows the plugin glyph), the name, the author and
 // version, two lines of the description, grey tags for what reaches past the fence (联网), and a
 // button across the card (安装, 正在下载… while it downloads, 已在桌面上 once its fence is there).
 // The page first scrolls down to the list. A click on a card opens its details across the list
@@ -34,7 +35,7 @@
     // of the details.
     const PLUGINS = [
         { id: 'notes', name: '便签', s: '桌面上的便签。以 [ ] 开头的行是待办，可以直接勾选。', pic: true },
-        { id: 'todo', name: '待办', s: '栅栏里的待办清单：输入一件事，做完打勾。内容只存在这台电脑上。', does: ['只显示内容，不联网，也不读剪贴板'] },
+        { id: 'todo', name: '待办', s: '栅栏里的待办清单：输入一件事，做完打勾。内容只存在这台电脑上。', does: ['只显示内容，不联网，也不读剪贴板'], pic: true },
         { id: 'clock', name: '时钟', s: '按 Windows 的格式显示时间和日期，字号随栅栏大小变化。', pic: true },
         { id: 'weather', name: '天气', s: '现在、今天和明天的天气，数据来自 wttr.in，每 30 分钟更新一次。', tags: ['联网'], net: 'wttr.in', reaches: true, pic: true },
     ];
