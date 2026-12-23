@@ -14,7 +14,8 @@
 #      itself does on this box (the same on every build)
 #   P  PecoFence's icon menu, with 菜单样式 紧凑 and Windows 11: the same three; a command that
 #      takes 1.5 s for its late answer does not hold the menu (greyed, then enabled); one that
-#      says late that it is hidden leaves the open menu; the other rows do not change; then a
+#      says late that it is hidden leaves the open menu, and the buttons at the bottom of a menu
+#      in Windows 11's look keep their own commands then; the other rows do not change; then a
 #      folder, Shift+right-click, a click on the row, 发送到, and a start whose background menu
 #      meets a late command (three checks per style and two more fail on 0.5.5)
 #   run.sh --extra target/wintest-shellext --devmode scripts/wintest/tests/packaged-command.ps1
@@ -180,6 +181,24 @@ if ($Part -match 'P' -and $registered) {
     Check "P $($style): a command that says late that it is hidden leaves the open menu" ($q -ge 0 -and $q -lt 1000 -and $early -eq 'grey' -and $late -eq 'none') "Windows' part built in $q ms; row at 0.3 s: $early; at 2.9 s: $late; asked: $calls"
     CloseMenus
   }
+
+  Case 'P the buttons at the bottom of the menu, after a row above them has gone'
+  Pf fence move PC --rect '300,560,400,220' | Out-Null
+  SetMode 'pending-hidden'
+  IconMenu 'pc 文本'; Start-Sleep -Milliseconds 2600
+  # The last five items: each has a fifth of the row's height for its place and a fifth of its width on the screen.
+  $five = @(MenuRows $script:Menu | Where-Object { $_.text } | Select-Object -Last 5); $w = ($five[0].R - $five[0].L) / 5; $bad = @()
+  foreach ($i in 0..4) {
+    [G]::MoveTo([int]($five[0].L + $w * ($i + 0.5)) + 5, $five[0].T + 20); Start-Sleep -Milliseconds 250
+    $hot = (@(MenuRows $script:Menu | Where-Object { $_.state -band 0x80 }) | ForEach-Object { $_.text }) -join '|'
+    if ($hot -ne $five[$i].text) { $bad += "over '$($five[$i].text)' it is '$hot'" }
+  }
+  Check 'P the button under the pointer is the highlighted one' ((CmdRow $script:Menu) -eq 'none' -and $five[0].text -match '^Cut' -and -not $bad.Count) "$(($five | ForEach-Object { $_.text }) -join ' | '); $($bad -join '; ')"
+  $r = Rect $script:Menu; $edge = [Px]::Grab($r.L + 60, $r.T, 1, 1); $grey = $edge.GetPixel(0, 0).R; $edge.Dispose()
+  Check 'P the line around the menu keeps its light grey' ($grey -ge 0xDD) "grey $grey"
+  [Windows.Forms.Clipboard]::Clear(); [G]::Click([int]($five[0].L + $w * 0.5) + 5, $five[0].T + 20); Start-Sleep -Milliseconds 900
+  Check 'P a click on Cut cuts' ((ClipEffect) -eq 2) "effect $(ClipEffect)"
+  Pf fence move PC --rect '300,150,400,220' | Out-Null
 
   Case 'P a folder, Shift, a click'
   Pf settings set menuStyle compact | Out-Null

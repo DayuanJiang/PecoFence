@@ -22,7 +22,7 @@
 if (-not $Part) { $Part = if ($PfDebugBuild) { 'STUDQFLP' } else { 'STUDQFL' } }
 . C:\pf\kit\deskicons.ps1
 $TTwice = '栅栏里的文件在桌面上也有图标'
-$TNew = 'PecoFence 0.5 的新功能'
+$TNew = '右键菜单可以换成 Windows 11 样式'
 $TRate = '喜欢 PecoFence 吗？'
 $Langs = @('zh-CN', 'en', 'ja', 'zh-TW', 'ko', 'de', 'fr', 'es', 'pt-BR', 'ru', 'it')
 function Cards() { return @([W]::Tops('PecoFence.Notice')) }

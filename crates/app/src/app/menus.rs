@@ -853,6 +853,12 @@ impl App {
         self.state.save_if_dirty();
         let cmd = self.track_shell_menu("item", menu, part.as_ref(), owner, x, y);
         log_item_menu_wait(started, built);
+        // The desktop test of the buttons, column by column, wants the command and not its work.
+        #[cfg(debug_assertions)]
+        let cmd = match std::env::var_os("PECOFENCE_TEST_MENU_DRY") {
+            Some(_) => 0,
+            None => cmd,
+        };
         if let Some(part) = part.as_ref()
             && (CMD_SHELL_FIRST..=CMD_SHELL_LAST).contains(&cmd)
         {
@@ -1276,7 +1282,7 @@ impl App {
                 menu.item(share.id, &text, false, share.grey)
                     .icon(glyph::SHARE);
             }
-            if !single_namespace {
+            if can_rename {
                 delete();
             }
             menu.len() - before
@@ -1331,8 +1337,6 @@ impl App {
         let after_open = menu.len() - shell_rows;
         if can_rename && !w11 {
             rename();
-        }
-        if !single_namespace && !w11 {
             delete();
         }
         menu.separator();
