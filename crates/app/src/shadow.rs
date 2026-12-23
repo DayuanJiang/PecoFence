@@ -933,6 +933,14 @@ impl ShadowWindow {
         }
     }
 
+    /// The corner radius (DIPs) of what casts the shadow.
+    pub fn set_radius(&mut self, radius: f32) {
+        self.set_style(ShadowStyle {
+            radius,
+            ..self.style
+        });
+    }
+
     /// Forgets the presented bitmap so the next `update` renders and presents it again (the
     /// window may have lost its content, e.g. across a display change).
     pub fn invalidate(&mut self) {

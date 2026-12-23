@@ -935,6 +935,16 @@ impl HoverSpeed {
             Self::Slow => 1000,
         }
     }
+
+    /// The same before the strip of a docked fence opens it: the strip lies at the edge of the
+    /// screen, out of the way of a pointer on its way to something else.
+    pub fn dock_delay_ms(self) -> u32 {
+        match self {
+            Self::Fast => 50,
+            Self::Normal => 150,
+            Self::Slow => 1000,
+        }
+    }
 }
 
 /// 「展开动画快慢」 (feedback #280): how long a fence takes to open and to roll up on the screen,

@@ -70,6 +70,8 @@ pub struct Theme {
     /// Liquid Glass 16. The fence clips its own window to it (the composition root, so the
     /// plate, lens and shadow share one silhouette); Windows does not round fences.
     pub corner_radius: f32,
+    /// That of the strip of a docked fence: the same in every look, so that a strip has one shape.
+    pub strip_radius: f32,
     /// Title bar height in DIPs.
     pub title_height: f32,
     /// The text gets its edge (built in, a soft shadow: [`crate::text_shadow`]): light text on
@@ -469,6 +471,7 @@ impl Theme {
             focus_inner: ColorF::from_rgba8(0x00, 0x00, 0x00, 0xB3),
             accent: ColorF::from_rgba8(0x60, 0xCD, 0xFF, 0xFF),
             corner_radius: 8.0,
+            strip_radius: 8.0,
             title_height: TITLE_HEIGHT,
             text_halo: false,
             bare: false,
@@ -513,6 +516,7 @@ impl Theme {
             focus_inner: ColorF::from_rgba8(0xFF, 0xFF, 0xFF, 0xB3),
             accent: ColorF::from_rgba8(0x00, 0x5F, 0xB8, 0xFF),
             corner_radius: 8.0,
+            strip_radius: 8.0,
             title_height: TITLE_HEIGHT,
             text_halo: false,
             bare: false,

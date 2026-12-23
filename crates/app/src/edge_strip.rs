@@ -13,9 +13,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 use windows_core::Result;
 
-/// How long the pointer rests on the strip before it counts: Windows' hover time, as for a
-/// rolled-up fence.
-const REST_MS: u32 = 400;
 const TIMER_REST: usize = 2;
 const TIMER_LOOK: usize = 1;
 const LOOK_MS: u32 = 30;
@@ -47,10 +44,11 @@ pub struct EdgeStrip {
 }
 
 impl EdgeStrip {
-    /// A strip at `rect` (screen px): `tell` hears what it notices, `files` gets what is
-    /// dragged over it.
+    /// A strip at `rect` (screen px): `tell` hears what it notices, a pointer at rest after
+    /// `rest_ms`; `files` gets what is dragged over it.
     pub fn create(
         rect: RECT,
+        rest_ms: u32,
         tell: impl Fn(EdgeEvent) + 'static,
         files: Box<dyn DropHandler>,
     ) -> Result<Self> {
@@ -75,7 +73,7 @@ impl EdgeStrip {
                     click_through(hwnd, true);
                     let _ = pressed();
                     window::set_timer(hwnd, TIMER_LOOK, LOOK_MS);
-                    window::set_timer(hwnd, TIMER_REST, REST_MS);
+                    window::set_timer(hwnd, TIMER_REST, rest_ms);
                     at.set(Some(window::cursor_pos()));
                     tell(EdgeEvent::Came);
                     if m != msg::WM_MOUSEMOVE {
@@ -106,7 +104,7 @@ impl EdgeStrip {
                     {
                         // On its way along the edge.
                         at.set(Some(p));
-                        window::set_timer(hwnd, TIMER_REST, REST_MS);
+                        window::set_timer(hwnd, TIMER_REST, rest_ms);
                     }
                     Some(0)
                 }

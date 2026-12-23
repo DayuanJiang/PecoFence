@@ -499,7 +499,6 @@ pub struct StripLook {
     pub open: bool,
     /// The strip lies at the right edge of the screen; its corners there are square.
     pub right: bool,
-    pub square: bool,
 }
 
 /// Stands upright in a name that runs from top to bottom: Chinese, Japanese, Korean.
@@ -1416,7 +1415,15 @@ fn draw_plate(
             // built for the height it ends at and stretched.
             let inset = (plate_top * scale).round() as i32;
             let folded = ((height - outer.height()) * scale).round() as i32;
-            let lens = [rect[0], rect[1] + inset, rect[2], (rect[3] - folded).max(1)];
+            // (The lens of a strip reaches beyond the edge of the screen too: no rim there.)
+            let out = ((shape.left - outer.left) * scale).round() as i32;
+            let wide = rect[2] + ((shape.width() - outer.width()) * scale).round() as i32;
+            let lens = [
+                rect[0] + out,
+                rect[1] + inset,
+                wide,
+                (rect[3] - folded).max(1),
+            ];
             let rest_h = (rect[3] - (rest_top * scale).round() as i32).max(1);
             material.borrow_mut().set_lens(theme.lens);
             let result = material.borrow_mut().draw(
@@ -1425,7 +1432,7 @@ fn draw_plate(
                 wallpaper,
                 lens,
                 rest_h,
-                inset as f32,
+                Vector2::new(out as f32, inset as f32),
                 scale,
                 radius,
                 opacity.min(1.0) * plate_a,
@@ -1654,7 +1661,6 @@ fn draw_plate(
 impl StripLook {
     /// `r` with its square corners `by` beyond the screen's edge, where the surface cuts them.
     fn squared(&self, r: Rect, by: f32) -> Rect {
-        let by = if self.square { by } else { 0.0 };
         let left = if self.right { 0.0 } else { by };
         Rect::from_xywh(r.left - left, r.top, r.width() + by, r.height())
     }
@@ -3836,13 +3842,13 @@ impl FenceChrome {
         } else {
             Rect::from_xywh(0.0, plate_top, width, height - plate_top)
         };
-        // (A square corner takes no width: the strip of a docked fence has room for whole ones.)
-        let round_w =
-            (style.strip).map_or(width, |s| s.squared(outer, theme.corner_radius).width());
-        let radius = theme
-            .corner_radius
-            .min(round_w.min(outer.height()) * 0.5)
-            .max(0.0);
+        let radius = if style.strip.is_some() {
+            theme.strip_radius
+        } else {
+            (theme.corner_radius)
+                .min(width.min(outer.height()) * 0.5)
+                .max(0.0)
+        };
         // Title-row reveal ("title on hover"); a rolled fence always shows its title row.
         let title_a = if rolled_up {
             1.0
@@ -4580,7 +4586,7 @@ impl FenceChrome {
         let pill = Rect::from_xywh(2.0, 2.0, width - 4.0, (height - 4.0).max(0.0));
         let brush = session.create_solid_brush(fill)?;
         session.fill_rounded_rect(
-            &RoundedRect::uniform(pill, header_control_radius(theme, pill)),
+            &RoundedRect::uniform(pill, theme.strip_radius * 0.5),
             &brush,
         );
         let area = Rect::from_xywh(0.0, DOCK_STRIP_PAD, width, height - 2.0 * DOCK_STRIP_PAD);
