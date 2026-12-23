@@ -621,16 +621,16 @@ impl FenceChrome {
                     let icon = is_icon_text(cell.text);
                     let top = ty + (line_h - layout.metrics().height) / 2.0;
                     let at = Vector2::new(text_x, if icon { top } else { ty });
+                    let format = if cell.bold {
+                        &tt.bold
+                    } else if icon {
+                        &tt.icon
+                    } else {
+                        &tt.body
+                    };
+                    let text = shown.as_deref().unwrap_or(cell.text);
                     if cell.blur {
                         // Blurred until the pointer is on it (a password in a clipboard history).
-                        let format = if cell.bold {
-                            &tt.bold
-                        } else if icon {
-                            &tt.icon
-                        } else {
-                            &tt.body
-                        };
-                        let text = shown.as_deref().unwrap_or(cell.text);
                         let color = cell.color.unwrap_or(theme.text_primary);
                         let reveal = fade_of(hover, (row, c));
                         self.draw_text_blurred(session, layout, text, format, at, color, reveal)?;
@@ -640,7 +640,7 @@ impl FenceChrome {
                     // command's label stands on its plate and has none).
                     let plated = cell.clickable && cell.shape == CellShape::Command;
                     if let (Some(halo), None, false) = (halo.filter(|_| !plated), &own, icon) {
-                        halo.draw(session, layout, at);
+                        self.draw_tool_halo(session, halo, layout, text, format, at);
                     }
                     session.draw_text_layout_color(at, layout, own.as_ref().unwrap_or(&primary));
                 }

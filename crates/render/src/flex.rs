@@ -1284,7 +1284,7 @@ impl FenceChrome {
             return self.paint_edit(p.session, looks, (i, edit), &layout, spot, rooms, color);
         }
         if let (Some(halo), None) = (p.halo, row.color) {
-            halo.draw(p.session, &layout, spot);
+            self.draw_tool_halo(p.session, halo, &layout, text, &format, spot);
         }
         p.brush.set_color(color);
         p.session.draw_text_layout_color(spot, &layout, p.brush);
@@ -1424,7 +1424,10 @@ impl FenceChrome {
                         leaf.layout.set_range_brush(m.start, m.len, &clear);
                     }
                 }
-                halo.draw(p.session, &leaf.layout, spot);
+                // The kept text's own name, and the pieces left out.
+                let left_out: Vec<_> = tints.iter().map(|(m, _)| (m.start, m.len)).collect();
+                let name = format!("{:?} {left_out:?}", t.leaf);
+                self.draw_tool_halo(p.session, halo, &leaf.layout, &name, &p.tt.body, spot);
             }
             for (m, tint) in &tints {
                 leaf.layout.set_range_brush(m.start, m.len, tint);
@@ -1503,7 +1506,7 @@ impl FenceChrome {
                     self.draw_text_blurred(p.session, &l, &shown, f, spot, c, reveal)?;
                 } else {
                     if let (Some(halo), None) = (bare, own) {
-                        halo.draw(p.session, &l, spot);
+                        self.draw_tool_halo(p.session, halo, &l, &shown, f, spot);
                     }
                     p.brush.set_color(own.unwrap_or(color));
                     p.session.draw_text_layout_color(spot, &l, p.brush);

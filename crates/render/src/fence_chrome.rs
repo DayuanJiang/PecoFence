@@ -1675,19 +1675,14 @@ fn halo_color(theme: &Theme, ink: ColorF, alpha: f32, soft: bool) -> ColorF {
     }
 }
 
-/// The edge of the texts of a note, a script or a clock (`Theme::text_halo`): faint copies of
-/// the laid-out text around it, which look as the soft shadow of a name does. These texts change
-/// (typed in, ticking), and each change would need a new shadow mask.
+/// The edge of the texts of a note, a script or a clock (`Theme::text_halo`): the shadow the
+/// names have, or a theme file's own halo as copies of the laid-out text.
 struct ToolHalo {
+    shadow: Option<TextShadow>,
     brush: Brush,
-    /// The colour of the copies, and where they go (DIPs), the outer ones first.
-    copies: Vec<(ColorF, Vec<(f32, f32)>)>,
+    /// Where the copies go, in DIPs.
+    copies: Vec<(f32, f32)>,
 }
-
-/// The two rings of eight copies: how far out they are and how strong each copy is (light text;
-/// the light edge of dark text has `TOOL_HALO_DARK` of it).
-const TOOL_HALO: [(f32, f32); 2] = [(2.0, 0.1), (1.0, 0.3)];
-const TOOL_HALO_DARK: f32 = 0.4;
 
 impl ToolHalo {
     /// The edge in `theme`'s fence; None: the text needs none. A theme file's own halo is one
@@ -1703,44 +1698,20 @@ impl ToolHalo {
         }
         let ink = theme.text_primary;
         let own = theme.text_fx(ink);
-        let copies = if own == TextFx::NONE {
-            let shadow = TextShadow::built_in(ink.r > 0.5, 1.0);
-            let k = if ink.r > 0.5 { 1.0 } else { TOOL_HALO_DARK };
-            let down = shadow.offset / 2.0;
-            TOOL_HALO
-                .map(|(r, a)| {
-                    let turn = |i: u8| (f32::from(i) * std::f32::consts::FRAC_PI_4).sin_cos();
-                    let ring = (0..8).map(turn).map(|(s, c)| (r * c, r * s + down));
-                    (
-                        ColorF {
-                            a: a * k,
-                            ..shadow.color
-                        },
-                        ring.collect(),
-                    )
-                })
-                .into()
+        let built_in = own == TextFx::NONE;
+        let copies = if built_in {
+            Vec::new()
         } else if big {
             let (ways, n) = halo_ways(own.halo_width.unwrap_or(TextFx::HALO_WIDTH));
-            vec![(halo_color(theme, ink, 1.0, false), ways[..n].to_vec())]
+            ways[..n].to_vec()
         } else {
-            let below = (0.0, 1.0 / scale.max(1.0));
-            vec![(halo_color(theme, ink, 1.0, true), vec![below])]
+            vec![(0.0, 1.0 / scale.max(1.0))]
         };
         Ok(Some(Self {
-            brush: session.create_solid_brush(ColorF::TRANSPARENT)?,
+            shadow: built_in.then(|| TextShadow::built_in(ink.r > 0.5, 1.0)),
+            brush: session.create_solid_brush(halo_color(theme, ink, 1.0, !big))?,
             copies,
         }))
-    }
-
-    /// Draws the edge of `layout`, whose text is drawn at `at` afterwards.
-    fn draw(&self, session: &DrawingSession<'_>, layout: &TextLayout, at: Vector2) {
-        for (color, places) in &self.copies {
-            self.brush.set_color(*color);
-            for (dx, dy) in places {
-                session.draw_text_layout(Vector2::new(at.x + dx, at.y + dy), layout, &self.brush);
-            }
-        }
     }
 }
 
@@ -2770,6 +2741,32 @@ impl FenceChrome {
         };
         let at = Vector2::new(rect.left, rect.top);
         (self.text_shadows.borrow_mut()).draw(session, caption, at, shadow);
+    }
+
+    /// The edge `halo` of `text` (laid out as `layout`) of a note, a script or a clock, which
+    /// is drawn at `at` afterwards.
+    fn draw_tool_halo(
+        &self,
+        session: &DrawingSession<'_>,
+        halo: &ToolHalo,
+        layout: &TextLayout,
+        text: &str,
+        format: &TextFormat,
+        at: Vector2,
+    ) {
+        if let Some(shadow) = halo.shadow
+            && let Ok(mut masks) = self.text_shadows.try_borrow_mut()
+        {
+            let caption = NameText {
+                layout,
+                text,
+                format,
+            };
+            masks.draw(session, caption, at, shadow);
+        }
+        for (dx, dy) in &halo.copies {
+            session.draw_text_layout(Vector2::new(at.x + dx, at.y + dy), layout, &halo.brush);
+        }
     }
 
     /// Drawing has gone quiet: lets go of what only new text shadows and new pictures of
@@ -6187,7 +6184,8 @@ impl FenceChrome {
                 let at = Vector2::new(NOTE_PAD_X, top);
                 // The footer's halo, as the lines above have it.
                 if let Some(halo) = &halo {
-                    halo.draw(session, &layout, at);
+                    let format = &self.note_footer_format;
+                    self.draw_tool_halo(session, halo, &layout, footer, format, at);
                 }
                 session.draw_text_layout(at, &layout, &secondary);
                 (top - 4.0).max(0.0)
@@ -6232,6 +6230,22 @@ impl FenceChrome {
             let moved = drag.and_then(|d| d.offsets.get(i)).copied().unwrap_or(0.0);
             NOTE_PAD_TOP + row.y - scroll + moved
         };
+        if let Some(shadow) = halo.as_ref().and_then(|h| h.shadow)
+            && let Ok(mut masks) = self.text_shadows.try_borrow_mut()
+        {
+            let lines: Vec<NameText<'_>> = (rows.iter().zip(lines).enumerate())
+                .filter(|(i, (row, _))| {
+                    let y = top_of(*i, row);
+                    y < height && y + row.h > 0.0
+                })
+                .map(|(_, (row, line))| NameText {
+                    layout: &row.layout,
+                    text: line.text,
+                    format: &tt.body,
+                })
+                .collect();
+            masks.prepare(session, &lines, shadow);
+        }
         // The lifted line of a drag comes last, over the others, on its plate; the others
         // are not drawn where it is.
         let lifted = drag
@@ -6344,7 +6358,8 @@ impl FenceChrome {
                 row.layout.clear_range_marks();
             }
             if let Some(halo) = &halo {
-                halo.draw(session, &row.layout, Vector2::new(row.x, y));
+                let at = Vector2::new(row.x, y);
+                self.draw_tool_halo(session, halo, &row.layout, line.text, &tt.body, at);
             }
             // After the halo, which stays the fence text's: the links take their ink.
             if edit.is_none() {
@@ -6624,7 +6639,8 @@ impl FenceChrome {
             let at = Vector2::new(NOTE_PAD_X, top);
             // The footer's halo, as the lines above have it.
             if let Some(halo) = &halo {
-                halo.draw(session, &layout, at);
+                let format = &self.note_footer_format;
+                self.draw_tool_halo(session, halo, &layout, footer, format, at);
             }
             session.draw_text_layout(at, &layout, &secondary);
             (top - 4.0).max(0.0)
@@ -7177,7 +7193,7 @@ impl FenceChrome {
                         self.draw_text_blurred(session, &l, &shown, f, spot, c, reveal)?;
                     } else {
                         if let (Some(halo), None, None) = (&halo, &own, row.color) {
-                            halo.draw(session, &l, spot);
+                            self.draw_tool_halo(session, halo, &l, &shown, f, spot);
                         }
                         let b = session.create_solid_brush(c)?;
                         session.draw_text_layout_color(spot, &l, &b);
@@ -7197,7 +7213,7 @@ impl FenceChrome {
             } else {
                 // A row in a colour of its own keeps it bare: the halo is the fence text's.
                 if let (Some(halo), None) = (&halo, &own) {
-                    halo.draw(session, &layout, at);
+                    self.draw_tool_halo(session, halo, &layout, text, &format, at);
                 }
                 session.draw_text_layout_color(at, &layout, brush);
             }
@@ -7763,14 +7779,15 @@ impl FenceChrome {
         let time_h = layout.metrics().height;
         let time_at = Vector2::new(NOTE_PAD_X, 0.0);
         if let Some(halo) = &halo {
-            halo.draw(session, &layout, time_at);
+            self.draw_tool_halo(session, halo, &layout, time, &fonts.time_format, time_at);
         }
         session.draw_text_layout(time_at, &layout, &primary);
         let top = time_h + 2.0 * time_dip / CLOCK_TIME_DIP;
         if let Some(halo) = &halo {
             let date_layout =
                 TextLayout::new(shown_date, &fonts.date_format, w, (height - top).max(0.0))?;
-            halo.draw(session, &date_layout, Vector2::new(NOTE_PAD_X, top));
+            let (format, at) = (&fonts.date_format, Vector2::new(NOTE_PAD_X, top));
+            self.draw_tool_halo(session, halo, &date_layout, shown_date, format, at);
         }
         session.draw_text(
             shown_date,
