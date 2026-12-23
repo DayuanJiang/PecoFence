@@ -708,7 +708,14 @@ pub(super) fn on_timer_peek_close(
             g.as_ref()
                 // A note that is being edited keeps its fence open too: the editor draws
                 // nothing itself, so a fence that rolled up left the typing unseen.
-                .is_some_and(|v| v.renaming.is_some() || v.title_renaming || v.note_edit.is_some())
+                // So does the filter box, and a filtered fence that has the keyboard.
+                .is_some_and(|v| {
+                    v.renaming.is_some()
+                        || v.title_renaming
+                        || v.note_edit.is_some()
+                        || crate::filter_box::active_fence() == Some(v.active)
+                        || (v.filter_active && v.win_active)
+                })
         });
     // A Peek search holds it open; ending the search restarts this countdown.
     if view

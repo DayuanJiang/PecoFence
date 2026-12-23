@@ -88,6 +88,10 @@ scorciatoia nelle Impostazioni.
 
 ![Premere Ctrl due volte apre la vista rapida con la casella di ricerca; scrivendo «meet» compaiono Meeting notes.docx da un riquadro e due file trovati da Everything sul computer; la freccia ne sceglie uno e Invio lo apre.](../assets/search.gif)
 
+Per cercare in un solo riquadro, fai clic su di esso e scrivi: restano solo le icone che
+corrispondono. **Invio** apre quella selezionata, **↓** passa alle icone ed **Esc** le mostra di
+nuovo tutte.
+
 ### La cartella giusta nelle finestre Apri e Salva.
 
 In una finestra Apri o Salva, passa a Esplora file e torna indietro: la finestra va alla cartella

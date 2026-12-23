@@ -3357,10 +3357,13 @@ impl FenceChrome {
         let count = if fit.count { tag.2 } else { "" };
         let text = &fit.text;
         let r = fit.rect;
-        let accent_fx = || legible.map(|l| l.fx(theme, theme.accent, alpha, false));
+        // The accent in the shade that goes with the title's colour: the dark mode's light one
+        // could not be read on a light plate.
+        let ink = foreground.link_ink();
+        let accent_fx = || legible.map(|l| l.fx(theme, ink, alpha, false));
         let tint = session.create_solid_brush(with_alpha(theme.accent, 0.14 * alpha))?;
         session.fill_rounded_rect(&RoundedRect::uniform(r, TAG_H * 0.5), &tint);
-        let accent = session.create_solid_brush(with_alpha(theme.accent, alpha))?;
+        let accent = session.create_solid_brush(with_alpha(ink, alpha))?;
         let dim = session.create_solid_brush(with_alpha(foreground.text_secondary, alpha))?;
         session.draw_text(
             "\u{E721}",

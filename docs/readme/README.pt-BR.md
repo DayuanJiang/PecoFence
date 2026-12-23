@@ -88,6 +88,9 @@ pode escolher como atalho nas Configurações.
 
 ![Tocar duas vezes em Ctrl espia os grupos com a caixa de pesquisa aberta; ao digitar “meet”, aparecem Meeting notes.docx de um grupo e dois arquivos que o Everything achou no computador; a seta escolhe um e Enter o abre.](../assets/search.gif)
 
+Para procurar em um só grupo, clique nele e digite: só ficam os ícones que correspondem. **Enter**
+abre o selecionado, **↓** vai para os ícones e **Esc** mostra todos de novo.
+
 ### A pasta certa nas caixas Abrir e Salvar.
 
 Em uma caixa Abrir ou Salvar, vá ao Explorador de Arquivos e volte: a caixa vai para a pasta aberta lá.

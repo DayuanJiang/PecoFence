@@ -88,6 +88,10 @@ das du in den Einstellungen als Tastenkombination wählen kannst.
 
 ![Zweimal Strg holt die Bereiche mit dem Suchfeld hervor; „meet“ listet Meeting notes.docx aus einem Bereich und zwei Dateien, die Everything auf dem Computer gefunden hat; die Pfeiltaste wählt eine aus, Eingabe öffnet sie.](../assets/search.gif)
 
+Du suchst nur in einem Bereich? Klick ihn an und tippe los: Er zeigt dann nur noch die passenden
+Symbole. **Eingabe** öffnet das ausgewählte, **↓** wechselt zu den Symbolen, und **Esc** zeigt
+wieder alle.
+
 ### Der richtige Ordner in Öffnen- und Speichern-Dialogen.
 
 Wechselst du in einem Öffnen- oder Speichern-Dialog zum Explorer und zurück, springt der Dialog in

@@ -2208,7 +2208,7 @@ impl App {
             }
             CMD_FENCE_OPEN_FOLDER => self.open_portal_folder(fence, "fence menu"),
             CMD_PORTAL_UP => self.portal_up(fence),
-            CMD_FENCE_FILTER => self.open_fence_filter(fence, "fence menu"),
+            CMD_FENCE_FILTER => self.open_fence_filter(fence, "fence menu", false),
             CMD_FENCE_FILTER_CLEAR => self.set_fence_filter(fence, String::new(), "fence menu"),
             CMD_FENCE_SAVE_SMART => self.save_filter_as_smart(fence, x, y),
             CMD_FENCE_SMART_REFRESH => self.run_smart(fence, "fence menu"),

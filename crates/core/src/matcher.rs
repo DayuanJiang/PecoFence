@@ -48,6 +48,18 @@ pub fn is_loose_score(score: u32) -> bool {
     score >> 24 == Kind::Fuzzy as u32
 }
 
+/// The kind of match behind a [`Match::score`] (a bigger number is the better kind), without
+/// how early in the name it is or how short the name is.
+pub fn kind_of_score(score: u32) -> u32 {
+    score >> 24
+}
+
+/// Whether the query stands at the start of the name or of one of its words, or is the pinyin
+/// of some of its characters: not merely somewhere inside a word.
+pub fn starts_a_word(score: u32) -> bool {
+    kind_of_score(score) >= Kind::Pinyin as u32
+}
+
 /// Matches `query` against `name`, ignoring case. An empty (or blank) query matches nothing.
 ///
 /// Score: the kind of match decides first; within a kind an earlier match wins, then a shorter
@@ -362,6 +374,18 @@ mod tests {
         // A leading dot is part of the name, not an extension.
         assert_eq!(kind(".gitignore", "gitignore"), Some(Kind::WordStart));
         assert_eq!(kind(".gitignore", ".gitignore"), Some(Kind::Exact));
+    }
+
+    #[test]
+    fn the_start_of_a_word_is_told_from_its_middle() {
+        let starts = |name: &str, query: &str| starts_a_word(score(name, query));
+        assert!(starts("Llama.txt", "ll") && starts("My Llama.txt", "ll"));
+        assert!(starts("报表.xlsx", "bb"));
+        assert!(!starts("Password.txt", "ss") && !starts("error list.txt", "rr"));
+        assert_eq!(
+            kind_of_score(score("Report.docx", "re")),
+            Kind::Prefix as u32
+        );
     }
 
     #[test]

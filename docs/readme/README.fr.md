@@ -88,6 +88,10 @@ que vous pouvez choisir comme raccourci dans les Paramètres.
 
 ![Deux appuis sur Ctrl ouvrent l’aperçu des groupes avec la zone de recherche ; en tapant « meet », Meeting notes.docx s’affiche depuis un groupe, puis deux fichiers trouvés par Everything sur l’ordinateur ; la flèche en choisit un et Entrée l’ouvre.](../assets/search.gif)
 
+Pour chercher dans un seul groupe, cliquez dessus et tapez : il n’affiche plus que les icônes qui
+correspondent. **Entrée** ouvre celle qui est sélectionnée, **↓** passe aux icônes et **Échap** les
+réaffiche toutes.
+
 ### Le bon dossier dans les boîtes de dialogue Ouvrir et Enregistrer.
 
 Dans une boîte de dialogue Ouvrir ou Enregistrer, passez à l’Explorateur de fichiers puis revenez :
