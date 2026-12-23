@@ -1261,12 +1261,13 @@ impl Band {
             return None;
         }
         // Voice control and other programs choose an item with a click in the middle of its
-        // place, which for all of them is the middle of the row: that click means the item. A
-        // hand is over the button in the middle before it gets to such a point.
+        // place, which for all of them is the middle of the row (half a pixel is rounded either
+        // way): that click means the item. A hand is over the button in the middle before it
+        // gets to such a point.
         let now = highlighted(self.hmenu, self.at..self.at + self.n);
         let meant = (0..self.n).find(|i| {
             let (top, height) = slice(r.bottom - r.top, self.n, *i);
-            x == (r.left + r.right) / 2
+            (2 * x - r.left - r.right).abs() <= 1
                 && (r.top + top + height / 2 - y).abs() <= 1
                 && now.is_none_or(|now| now == self.at + i)
         });
