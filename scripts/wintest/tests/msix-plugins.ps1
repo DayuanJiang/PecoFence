@@ -230,7 +230,7 @@ if ($Loose) {
   New-Item -ItemType Directory -Force "$PkgDir\Assets" | Out-Null
   Copy-Item "$PfBin\*" $PkgDir -Recurse -Force
   Add-Type -AssemblyName System.Drawing
-  $bmp = New-Object Drawing.Bitmap 150, 150; $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::RoyalBlue); $g.Dispose()
+  $bmp = New-Object Drawing.Bitmap 150, 150; $g = [Drawing.Graphics]::FromImage($bmp); $g.DrawImage([Drawing.Icon]::ExtractAssociatedIcon("$PfBin\pecofence.exe").ToBitmap(), 0, 0, 150, 150); $g.Dispose()
   foreach ($n in 'StoreLogo', 'Square150x150Logo', 'Square44x44Logo', 'Wide310x150Logo', 'SmallTile', 'LargeTile', 'SplashScreen') { $bmp.Save("$PkgDir\Assets\$n.png", [Drawing.Imaging.ImageFormat]::Png) }
   $bmp.Dispose()
   # The Store's identity (packaging/msix/identity.json). Nothing starts at sign-in: the startup
