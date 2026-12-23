@@ -165,6 +165,11 @@ function OpenFolderItem($fence, $name) {
   Start-Sleep -Milliseconds 600
   return $true
 }
+function TrayOpen() {
+  $ctl = [G]::FindWindowW('PecoFence.Control', [NullString]::Value)
+  [W]::PostMessageW($ctl, 0x8003, [IntPtr](1500 -bor (830 -shl 16)), [IntPtr](0x7B -bor (1 -shl 16))) | Out-Null
+  return (MenuWin 5)
+}
 function FenceCount() { return @(@(PfJson fence list) | Where-Object { $_ -and $_.title }).Count }
 
 $Park = @(700, 820)
@@ -290,14 +295,35 @@ $folders = MenuWith 'Choose another folder'
 Check 'Add to desktop > Show a folder on the desktop lists the folders' ($folders -ne [IntPtr]::Zero) (MenuLine $folders)
 Shot 'k-show-folder'
 CloseMenus
-$sub = $null
-$m = TitleMenu 'Solo'
-HoverRow $m 'Add to desktop' | Out-Null
-$sub = MenuWith 'New tool'
-HoverRow $sub 'New tool' | Out-Null
-$tools = MenuWith 'Your own script'
-Check 'Add to desktop > New tool lists the tools' ($tools -ne [IntPtr]::Zero) (MenuLine $tools)
-CloseMenus
+ParkPointer
+# New tool lists the installed plugins (the notes stand-in), then a line and the way to the plugin
+# list; no script row. The tray menu has the same. With no plugin installed: 030-tools.
+foreach ($from in 'fence', 'tray') {
+  foreach ($row in 'Add from the plugin store', 'Notes') {
+    $before = FenceCount
+    if ($from -eq 'fence') {
+      $m = TitleMenu 'Solo'
+      HoverRow $m 'Add to desktop' | Out-Null
+      $m = MenuWith 'New note'
+    } else { $m = TrayOpen }
+    HoverRow $m '^New tool$' | Out-Null
+    $tools = MenuWith 'plugin store'
+    $line = MenuLine $tools
+    if ($row -ne 'Notes') {
+      Shot "k-new-tool-$from"
+      Check "$from menu > New tool: the installed plugins, a line, the plugin store" ($line -eq 'Notes | - | Add from the plugin store…') $line
+      MenuPick "^$row" $tools | Out-Null
+      $sw = WaitWin 'PecoFence.Settings' 20
+      Check "$from menu > New tool > $row opens Settings" ($sw -ne [IntPtr]::Zero) ''
+      if ($sw -ne [IntPtr]::Zero) { Start-Sleep -Seconds 2; [W]::PostMessageW($sw, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Seconds 1 }
+    } else {
+      MenuPick "^$row" $tools | Out-Null
+      Start-Sleep -Seconds 2
+      Check "$from menu > New tool > $row makes one more fence of the plugin" ((FenceCount) -eq $before + 1) "fences $before -> $(FenceCount)"
+    }
+    CloseMenus
+  }
+}
 ParkPointer
 
 Case 'keyboard: the menu key reaches Add to desktop'
