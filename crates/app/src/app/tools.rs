@@ -10,8 +10,8 @@ use pecofence_core::{FenceTool, ScriptSpec};
 use std::collections::HashMap;
 use std::time::Instant;
 
-/// The entries of 新建小工具 (tray and fence menus): 用自己的脚本（已弃用）…, 更多插件… and up to 8
-/// installed plugins. The menus reserve this many command ids.
+/// The entries of 新建小工具 (tray and fence menus): 从插件商店添加… and up to 9 installed plugins.
+/// The menus reserve this many command ids.
 pub(super) const TOOL_MENU_ENTRIES: u32 = 10;
 
 /// 脚本栅栏 at run time (nothing of it is saved): each fence's last result and when it came,
@@ -335,25 +335,24 @@ impl App {
         }
     }
 
-    /// 新建小工具 (tray and fence menu), command id `base`: 用自己的脚本（已弃用）…, the last row.
-    pub(super) fn new_tool_submenu(&self, base: u32) -> PopupMenu {
-        let menu = PopupMenu::new();
-        for (i, (name, _)) in self.tool_menu_plugins().iter().enumerate() {
-            menu.item(base + 2 + i as u32, name, false, false);
+    /// Adds 新建小工具 to `menu` (the tray's or a fence's), command ids from `base`: a submenu of
+    /// the installed plugins and, under a line, 从插件商店添加…. With no plugin installed it is
+    /// one row, 新建小工具…, that does what 从插件商店添加… does.
+    pub(super) fn add_new_tool(&self, menu: &PopupMenu, base: u32) {
+        let plugins = self.tool_menu_plugins();
+        if plugins.is_empty() {
+            let name = pecofence_core::i18n::text("新建小工具…");
+            menu.item(base, name, false, false);
+        } else {
+            let sub = PopupMenu::new();
+            for (i, (name, _)) in plugins.iter().enumerate() {
+                sub.item(base + 1 + i as u32, name, false, false);
+            }
+            let store = pecofence_core::i18n::text("从插件商店添加…");
+            sub.separator().item(base, store, false, false);
+            menu.submenu(pecofence_core::i18n::text("新建小工具"), sub);
         }
-        menu.item(
-            base + 1,
-            pecofence_core::i18n::text("更多插件…"),
-            false,
-            false,
-        );
-        menu.item(
-            base,
-            pecofence_core::i18n::text("用自己的脚本（已弃用）…"),
-            false,
-            false,
-        );
-        menu
+        menu.icon(super::menus::glyph::CODE);
     }
 
     /// The installed plugins 新建小工具 offers (a taken-down one left out), by their name.
@@ -363,18 +362,17 @@ impl App {
             .map(|(id, _)| (self.plugin_name(id), id.clone()))
             .collect();
         list.sort();
-        list.truncate(TOOL_MENU_ENTRIES as usize - 2);
+        list.truncate(TOOL_MENU_ENTRIES as usize - 1);
         list
     }
 
-    /// The entry of `new_tool_submenu`, for a fence near (`x`, `y`): a script, 设置 › 小工具's
-    /// plugin list, or a fence of an installed plugin.
+    /// The entry of `add_new_tool`, for a fence near (`x`, `y`): 设置 › 小工具's plugin list, or
+    /// a fence of an installed plugin.
     pub(super) fn new_tool_command(&mut self, index: u32, x: i32, y: i32) {
         match index {
-            0 => self.queue.push(Command::NewScript { x, y }),
-            1 => self.open_settings_page("tools", Some("plugins")),
+            0 => self.open_settings_page("tools", Some("plugins")),
             i => {
-                let id = self.tool_menu_plugins().into_iter().nth(i as usize - 2);
+                let id = self.tool_menu_plugins().into_iter().nth(i as usize - 1);
                 tracing::info!(index, id = ?id.as_ref().map(|p| &p.1), "新建小工具: a plugin fence");
                 if let Some((_, id)) = id {
                     self.new_plugin_fence(&id, x, y);

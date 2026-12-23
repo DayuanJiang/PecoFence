@@ -1,4 +1,4 @@
-# 0.3.0 小工具 rework: one switch for all tools (on by default), the 新建小工具 submenu, one clock,
+# 0.3.0 小工具 rework: one switch for all tools (on by default), 新建小工具 in the menus, one clock,
 # 显示秒 in the clock's menu, the settings page list (新建便签, 添加, examples, 写法说明), the
 # 速览与搜索 page with Peek, Everything and dialog jump, and an import that holds scripts back.
 # Needs a debug build (CDP on the settings page).
@@ -29,14 +29,6 @@ function AddToDesktop($h) {
   foreach ($m in @([W]::Tops('#32768'))) { if ((MenuTexts $m) -match '^New fence') { return $m } }
   return $null
 }
-# Opens the 新建小工具 submenu of the open 添加到桌面 submenu; its texts.
-function ToolSubmenu($h) {
-  $p = MenuPoint $h '^New tool'
-  if (-not $p) { return $null }
-  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 700
-  foreach ($m in @([W]::Tops('#32768'))) { if ((MenuTexts $m) -match 'Your own script') { return $m } }
-  return $null
-}
 
 Case 'defaults'
 $t = Tools
@@ -47,25 +39,23 @@ Case 'fence menu: 新建便签 and 新建小工具'
 $f = PlainFence
 $h = AddToDesktop (FenceMenu $f)
 $texts = if ($h) { MenuTexts $h } else { '' }
-Check 'the fence menu has New note and New tool (in Add to desktop)' ($texts -match 'New note' -and $texts -match 'New tool') $texts
+# The tools are plugins from the store (升级为插件). None is installed here: New tool… is a plain row
+# that opens the plugin list (with one installed it is a submenu: fence-menus).
+Check 'the fence menu has New note and New tool… (in Add to desktop)' ($texts -match 'New note' -and $texts -match '\| New tool… \|') $texts
 Check 'no old New clock / New script fence items' ($texts -notmatch 'New clock' -and $texts -notmatch 'New script fence') $texts
-$sub = ToolSubmenu $h
-$subTexts = if ($sub) { MenuTexts $sub } else { '' }
-# The tools are plugins from the store now (升级为插件): the installed plugins (none here), More
-# plugins… and the own script.
-Check 'New tool lists More plugins and Your own script, no plugin is installed' ($subTexts -match '^More plugins' -and $subTexts -match 'Your own script \(deprecated\)' -and @($subTexts -split ' \| ').Count -eq 2) $subTexts
 Shot 't01-submenu'
-CloseMenus
+MenuPick '^New tool' $h | Out-Null
+$sw = WaitWin 'PecoFence.Settings' 20
+$open = $sw -ne [IntPtr]::Zero -and (CdpOpen)
+$at = if ($open -and (JsWait "document.querySelector('nav a.sel').dataset.page === 'tools' && document.getElementById('plugins').getBoundingClientRect().top < innerHeight" 20)) { 'the plugin list of 小工具' } else { "$(Js "document.querySelector('nav a.sel').dataset.page")" }
+Check 'New tool… opens Settings at the plugin list at once, no submenu' ($at -eq 'the plugin list of 小工具' -and @([W]::Tops('#32768')).Count -eq 0) "open=$open at=$at"
+Shot 't01-plugin-list'
+[W]::PostMessageW($sw, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Seconds 1
 Pf fence create --tool clock --title Clock --rect '900,120,260,140' | Out-Null
 Start-Sleep -Seconds 2
 Check 'a clock from the CLI' ((ToolFences 'clock').Count -eq 1) "clocks=$((ToolFences 'clock').Count)"
 
 Case 'one clock'
-$h = AddToDesktop (FenceMenu (PlainFence))
-$sub = ToolSubmenu $h
-$subTexts = if ($sub) { MenuTexts $sub } else { '' }
-Check 'with a clock on the desktop, New tool has no Clock' ($subTexts -notmatch '^Clock') $subTexts
-CloseMenus
 $r = & "$PfBin\pecofence-cli.exe" fence create --tool clock --title Second 2>&1 | Out-String
 $code = $LASTEXITCODE
 Check 'a second clock from the CLI is refused (limitReached)' ($code -ne 0 -and $r -match 'limitReached|clock already') "exit=$code $r"
