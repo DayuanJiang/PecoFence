@@ -139,9 +139,9 @@ Check 'the feed runs, the settings page is reachable' ($script:FeedProc -and -no
 Check 'the tools page lists both plugins with 安装' (@((PluginRows) -split ' / ' | Where-Object { $_ -match '^PF (Test|Bad).*Install' }).Count -eq 2) (PluginRows)
 
 Case '设置 › 小工具: the 小工具 switch, the own script, the plugin list and the switch for Windows functions'
-$p = Js "(() => ({ rows: [...document.querySelectorAll('#page-tools .card.child:not(.pl-row) .t')].map(t => t.textContent), binds: [...document.querySelectorAll('#page-tools .toggle')].map(t => t.dataset.bind), head: document.getElementById('plugins').textContent }))()"
+$p = Js "(() => ({ rows: [...document.querySelectorAll('#ownMade .t')].map(t => t.textContent), binds: [...document.querySelectorAll('#page-tools .toggle')].map(t => t.dataset.bind), head: document.getElementById('plugins').textContent }))()"
 Shot 'tools-page-after'
-Check 'only Your own script is left of the tool rows; two switches; the list is headed Plugins' (($p.rows -join '|') -eq 'Your own script' -and ($p.binds -join ' ') -eq 'tools.enabled tools.allowSystem' -and $p.head -eq 'Plugins') ($p | ConvertTo-Json -Compress)
+Check 'a local plugin and Your own script stand together; two switches; the list is headed Plugins' (($p.rows -join '|') -eq 'Local plugin|Your own script' -and ($p.binds -join ' ') -eq 'tools.enabled tools.allowSystem' -and $p.head -eq 'Plugins') ($p | ConvertTo-Json -Compress)
 
 Case 'install: the warning first, then the plugin fence runs with its data folder'
 $d = InstallVia 'PF Test'

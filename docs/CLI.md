@@ -207,7 +207,7 @@ default follows `rollUp.titleOnHover`), `transparentOnHover` (a fence whose `opa
 transparent stays transparent while the pointer is over it: no glass, rim or shadow, and a title
 row hidden by `titleOnHover` stays hidden, though it still moves the fence; off by default; no
 effect at another opacity), `layout` icons/list/details,
-`sort` manual/name/type/date/size/openCount, `reverse`, `groupByDate`, `foldersFirst` (folders above files in a sorted fence), `labelLines` 0/1/2/3 (lines
+`sort` manual/name/type/date/size/openCount, `reverse`, `groupByDate`, `foldersFirst` (folders above files in a sorted fence), `blendIcons` (`false`: with the setting `icons.chameleon` on, the icons of this fence keep their colours; on by default, no effect while the setting is off), `labelLines` 0/1/2/3 (lines
 of the label under each icon in the icons layout; 0 shows the icons without labels),
 `openFoldersInside` (any fence but a portal: double-clicking a folder, or a shortcut to a folder,
 shows that folder inside the fence instead of opening File Explorer; off by default),
@@ -327,7 +327,10 @@ hidden when PecoFence exits, so they do not flash at the next sign-in; default o
 fence shows no window and its items only show among the Windows desktop icons; a tab or a host of
 tabs stays; default off), `offerNewFence` (a rectangle drawn on empty desktop that touches no fence
 and is at least a row or a column of icons (160 x 64 or 80 x 128 at 100 %; the fence is made 160 x 128 or larger) shows two small buttons beside the corner where
-the mouse button went up, 「新建栅栏」 and 「在此显示文件夹…」; default on), `desktopMenuNewFence` (「新建栅栏」 in the menu of a right-click on the empty desktop, while PecoFence runs; Windows 11 shows it under "Show more options"; not in the Store edition, where the setting does nothing; default on), `featureTips` (「功能提示」: one-time cards in the corner when a
+the mouse button went up, 「新建栅栏」 and 「在此显示文件夹…」; default on), `desktopMenuNewFence` (「新建栅栏」 in the menu of a right-click on the empty desktop, while PecoFence runs; Windows 11 shows it under "Show more options"; not in the Store edition, where the setting does nothing; default on),
+`keepInDesktopPeek` (「预览桌面 (Win+逗号) 时保持栅栏可见」: the fences stay while Windows' desktop peek or a
+thumbnail on the taskbar hides the windows; Windows then leaves them out of the animation between
+virtual desktops, so they are gone for half a second there; default off), `featureTips` (「功能提示」: one-time cards in the corner when a
 feature would help, such as rolling up fences once there are many, showing a folder opened often on
 the desktop, or a rule for files of one type dragged into one fence; each shows once; default on),
 `undoNotices` (「撤销提示」: the card with 撤销 after a fence is deleted from its menu, after
@@ -495,7 +498,8 @@ names by pinyin. Files and folders opened from the search box are counted in `co
 - **Clock** (`--tool clock`): PecoFence's own clock fence (it becomes a fence of the 时钟 plugin once
   that plugin is installed): the time and the long date in Windows' region format;
   `settings set tools.clockSeconds true` (显示秒 in the clock's fence menu) adds the seconds.
-- **Script fences** (`--script <FILE>`): runs a .ps1, .py, .pyw, .cmd, .bat, .js or .exe every
+- **Script fences** (`--script <FILE>`; deprecated since 0.5.7: they keep working and get nothing new,
+  so write something new as a plugin and load it with Settings › 小工具 › 加载本地插件…): runs a .ps1, .py, .pyw, .cmd, .bat, .js or .exe every
   `scriptInterval` minutes (30 by default) without a window, at most 10 seconds, and shows what it
   prints (at most 40 lines). Its lines can be clickable rows, and a streaming script keeps running
   (see [Script fence output](#script-fence-output)). `fence refresh <FENCE>` runs the script now
@@ -570,6 +574,9 @@ pecofence-cli plugin call todo list --fence Work
 How a plugin declares its methods is in [PLUGIN-METHODS.md](PLUGIN-METHODS.md).
 
 ## Script fence output
+
+Script fences are deprecated since 0.5.7: everything below keeps working, and nothing will be added to
+it. For a new tool write a [plugin](#plugins).
 
 A script fence shows each line its script prints. A line can end in parameters, in the format of
 SwiftBar (a menu bar tool for macOS) that make the row clickable or change its look:

@@ -1,5 +1,5 @@
-# Local web plugins (pull request #300 in its small form): 设置 › 小工具 has one button under the
-# store's cards, 加载本地插件…. The page (nothing above the store, the button under it), a folder
+# Local web plugins (pull request #300 in its small form): 设置 › 小工具 has 加载本地插件…
+# under the store's cards, in 自己写的. The page (nothing above the store, the button under it), a folder
 # loaded (the dialog's title, the question with 未经官方审查 and the declared permissions, the
 # fence, config.json's plugins.local, the approval file, nothing written into the source), an edit
 # of the source (runs after a restart with no new question), a permission added to plugin.json
@@ -82,9 +82,9 @@ $ok = ToolsPage
 Js "document.getElementById('plugins').scrollIntoView({ block: 'start' })" | Out-Null
 Start-Sleep -Seconds 1
 Shot 'small-tools-page'
-$lay = Js "(() => { const b = document.getElementById('plFolder'), s = document.getElementById('pluginList'), p = document.getElementById('pluginsPart'); return { text: b.textContent, under: !!(s.compareDocumentPosition(b) & 4), first: p.querySelector('.pl-grid').id, buttons: p.querySelectorAll(':scope > .pl-local-actions button').length, own: !!document.getElementById('ownScripts'), path: !!document.getElementById('plDefaultPath'), lede: p.querySelector('.page-lede').textContent }; })()"
+$lay = Js "(() => { const b = document.getElementById('plFolder'), s = document.getElementById('pluginList'), p = document.getElementById('pluginsPart'); return { text: b.textContent, under: !!(s.compareDocumentPosition(b) & 4), first: p.querySelector('.pl-grid').id, buttons: p.querySelectorAll('#ownMade .card:first-child button:not(#pluginGuide)').length, own: !!document.getElementById('ownScripts'), path: !!document.getElementById('plDefaultPath'), lede: p.querySelector('.page-lede').textContent }; })()"
 Log "page: $(ConvertTo-Json $lay -Compress)"
-Check 'one button 加载本地插件… stands under the store''s cards and nothing above them' ($lay.text -eq '加载本地插件…' -and $lay.under -and $lay.first -eq 'pluginList' -and $lay.buttons -eq 1) (ConvertTo-Json $lay -Compress)
+Check 'one button 加载本地插件… stands under the store''s cards, in 自己写的, and nothing above them' ($lay.text -eq '加载本地插件…' -and $lay.under -and $lay.first -eq 'pluginList' -and $lay.buttons -eq 1) (ConvertTo-Json $lay -Compress)
 Check 'the page has no list of own scripts and no default path' (-not $lay.own -and -not $lay.path) ''
 Check 'the sentence under 插件 says that a local plugin is not reviewed' ("$($lay.lede)" -eq '插件只能做它列出的事。商店插件每个版本都经过检查和审查，本地插件没有。点卡片看详情。') "$($lay.lede)"
 $row = Row 'webdemo'

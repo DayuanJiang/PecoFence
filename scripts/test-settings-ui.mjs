@@ -17,7 +17,7 @@ const fixture = {
   locale: 'zh-CN', translations: {},
   settings: {
     language: 'zh-CN', idleOpacity: 1, newFences: null,
-    autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, desktopMenuNewFence: true, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
+    autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, desktopMenuNewFence: true, keepInDesktopPeek: false, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
     showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 'followTheme', labelSize: 'normal', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
@@ -62,7 +62,7 @@ const fixture = {
 };
 
 // 排序方式 of each fence, as the host sends it.
-fixture.fences.forEach((f, i) => Object.assign(f, { sort: i === 1 ? 'date' : 'manual', sortOrder: 'ascending', foldersFirst: i === 2 }));
+fixture.fences.forEach((f, i) => Object.assign(f, { sort: i === 1 ? 'date' : 'manual', sortOrder: 'ascending', foldersFirst: i === 2, blendIcons: true }));
 
 function bridge() {
   const state = JSON.parse(document.getElementById('fixture').textContent);
@@ -546,8 +546,18 @@ async function runTests() {
     for (const gone of ['newNote', 'newClock', 'addWeather', 'addGitHub', 'addStatus', 'noteCount', 'newScriptExample']) {
       assert(!doc.getElementById(gone), gone + ' is still there');
     }
-    const titles = [...page.querySelectorAll('.card.child .t')].map(t => t.textContent).join(' / ');
-    assert(titles === '用自己的脚本', 'Rows: ' + titles);
+    const titles = [...page.querySelectorAll('.card:not(.child) .t')].map(t => t.textContent).join(' / ');
+    assert(titles === '小工具 / 允许插件使用 Windows 底层功能 / 本地插件 / 用自己的脚本', 'Rows: ' + titles);
+    // 自己写的 stands under the store's plugins: a plugin of one's own first, then the script row,
+    // which says that script fences get nothing new (a grey tag, a sentence in sight, no warning).
+    const own = doc.getElementById('ownMade'), style = (el) => frame.contentWindow.getComputedStyle(el);
+    assert(own.previousElementSibling.textContent === '自己写的' && (doc.getElementById('pluginList').compareDocumentPosition(own) & 4) &&
+      [...own.querySelectorAll('button')].map(b => b.id).join() === 'pluginGuide,plFolder,scriptGuide,newScript', 'The group of what one writes oneself: ' + own.textContent);
+    const tag = own.querySelector('.tag'), why = doc.getElementById('scriptDeprecated');
+    assert(own.querySelectorAll('.tag').length === 1 && tag.previousElementSibling.textContent === '用自己的脚本' && tag.textContent === '已弃用', 'The tag of the script row');
+    assert(Math.abs(tag.getBoundingClientRect().top + tag.offsetHeight / 2 - tag.previousElementSibling.getBoundingClientRect().top - tag.previousElementSibling.getBoundingClientRect().height / 2) < 3 &&
+      style(tag).color === style(why).color, 'The tag stands on the title\'s line, in the colour of a second text');
+    assert(why.offsetHeight > 0 && !why.matches('.caution, .more') && why.textContent.includes('加载本地插件…') && doc.getElementById('newScript').getAttribute('aria-describedby') === why.id, 'The sentence of the script row');
     const sent = (from) => frame.contentWindow.testMessages.slice(from).find(m => m.type === 'patchSettings');
     let before = frame.contentWindow.testMessages.length;
     doc.querySelector('[data-bind="tools.enabled"]').click();
@@ -560,6 +570,8 @@ async function runTests() {
     assert(last().name === 'newScript', 'Own script not asked for');
     doc.getElementById('scriptGuide').click();
     assert(last().name === 'scriptGuide', 'Guide not asked for');
+    doc.getElementById('pluginGuide').click();
+    assert(last().name === 'pluginGuide', 'The guide to plugins not asked for');
     // A note is no rule target.
     current().fences.push({ ...current().fences[0], id: 'note-a', title: 'Note A', tool: { kind: 'note' } });
     frame.contentWindow.testRefresh();
@@ -1051,7 +1063,7 @@ async function runTests() {
     const errors = () => frame.contentWindow.testMessages.filter(m => m.name === 'pageError');
     // The page's own rows: a mark each, the line behind it.
     const marks = [...page.querySelectorAll('.card .info')].filter(m => m.offsetWidth > 0);
-    assert(marks.map(m => m.previousElementSibling.textContent).join('|') === '小工具|用自己的脚本|允许插件使用 Windows 底层功能', 'Marks on the page: ' + marks.map(m => m.previousElementSibling.textContent).join('|'));
+    assert(marks.map(m => m.previousElementSibling.textContent).join('|') === '小工具|允许插件使用 Windows 底层功能|本地插件', 'Marks on the page: ' + marks.map(m => m.previousElementSibling.textContent).join('|'));
     assert(marks.every(m => m.nextElementSibling.matches('.s.more') && m.nextElementSibling.offsetHeight === 0), 'A line of a marked row shows in its row');
     // The list: no mark, no hidden line; the card of the store out of reach, a card and the details show their lines.
     plRows()[2].click();
@@ -2439,6 +2451,20 @@ async function runTests() {
     assert(found.includes('悬停等待时间'), 'Found by the old name: ' + found.join());
     box.value = ''; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
   });
+  await test('预览桌面时保持栅栏可见 stands under 显示桌面 (Win+D) 时, is off, posts, says what it costs and is found by Aero Peek (GitHub #275)', async () => {
+    const box = doc.querySelector('[data-bind=keepInDesktopPeek]'), card = box.closest('.card');
+    assert(card.previousElementSibling === doc.querySelector('[data-bind=showDesktop]').closest('.card'), 'Not under 显示桌面 (Win+D) 时');
+    assert(box.getAttribute('aria-checked') === 'false', 'On by default');
+    assert(card.querySelector('.s').textContent.includes('切换虚拟桌面的动画里看不到栅栏'), 'The cost is not said');
+    box.click(); await settle();
+    assert(current().settings.keepInDesktopPeek === true && box.getAttribute('aria-checked') === 'true', 'The switch did not post');
+    box.click(); await settle();
+    const search = doc.getElementById('settingsSearch');
+    search.value = 'aero peek'; search.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
+    const found = [...doc.querySelectorAll('#settingsSearchList [role=option] b')].map(b => b.textContent);
+    assert(found.includes('预览桌面 (Win+逗号) 时保持栅栏可见'), 'Found by Aero Peek: ' + found.join());
+    search.value = ''; search.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
+  });
   await test('悬停等待时间 shows while a rolled fence expands on hover or tabs switch on hover', async () => {
     const card = doc.getElementById('hoverSpeedCard'), tabs = doc.querySelector('[data-bind="rollUp.switchTabOnHover"]');
     assert(!card.hidden, 'Hidden with hover expand');
@@ -3819,7 +3845,7 @@ async function runTests() {
       type('Documents');
       assert(!titles().includes('Documents'), 'A rule is listed: ' + titles().join(' | '));
       for (const [word, title] of [['帮助', '使用手册'], ['教程', '使用手册'], ['关于', '使用手册'], ['版本号', '使用手册'], ['命令行', '让 AI 助手整理桌面'], ['CLI', '让 AI 助手整理桌面'],
-        ['终端', '让 AI 助手整理桌面'], ['撤销', '把当前布局存为快照'], ['dark', '颜色模式'], ['light', '颜色模式'], ['导出', '导出 / 导入配置文件'], ['写法说明', '用自己的脚本']]) {
+        ['终端', '让 AI 助手整理桌面'], ['撤销', '把当前布局存为快照'], ['dark', '颜色模式'], ['light', '颜色模式'], ['导出', '导出 / 导入配置文件'], ['写法说明', '用自己的脚本'], ['PowerShell', '用自己的脚本'], ['自定义', '本地插件']]) {
         type(word);
         assert(titles().includes(title), word + ' finds: ' + titles().join(' | '));
       }
@@ -4873,7 +4899,7 @@ async function runTests() {
   // Six fences: Work with its tab Plans (the state lists the tab after another fence), Apps,
   // Photos (tinted, title in the tint, locked), the note Todo and 「桌面」 arranged like the desktop.
   const listFences = (w, more = 0) => {
-    const base = { kind: 'virtual', host: null, iconSize: 48, spacing: 'normal', spacingPx: 0, labelLines: 2, layout: 'icons', iconAlign: 'left', sort: 'manual', sortOrder: 'ascending', foldersFirst: false, autoHeight: false, locked: false, excludeFromQuickHide: false, hideWhenEmpty: false, expandUpward: false, opacity: 'default', tint: null, tintTitleOnly: false, transparentOnHover: false, titleColor: 'theme', titleSize: 'normal', titleOnHover: 'default', textSize: 'normal', openFoldersInside: false, portal: null, virtualDesktops: [] };
+    const base = { kind: 'virtual', host: null, iconSize: 48, spacing: 'normal', spacingPx: 0, labelLines: 2, layout: 'icons', iconAlign: 'left', sort: 'manual', sortOrder: 'ascending', foldersFirst: false, blendIcons: true, autoHeight: false, locked: false, excludeFromQuickHide: false, hideWhenEmpty: false, expandUpward: false, opacity: 'default', tint: null, tintTitleOnly: false, transparentOnHover: false, titleColor: 'theme', titleSize: 'normal', titleOnHover: 'default', textSize: 'normal', openFoldersInside: false, portal: null, virtualDesktops: [] };
     const mk = (id, title, also = {}) => ({ ...base, id, title, hostId: id, ...also });
     w.testState.fences = [
       mk('a', 'Work', { tabbed: true }), mk('c', 'Apps', { opacity: 'clear', iconSize: 32 }), mk('b', 'Plans', { host: 'Work', hostId: 'a', tabbed: true, layout: 'list' }),
@@ -4972,6 +4998,33 @@ async function runTests() {
     fenceRow(doc, 'c').click(); await settle();
     assert(!doc.querySelector('#fenceBody .fence-mixed-indicator, #fenceBody option[data-mixed], #fenceBody .toggle.mixed, #fenceBody .scope-hidden'), 'Something of the several fences stayed on the rows of one');
     assert(opacity.value === 'clear' && lock.getAttribute('role') === 'switch' && lock.getAttribute('aria-checked') === 'false' && doc.getElementById('fenceLabelLines').options[0].textContent === '不显示', 'One fence again: ' + opacity.value);
+  });
+
+  await test('栅栏: 图标融入背景 of a fence is offered only while the setting is on, for one fence and for several, and 应用到所有栅栏 does not copy it (GitHub #222)', async () => {
+    await openList();
+    fenceRow(doc, 'c').click(); await settle();
+    const card = doc.getElementById('fenceBlendIcons'), box = card.querySelector('.toggle');
+    const messages = () => win().testMessages.filter(m => m.type === 'setFence');
+    assert(card.hidden, 'Offered while the setting is off');
+    current().settings.icons.chameleon = true; win().testRefresh(); await settle();
+    assert(!card.hidden && box.getAttribute('aria-checked') === 'true', 'Not offered, or not on, with the setting on');
+    box.click(); await settle();
+    const one = messages().at(-1);
+    assert(one.id === 'c' && one.prop === 'blendIcons' && one.value === false && fenceOf('c').blendIcons === false, 'Posted: ' + JSON.stringify(one));
+    doc.getElementById('fenceLayoutAllBtn').click(); await settle();
+    assert(!lastBatch().changes.some(c => c.prop === 'blendIcons') && fenceOf('d').blendIcons === true, '应用到所有栅栏 copied it: ' + JSON.stringify(lastBatch().changes));
+    doc.getElementById('toastUndo').click(); await settle();
+    // Several fences, a note and 「桌面」 arranged like the desktop among them: the note has no icons.
+    boxOf('d').click(); boxOf('n').click(); boxOf('inbox').click(); await settle();
+    assert(rowShown('blendIcons') && box.classList.contains('mixed'), 'Not a shared row, or not shown as mixed');
+    box.click(); await settle();
+    assert(lastBatch().changes.map(c => c.id + c.value).join() === 'ctrue', 'On again for several: ' + JSON.stringify(lastBatch().changes));
+    box.click(); await settle();
+    assert(lastBatch().changes.map(c => c.id + c.value).sort().join() === 'cfalse,dfalse,inboxfalse' && !box.classList.contains('mixed'), 'Off for several: ' + JSON.stringify(lastBatch().changes));
+    doc.getElementById('toastUndo').click(); await settle();
+    current().settings.icons.chameleon = false; win().testRefresh(); await settle();
+    assert(!rowShown('blendIcons'), 'Offered for several while the setting is off');
+    fenceRow(doc, 'c').click(); await settle();
   });
 
   await test('栅栏: a change of several fences is one setFences with a change per fence, a window\'s option once per window, and 撤销 sets back what each had', async () => {

@@ -37,6 +37,9 @@ type Answer = (
 
 #[derive(Default)]
 pub(super) struct WindowsPlaces {
+    /// Icons came back from a fence and have no cell yet: `Stage::Read` is for them, although
+    /// the other icons of 「桌面」 have theirs. Until their cells are saved.
+    pub(super) returning: bool,
     state: Stage,
     slot: Arc<Mutex<Option<Answer>>>,
 }
@@ -67,6 +70,44 @@ impl App {
         }
     }
 
+    /// Icons of a deleted fence, or moved to 「桌面」 with no place pointed at, come back without
+    /// a cell: they take their places on Windows' desktop, which still has them, as at the first
+    /// start (feedback #357: a pile in the first columns). Explorer answers in 13 to 36 ms; an
+    /// answer that takes over [`BEFORE_SHOW_ON_UI`] is not waited for, and the icons take the
+    /// first free cells.
+    pub(super) fn windows_places_for_returning(&mut self, icons: usize) {
+        let inbox = self.state.inbox_id().and_then(|id| self.state.fence(id));
+        let Some(inbox) = inbox.filter(|f| f.free_placement && f.desktop_layout) else {
+            return;
+        };
+        match self.windows_places.state {
+            Stage::Reading(_) => return,
+            // The first icons of all: `windows_places_for` reads the places for them.
+            Stage::Wanted if inbox.desktop_cells.is_empty() => return,
+            _ if icons == 0 => return,
+            _ => {}
+        }
+        self.start_windows_places_read(icons, "icons came back from a fence");
+        let started = Instant::now();
+        while started.elapsed() < BEFORE_SHOW_ON_UI {
+            std::thread::sleep(Duration::from_millis(2));
+            if let Ok(mut slot) = self.windows_places.slot.lock()
+                && let Some((Ok(read), tries, took)) = slot.take()
+            {
+                drop(slot);
+                self.windows_places.state = Stage::Read(self.windows_places_of(read, tries, took));
+                self.windows_places.returning = true;
+                return;
+            }
+        }
+        tracing::info!(
+            icons,
+            waited_ms = started.elapsed().as_millis(),
+            "free placement: Explorer has not answered for the icons that came back; they take the first free cells"
+        );
+        self.windows_places.state = Stage::Done;
+    }
+
     /// For [`Self::arrange_desktop_fence`]: the saved cells `free` of 「桌面」 (None: no free
     /// placement), and what goes with them. Without saved cells the first time, the icons stay
     /// in their columns (`free` None, so nothing is saved) while Windows' places are read, then
@@ -79,6 +120,11 @@ impl App {
         let cells = free.as_ref()?;
         let icons = self.state.fence(inbox).map_or(0, |f| f.items.len());
         if !cells.is_empty() {
+            if self.windows_places.returning
+                && let Stage::Read(places) = &self.windows_places.state
+            {
+                return Some(places.clone());
+            }
             match &self.windows_places.state {
                 Stage::Read(places) => tracing::info!(
                     places = places.places.len(),
@@ -99,7 +145,7 @@ impl App {
         match &self.windows_places.state {
             Stage::Wanted if icons == 0 => None,
             Stage::Wanted => {
-                self.start_windows_places_read(icons);
+                self.start_windows_places_read(icons, "no saved cells");
                 *free = None;
                 None
             }
@@ -113,10 +159,11 @@ impl App {
         }
     }
 
-    fn start_windows_places_read(&mut self, icons: usize) {
+    fn start_windows_places_read(&mut self, icons: usize, why: &'static str) {
         tracing::info!(
             icons,
-            "free placement: no saved cells, reading the Windows desktop's icon places"
+            why,
+            "free placement: reading the Windows desktop's icon places"
         );
         self.windows_places.state = Stage::Reading(Instant::now());
         let slot = self.windows_places.slot.clone();

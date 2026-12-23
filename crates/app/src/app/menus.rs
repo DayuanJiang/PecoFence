@@ -22,8 +22,8 @@ const CMD_PEEK: u32 = 10;
 const CMD_WINDOWS_DESKTOP: u32 = 15;
 /// 新建便签 (tray menu; only while 小工具 is on).
 const CMD_NEW_NOTE: u32 = 16;
-/// The tray's 新建小工具 submenu: 20 and the `TOOL_MENU_ENTRIES` - 1 ids after it (see
-/// `App::new_tool_submenu`).
+/// The tray's 新建小工具: 20 and the `TOOL_MENU_ENTRIES` - 1 ids after it (see
+/// `App::add_new_tool`).
 const CMD_NEW_TOOL: u32 = 20;
 /// Tray 「在桌面显示文件夹」 entries: 11..=14 (see `App::show_folder_submenu`).
 const CMD_SHOW_FOLDER: u32 = 11;
@@ -277,11 +277,11 @@ const CMD_FENCE_EDIT_NOTE: u32 = 308;
 const CMD_FENCE_ADD_TODO: u32 = 309;
 /// 显示秒 in a clock's fence menu.
 const CMD_FENCE_CLOCK_SECONDS: u32 = 515;
-/// The fence menu's 新建小工具 submenu: 520 and the `TOOL_MENU_ENTRIES` - 1 ids after it.
+/// The fence menu's 新建小工具: 520 and the `TOOL_MENU_ENTRIES` - 1 ids after it.
 const CMD_FENCE_NEW_TOOL: u32 = 520;
 /// The fence menu's 新建智能栅栏… (the editor for a new fence) and a smart fence's 编辑条件….
 const CMD_FENCE_NEW_SMART: u32 = 530;
-// Each 新建小工具 submenu (a script example more is an id more) stays clear of the next command.
+// Each 新建小工具 stays clear of the next command.
 const _: () = assert!(
     CMD_NEW_TOOL + TOOL_MENU_ENTRIES <= CMD_NEW_SMART
         && CMD_FENCE_NEW_TOOL + TOOL_MENU_ENTRIES <= CMD_FENCE_NEW_SMART
@@ -649,12 +649,8 @@ impl App {
                 false,
                 false,
             )
-            .icon(glyph::NOTE)
-            .submenu(
-                pecofence_core::i18n::text("新建小工具"),
-                self.new_tool_submenu(CMD_NEW_TOOL),
-            )
-            .icon(glyph::CODE);
+            .icon(glyph::NOTE);
+            self.add_new_tool(&menu, CMD_NEW_TOOL);
         }
         menu.submenu(
             pecofence_core::i18n::text("在桌面显示文件夹"),
@@ -2248,12 +2244,8 @@ impl App {
                     false,
                     false,
                 )
-                .icon(glyph::NOTE)
-                .submenu(
-                    pecofence_core::i18n::text("新建小工具"),
-                    self.new_tool_submenu(CMD_FENCE_NEW_TOOL),
-                )
-                .icon(glyph::CODE);
+                .icon(glyph::NOTE);
+            self.add_new_tool(&add_menu, CMD_FENCE_NEW_TOOL);
         }
         add_menu
             .submenu(

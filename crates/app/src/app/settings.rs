@@ -1618,6 +1618,7 @@ impl App {
                 Some("rateInStore") => self.open_store_rating(),
                 Some("openManual") => self.open_manual(),
                 Some("scriptGuide") => self.open_manual_at("#write-scripts"),
+                Some("pluginGuide") => self.open_manual_at("#write-plugins"),
                 // Outside `on_plugin_action`: no state is pushed and nothing is counted.
                 Some("pluginPictures") => self.send_plugin_pictures(&v),
                 Some(
@@ -1998,6 +1999,7 @@ impl App {
         self.sync_dock_edges();
         self.refresh_language();
         self.sync_desktop_menu_entry(false);
+        crate::desktop_peek::set_kept(self.state.config.settings.keep_in_desktop_peek);
         self.state.mark_dirty();
         self.schedule_save();
         if tray_changed {

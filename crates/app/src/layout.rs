@@ -34,6 +34,8 @@ pub struct GridSpec {
     pub spacing: i32,
     pub icon_align: IconAlign,
     pub layout: ViewLayout,
+    /// `FenceView::blend_icons`: how the icons are drawn, with the rest of the view.
+    pub blend_icons: bool,
 }
 
 impl GridSpec {
@@ -44,6 +46,7 @@ impl GridSpec {
             spacing: view.spacing,
             icon_align: view.icon_align,
             layout: view.layout,
+            blend_icons: view.blend_icons,
         }
     }
 
@@ -2247,6 +2250,7 @@ mod tests {
                 spacing: 8,
                 icon_align: IconAlign::Center,
                 layout: ViewLayout::List,
+                blend_icons: true,
             }
         );
         assert_eq!(
@@ -2280,6 +2284,7 @@ mod tests {
                         spacing,
                         icon_align: IconAlign::Center,
                         layout: ViewLayout::Icons,
+                        blend_icons: true,
                     };
                     let name = format!("icon {icon_size} lines {label_lines} spacing {spacing}");
                     let width = spec.metrics(16.0).width_for_columns(5) + 6.0;

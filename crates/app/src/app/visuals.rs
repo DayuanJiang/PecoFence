@@ -1800,13 +1800,19 @@ impl App {
         // races) must re-layout, or every later set_fence_bounds normalizes against a stale
         // work area and the saved geometry drifts by the taskbar height. Once the monitors
         // settled, like a display change.
-        let fresh = work_areas();
-        if fresh != self.state.work_areas {
-            tracing::info!("work areas changed behind a settings broadcast; re-laying out");
-            window::set_timer(self.control.hwnd(), TIMER_WORKAREA, DISPLAY_SETTLE_MS);
-            return;
+        if !self.follow_work_areas("a settings broadcast") {
+            self.refresh_visuals(false);
         }
-        self.refresh_visuals(false);
+    }
+
+    /// Lays the fences out again when a work area is not what the layout knows. True: it will.
+    pub(super) fn follow_work_areas(&self, behind: &str) -> bool {
+        let moved = work_areas() != self.state.work_areas;
+        if moved {
+            tracing::info!(behind, "work areas changed; re-laying out");
+            window::set_timer(self.control.hwnd(), TIMER_WORKAREA, DISPLAY_SETTLE_MS);
+        }
+        moved
     }
 
     /// Icon labels and List / Details rows follow the desktop's icon-title font

@@ -227,6 +227,7 @@ impl NewFences {
                 column_widths: None,
                 columns_visible: None,
                 group_by_date: false,
+                blend_icons: true,
                 ..fence.view.clone()
             },
             appearance: AppearanceOverride {
@@ -336,6 +337,11 @@ pub struct Settings {
     /// Store edition).
     #[serde(default = "default_true")]
     pub desktop_menu_new_fence: bool,
+    /// 预览桌面 (Win+逗号) 时保持栅栏可见: the fences stay while Windows' desktop peek hides the
+    /// windows, also the one of a window thumbnail on the taskbar. Off by default: on, Windows
+    /// leaves the fences out of the slide between virtual desktops.
+    #[serde(default)]
+    pub keep_in_desktop_peek: bool,
     /// 每个虚拟桌面各用一套栅栏: a new fence shows only on the Windows virtual desktop it is made
     /// on (its `virtualDesktops`); off, new fences show on every desktop. Fences that exist keep
     /// their own choice either way.
@@ -721,6 +727,7 @@ impl Default for Settings {
             hide_inbox_when_icons_shown: false,
             offer_new_fence: true,
             desktop_menu_new_fence: true,
+            keep_in_desktop_peek: false,
             per_desktop_fences: false,
             feature_tips: true,
             undo_notices: true,
@@ -1314,6 +1321,10 @@ pub struct FenceView {
     /// when reversed. Manual order and Group by date turn it off.
     #[serde(default)]
     pub folders_first: bool,
+    /// 图标融入背景 (`icons.chameleon`) takes in this fence's icons (GitHub #222); false: they
+    /// keep their colours while it is on.
+    #[serde(default = "default_true")]
+    pub blend_icons: bool,
     /// 图标对齐 (#154): where a row of icons that does not fill the width sits (icons view only).
     /// The file keeps it in two keys (see `icon_align_keys`).
     #[serde(flatten, with = "icon_align_keys")]
@@ -1392,6 +1403,7 @@ impl Default for FenceView {
             columns_visible: None,
             group_by_date: false,
             folders_first: false,
+            blend_icons: true,
             icon_align: IconAlign::Left,
         }
     }
@@ -3883,6 +3895,7 @@ mod tests {
         let obj = json.as_object_mut().unwrap();
         assert!(obj.remove("offerNewFence").is_some());
         assert!(obj.remove("desktopMenuNewFence").is_some());
+        assert!(obj.remove("keepInDesktopPeek").is_some());
         assert!(obj.remove("featureTips").is_some());
         assert!(obj.remove("undoNotices").is_some());
         assert!(obj.remove("hideInboxWhenIconsShown").is_some());
@@ -3892,6 +3905,7 @@ mod tests {
         assert!(legacy.show_tray_icon);
         assert!(legacy.offer_new_fence);
         assert!(legacy.desktop_menu_new_fence);
+        assert!(!legacy.keep_in_desktop_peek);
         assert!(legacy.feature_tips);
         assert!(legacy.undo_notices);
         assert!(!legacy.hide_inbox_when_icons_shown);
