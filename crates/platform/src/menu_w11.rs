@@ -215,8 +215,6 @@ const NULL_PEN: i32 = 8;
 const SPI_GETNONCLIENTMETRICS: u32 = 0x29;
 const SPI_GETHIGHCONTRAST: u32 = 0x42;
 const HCF_HIGHCONTRASTON: u32 = 1;
-/// Windows 11's first build.
-const WINDOWS_11_BUILD: u32 = 22000;
 /// The rows' item data: this plus the row's index in [`ROWS`].
 const ROW_DATA: usize = 0x5746_0000;
 
@@ -391,7 +389,7 @@ pub fn forced_classic() -> Option<&'static str> {
     if *SWITCH.get_or_init(|| std::env::var_os("PECOFENCE_CLASSIC_MENUS").is_some()) {
         return Some("env");
     }
-    if crate::desktop::os_build() < WINDOWS_11_BUILD {
+    if crate::desktop::os_build() < crate::desktop::WINDOWS_11_BUILD {
         return Some("windows10");
     }
     let mut info = HighContrast {

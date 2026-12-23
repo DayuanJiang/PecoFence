@@ -38,6 +38,9 @@ pub struct IconHost {
     pub kind: HostKind,
 }
 
+/// Windows 11's first build.
+pub(crate) const WINDOWS_11_BUILD: u32 = 22000;
+
 /// Windows build number via `RtlGetVersion` (not subject to manifest lies).
 pub fn os_build() -> u32 {
     let mut info = OSVERSIONINFOW {

@@ -3,7 +3,9 @@
 # on Windows 10 1809 to 1909 and 20 from 2004 on; PecoFence asked only for 20.
 # Windows 11 paints the caption in the page's colour, Windows 10 in its own dark caption colour:
 # either way the strip between the title and the buttons is dark, and in light mode it is light.
-# Needs a box of that build to fail without the fix: a `manual` line in suite.txt.
+# And every Windows 10, with Server 2022: after a change of the colour mode with the window open,
+# the title bar kept its old colour until another window came to the front.
+# Needs a box of such a build to fail without the fixes: a `manual` line in suite.txt.
 function CaptionGrey($sw) {
   $r = Rect $sw
   $b = [Px]::Grab($r.L + 320, $r.T + 10, $r.R - $r.L - 520, 12)
@@ -30,4 +32,11 @@ Start-Sleep -Seconds 2
 $light = CaptionGrey $sw
 Shot 'settings-light'
 Check 'and light in light mode' ($light -gt 180) "mean grey of the title bar strip: $light"
+
+Case 'settings window, back to dark mode'
+Pf settings set theme dark | Out-Null
+Start-Sleep -Seconds 2
+$again = CaptionGrey $sw
+Shot 'settings-dark-again'
+Check 'and dark again after a change back to dark mode' ($again -lt 90) "mean grey of the title bar strip: $again"
 CloseWindows
