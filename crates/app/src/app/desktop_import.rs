@@ -37,9 +37,9 @@ type Answer = (
 
 #[derive(Default)]
 pub(super) struct WindowsPlaces {
-    /// Icons came back from a fence and have no cell yet: `Stage::Read` is for them, although
-    /// the other icons of 「桌面」 have theirs. Until their cells are saved.
-    pub(super) returning: bool,
+    /// Icons that came back from a fence: `Stage::Read` is for them until they have a cell,
+    /// although the other icons of 「桌面」 have theirs.
+    returning: Vec<ItemId>,
     state: Stage,
     slot: Arc<Mutex<Option<Answer>>>,
 }
@@ -75,11 +75,14 @@ impl App {
     /// start (feedback #357: a pile in the first columns). Explorer answers in 13 to 36 ms; an
     /// answer that takes over [`BEFORE_SHOW_ON_UI`] is not waited for, and the icons take the
     /// first free cells.
-    pub(super) fn windows_places_for_returning(&mut self, icons: usize) {
+    /// One that stood on 「桌面」 before has its cell there still and goes back to it.
+    pub(super) fn windows_places_for_returning(&mut self, mut back: Vec<ItemId>) {
         let inbox = self.state.inbox_id().and_then(|id| self.state.fence(id));
         let Some(inbox) = inbox.filter(|f| f.free_placement && f.desktop_layout) else {
             return;
         };
+        back.retain(|id| !inbox.desktop_cells.contains_key(id));
+        let icons = back.len();
         match self.windows_places.state {
             Stage::Reading(_) => return,
             // The first icons of all: `windows_places_for` reads the places for them.
@@ -96,7 +99,7 @@ impl App {
             {
                 drop(slot);
                 self.windows_places.state = Stage::Read(self.windows_places_of(read, tries, took));
-                self.windows_places.returning = true;
+                self.windows_places.returning = back;
                 return;
             }
         }
@@ -119,10 +122,20 @@ impl App {
     ) -> Option<WindowsIconPlaces> {
         let cells = free.as_ref()?;
         let icons = self.state.fence(inbox).map_or(0, |f| f.items.len());
+        // The places are for the icons that came back alone: with them the next new icon would
+        // not go where the user dropped it or right-clicked (`menu_asks`).
+        let back = &self.windows_places.returning;
+        let inbox = self.state.fence(inbox).filter(|_| !back.is_empty());
+        let waiting = inbox.is_some_and(|f| {
+            (self.state.unsorted_items_of(f))
+                .any(|it| back.contains(&it.id) && !cells.contains_key(&it.id))
+        });
+        let ended = !waiting && !back.is_empty();
+        if ended {
+            self.windows_places.returning.clear();
+        }
         if !cells.is_empty() {
-            if self.windows_places.returning
-                && let Stage::Read(places) = &self.windows_places.state
-            {
+            if waiting && let Stage::Read(places) = &self.windows_places.state {
                 return Some(places.clone());
             }
             match &self.windows_places.state {
@@ -141,6 +154,9 @@ impl App {
             }
             self.windows_places.state = Stage::Done;
             return None;
+        }
+        if ended {
+            self.windows_places.state = Stage::Done;
         }
         match &self.windows_places.state {
             Stage::Wanted if icons == 0 => None,

@@ -3315,12 +3315,9 @@ impl App {
         if self.state.inbox_id() != Some(to) || self.desktop_menu_at.is_some() {
             return;
         }
-        let without_cell = self.state.fence(to).map_or(0, |f| {
-            (items.iter())
-                .filter(|id| !f.desktop_cells.contains_key(id) && !self.state.is_portal_item(**id))
-                .count()
-        });
-        self.windows_places_for_returning(without_cell);
+        let mut back = items.to_vec();
+        back.retain(|id| !self.state.is_portal_item(*id));
+        self.windows_places_for_returning(back);
     }
 
     /// [`Self::move_items_at`] without the undo step; returns how many fence entries moved.
