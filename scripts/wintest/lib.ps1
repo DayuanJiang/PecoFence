@@ -1132,12 +1132,13 @@ function MenuPoint($h, $regex) {
   $rows = @(MenuRows $h)
   $row = $rows | Where-Object { $_.text -match $regex } | Select-Object -First 1
   if (-not $row) { return $null }
-  # A button of the icon menu in Windows 11's look (menu_w11.rs): its item is lower than any row, and it is
-  # drawn as a column over the places of all of them.
-  $low = 16 * [math]::Max(1, [G]::GetDpiForWindow($h) / 96.0)
+  # A button of the icon menu in Windows 11's look (menu_w11.rs): its item is lower than any row (a fifth of one), and
+  # it is drawn as a column over the places of all of them. Measured against the menu's own rows: the rectangles come in
+  # this process' pixels, which are not the menu's at 150 %.
+  $low = 0.5 * (@($rows | Where-Object { $_.text } | ForEach-Object { $_.B - $_.T }) | Measure-Object -Maximum).Maximum
   $buttons = @($rows | Where-Object { $_.text -and $_.B - $_.T -lt $low })
   for ($i = 0; $i -lt $buttons.Count; $i++) {
-    if ($buttons[$i].i -eq $row.i) { return @([int]($row.L + ($row.R - $row.L) * ($i + 0.5) / $buttons.Count), [int]($buttons[0].T + $low)) }
+    if ($buttons[$i].i -eq $row.i) { return @([int]($row.L + ($row.R - $row.L) * ($i + 0.5) / $buttons.Count), [int](($buttons[0].T + $buttons[-1].B) / 2)) }
   }
   return @([int](($row.L + $row.R) / 2), [int](($row.T + $row.B) / 2))
 }
