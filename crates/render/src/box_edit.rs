@@ -132,3 +132,37 @@ impl FenceChrome {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_one_line_box_shows_one_line_that_stays_in_its_frame() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let chrome = FenceChrome::new().unwrap();
+        let body = &chrome.tool_text(1).body;
+        let texts = [
+            "2027-01-15",
+            "a rather long text that does not fit its box",
+            "季度报告 2026-12-31",
+        ];
+        for text in texts {
+            for scale in [1.0, 1.25, 1.5] {
+                for width in 40..200 {
+                    let width = width as f32;
+                    let shown = chrome.fit_box_line(text, body, width, scale).unwrap();
+                    let layout = chrome.layout_typed(&shown, body, ONE_LINE, scale).unwrap();
+                    let m = layout.metrics();
+                    // (Up to 2 DIPs and what the second cut is off by: a box's padding is 11.)
+                    assert!(
+                        m.line_count == 1 && m.width <= width + 6.0,
+                        "{shown} at {width}, {scale}: {} wide, {} lines",
+                        m.width,
+                        m.line_count
+                    );
+                }
+            }
+        }
+    }
+}

@@ -288,6 +288,8 @@ plugin-image-previews 1 ec2   debug   plugin-media-files.ps1          --var Part
 plugin-drag        5   ec2    debug   plugin-drag.ps1
 plugin-drag-mon    3   manual debug   plugin-drag-monitors.ps1
 plugin-lan         2   ec2    debug   plugin-lan.ps1                 --var Lan=self
+# What a plugin offers other programs (pecofence-cli plugin list, describe, call; pull request #316), a light and a web plugin: errors, calls that wait, rolled-up, hidden and suspended fences, a handler that never comes back.
+plugin-methods     2   ec2    release plugin-methods.ps1
 # Plugin interface 3, lifted limits (L8 to L11): 127.0.0.1 and localhost in network, refused
 # ports for any host, a 1.5 MB answer, folders any with the Mark of the Web, batch files and
 # scripts with their arguments as text, no program from the web or the picked folder.
@@ -295,8 +297,12 @@ plugin-limits3     2   ec2    release plugin-limits3.ps1
 plugin-media-store 1   manual debug   plugin-media-store.ps1 --extra packaging/msix --devmode
 plugins-six        3   manual debug   plugins-six.ps1
 smart-filter       1   ec2    release smart-filter.ps1
-# PR #333 (GitHub #332): Ctrl+F and the menu row 筛选… filter an ordinary fence too (pinyin initials, a part of a name, no filter in other fences, Enter keeps it, Esc clears it), typing without Ctrl+F selects by the start of the name as before, the matches of a fence in manual order change places by a drag, and an icon of another fence let go between two matches stands between them.
+# PR #333 (GitHub #332): Ctrl+F and the menu row 筛选… filter an ordinary fence too (pinyin initials, a part of a name, no filter in other fences, Enter keeps it, Esc clears it), typing without Ctrl+F filters from the first letter, the matches of a fence in manual order change places by a drag, and an icon of another fence let go between two matches stands between them.
 fence-search       1   ec2    release instant-fence-search.ps1
+# Typing in a fence without Ctrl+F (PR #333). A: the keys in the filter box and with the icons, no file goes by a Delete in the box, the same letter again goes to the next name. B: leaving the fence ends the filter, what comes into a filtered fence is seen, a rolled-up fence opened by the pointer, tabs, a folder fence, notes, the desktop's icons, a Peek. ime: Microsoft Pinyin from the first letter.
+typing-filter-A    2   ec2    release typing-filter.ps1              --var Part=A
+typing-filter-B    2   ec2    release typing-filter.ps1              --var Part=B
+typing-filter-ime  1   ec2    release typing-filter.ps1              --var Part=C
 smart-fallback     2   ec2    release smart-fallback.ps1
 smart-idle-log     1   ec2    release smart-idle-log.ps1
 smart-perf         1   ec2    release smart-perf.ps1
@@ -500,6 +506,8 @@ shell-files-F      3   ec2    release shell-files.ps1                --extra @sh
 shell-files-T      3   ec2    release shell-files.ps1                --var Part=T
 # GitHub #355: 清空回收站 with 30,000 entries in the bin: Windows reads them all for more than 10 s without a window after its question, and the helper goes on until the bin is empty (0.5.6 ended it after 10 s: 4 of 8 checks fail there); the full bin is known without Windows counting it; a folder of 20,000 files deleted for good.
 big-bin            5   ec2    release gh355-big-bin.ps1
+# Feedback #394: a file dragged out of 7-Zip or FileZilla is gone when the drop returns: it lands in the fence, the folder fence and the folder it was dropped on (0.5.6: none of the first six).
+temp-drag          2   ec2    release fb394-temp-drag.ps1            --extra @shellext
 shell-drop-A       2   ec2    release shell-drop.ps1                 --var Part=A
 shell-drop-F       1   ec2    release shell-drop.ps1                 --var Part=F
 shell-drop-Z       2   ec2    release shell-drop.ps1                 --var Part=Z
@@ -520,6 +528,12 @@ owner-script-rows  2   ec2    release owner-script-rows.ps1          --extra scr
 script-pictures    2   ec2    release script-pictures.ps1
 script-cells       1   ec2    release pr223-cells.ps1
 script-cell-gate   1   ec2    release pr223-cell-gate.ps1
+# Text boxes in a script fence (GitHub #308): a row or a cell with `input=`; a new text by Enter and by a click elsewhere, nothing after Esc or for the same text, two boxes in one row, quotes, signs, Chinese and a long text there and back, screens printed while a box is open; the theme and size notices of a streaming script, the hidden footer and its return after a failure, a script that ends after every run.
+script-inputs      2   ec2    release script-inputs.ps1
+script-inputs-150  4   resize release free-placement.ps1             --part A --steps script-inputs.ps1 --var Scale=150
+# The same box typed in on the fence itself, as a light plugin's (0.5.7): the text selected at the opening, Ctrl+Z, a double-click on a word, the clipboard, the arrow keys with Shift, Tab, the right-click menu, Esc; what ends it with its text (a press in another fence, on the second box, on a button, another tab); the popup, while a screen reader runs and in a Peek. The input method: plugin-input-ime.
+script-box-edit    2   ec2    release script-box-edit.ps1
+script-box-edit-150 4  resize release free-placement.ps1             --part A --steps script-box-edit.ps1 --var Scale=150
 plugin-api         2   ec2    release plugin-api.ps1
 owner-hover-tabs   2   ec2    release owner-small.ps1                --var Part=HT
 owner-right-drag   2   ec2    release owner-small.ps1                --var Part=RD

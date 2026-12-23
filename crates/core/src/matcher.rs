@@ -2,9 +2,11 @@
 //! which characters of the name to highlight.
 //!
 //! Kinds of match, best first: the exact name (also the name without its extension), a prefix
-//! of the name, a substring at a word start, pinyin, a substring anywhere, and finally the
-//! query's characters in order with gaps ("sbtf" in "Sysbatt.ttf"). Pinyin ranks above a plain
-//! substring as in Listary: "ysb" lists 预算表 before Sysbatt.
+//! of the name, a substring at a word start, pinyin, a substring anywhere, and finally two loose
+//! ones: letters left out of one word ("documnt" for Document, "ps" for Photoshop) and the
+//! first letters of words that follow each other ("vsc" for Visual Studio Code). Letters spread
+//! over the words in any other way are no match: "test" is not in "The second term". Pinyin
+//! ranks above a plain substring as in Listary: "ysb" lists 预算表 before Sysbatt.
 //!
 //! Pinyin: every Chinese character of a contiguous run of the name takes a prefix of its pinyin
 //! syllable, so 预算表 matches "ysb", "yusuanbiao" and "yusb", and the last syllable may be
@@ -40,10 +42,22 @@ enum Kind {
 /// Longest query term the pinyin matcher handles (one bit per query position in a `u64`).
 const PINYIN_MAX: usize = 63;
 
-/// Whether a [`Match::score`] is only the loosest kind (the query's letters in order, apart),
-/// which a filter leaves out.
+/// Whether a [`Match::score`] is only the loosest kind (letters left out, first letters of
+/// words), which a filter leaves out.
 pub fn is_loose_score(score: u32) -> bool {
     score >> 24 == Kind::Fuzzy as u32
+}
+
+/// The kind of match behind a [`Match::score`] (a bigger number is the better kind), without
+/// how early in the name it is or how short the name is.
+pub fn kind_of_score(score: u32) -> u32 {
+    score >> 24
+}
+
+/// Whether the query stands at the start of the name or of one of its words, or is the pinyin
+/// of some of its characters: not merely somewhere inside a word.
+pub fn starts_a_word(score: u32) -> bool {
+    kind_of_score(score) >= Kind::Pinyin as u32
 }
 
 /// Matches `query` against `name`, ignoring case. An empty (or blank) query matches nothing.
@@ -148,7 +162,7 @@ fn match_term(name: &Name, term: &[char]) -> Option<(u32, Vec<Range<usize>>)> {
     if let Some(i) = first {
         return one(Kind::Substring, i..i + m);
     }
-    found(Kind::Fuzzy, in_order(low, term)?)
+    found(Kind::Fuzzy, loose(name, term)?)
 }
 
 /// Kind, then earlier start, then shorter name, then a start in the base name.
@@ -253,10 +267,47 @@ fn steps(c: char, rest: &[char]) -> u64 {
     mask
 }
 
-/// The term's characters in order with gaps, each at its first possible place.
-fn in_order(low: &[char], term: &[char]) -> Option<Vec<Range<usize>>> {
+/// The loose matches, both beginning at a word's first letter. Letters left out of one word, a
+/// run of Chinese characters being one ("documnt" in Document, "预表" in 预算表). Or the first
+/// letters of words that follow each other, each with the letters right after it if need be
+/// ("vsc" and "vscode" in Visual Studio Code).
+fn loose(name: &Name, term: &[char]) -> Option<Vec<Range<usize>>> {
+    let (orig, low) = (&name.orig, &name.low);
+    in_order(low, 0, term)?;
+    let starts: Vec<usize> = (0..low.len())
+        .filter(|&i| orig[i].is_alphanumeric() && is_word_start(orig, i))
+        .collect();
+    let first = || starts.iter().copied().filter(|&i| low[i] == term[0]);
+    let word_end = |start| {
+        let ends = |i: &usize| *i > start && !(is_cjk(orig[*i]) && is_cjk(orig[*i - 1]));
+        starts.iter().copied().find(ends).unwrap_or(low.len())
+    };
+    if let Some(found) = first().find_map(|i| in_order(&low[..word_end(i)], i, term)) {
+        return Some(found);
+    }
+    // The places taken so far, one list for each place the last letter can be at.
+    let mut paths: Vec<Vec<usize>> = first().map(|i| vec![i]).collect();
+    for q in &term[1..] {
+        let mut longer: Vec<Vec<usize>> = Vec::new();
+        for path in paths {
+            let last = path[path.len() - 1];
+            let next_word = starts.iter().copied().find(|&i| i > last);
+            for at in [Some(last + 1), next_word].into_iter().flatten() {
+                let new = longer.iter().all(|p| p.last() != Some(&at));
+                if new && low.get(at) == Some(q) {
+                    longer.push([&path[..], &[at]].concat());
+                }
+            }
+        }
+        paths = longer;
+    }
+    let path = paths.into_iter().next()?;
+    Some(merge(path.into_iter().map(|i| i..i + 1).collect()))
+}
+
+/// The term's characters in order with gaps, from `from` on, each at its first possible place.
+fn in_order(low: &[char], mut from: usize, term: &[char]) -> Option<Vec<Range<usize>>> {
     let mut ranges: Vec<Range<usize>> = Vec::new();
-    let mut from = 0;
     for &q in term {
         let at = from + low[from..].iter().position(|&c| c == q)?;
         match ranges.last_mut() {
@@ -323,6 +374,18 @@ mod tests {
         // A leading dot is part of the name, not an extension.
         assert_eq!(kind(".gitignore", "gitignore"), Some(Kind::WordStart));
         assert_eq!(kind(".gitignore", ".gitignore"), Some(Kind::Exact));
+    }
+
+    #[test]
+    fn the_start_of_a_word_is_told_from_its_middle() {
+        let starts = |name: &str, query: &str| starts_a_word(score(name, query));
+        assert!(starts("Llama.txt", "ll") && starts("My Llama.txt", "ll"));
+        assert!(starts("报表.xlsx", "bb"));
+        assert!(!starts("Password.txt", "ss") && !starts("error list.txt", "rr"));
+        assert_eq!(
+            kind_of_score(score("Report.docx", "re")),
+            Kind::Prefix as u32
+        );
     }
 
     #[test]
@@ -426,18 +489,43 @@ mod tests {
     }
 
     #[test]
-    fn letters_in_order() {
+    fn letters_left_out_of_one_word() {
         assert_eq!(kind("Sysbatt.ttf", "ysb"), Some(Kind::Substring));
-        assert_eq!(kind("Sysbatt.ttf", "sbtf"), Some(Kind::Fuzzy));
-        assert_eq!(
-            ranges("Sysbatt.ttf", "sbtf"),
-            vec![0..1, 3..4, 5..6, 10..11]
-        );
+        assert_eq!(kind("Sysbatt.ttf", "sbtt"), Some(Kind::Fuzzy));
         assert_eq!(ranges("Sysbatt.ttf", "sbtt"), vec![0..1, 3..4, 5..7]);
-        assert_eq!(kind("预算表", "预表"), Some(Kind::Fuzzy));
+        assert_eq!(ranges("My Document.txt", "documnt"), vec![3..8, 9..11]);
+        assert_eq!(ranges("Adobe Photoshop 2026", "ps"), vec![6..7, 11..12]);
         assert_eq!(ranges("预算表", "预表"), vec![0..1, 2..3]);
+        // The word begins with the first letter.
+        assert_eq!(match_name("Sysbatt.ttf", "sbtf"), None);
+        assert_eq!(match_name("Sysbatt.ttf", "yst"), None);
         assert_eq!(match_name("Sysbatt.ttf", "tts"), None);
         assert_eq!(match_name("abc", "abcd"), None);
+    }
+
+    #[test]
+    fn first_letters_of_words() {
+        let vsc = "Microsoft Visual Studio Code.lnk";
+        assert_eq!(ranges(vsc, "vsc"), vec![10..11, 17..18, 24..25]);
+        assert_eq!(ranges(vsc, "vscode"), vec![10..11, 17..18, 24..28]);
+        assert_eq!(ranges(vsc, "vistco"), vec![10..12, 17..19, 24..26]);
+        assert_eq!(kind("PowerPoint", "pp"), Some(Kind::Fuzzy));
+        assert_eq!(ranges("Foo - (Bar)", "fb"), vec![0..1, 7..8]);
+        // The first letter again right after it: both ways are tried.
+        assert_eq!(ranges("Ssd Studio", "sst"), vec![0..1, 4..6]);
+        assert_eq!(match_name(vsc, "vc"), None, "a word left out");
+        // Many ways to the same place are one way: this ends at once.
+        let held = "a".repeat(59) + "z";
+        assert_eq!(match_name(&("aaa ".repeat(60) + "bz"), &held), None);
+    }
+
+    /// Feedback #401.
+    #[test]
+    fn letters_spread_over_the_words_are_no_match() {
+        assert_eq!(match_name("The second term.txt", "test"), None);
+        assert_eq!(match_name("Internet Speed Report", "test"), None);
+        assert_eq!(kind("Latest news", "test"), Some(Kind::Substring));
+        assert_eq!(kind("My tests.txt", "test"), Some(Kind::WordStart));
     }
 
     #[test]

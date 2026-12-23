@@ -1279,6 +1279,19 @@ impl DropHandler for FenceDropHandler {
                 );
                 break 'resolve DropEffect::None;
             }
+            let bin =
+                (folder.as_deref()).is_some_and(pecofence_platform::shell::is_recycle_bin_path);
+            // 7-Zip, FileZilla, WinSCP: what they drag is gone when this call returns, too
+            // early for a copy of our own.
+            let ends_with_drop = internal.is_none()
+                && matches!(kind, DropKind::Files | DropKind::Shell)
+                && !bin
+                && dragdrop::files_end_with_drop(data);
+            let kind = if ends_with_drop {
+                DropKind::Shell
+            } else {
+                kind
+            };
             match kind {
                 DropKind::None => DropEffect::None,
                 DropKind::Url => {
@@ -1313,12 +1326,7 @@ impl DropHandler for FenceDropHandler {
                     effect
                 }
                 DropKind::Shell => {
-                    let (Some(dest), false) = (
-                        dest,
-                        folder
-                            .as_deref()
-                            .is_some_and(pecofence_platform::shell::is_recycle_bin_path),
-                    ) else {
+                    let (Some(dest), false) = (dest, bin) else {
                         break 'resolve DropEffect::None;
                     };
                     // What the shell puts on the desktop for a virtual fence is filed into it:
@@ -1330,6 +1338,18 @@ impl DropHandler for FenceDropHandler {
                     } else {
                         Vec::new()
                     };
+                    let report = |landed, downloads| Command::ShellDrop {
+                        to,
+                        landed,
+                        on_desktop,
+                        downloads,
+                        place: Some(place),
+                    };
+                    if ends_with_drop {
+                        // PecoFence sees the files while the shell still moves them: they show
+                        // in this fence at once, not first where the rules put a new file.
+                        self.queue.push(report(Vec::new(), true));
+                    }
                     // The image goes before the shell's progress / conflict / menu UI.
                     drop_image(shell_effect(key_state, allowed));
                     let effect = dragdrop::shell_folder_drop(
@@ -1341,16 +1361,13 @@ impl DropHandler for FenceDropHandler {
                     });
                     tracing::info!(?effect, folder = %dest.display(), "drop handed to the shell");
                     tracing::debug!(?names, "shell drop: the names its source described");
-                    if effect != DropEffect::None {
-                        let landed = before
-                            .map(|b| shell_drop_landed(&dest, &b, &dir_entries(&dest), &names))
-                            .unwrap_or_default();
-                        self.queue.push(Command::ShellDrop {
-                            to,
-                            landed,
-                            on_desktop,
-                            place: Some(place),
-                        });
+                    let landed = before
+                        .map(|b| shell_drop_landed(&dest, &b, &dir_entries(&dest), &names))
+                        .unwrap_or_default();
+                    // Files the shell moved itself are reported as no effect.
+                    if effect != DropEffect::None || ends_with_drop {
+                        let downloads = ends_with_drop && effect != DropEffect::None;
+                        self.queue.push(report(landed, downloads));
                     }
                     effect
                 }

@@ -801,7 +801,7 @@ mod tests {
         ("language", "language.tag()"), // BCP 47 tag of a Language variant
         ("location", "%location"),     // panic `file:line`
         ("memory", "%m.summary()"),    // MemoryStats::summary: numbers only
-        ("method", "method"),          // IPC method name
+        ("method", "method"),          // IPC method, or a plugin's (reviewed plugin.json)
         ("mode", "?mode"),             // ThemeMode enum
         ("module", "%file"),           // shell_menu::LoadWatch: file name of a loaded DLL
         ("module", "module"),          // feedback: file name of the DLL a crash line names
@@ -813,6 +813,7 @@ mod tests {
         ("old", "?before"),            // store::StartupState enum
         ("old", "?self.store_startup_state"), // Option<store::StartupState>
         ("outcome", "?effect.as_ref().map(|r|(r.dropped,r.effect))"), // (bool, DropEffect)
+        ("outcome", "?e.code"),        // ipc::ErrorCode enum
         ("outcome", "outcome.kind()"), // scripts::Outcome::kind: fixed names
         ("outcome", "?outcome"),       // dialogs::JumpOutcome enum (dialog_jump.rs)
         ("outcome", "outcome"),        // fixed words: log_route outcomes, search menu choice

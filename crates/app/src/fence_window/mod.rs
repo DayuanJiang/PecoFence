@@ -926,6 +926,9 @@ pub struct ScriptRowView {
     pub container: bool,
     pub key: u64,
     pub style: Option<host_view::Style>,
+    /// A script's row: the line of the output it was read from, and which of the line's cells
+    /// stands first in it (a line with a text box is several rows).
+    pub source: (usize, usize),
 }
 
 /// Where a row that is dragged among its siblings would go: the line shows at the top of row
@@ -1269,43 +1272,28 @@ impl ScriptRowView {
     /// A script's output read as rows with their parameters.
     pub fn from_output(text: &str) -> Vec<Self> {
         use pecofence_core::script_output::{RowAction, ScriptLine, parse};
-        parse(text)
-            .into_iter()
-            .map(|line| match line {
+        let mut rows = Vec::new();
+        for (line, (source, parsed)) in text.lines().zip(parse(text)).enumerate() {
+            let row = match parsed {
                 ScriptLine::Separator => Self {
                     separator: true,
                     ..Self::default()
                 },
+                ScriptLine::Cells(cells) if cells.iter().any(|c| c.input.is_some()) => {
+                    let boxes = Self::line_of_boxes(cells, line, source, rows.len());
+                    rows.extend(boxes);
+                    continue;
+                }
                 ScriptLine::Cells(cells) => Self {
-                    cells: cells
-                        .into_iter()
-                        .map(|c| ScriptCellView {
-                            tip: c.tooltip.clone().or_else(|| c.target().map(str::to_string)),
-                            clickable: c.clickable(),
-                            text: c.text,
-                            color: c.color,
-                            slider: c.slider,
-                            width: c.width,
-                            align: c.align,
-                            checked: c.checked,
-                            bold: c.bold,
-                            gap: c.gap,
-                            dbl: c.dbl_action.is_some(),
-                            checkbox: c.checkbox,
-                            image: c.image,
-                            image_height: c.height.unwrap_or(96.0),
-                            fill: c.fill,
-                            under: c.under,
-                            ..ScriptCellView::default()
-                        })
-                        .collect(),
+                    cells: cells.into_iter().map(script_cell).collect(),
                     ..Self::default()
                 },
                 ScriptLine::Row(r) => Self {
                     tip: r.tooltip.clone().or_else(|| r.target().map(str::to_string)),
                     clickable: r.clickable(),
                     opens: matches!(r.action, Some(RowAction::Href(_) | RowAction::Open(_))),
-                    dbl: r.dbl_action.is_some(),
+                    dbl: r.dbl_action.is_some() && r.input.is_none(),
+                    input: script_box(&r),
                     image: r.image.clone(),
                     hidden: r.hidden,
                     pane: r.pane.clone(),
@@ -1318,8 +1306,150 @@ impl ScriptRowView {
                     icon: r.icon,
                     ..Self::default()
                 },
-            })
-            .collect()
+            };
+            rows.push(Self {
+                source: (line, 0),
+                ..row
+            });
+        }
+        rows
+    }
+
+    /// Line `line` of a script's output, a row of cells with a text box in it, as the rows from
+    /// place `at` on: a text box is a row of its own in a view, so the line is a container as a
+    /// light plugin's (a CSS flexbox) that holds the boxes, and the cells between them as rows
+    /// of cells. `source` is the line as printed.
+    fn line_of_boxes(
+        cells: Vec<pecofence_core::script_output::ScriptRow>,
+        line: usize,
+        source: &str,
+        at: usize,
+    ) -> Vec<Self> {
+        use host_view::{Len, Style};
+        use pecofence_core::script_output::ScriptRow;
+        use std::hash::{Hash, Hasher};
+        // DIPs at the normal text size: from one thing's edge to the next one's, and how far a
+        // button's plate reaches past its text.
+        const GAP: f32 = 8.0;
+        const PLATE: f32 = 7.0;
+        const LEAST: f32 = 60.0;
+        let dip = |v: f32| Len::Rem(v / pecofence_render::fence_chrome::TOOL_TEXT_SIZES[1]);
+        let stretches = |c: &ScriptRow| c.fill || c.slider.is_some();
+        let plate = |c: &ScriptRow| match c.input.is_none() && c.clickable() {
+            true => PLATE,
+            false => 0.0,
+        };
+        let mut key = std::collections::hash_map::DefaultHasher::new();
+        source.hash(&mut key);
+        let mut rows = vec![Self {
+            container: true,
+            key: key.finish(),
+            source: (line, 0),
+            style: Some(Style {
+                // Without a cell that stretches the line goes on under itself in a narrow fence,
+                // as every row of cells.
+                wrap: u8::from(!cells.iter().any(stretches)),
+                gap: [dip(GAP), Len::Auto],
+                align_items: 3,
+                ..Style::default()
+            }),
+            ..Self::default()
+        }];
+        let mut first = 0;
+        while let Some(c) = cells.get(first) {
+            let input = script_box(c);
+            let end = match &input {
+                Some(_) => first + 1,
+                None => (cells.iter().skip(first).position(|c| c.input.is_some()))
+                    .map_or(cells.len(), |n| first + n),
+            };
+            let (group, last) = (&cells[first..end], &cells[end - 1]);
+            let after =
+                (cells.get(end)).map(|next| last.gap.unwrap_or(GAP + plate(last) + plate(next)));
+            let grow = group.iter().filter(|c| stretches(c)).count() as f32;
+            let mut style = Style {
+                grow: Some(grow),
+                margin: [None, after.map(dip), None, None],
+                ..Style::default()
+            };
+            let mut row = Self {
+                parent: Some(at),
+                source: (line, first),
+                ..Self::default()
+            };
+            if input.is_some() {
+                style.min_width = dip(c.width.map_or(LEAST, |w| w.min(LEAST)));
+                match c.fill {
+                    true => style.basis = Len::Px(0.0),
+                    false => style.width = c.width.map_or(Len::Auto, dip),
+                }
+                row.clickable = true;
+                row.tip = c.tooltip.clone();
+                row.color = c.color.clone();
+                row.bold = c.bold;
+                row.input = input;
+            } else {
+                row.cells = group.iter().cloned().map(script_cell).collect();
+            }
+            rows.push(Self {
+                style: Some(style),
+                ..row
+            });
+            first = end;
+        }
+        rows
+    }
+
+    /// The text box of `action` among a script's `rows` shows `text`: what the user typed
+    /// there, until the script prints again.
+    pub fn set_typed(rows: &mut [Self], action: &str, text: &str) {
+        let boxes = rows.iter_mut().filter_map(|r| r.input.as_mut());
+        for input in boxes.filter(|i| i.id.as_deref() == Some(action)) {
+            input.value = text.to_string();
+        }
+    }
+}
+
+/// The most a script's text box takes (UTF-16 units): the script prints it back in its output,
+/// up to nine characters for one when it is percent-encoded, and the output has a limit.
+const MAX_SCRIPT_INPUT: usize = 500;
+
+/// The text box of a script's row or cell (`input=`): a light plugin's one-line input, known by
+/// its action. None for a row or cell without one.
+fn script_box(r: &pecofence_core::script_output::ScriptRow) -> Option<host_view::Input> {
+    let Some(pecofence_core::script_output::RowAction::Script(action)) = &r.action else {
+        return None;
+    };
+    Some(host_view::Input {
+        kind: "line".into(),
+        id: Some(action.clone()),
+        value: r.input.clone()?,
+        placeholder: r.text.clone(),
+        max: Some(MAX_SCRIPT_INPUT),
+        ..host_view::Input::default()
+    })
+}
+
+/// A cell of a script's row of cells.
+fn script_cell(c: pecofence_core::script_output::ScriptRow) -> ScriptCellView {
+    ScriptCellView {
+        tip: c.tooltip.clone().or_else(|| c.target().map(str::to_string)),
+        clickable: c.clickable(),
+        text: c.text,
+        color: c.color,
+        slider: c.slider,
+        width: c.width,
+        align: c.align,
+        checked: c.checked,
+        bold: c.bold,
+        gap: c.gap,
+        dbl: c.dbl_action.is_some(),
+        checkbox: c.checkbox,
+        image: c.image,
+        image_height: c.height.unwrap_or(96.0),
+        fill: c.fill,
+        under: c.under,
+        ..ScriptCellView::default()
     }
 }
 

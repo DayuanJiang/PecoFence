@@ -46,6 +46,9 @@ pub struct Request {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "describe", schemars(skip))]
     pub second_start: Option<SecondStartNote>,
+    /// For a local plugin call, includes time spent connecting and transferring the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_uptime_ms: Option<u64>,
     #[serde(flatten)]
     pub method: Method,
 }
@@ -77,6 +80,7 @@ impl Request {
             protocol: PROTOCOL_VERSION,
             timeout_ms: DEFAULT_TIMEOUT_MS,
             second_start: None,
+            deadline_uptime_ms: None,
             method,
         }
     }
@@ -105,6 +109,17 @@ impl Request {
     rename_all_fields = "camelCase"
 )]
 pub enum Method {
+    #[serde(rename = "plugins.list")]
+    PluginsList,
+    #[serde(rename = "plugins.describe")]
+    PluginsDescribe { plugin_id: String },
+    #[serde(rename = "plugins.call")]
+    PluginsCall {
+        plugin_id: String,
+        method: String,
+        fence: String,
+        args: Value,
+    },
     // ---- read-only -------------------------------------------------------------------
     /// Version, pid, config path, counters. Result: [`StatusDto`].
     #[serde(rename = "status.get")]
@@ -431,6 +446,9 @@ impl Method {
         !matches!(
             self,
             Method::StatusGet
+                | Method::PluginsList
+                | Method::PluginsDescribe { .. }
+                | Method::PluginsCall { .. }
                 | Method::MonitorsList
                 | Method::VirtualDesktopsList
                 | Method::FencesList
@@ -520,6 +538,12 @@ impl From<Result<Value, IpcError>> for Response {
 #[cfg_attr(feature = "describe", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
+    PluginNotFound,
+    PluginMethodNotFound,
+    PluginFenceMismatch,
+    PluginNotReady,
+    PluginRuntimeGone,
+    PluginError,
     /// No PecoFence instance is listening (CLI-side).
     NotRunning,
     /// No reply within `--timeout` (CLI-side); the app is probably inside a menu or dialog.
@@ -577,6 +601,21 @@ pub struct IpcError {
 }
 
 impl IpcError {
+    /// Only a request known to have expired before delivery is safe to repeat blindly.
+    pub fn plugin_timeout(may_have_run: bool) -> Self {
+        let outcome = if may_have_run {
+            "unknown"
+        } else {
+            "not_dispatched"
+        };
+        let mut error = Self::new(ErrorCode::Timeout, "the plugin did not answer in time")
+            .details(serde_json::json!({ "outcome": outcome }));
+        if may_have_run {
+            error = error.hint("The plugin may have done it: read its state before you repeat a call that changes something");
+        }
+        error
+    }
+
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,

@@ -944,6 +944,7 @@ impl App {
             let host = self.state.host_of(fence);
             self.switch_tab(host, fence);
         }
+        self.show_past_filter(fence, &[item], "a name box opens on it");
         let Some(w) = self.window_for(fence) else {
             return;
         };
@@ -1060,13 +1061,15 @@ impl App {
         if cls == "#32768" {
             return;
         }
-        let rename_owner = (cls == "PecoFence.Rename")
-            .then(|| {
-                crate::rename::active_fence().and_then(|f| self.window_for(f).map(|w| w.hwnd()))
-            })
-            .flatten();
+        // A name box or the filter box in front is its fence's.
+        let owner = match cls.as_str() {
+            "PecoFence.Rename" => crate::rename::active_fence(),
+            "PecoFence.Filter" => crate::filter_box::active_fence(),
+            _ => None,
+        }
+        .and_then(|f| self.window_for(f).map(|w| w.hwnd()));
         for w in self.fences.values() {
-            let active = front == w.hwnd() || rename_owner == Some(w.hwnd());
+            let active = front == w.hwnd() || owner == Some(w.hwnd());
             w.sync_active(active);
         }
     }
@@ -1555,6 +1558,9 @@ impl App {
         // icon left its fence and the old name came into 「桌面」 as a new file, until the next
         // batch of changes put it right.
         self.desktop_syncs += 1;
+        for (item, _, new) in files {
+            self.rename_past_typed_filter(*item, new);
+        }
         let (mut dirs, mut shown, mut save) = (Vec::new(), Vec::new(), false);
         for (item, old, new) in files {
             if super::group_rename::same_name(old, new) {
@@ -2250,6 +2256,7 @@ impl App {
             fence,
             if on_desktop { landed } else { Vec::new() },
             on_desktop,
+            false,
             None,
         );
         self.select_pasted();
@@ -2361,8 +2368,8 @@ impl App {
             return;
         };
         let fence = p.fence;
-        // Checked before anything is selected: a file that shows only now (it was hidden by
-        // the fence's filter, or it never came) is not "what I just pasted" any more.
+        // Checked before anything is selected: a file that comes only now is not "what I just
+        // pasted" any more.
         if self.fileops_running == 0 && p.since.elapsed().as_secs() > PENDING_CREATION_SECS {
             tracing::debug!(%fence, "pasted files are no longer selected: the paste is too long ago");
             self.pasted = None;
@@ -2400,6 +2407,10 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
+        if self.filter_hides(fence, &ids) {
+            self.show_past_filter(fence, &ids, "pasted into the fence");
+            return self.select_pasted();
+        }
         let mut chosen = p.chosen.clone();
         let renaming = w.renaming_item().is_some();
         if renaming {
@@ -2414,7 +2425,7 @@ impl App {
                 selected = got.len(),
                 "pasted files selected"
             );
-            // None of them shows (the fence's filter hides them): the selection is untouched.
+            // None of them shows: the selection is untouched.
             if !got.is_empty() {
                 chosen = got;
             }
@@ -2491,6 +2502,10 @@ impl App {
             a.note_started();
         }
         self.launch_decided(item, from, inside, false);
+        // What was looked for by typing is found: the fence shows everything again.
+        if self.typed_filter == Some(from) {
+            self.end_typed_filter("an item was opened");
+        }
     }
 
     /// [`Self::launch`]. `downloaded`: the item is a shortcut that was only online, and its
@@ -3182,6 +3197,7 @@ impl App {
     /// long one after its last icon), and F2, Delete or Enter go on with them. During a Peek
     /// the keys stay with the dimmer.
     pub(super) fn show_dropped(&mut self, items: &[ItemId], to: FenceId) -> Vec<ItemId> {
+        self.show_past_filter(to, items, "dropped into the fence");
         let host = self.state.host_of(to);
         let selected = self
             .fences
