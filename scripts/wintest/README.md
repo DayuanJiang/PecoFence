@@ -64,8 +64,7 @@ minutes with `--fleet 48`, 103 on six boxes), so it runs at a few fixed points; 
 
 **Short pass**: every change, one box, 15 minutes at most.
 
-1. On the dev box: `cargo fmt --all -- --check`, `cargo clippy --target x86_64-pc-windows-msvc
-   --workspace --all-targets -- -D warnings`, `cargo test -p pecofence-core`.
+1. On the dev box: `python3 scripts/check.py`, with `--ui` after a change of the settings page.
 2. `unit.sh`: all unit tests in the desktop session, about a minute.
 3. The steps file written for the change, on main and on the branch (`run.sh --bin <a build of
    main>`): its new checks fail before and pass after.

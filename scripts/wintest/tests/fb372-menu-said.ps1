@@ -90,9 +90,10 @@ $built = MsLast 'item menu built'
 $closed = MsLast 'popup menu closed'
 $ids = MsNum $built 'shell_ids'; $shellRows = MsNum $built 'shell_rows'; $rows = MsNum $built 'rows'
 # A text file in a fence of its own: 9 rows are PecoFence's (four commands, 移动到栅栏 and its two
-# neighbours, two separators; 7 to 11 pass). A packaged program's command that answers after the menu is on
+# neighbours, two separators; 7 to 11 pass). In Windows 11's look the five buttons are its own too (14; 12 to 16 pass). A packaged program's command that answers after the menu is on
 # screen can take its row out again, so the menu read a second later may have a row or two less.
-Check 'L item menu built: the rows of the menu and of Windows'' part' ($shellRows -gt 5 -and $shellRows -le $ids -and $rows - $shellRows -ge 7 -and $rows - $shellRows -le 11 -and $rows -ge $size[0] -and $rows -le $size[0] + 3) "log: shell_ids=$ids shell_rows=$shellRows rows=$rows; the menu on screen a second later had $($size[0]) rows"
+$least = if (Menus11) { 12 } else { 7 }
+Check 'L item menu built: the rows of the menu and of Windows'' part' ($shellRows -gt 5 -and $shellRows -le $ids -and $rows - $shellRows -ge $least -and $rows - $shellRows -le $least + 4 -and $rows -ge $size[0] -and $rows -le $size[0] + 3) "log: shell_ids=$ids shell_rows=$shellRows rows=$rows; the menu on screen a second later had $($size[0]) rows"
 Check 'L popup menu closed: rows, rows outside the window, height, the screen''s height' ((MsNum $closed 'rows') -eq $size[0] -and (MsNum $closed 'rows_outside') -eq $size[1] -and (MsNum $closed 'height') -eq $size[2] -and (MsNum $closed 'screen_height') -eq $screen) "log: $($closed -replace '^.*popup menu closed', ''); on screen: rows $($size[0]), outside $($size[1]), height $($size[2]), screen $screen"
 
 Case 'cleanup'

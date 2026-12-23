@@ -9,6 +9,22 @@ on:
   pull_request:
 
 jobs:
+  # The checks that need no Windows: the first answer, minutes before the Windows jobs. The tests
+  # of the settings page and of the two services run only here.
+  quick:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Quick checks
+        run: python scripts/check.py --no-clippy --ui
+
   build:
     runs-on: windows-latest
     steps:

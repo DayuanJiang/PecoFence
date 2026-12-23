@@ -2,8 +2,6 @@ Describe the problem and resulting behavior.
 
 Validation:
 
-- [ ] Format, Clippy and workspace tests
-- [ ] Translation coverage check
-- [ ] Settings browser tests, if the UI changed
+- [ ] `python scripts/check.py` (with `--ui` if the settings page changed)
 
 For native UI changes, include Windows build, display scaling and the behavior tested.

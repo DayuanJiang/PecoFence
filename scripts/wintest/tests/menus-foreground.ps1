@@ -255,14 +255,18 @@ $med2 = ($second | Sort-Object)[2]
 # it (137 against 32 ms: the helper builds for 109 to 139 ms). The 35 ms this had until then
 # were set when the menu was built inside pecofence.exe; with the helper a normal start had
 # come within 2 ms of it and one run of fifteen was over it (37 ms).
-Check 'first item menu after a start: median within 60 ms of the second' (($med - $med2) -le 60) "first $($first -join ', ') ms (median $med); second $($second -join ', ') ms (median $med2)"
+# OneDrive's menu extension (a normal Windows 11, not an EC2 box) is slow the first time: 94 to 111 ms after the second in four
+# runs of 2026-12-23 in a guest of build 26300, the released 0.5.6 (96) and three looks of 0.5.7 alike. The very first start is slower still.
+$oneDrive = @("$env:LOCALAPPDATA\Microsoft\OneDrive", "$env:ProgramFiles\Microsoft OneDrive" | Where-Object { Get-ChildItem "$_\*\FileSyncShell64.dll" -ErrorAction SilentlyContinue }).Count -gt 0
+$limit = if ($oneDrive) { 130 } else { 60 }
+Check 'first item menu after a start: median within 60 ms of the second (130 ms with OneDrive''s extension)' (($med - $med2) -le $limit) "OneDrive: $oneDrive; first $($first -join ', ') ms (median $med); second $($second -join ', ') ms (median $med2)"
 # What this check is for: a first right-click that loads the other programs' menu extensions
 # itself, because the menu built unseen two seconds after the start did not come or came late;
 # such a first menu took 100 ms and more over the second. The allowance is twice the second
 # menu's build plus 40 ms: on a box fresh from its image one start of five had 76 ms against
 # 30 with the extensions loaded, 6 ms over the plus 10 ms this check began with.
-$slow = @(for ($i = 0; $i -lt $build1.Count; $i++) { if ($build1[$i] -gt 2 * $build2[$i] + 40) { $i } }).Count
-Check 'the first item menu is built about as fast as the second (handlers loaded in the background)' ($build1.Count -eq 5 -and $slow -eq 0) "first $($build1 -join ', ') ms, second $($build2 -join ', ') ms"
+$slow = @(for ($i = 0; $i -lt $build1.Count; $i++) { if ($build1[$i] -gt 2 * $build2[$i] + $limit - 20) { $i } }).Count
+Check 'the first item menu is built about as fast as the second (handlers loaded in the background)' ($build1.Count -eq 5 -and $slow -le [int]$oneDrive) "first $($build1 -join ', ') ms, second $($build2 -join ', ') ms"
 
 Case 'cleanup'
 ParkMouse 1100 830

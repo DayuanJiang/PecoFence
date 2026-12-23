@@ -1126,6 +1126,8 @@ function MenuRows($h) {
 # Entry texts, a greyed one marked (off).
 function MenuTexts($h) { return ((@(MenuRows $h) | Where-Object { $_.text } | ForEach-Object { if ($_.state -band 3) { "$($_.text) (off)" } else { $_.text } }) -join ' | ') }
 function MenuDupes($h) { return ((@(MenuRows $h) | Where-Object { $_.text } | Group-Object text | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name }) -join ', ') }
+# Whether an icon's menu has Windows 11's look now: its own commands are a row of buttons with their keys beside the names then.
+function Menus11() { return ([Environment]::OSVersion.Version.Build -ge 22000 -and "$(Pf settings get menuStyle)" -match 'windows11') }
 function MenuPoint($h, $regex) {
   $rows = @(MenuRows $h)
   $row = $rows | Where-Object { $_.text -match $regex } | Select-Object -First 1

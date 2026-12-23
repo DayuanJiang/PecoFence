@@ -28,15 +28,16 @@ configuration. Portable startup leaves the Windows autostart entry alone.
 ## Verification
 
 ```powershell
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-python scripts/check-locales.py
-python scripts/check-readme-translations.py
-node scripts/test-settings-ui.mjs
+python scripts/check.py --ui
 ```
 
-Open the address printed by the last command. The browser suite uses a mock host
+It runs format, clippy, the unit tests, the translation checks, the tests of the feedback and
+usage statistics services (`services/`) and, with `--ui`, the settings page tests, and prints
+the output of what failed. On Linux and macOS it checks what can be checked without Windows
+(see [AGENTS.md](../AGENTS.md)).
+
+The settings page tests run in a headless Edge, Chrome or Chromium. To watch them, start
+`node scripts/test-settings-ui.mjs` and open the printed address. The browser suite uses a mock host
 bridge and does not change the running desktop application's settings. It covers
 language switching, draft/user data preservation and narrow-window layout.
 
