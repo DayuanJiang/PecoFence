@@ -349,6 +349,8 @@ thread_local! {
     static SHAPED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     /// The hook that sees the menu's popup windows being created ([`creation_hook`]); 0: none.
     static HOOK: Cell<usize> = const { Cell::new(0) };
+    /// The popup window whose outline was painted last ([`paint_outline`]).
+    static OUTLINED: Cell<usize> = const { Cell::new(0) };
     /// The hook of the command row ([`band_hook`]); 0: the menu has none.
     static BAND_HOOK: Cell<usize> = const { Cell::new(0) };
     /// A mouse button was pressed since the menu with the command row opened.
@@ -1079,6 +1081,7 @@ pub(crate) fn end() {
     }
     ROWS.with(|r| r.borrow_mut().clear());
     LEVELS.with(|l| l.borrow_mut().clear());
+    OUTLINED.with(|o| o.set(0));
     STYLE.with(|s| s.set(None));
 }
 
@@ -1466,6 +1469,45 @@ fn shape_windows(dark: bool, window_message: u32) {
             "popup menu window: rounded corners and a themed border asked of Windows"
         );
     });
+}
+
+/// A popup window of the menu is on screen and idle: the grey line of its classic frame gets the
+/// themed outline's colour, once. DWM draws its border over that line on a PC with a graphics
+/// card; in a remote desktop or a virtual machine it draws none, and the line was bright around a
+/// dark menu.
+pub(crate) fn paint_outline(window: H) {
+    windows_core::link!("user32.dll" "system" fn GetWindowDC(hwnd: H) -> H);
+    windows_core::link!("user32.dll" "system" fn GetWindowRect(hwnd: H, rect: *mut Rect) -> i32);
+    windows_core::link!("user32.dll" "system" fn FrameRect(hdc: H, rect: *const Rect, brush: H) -> i32);
+    let Some(style) = STYLE.with(|s| s.get()) else {
+        return;
+    };
+    if OUTLINED.with(|o| o.replace(window as usize)) == window as usize {
+        return;
+    }
+    let color = if style.dark {
+        OUTLINE_DARK
+    } else {
+        OUTLINE_LIGHT
+    };
+    // SAFETY: plain FFI calls on a popup window of this thread; the DC and the brush are let go.
+    unsafe {
+        let mut r = Rect::default();
+        if GetWindowRect(window, &mut r) == 0 {
+            return;
+        }
+        let frame = Rect {
+            left: 0,
+            top: 0,
+            right: r.right - r.left,
+            bottom: r.bottom - r.top,
+        };
+        let dc = GetWindowDC(window);
+        let brush = CreateSolidBrush(color);
+        let _ = FrameRect(dc, &frame, brush);
+        let _ = DeleteObject(brush);
+        let _ = ReleaseDC(window, dc);
+    }
 }
 
 /// Calls `f` with every popup window of a menu this thread has.

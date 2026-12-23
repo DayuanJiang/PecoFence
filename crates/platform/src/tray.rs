@@ -1674,6 +1674,7 @@ thread_local! {
 /// menu's window). The first time: it is on screen, and what the user waited for after the
 /// click is over.
 pub(crate) fn menu_idle(menu_window: HWND) {
+    crate::menu_w11::paint_outline(menu_window.0);
     if MENU_ON_SCREEN.with(|at| at.get()).is_none() {
         MENU_ON_SCREEN.with(|at| at.set(Some(Instant::now())));
     }
