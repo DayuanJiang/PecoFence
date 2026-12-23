@@ -164,8 +164,11 @@ if ($Part -match 'B') {
   $g2 = BcSaved 'BcMove'
   $tmp = Test-Path -LiteralPath "$BcCfg.tmp"
   Check 'B the place it was dragged to is in config.json once the process is gone' ($g2 -and [Math]::Abs(($g2.y - $g1.y) - 80) -le 30 -and -not $tmp -and -not (PfAlive)) "y in the file: $($g1.y) before, $($g2.y) after a drag of 80 px; temp file left: $tmp"
-  $last = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Last 3) -join ' / '
-  Check 'B the log ends with the line of a normal exit' ($last -match 'process exiting') "last lines: $last"
+  # After that line only the end of the menu helper follows: it lets go of the menu it kept.
+  $lines = @(Get-Content (PfLogPath) -Encoding UTF8); $exit = -1
+  for ($i = $lines.Count - 1; $i -ge 0 -and $exit -lt 0; $i--) { if ($lines[$i] -match ': process exiting ') { $exit = $i } }
+  $after = @(if ($exit -ge 0) { $lines | Select-Object -Skip ($exit + 1) })
+  Check 'B the log ends with the line of a normal exit' ($exit -ge 0 -and @($after | Where-Object { $_ -notmatch ' pecofence::(helper|shell_host): ' }).Count -eq 0) "last lines: $(($lines | Select-Object -Last ($after.Count + 1)) -join ' / ')"
   PfStart
   $w2 = (FenceGet 'BcMove').windowRect
   Check 'B the next start shows the fence there' ($w2 -and [Math]::Abs($w2.y - ($w.y + 80)) -le 30 -and [Math]::Abs($w2.x - $w.x) -le 30) "window at $($w.x),$($w.y) before the drag, $($w2.x),$($w2.y) after the restart"
