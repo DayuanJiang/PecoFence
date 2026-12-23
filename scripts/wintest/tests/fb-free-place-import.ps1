@@ -201,14 +201,61 @@ if ($Part -eq 'A') {
   }
 
   if ($New) {
+    # Feedback #357 point 2: icons that come back from a fence take their Windows places.
+    Case 'a fence is deleted: its icons go back to their Windows places'
+    $made = @(@(PfJson fence list) | Where-Object { $_ -and $_.kind -eq 'virtual' -and $_.itemCount -gt 0 })
+    $gone = @($made | ForEach-Object { @(PfJson item list --fence $_.id) | Where-Object { $_ -and $_.id } | ForEach-Object { $_.fileName } })
+    Log "fences made at the first start with icons: $(($made | ForEach-Object { "$($_.title) $($_.itemCount)" }) -join ', '); $($gone -join ', ')"
+    $seven = FiAll
+    foreach ($m in $made) { Pf fence delete $m.id | Out-Null; Start-Sleep -Milliseconds 600 }
+    Start-Sleep -Seconds 1; Park
+    $cmp = FiCompare $win; $n = (FiItems).Count
+    Shot 'a2-fences-deleted'
+    Check 'every icon of the deleted fences is in the cell of its Windows place' ($gone.Count -ge 2 -and $n -eq 8 + $gone.Count -and $cmp[0] -eq $n) "ok $($cmp[0]) of $n; $($cmp[1]); $(FiAll)"
+    Check 'the icons that stood in 「桌面」 did not move' (@($seven -split ' ' | Where-Object { (FiAll) -notmatch [regex]::Escape($_) }).Count -eq 0) "before $seven | now $(FiAll)"
+    Check 'no two icons share a cell after the delete' (-not (FiDupes)) "dupes: $(FiDupes)"
+    $ret = @(FiLogLines 'icons came back from a fence')
+    Check 'one read for each fence, none was given up' ($ret.Count -eq $made.Count -and @(FiLogLines 'has not answered for the icons').Count -eq 0) ($ret -join ' | ')
+
+    Case 'icons moved to 「桌面」 with no place pointed at'
+    $grid = FiGrid; $sp = FiSpacing
+    $wantF = FiExpect $win['fi-f.fpi'][0] $win['fi-f.fpi'][1] $grid $sp; $taken = FiExpect $win['fi-b.fpi'][0] $win['fi-b.fpi'][1] $grid $sp
+    $x = (PfJson fence create --title 'fi-x' --rect '1000,60,300,200').fence.id
+    Pf item move (Join-Path $PfDesk 'fi-f.fpi') (Join-Path $PfDesk 'fi-b.fpi') --to $x | Out-Null
+    Start-Sleep -Seconds 1
+    # Another icon is put by hand where fi-b belongs: its saved cell stays its own.
+    $c = (FiCell 'fi-c.fpi') -split ','; $t = $taken -split ','
+    $px = { param($q) @(($grid.wa[0] + $grid.e + [int]$q[0] * $grid.cw + [int]($grid.cw / 2)), ($grid.wa[1] + $grid.e + [int]$q[1] * $grid.ch + 30)) }
+    $p0 = & $px $c; $p1 = & $px $t
+    DragTo $p0[0] $p0[1] $p1[0] $p1[1] 20; Start-Sleep -Seconds 1; Park
+    $byHand = FiCell 'fi-c.fpi'
+    Pf item move (Join-Path $PfDesk 'fi-f.fpi') (Join-Path $PfDesk 'fi-b.fpi') --to inbox | Out-Null
+    Start-Sleep -Seconds 1; Park
+    $b = (FiCell 'fi-b.fpi') -split ','
+    Check 'moved by the command line: back in the cell of its Windows place' ((FiCell 'fi-f.fpi') -eq $wantF) "want $wantF, $(FiAll)"
+    Check 'its place taken by an icon put there by hand: that one stays, this one stands beside it' ($byHand -eq $taken -and (FiCell 'fi-c.fpi') -eq $taken -and [math]::Abs([int]$b[0] - [int]$t[0]) + [math]::Abs([int]$b[1] - [int]$t[1]) -eq 1) "want beside $taken, $(FiAll)"
+    Pf item move (Join-Path $PfDesk 'fi-a.fpi') --to $x | Out-Null; Start-Sleep -Milliseconds 800
+    RClickItem 'fi-x' 'fi-a'; $m = MenuWin
+    $want = FiExpect $win['fi-a.fpi'][0] $win['fi-a.fpi'][1] $grid $sp
+    MenuPick 'Return to the Desktop fence' $m | Out-Null; Start-Sleep -Seconds 1; Park
+    Check 'the icon menu''s 移出栅栏: back in the cell of its Windows place' ((FiCell 'fi-a.fpi') -eq $want) "want $want, $(FiAll)"
+    Check 'no two icons share a cell after the moves' (-not (FiDupes)) "dupes: $(FiDupes)"
+    # A new file is no icon that came back: it takes the first free cell, as before.
+    DeskFile 'fi-new.fpi' | Out-Null; Start-Sleep -Seconds 3
+    Check 'a new file takes the first free cell' ((FiCell 'fi-new.fpi') -eq '0,0') (FiAll)
+    Remove-Item -LiteralPath (Join-Path $PfDesk 'fi-new.fpi') -Force; Pf fence delete $x | Out-Null
+    # As the first start left it, for the cases below.
+    PfFresh -Script (DumpScript 300 14); Start-Sleep -Seconds 3; Park
+
     Case 'a restart keeps the cells'
+    $reads1 = (FiLogLines 'reading the Windows desktop').Count
     $before = FiAll
     PfQuit
     Log "Windows icons after the quit: $(FiWinText)"
     PfStart -Script (DumpScript 300 14)
     Start-Sleep -Seconds 3
     Check 'every icon is where it was before the restart' ((FiAll) -eq $before) "before $before | now $(FiAll)"
-    Check 'the Windows desktop is not read again' ((FiLogLines 'reading the Windows desktop').Count -eq 1) ((FiLogLines 'reading the Windows desktop') -join ' | ')
+    Check 'the Windows desktop is not read again' ((FiLogLines 'reading the Windows desktop').Count -eq $reads1) ((FiLogLines 'reading the Windows desktop') -join ' | ')
     $kept = @(FiLogLines 'has saved cells, so the Windows desktop.s icon places are not read')
     Check 'the log says the saved cells were kept and Windows'' places not read' ($kept.Count -eq 1 -and $kept[0] -match 'cells=8 icons=8') ($kept -join ' | ')
 
@@ -219,7 +266,7 @@ if ($Part -eq 'A') {
     Log "after sort: $(FiAll) (order $($names -join ', '))"
     $col = @(FiItems | ForEach-Object { FiCell $_.fileName })
     Check 'sorting puts the icons down the first column' (($col | Where-Object { $_ -match '^0,' }).Count -eq 8) (FiAll)
-    Check 'the Windows desktop is not read after the sort' ((FiLogLines 'reading the Windows desktop').Count -eq 1) ''
+    Check 'the Windows desktop is not read after the sort' ((FiLogLines 'reading the Windows desktop').Count -eq $reads1) ''
     $sorted = FiAll
     PfQuit; PfStart -Script (DumpScript 300 14); Start-Sleep -Seconds 3
     Check 'the sorted cells stay after a restart' ((FiAll) -eq $sorted) "before $sorted | now $(FiAll)"
