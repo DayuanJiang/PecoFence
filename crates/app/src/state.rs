@@ -10,6 +10,7 @@ use pecofence_core::{
 };
 use pecofence_platform::RECT;
 use pecofence_platform::shell::{self, DesktopEntry, EntryOrigin};
+use pecofence_render::fence_chrome::DOCK_STRIP_H;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -3758,16 +3759,24 @@ impl AppState {
             (true, true) => (rect.bottom - h, rect.bottom),
             (false, _) => (rect.top, rect.bottom),
         };
-        let px = PxRect {
+        let mut px = PxRect {
             left: rect.left,
             top,
             right: rect.right,
             bottom,
         };
+        let docked = self.fence(id).is_some_and(|f| f.dock.is_some());
         let (cx, cy) = px.center();
-        let Some(work) = area_at(cx, cy) else {
+        // (The rect of a docked fence begins at its strip and may end below the screen.)
+        let Some(work) = area_at(cx, if docked { px.top + 1 } else { cy }) else {
             return bottom_anchored;
         };
+        let dock_y = (px.top - work.top) as f32 / work.scale();
+        if docked {
+            let h = px.height();
+            px.top = px.top.min(work.bottom - h).max(work.top);
+            px.bottom = px.top + h;
+        }
         let mut geo = geometry::normalize(px, &work);
         geo.anchor = geo.anchor.held_at(self.fence_side(id, px));
         // The saved rect is kept inside the work area, so a window recorded outside it reads
@@ -3788,8 +3797,10 @@ impl AppState {
             && (f.geometry != geo
                 || f.rolled_up != rolled
                 || f.bottom_anchored != bottom_anchored
-                || (f.expanded_h - expanded_h).abs() > 0.5)
+                || (f.expanded_h - expanded_h).abs() > 0.5
+                || docked && (f.dock_y - dock_y).abs() > 0.25)
         {
+            f.dock_y = if docked { dock_y } else { 0.0 };
             f.expanded_h = expanded_h;
             f.geometry = geo;
             f.rolled_up = rolled;
@@ -3879,7 +3890,20 @@ impl AppState {
                 mon_right: 1920,
                 mon_bottom: 1040,
             });
-        geometry::denormalize(&fence.geometry, &work)
+        let mut r = geometry::denormalize(&fence.geometry, &work);
+        // A docked fence lies on its edge, also at the place another set of monitors saved
+        // for it while it was not docked; its top is that of its strip (`fence_window/dock.rs`).
+        if let Some(side) = fence.dock {
+            let (w, h) = (r.width(), r.height());
+            let right = side == pecofence_core::HorizontalAnchor::Right;
+            r.left = if right { work.right - w } else { work.left };
+            r.right = r.left + w;
+            let y = (fence.dock_y * work.scale()).round() as i32;
+            let last = (*DOCK_STRIP_H.start() * work.scale()).ceil() as i32;
+            r.top = (work.top + y).min(work.bottom - last).max(work.top);
+            r.bottom = r.top + h;
+        }
+        r
     }
 
     pub fn rename_fence(&mut self, id: FenceId, title: &str) {
@@ -4026,6 +4050,19 @@ impl AppState {
 
     pub fn set_expand_upward(&mut self, id: FenceId, on: bool) {
         self.set_fence_field(id, |f| &mut f.expand_upward, on);
+    }
+
+    /// Docked, 悬停展开时显示在窗口前面 is on until it is switched off: a window that covers the
+    /// edge covers the strip too. No longer docked, the fence is as others are, without it.
+    pub fn set_dock(&mut self, id: FenceId, side: Option<pecofence_core::HorizontalAnchor>) {
+        if let Some(f) = self.fence_mut(id)
+            && f.dock.is_some() != side.is_some()
+        {
+            f.raise_on_hover = side.is_some();
+            // Its strip begins where the fence did.
+            f.dock_y = side.map_or(0.0, |_| f.geometry.y);
+        }
+        self.set_fence_field(id, |f| &mut f.dock, side);
     }
 
     pub fn set_raise_on_hover(&mut self, id: FenceId, on: bool) {
@@ -5545,6 +5582,30 @@ mod tests {
         );
         set(&mut state, 230, 420, true);
         assert_eq!(anchor(&state), Anchor::HCenterTop);
+    }
+
+    /// A docked fence lies flush with its edge wherever its saved rect was: also at a place it
+    /// had on these monitors before it was docked on others. Its width and height stay.
+    #[test]
+    fn a_docked_fence_lies_on_its_edge() {
+        use pecofence_core::HorizontalAnchor;
+        let mut state = test_state(); // work area 0..1920 x 0..1040
+        let id = state.fences()[0].id;
+        state.set_fence_bounds(id, rect(500, 100, 300, 200), false, 200, false, false);
+        let at = |s: &AppState| {
+            let r = s.fence_px_rect(s.fence(id).unwrap());
+            (r.left, r.top, r.right, r.bottom)
+        };
+        state.set_dock(id, Some(HorizontalAnchor::Left));
+        assert_eq!(at(&state), (0, 100, 300, 300));
+        state.set_dock(id, Some(HorizontalAnchor::Right));
+        assert_eq!(at(&state), (1620, 100, 1920, 300));
+        // 向上展开 waits while the fence is docked, and the choice is kept.
+        state.set_expand_upward(id, true);
+        assert!(!state.fence(id).unwrap().opens_upward());
+        state.set_dock(id, None);
+        assert!(state.fence(id).unwrap().opens_upward());
+        assert_eq!(at(&state), (500, 100, 800, 300));
     }
 
     /// The same monitor at 4K / 200 % and at 1080p / 100 %: each keeps its own spots.

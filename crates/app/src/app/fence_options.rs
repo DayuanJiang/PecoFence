@@ -7,6 +7,7 @@
 //! (icon size, spacing, portal flags) act on the fence itself, exactly like the menu did.
 
 use super::*;
+use pecofence_core::HorizontalAnchor;
 
 /// Fences-style colour choices for the per-fence tint (name, rgb); the settings page builds
 /// its 色调 options from this list (`tintPalette` in the state JSON).
@@ -85,6 +86,7 @@ pub(super) const FENCE_PROPS: &[&str] = &[
     "locked",
     "expandUpward",
     "raiseOnHover",
+    "dock",
     "excludeFromQuickHide",
     "opacity",
     "tint",
@@ -212,6 +214,8 @@ pub(super) enum FenceProp {
     /// 向上展开: the bottom edge stays put when the height changes.
     ExpandUpward(bool),
     RaiseOnHover(bool),
+    /// 停靠到屏幕两侧.
+    Dock(Option<HorizontalAnchor>),
     ExcludeFromQuickHide(bool),
     /// None = the global default; otherwise a preset (`OPACITY_CLEAR` / `_SOLID` / `_NONE`).
     Opacity(Option<f32>),
@@ -361,6 +365,12 @@ pub(super) fn parse_fence_prop(
         "locked" => FenceProp::Locked(as_bool()?),
         "expandUpward" => FenceProp::ExpandUpward(as_bool()?),
         "raiseOnHover" => FenceProp::RaiseOnHover(as_bool()?),
+        "dock" => FenceProp::Dock(match value.as_str() {
+            Some("left") => Some(HorizontalAnchor::Left),
+            Some("right") => Some(HorizontalAnchor::Right),
+            Some("none") => None,
+            _ => return Err(bad(&["left", "right", "none"])),
+        }),
         "excludeFromQuickHide" => FenceProp::ExcludeFromQuickHide(as_bool()?),
         "opacity" => {
             const ALLOWED: &[&str] = &["default", "clear", "solid", "transparent"];
@@ -656,6 +666,8 @@ impl App {
     pub(super) fn set_fence_expand_upward(&mut self, fence: FenceId, on: bool) {
         let host = self.state.host_of(fence);
         self.state.set_expand_upward(host, on);
+        // (A docked fence opens sideways: the choice waits until it is not.)
+        let on = self.state.fence(host).is_some_and(|f| f.opens_upward());
         let record = self.fences.get(&host).and_then(|w| {
             w.switch_expand_upward(on)
                 .map(|rolled| (w.rect(), w.expanded_height_px(), rolled))
@@ -1075,6 +1087,7 @@ impl App {
             "locked": h.locked,
             "expandUpward": h.expand_upward,
             "raiseOnHover": h.raise_on_hover,
+            "dock": h.dock.map_or(serde_json::json!("none"), |d| serde_json::json!(d)),
             "excludeFromQuickHide": h.exclude_from_quick_hide,
             "opacity": opacity,
             "tint": tint.map(hex),
@@ -1380,8 +1393,10 @@ impl App {
                 {
                     a.end_hover_front(w.hwnd());
                 }
+                self.sync_dock_edges();
                 self.schedule_save();
             }
+            FenceProp::Dock(side) => self.set_fence_dock(fence, side),
             FenceProp::ExcludeFromQuickHide(on) => self.set_fence_quick_hide_excluded(fence, on),
             FenceProp::Opacity(op) => self.set_fence_opacity(fence, op),
             FenceProp::Tint(tint) => self.set_fence_tint(fence, tint),

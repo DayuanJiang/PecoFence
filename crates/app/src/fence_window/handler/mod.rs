@@ -266,7 +266,7 @@ pub(super) fn put_back(view: &ViewCell, hwnd: HWND, rect: RECT) {
 pub(super) fn arm_peek_open(h: &HandlerCtx, hwnd: HWND) {
     let pt = window::cursor_pos();
     if !h.peek_armed.replace(true) {
-        let (ms, quick) = h.behavior.peek_open_wait();
+        let (ms, quick) = h.behavior.peek_open_wait(hwnd);
         h.peek_rest.set(quick.then_some((pt, ms, 0)));
         window::set_timer(hwnd, TIMER_PEEK_OPEN, ms);
     } else if let Some((at, ms, again)) = h.peek_rest.get() {
@@ -496,6 +496,20 @@ impl FenceWindow {
                     msg::WM_NCMOUSELEAVE => nc::on_ncmouseleave(h, hwnd, wparam, lparam),
                     msg::WM_ACTIVATE => keyboard::on_activate(h, hwnd, wparam, lparam),
                     msg::WM_KILLFOCUS => keyboard::on_killfocus(h, hwnd, wparam, lparam),
+                    // A docked fence that still slides: its icons do not show where they answer.
+                    msg::WM_LBUTTONDOWN
+                    | msg::WM_LBUTTONDBLCLK
+                    | msg::WM_RBUTTONDOWN
+                    | msg::WM_NCLBUTTONDOWN
+                    | msg::WM_NCLBUTTONDBLCLK
+                        if (h.view.try_borrow()).is_ok_and(|v| {
+                            v.as_ref().is_some_and(|v| {
+                                !v.strip_shows() && v.dock_hidden(Instant::now()) > 0.03
+                            })
+                        }) =>
+                    {
+                        Some(0)
+                    }
                     msg::WM_NCLBUTTONDOWN => nc::on_nclbuttondown(h, hwnd, wparam, lparam),
                     WM_NCLBUTTONUP => nc::on_nclbuttonup(h, hwnd, wparam, lparam),
                     msg::WM_NCLBUTTONDBLCLK => nc::on_nclbuttondblclk(h, hwnd, wparam, lparam),
@@ -537,11 +551,19 @@ impl FenceWindow {
                         super::web::on_moved(h);
                         nc::on_move(h, hwnd, wparam, lparam)
                     }
+                    msg::WM_WINDOWPOSCHANGED => {
+                        // SAFETY: lparam is the WINDOWPOS of the message being processed.
+                        if unsafe { window::windowpos_order_changed(lparam) } {
+                            dock::stack_stand_in(&h.view, hwnd);
+                        }
+                        None
+                    }
                     msg::WM_SHOWWINDOW => misc::on_showwindow(h, hwnd, wparam, lparam),
                     WM_APP_SET_VISIBLE => misc::on_app_set_visible(h, hwnd, wparam, lparam),
                     WM_APP_UNMINIMIZE => misc::on_app_unminimize(h, hwnd),
                     WM_APP_TAB_SWAP_DONE => misc::on_app_tab_swap_done(h, hwnd, wparam, lparam),
                     WM_APP_TAB_RAIL => misc::on_app_tab_rail(h, hwnd, wparam, lparam),
+                    WM_APP_DOCK_HAND_OVER => dock::on_hand_over(h),
                     WM_APP_DESKTOP_SHAPE => misc::on_app_desktop_shape(h, hwnd, wparam, lparam),
                     WM_APP_FADE_DONE => misc::on_app_fade_done(h, hwnd, wparam, lparam),
                     WM_APP_ZOOM_PRESS => timers::on_zoom_press(h, hwnd, lparam),

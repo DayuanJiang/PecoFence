@@ -549,7 +549,7 @@ pub struct DesktopAnchor {
     hover_raised: Vec<(HWND, usize)>,
     /// A fence that a hover opened, and its shadow, temporarily at the bottom of the topmost
     /// band (「悬停展开时显示在窗口前面」).
-    hover_front: Option<(HWND, Option<HWND>)>,
+    hover_front: Vec<(HWND, Option<HWND>)>,
     show_desktop_active: bool,
     /// When show desktop began (how long it lasted goes into the log when it ends).
     show_desktop_since: Option<Instant>,
@@ -956,7 +956,7 @@ impl DesktopAnchor {
             fences: Vec::new(),
             keep_stack: false,
             hover_raised: Vec::new(),
-            hover_front: None,
+            hover_front: Vec::new(),
             show_desktop_active: false,
             show_desktop_since: None,
             show_desktop_under: None,
@@ -1213,9 +1213,10 @@ impl DesktopAnchor {
         self.fences.retain(|(h, _)| *h != hwnd);
         self.off_desktop.remove(&(hwnd.0 as isize));
         self.hover_raised.retain(|(h, _)| *h != hwnd);
-        if self.hover_front.is_some_and(|(f, _)| f == hwnd) {
+        if self.in_hover_front(hwnd) {
             self.clear_hover_front();
         }
+        self.hover_front.retain(|(h, _)| *h != hwnd);
     }
 
     /// Windows 10, a virtual-desktop switch seen by the foreground poll: the desktop's clicks are
@@ -1274,7 +1275,9 @@ impl DesktopAnchor {
     /// A hover peek (or a file drag resting on the title) opened rolled fence `hwnd`: it goes
     /// above the other fences while it is open, so a neighbour the push could not clear (it
     /// stops at the bottom of the screen) does not cover it (#197). `end_hover_raise` puts it back.
-    pub fn raise_for_hover(&mut self, hwnd: HWND, above_windows: bool) {
+    /// `above_windows`: above every window, together with these fences (the other strips beside
+    /// a docked one).
+    pub fn raise_for_hover(&mut self, hwnd: HWND, above_windows: Option<&[HWND]>) {
         let Some(pos) = self.fences.iter().position(|(h, _)| *h == hwnd) else {
             return;
         };
@@ -1287,18 +1290,36 @@ impl DesktopAnchor {
             "fence raised for a hover peek"
         );
         self.move_to_top(hwnd, "hover peek raise");
-        if above_windows {
-            self.raise_hover_front(hwnd);
+        if let Some(beside) = above_windows {
+            self.raise_hover_front(hwnd, beside);
         }
     }
 
-    pub fn raise_hover_front(&mut self, hwnd: HWND) {
-        if self.hover_front.is_some_and(|(f, _)| f == hwnd) {
+    /// `hwnd` is the fence that a hover opened above the windows.
+    fn in_hover_front(&self, hwnd: HWND) -> bool {
+        self.hover_front.first().is_some_and(|(f, _)| *f == hwnd)
+    }
+
+    pub fn raise_hover_front(&mut self, hwnd: HWND, beside: &[HWND]) {
+        if self.in_hover_front(hwnd) {
             return;
         }
         let Some(&(_, shadow)) = self.fences.iter().find(|(f, _)| *f == hwnd) else {
             return;
         };
+        // From one strip of an edge to the next: all of them are in front already, and this
+        // fence goes over the one whose place it takes.
+        if let Some(i) = self.hover_front.iter().position(|(f, _)| *f == hwnd) {
+            let before = self.hover_front[0].0;
+            self.hover_front.swap(0, i);
+            self.with_anchoring(|_| {
+                let _ = desktop::insert_above(hwnd, before);
+                if let Some(sh) = shadow {
+                    let _ = desktop::insert_after(sh, hwnd);
+                }
+            });
+            return;
+        }
         let why_not = if self.peeking {
             Some("a Peek is open")
         } else if self.show_desktop_active {
@@ -1316,22 +1337,28 @@ impl DesktopAnchor {
             tracing::info!(why, "fence not raised above the windows for a hover");
             return;
         }
-        if let Some((previous, _)) = self.hover_front {
+        if let Some(&(previous, _)) = self.hover_front.first() {
             self.end_hover_front(previous);
         }
+        let group: Vec<(HWND, Option<HWND>)> = (self.fences.iter())
+            .filter(|(f, _)| beside.contains(f) && !desktop::is_topmost(*f))
+            .copied()
+            .collect();
         // HWND_TOP can succeed while leaving a normal window below another app's foreground
         // window. The bottom of the topmost band leaves already pinned windows above the fence.
         let started = Instant::now();
         let mut raised = Ok(());
         self.with_anchoring(|_| {
-            raised = desktop::raise_below_topmost_windows(hwnd).and_then(|()| {
-                // The shadow enters the band like the fence, then goes below it.
-                shadow.map_or(Ok(()), |sh| {
-                    desktop::set_topmost(sh, true).and_then(|()| desktop::insert_after(sh, hwnd))
-                })
-            });
+            for (f, shadow) in group.iter().copied().chain([(hwnd, shadow)]) {
+                raised = desktop::raise_below_topmost_windows(f).and_then(|()| {
+                    // The shadow enters the band like the fence, then goes below it.
+                    shadow.map_or(Ok(()), |sh| {
+                        desktop::set_topmost(sh, true).and_then(|()| desktop::insert_after(sh, f))
+                    })
+                });
+            }
         });
-        self.hover_front = Some((hwnd, shadow));
+        self.hover_front = [(hwnd, shadow)].into_iter().chain(group).collect();
         if let Err(error) = raised {
             tracing::warn!(%error, "fence not raised above the windows for a hover: Windows refused");
             self.clear_hover_front();
@@ -1354,9 +1381,10 @@ impl DesktopAnchor {
     }
 
     fn clear_hover_front(&mut self) {
-        if let Some((fence, shadow)) = self.hover_front.take() {
+        let front = std::mem::take(&mut self.hover_front);
+        if !front.is_empty() {
             self.with_anchoring(|_| {
-                for hwnd in std::iter::once(fence).chain(shadow) {
+                for hwnd in front.into_iter().flat_map(|(f, sh)| [Some(f), sh]).flatten() {
                     if desktop::is_topmost(hwnd)
                         && let Err(error) = desktop::set_topmost(hwnd, false)
                     {
@@ -1369,7 +1397,7 @@ impl DesktopAnchor {
     }
 
     pub fn end_hover_front(&mut self, hwnd: HWND) {
-        if self.hover_front.is_some_and(|(f, _)| f == hwnd) {
+        if self.in_hover_front(hwnd) {
             self.clear_hover_front();
             self.reanchor("hover front end");
         }
@@ -1378,7 +1406,7 @@ impl DesktopAnchor {
     /// The peek that raised `hwnd` rolled it up again: back to its old place among the fences
     /// (unless a click raised it for good meanwhile).
     pub fn end_hover_raise(&mut self, hwnd: HWND) {
-        let was_in_front = self.hover_front.is_some_and(|(f, _)| f == hwnd);
+        let was_in_front = self.in_hover_front(hwnd);
         let Some(i) = self.hover_raised.iter().position(|(h, _)| *h == hwnd) else {
             self.end_hover_front(hwnd);
             return;
@@ -1464,13 +1492,12 @@ impl DesktopAnchor {
     }
 
     fn is_hover_front_window(&self, hwnd: HWND) -> bool {
-        self.hover_front
-            .is_some_and(|(f, shadow)| hwnd == f || shadow == Some(hwnd))
+        (self.hover_front.iter()).any(|&(f, shadow)| hwnd == f || shadow == Some(hwnd))
     }
 
     fn desktop_block(&self) -> Vec<HWND> {
         let mut windows = self.all_windows();
-        if self.hover_front.is_some() {
+        if !self.hover_front.is_empty() {
             windows.retain(|&w| !self.is_hover_front_window(w));
         }
         windows
@@ -3555,7 +3582,7 @@ impl DesktopAnchor {
             set_fence_visible(w, shadow, !hide);
         }
         if hide
-            && let Some((f, _)) = self.hover_front
+            && let Some(&(f, _)) = self.hover_front.first()
             && (every || !self.quick_hide_excluded.contains(&(f.0 as isize)))
         {
             self.end_hover_front(f);
@@ -4062,7 +4089,7 @@ impl DesktopAnchor {
                 let current = pecofence_platform::wallpaper::desktop_id_kept();
                 if current != self.poll_desktop {
                     let before = std::mem::replace(&mut self.poll_desktop, current);
-                    if let Some((fence, _)) = self.hover_front {
+                    if let Some(&(fence, _)) = self.hover_front.first() {
                         self.end_hover_front(fence);
                     }
                     if before.is_some() && current.is_some() {

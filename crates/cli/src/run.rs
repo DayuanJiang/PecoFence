@@ -400,7 +400,7 @@ fn run_fence(ctx: &Ctx, cmd: FenceCmd) -> Result<Reply, IpcError> {
             if let Some(rect) = rect {
                 return ctx.call(Method::FencesSetBounds { fence, rect });
             }
-            let (id, current, _) = current_rect(ctx, &fence)?;
+            let (id, current, _, _) = current_rect(ctx, &fence)?;
             let rect = Rect {
                 x: x.unwrap_or(current.x),
                 y: y.unwrap_or(current.y),
@@ -409,18 +409,23 @@ fn run_fence(ctx: &Ctx, cmd: FenceCmd) -> Result<Reply, IpcError> {
             ctx.call(Method::FencesSetBounds { fence: id, rect })
         }
         FenceCmd::Resize { fence, w, h } => {
-            let (id, current, upward) = current_rect(ctx, &fence)?;
-            let h = h.unwrap_or(current.h);
+            let (id, current, upward, right) = current_rect(ctx, &fence)?;
+            let (w, h) = (w.unwrap_or(current.w), h.unwrap_or(current.h));
             let rect = Rect {
-                w: w.unwrap_or(current.w),
+                w,
                 h,
+                // One docked at the right keeps to its edge of the screen.
+                x: if right {
+                    current.x + current.w - w
+                } else {
+                    current.x
+                },
                 // A fence whose title row is at its bottom keeps that edge instead of its top.
                 y: if upward {
                     current.y + current.h - h
                 } else {
                     current.y
                 },
-                ..current
             };
             if rect.w <= 0 || rect.h <= 0 {
                 return Err(IpcError::new(
@@ -483,10 +488,11 @@ fn roll(ctx: &Ctx, fence: Option<String>, all: bool, rolled: bool) -> Result<Rep
 }
 
 /// `fences.get`, returning the fence's id (so later calls skip selector resolution), its
-/// expanded rectangle and whether its bottom edge is the one that stays put. Hosted tabs report their host's `rect`
+/// expanded rectangle, and whether its bottom edge and its right edge (docked at the right) are
+/// the ones that stay put. Hosted tabs report their host's `rect`
 /// (older apps reported the tab's own, stale one; the server rejects moving a tab either way);
 /// only a fence whose monitor is disconnected has none.
-fn current_rect(ctx: &Ctx, fence: &str) -> Result<(String, Rect, bool), IpcError> {
+fn current_rect(ctx: &Ctx, fence: &str) -> Result<(String, Rect, bool, bool), IpcError> {
     let dto = ctx
         .call(Method::FencesGet {
             fence: fence.to_string(),
@@ -498,8 +504,9 @@ fn current_rect(ctx: &Ctx, fence: &str) -> Result<(String, Rect, bool), IpcError
         .unwrap_or_else(|| fence.to_string());
     let title = dto["title"].as_str().unwrap_or(fence);
     let upward = dto["bottomAnchored"].as_bool().unwrap_or(false);
+    let right = dto["dock"].as_str() == Some("right");
     match serde_json::from_value::<Option<Rect>>(dto["rect"].clone()) {
-        Ok(Some(rect)) => Ok((id, rect, upward)),
+        Ok(Some(rect)) => Ok((id, rect, upward, right)),
         _ => {
             let monitor = dto["monitor"].as_str().unwrap_or("?");
             Err(IpcError::new(
@@ -617,7 +624,7 @@ fn placed_rect(
     anchor: &str,
     size: Option<(i32, i32)>,
 ) -> Result<(Rect, Vec<String>), IpcError> {
-    let (anchor_id, anchor_rect, _) = current_rect(ctx, anchor)?;
+    let (anchor_id, anchor_rect, ..) = current_rect(ctx, anchor)?;
     let dto = ctx
         .call(Method::FencesGet {
             fence: anchor_id.clone(),

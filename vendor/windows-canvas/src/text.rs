@@ -134,6 +134,22 @@ impl TextFormat {
         self
     }
 
+    /// The text runs from top to bottom and its lines from right to left: Chinese characters
+    /// stand upright one below the other, Latin text lies turned by 90 degrees (PecoFence:
+    /// DWRITE_READING_DIRECTION_TOP_TO_BOTTOM, DWRITE_FLOW_DIRECTION_RIGHT_TO_LEFT). The text
+    /// alignment then places the text along the height, the paragraph alignment across it.
+    pub fn with_vertical_text(self) -> Self {
+        let (raw, vtable) = (
+            windows_core::Interface::as_raw(&self.raw),
+            windows_core::Interface::vtable(&self.raw),
+        );
+        unsafe {
+            _ = (vtable.SetReadingDirection)(raw, 2);
+            _ = (vtable.SetFlowDirection)(raw, 3);
+        }
+        self
+    }
+
     /// Returns the underlying `IDWriteTextFormat`.
     pub fn raw(&self) -> &IDWriteTextFormat {
         &self.raw

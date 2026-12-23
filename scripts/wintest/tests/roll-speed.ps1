@@ -4,7 +4,8 @@
 #      click on the arrow, the command line; a fence with tabs and one with 向上展开. Open 167 / 333 / 667 ms,
 #      rolled up 83 / 167 / 333 ms. The wait before a hover opens it (悬停等待时间) is the same at every speed.
 #   N  the fence below is pushed away and comes back in step with the fence above it, at fast and at slow
-#      (both windows' places read every 3 ms), and a roll turned round half way ends rolled up.
+#      (both windows' places read every 3 ms), and a roll turned round half way ends rolled up, by the
+#      command line and by the pointer that leaves a fence while it still opens.
 #   O  Windows' animation effects off: open and rolled up at once at every speed, without a step.
 #   R  frames of the opening and the closing at each speed (rolls-<speed>-<open|close>.png), for a picture.
 #   --var Part=...    default TNO
@@ -155,6 +156,12 @@ if ($Part -match 'N') {
   $p = StepPos; Pf fence unroll 工作 | Out-Null; Start-Sleep -Milliseconds 120; Pf fence roll 工作 | Out-Null; Start-Sleep -Milliseconds 1200
   $e = FenceGet '工作'
   Check 'opened and rolled up again before it was open, it ends rolled up' ($e.rolledUp -and $e.windowRect.h -eq $row.h) "rolledUp=$($e.rolledUp) h=$($e.windowRect.h), its row is $($row.h)"
+  Case 'N left while it still opens, slow'
+  $p = StepPos; [G]::MoveTo($tx - 3, $ty); Start-Sleep -Milliseconds 60; [G]::MoveTo($tx, $ty)
+  for ($k = 0; $k -lt 100 -and @(StepsSince $p $Fid['工作']).Count -lt 2; $k++) { Start-Sleep -Milliseconds 20 }
+  $half = (RowOf '工作').h; Away; Start-Sleep -Milliseconds 2200
+  $e = (RowOf '工作').h
+  Check 'the pointer leaves while the fence still opens: it rolls up again' ($half -gt $row.h -and $half -lt $H -and $e -eq $row.h) "$half px when the pointer left, $e px 2.6 s later, its row is $($row.h)"
 }
 
 if ($Part -match 'O') {
