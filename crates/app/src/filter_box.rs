@@ -20,7 +20,7 @@ use pecofence_platform::{HWND, RECT, dwm, edit, fonts, monitors, msg, paint};
 use pecofence_render::ColorF;
 use std::cell::{Cell, RefCell};
 
-const FILTER_CLASS: &str = "PecoFence.Filter";
+pub const FILTER_CLASS: &str = "PecoFence.Filter";
 
 // Layout in DIPs.
 const BOX_H: f32 = 28.0;
@@ -235,6 +235,7 @@ pub fn open(
             .ok()
     });
     let Some(window) = created else { return };
+    crate::desktop_peek::window_made(window.hwnd());
     // Rounded as a Fluent text box; Windows draws the corners where it can (a GPU).
     let _ = dwm::set_corner_preference(window.hwnd(), dwm::CornerPreference::RoundSmall);
     let edit_x = px(GLYPH_W);

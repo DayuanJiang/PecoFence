@@ -489,18 +489,18 @@ impl FenceViewState {
             .map(|(w, win)| w.or(*win))
             .collect();
         // A place on another monitor only says where to look: it never takes the cell of an
-        // icon that stands there on this one.
+        // icon that stands there on this one. So does a place where another icon has its saved
+        // cell (icons that came back from a fence, feedback #357).
+        let saved: HashSet<(i32, i32)> = wanted.iter().flatten().copied().collect();
         let near: Vec<bool> = self
             .items
             .iter()
-            .zip(&wanted)
-            .map(|(it, w)| {
+            .zip(wanted.iter().zip(&from_windows))
+            .map(|(it, (w, win))| {
+                let at = area.windows.as_ref().and_then(|win| win.places.get(&it.id));
                 w.is_none()
-                    && area
-                        .windows
-                        .as_ref()
-                        .and_then(|win| win.places.get(&it.id))
-                        .is_some_and(|at| !grid.on_work(*at))
+                    && (at.is_some_and(|at| !grid.on_work(*at))
+                        || win.is_some_and(|cell| saved.contains(&cell)))
             })
             .collect();
         // A right-click on the desktop a moment ago (#238): the new icons go to the free cell
@@ -974,6 +974,7 @@ mod tests {
             spacing,
             icon_align: pecofence_core::IconAlign::Left,
             layout: ViewLayout::Icons,
+            blend_icons: true,
         };
         let work = rect(0, 0, 1000, 404);
         let rows = |g: GridSpec| {
@@ -1010,6 +1011,7 @@ mod tests {
             spacing: 0,
             icon_align: pecofence_core::IconAlign::Left,
             layout: ViewLayout::Icons,
+            blend_icons: true,
         }
         .metrics(16.0);
         let cell = CellRect {

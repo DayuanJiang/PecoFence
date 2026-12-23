@@ -1999,6 +1999,7 @@ impl App {
         self.sync_dock_edges();
         self.refresh_language();
         self.sync_desktop_menu_entry(false);
+        crate::desktop_peek::set_kept(self.state.config.settings.keep_in_desktop_peek);
         self.state.mark_dirty();
         self.schedule_save();
         if tray_changed {

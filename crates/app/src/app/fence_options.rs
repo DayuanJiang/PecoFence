@@ -102,6 +102,7 @@ pub(super) const FENCE_PROPS: &[&str] = &[
     "reverse",
     "groupByDate",
     "foldersFirst",
+    "blendIcons",
     "labelLines",
     "openFoldersInside",
     "portalNavigate",
@@ -249,6 +250,8 @@ pub(super) enum FenceProp {
     Descending(bool),
     GroupByDate(bool),
     FoldersFirst(bool),
+    /// 图标融入背景 of one fence (acts while the setting is on).
+    BlendIcons(bool),
     LabelLines(u8),
     /// 便签与待办: the whole text of a note fence.
     NoteText(String),
@@ -285,6 +288,7 @@ impl FenceProp {
                 | Self::Descending(_)
                 | Self::GroupByDate(_)
                 | Self::FoldersFirst(_)
+                | Self::BlendIcons(_)
                 | Self::LabelLines(_)
         )
     }
@@ -465,6 +469,7 @@ pub(super) fn parse_fence_prop(
         }
         "groupByDate" => FenceProp::GroupByDate(as_bool()?),
         "foldersFirst" => FenceProp::FoldersFirst(as_bool()?),
+        "blendIcons" => FenceProp::BlendIcons(as_bool()?),
         "labelLines" => {
             const ALLOWED: &[&str] = &["0", "1", "2", "3"];
             match value.as_u64() {
@@ -1078,6 +1083,7 @@ impl App {
                 "ascending"
             },
             "foldersFirst": f.view.folders_first,
+            "blendIcons": f.view.blend_icons,
             "iconAlign": match f.view.icon_align {
                 IconAlign::Left => "left",
                 IconAlign::Center => "center",
@@ -1185,6 +1191,7 @@ impl App {
             "sort",
             "sortOrder",
             "foldersFirst",
+            "blendIcons",
             "iconSize",
             "spacingPx",
             "labelLines",
@@ -1460,6 +1467,16 @@ impl App {
             FenceProp::FoldersFirst(on) => {
                 self.state.set_folders_first(fence, on);
                 self.refresh_fence(fence);
+                self.schedule_save();
+            }
+            FenceProp::BlendIcons(on) => {
+                if let Some(f) = self.state.fence_mut(fence)
+                    && f.view.blend_icons != on
+                {
+                    f.view.blend_icons = on;
+                    self.state.mark_dirty();
+                }
+                self.show_grid(fence);
                 self.schedule_save();
             }
             FenceProp::LabelLines(lines) => {

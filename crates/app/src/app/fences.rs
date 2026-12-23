@@ -1760,6 +1760,7 @@ impl App {
         // Where its window is, before the window goes (a tab's window stays).
         let gone = self.window_for(fence).map(|w| w.rect());
         self.note_icons_return_to_desktop(fence);
+        self.read_places_for_icons_of(fence);
         let Some(deleted) = self.state.delete_fence_keeping(fence) else {
             return;
         };
@@ -1829,9 +1830,16 @@ impl App {
     /// Deletes a fence (or a tab); a deleted host's next tab takes its place and keeps the rest.
     pub(super) fn delete_fence(&mut self, fence: FenceId) {
         self.note_icons_return_to_desktop(fence);
+        self.read_places_for_icons_of(fence);
         if self.state.delete_fence(fence) {
             self.after_fence_deleted(fence);
         }
+    }
+
+    fn read_places_for_icons_of(&mut self, fence: FenceId) {
+        let f = self.state.fence(fence).filter(|f| f.holds_items());
+        let icons = f.map_or(0, |f| self.state.own_item_count(f));
+        self.windows_places_for_returning(icons);
     }
 
     /// `fence` is about to be deleted and its icons go back to 「桌面」. Arranged like the

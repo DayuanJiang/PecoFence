@@ -946,6 +946,7 @@
           </div></div>
       <div class="card"><div class="l"><span class="ic">&#xE7C4;</span><div><div class="t">显示桌面 (Win+D) 时</div></div></div>
         <select data-bind="showDesktop"><option value="keepVisible">保持栅栏可见</option><option value="hideWithDesktop">随桌面隐藏</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xE7B3;</span><div><div class="t">预览桌面 (Win+逗号) 时保持栅栏可见</div><div class="s keep">窗口暂时变透明、露出桌面时，栅栏留在屏幕上。打开后，切换虚拟桌面的动画里看不到栅栏，动画结束后才出现</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="keepInDesktopPeek"></div></div>
       <h3>收起与展开</h3>
       <div class="group">
         <div class="card"><div class="l"><span class="ic">&#xE70D;</span><div><div class="t" id="rollExpandTitle">收起的栅栏怎么展开</div><div class="s">停在上面展开的栅栏，鼠标移开后自动收起；单击标题展开的，再单击标题收起；不管选哪种，双击标题或点折叠箭头都能展开和收起</div></div></div>
@@ -1061,6 +1062,7 @@
         <div class="slider"><input type="range" id="fenceSpacing" data-fence="spacingPx"></div></div>
       <div class="card" id="fenceNameLines"><div class="l"><span class="ic">&#xE8C1;</span><div><div class="t">图标名称</div><div class="s">不显示时只显示图标，鼠标悬停在图标上可以看到名称</div></div></div>
         <select id="fenceLabelLines" data-fence="labelLines"><option value="0"></option><option value="1"></option><option value="2"></option><option value="3"></option></select></div>
+      <div class="card" id="fenceBlendIcons" hidden><div class="l"><span class="ic">&#xE793;</span><div><div class="t">图标融入背景</div><div class="s">关闭后，这个栅栏的图标保持原色，其他栅栏不变</div></div></div><div class="toggle" role="switch" tabindex="0" data-fence="blendIcons"></div></div>
       <div class="card"><div class="l"><span class="ic">&#xE8E3;</span><div><div class="t">图标对齐</div><div class="s">一行排不满时，居中把空出的宽度平分到左右两边；右对齐让每一行从右边排起；只用于图标视图</div></div></div>
         <select id="fenceIconAlign" data-fence="iconAlign"><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select></div>
       <div class="card" id="fenceLayoutAll"><div class="l"><span class="ic">&#xE8C8;</span><div><div class="t">所有栅栏用同样的布局</div><div class="s">把上面的视图、排序、图标大小、间距、名称和对齐用到其他栅栏</div></div></div><button id="fenceLayoutAllBtn">应用到所有栅栏</button></div>
@@ -1729,6 +1731,7 @@
     ['[data-bind="quickHide.enabled"]', t("搜索别名\x04一键隐藏|快速隐藏|隐藏全部")],
     ['#wdHotkey', t("搜索别名\x04看桌面|热键|组合键")],
     ['[data-bind=showDesktop]', t("搜索别名\x04最小化|显示桌面")],
+    ['[data-bind=keepInDesktopPeek]', t("搜索别名\x04Aero Peek|速览桌面|窗口透明|任务栏缩略图")],
     ['#rollExpand', t("搜索别名\x04折叠|卷起|收缩|悬停展开|点击展开")],
     // Its name up to 0.5.6.
     ['[data-bind="rollUp.hoverSpeed"]', t("展开快慢")],
@@ -3189,6 +3192,8 @@
     reveal(document.getElementById('fenceTintTitleOnly'), !!f.tint);
     // 鼠标移入时保持透明 is about the plate that 全透明 shows under the pointer.
     reveal(document.getElementById('fenceTransparentOnHover'), f.opacity === 'transparent');
+    // A fence is left out of 图标融入背景 only while the setting is on.
+    reveal(document.getElementById('fenceBlendIcons'), !!state.settings.icons.chameleon);
     document.getElementById('fenceTabColor').style.display = f.host || f.tabbed ? '' : 'none';
     document.querySelectorAll('[data-fence]').forEach(el => {
       const prop = el.dataset.fence;
@@ -3286,22 +3291,25 @@
   const windowOfFence = f => f.hostId || f.id;
   const BATCH_LOOKS = [...LOOKS_PROPS, 'textSize'];
   const BATCH_BEHAVIOUR = ['locked', 'hideWhenEmpty', 'excludeFromQuickHide', 'expandUpward'];
-  const BATCH_PROPS = [...BATCH_LOOKS, ...LAYOUT_PROPS, ...BATCH_BEHAVIOUR];
+  // 图标融入背景 of a fence can be changed for several at once; 「应用到所有栅栏」 does not copy it,
+  // so a fence that was left out stays left out.
+  const BATCH_ICONS = [...LAYOUT_PROPS, 'blendIcons'];
+  const BATCH_PROPS = [...BATCH_LOOKS, ...BATCH_ICONS, ...BATCH_BEHAVIOUR];
   const WINDOW_FENCE_PROPS = new Set(['opacity', 'transparentOnHover', 'tint', 'tintTitleOnly', 'titleOnHover', 'locked', 'excludeFromQuickHide', 'expandUpward']);
   const desktopIconsFence = f => !!f.desktopLayout && !f.tabbed;
   const iconsShown = f => !(f.layout === 'list' || f.layout === 'details') || (!!f.desktopLayout && !f.tabbed);
   // Whether a fence of this kind has the property at all: 「桌面」 arranged like the desktop has
   // no plate, title or view, but its icons have a size, a spacing, names and an order; a tool
   // fence holds no icons.
-  const DESKTOP_ICONS_PROPS = ['iconSize', 'spacingPx', 'labelLines', 'sort'];
+  const DESKTOP_ICONS_PROPS = ['iconSize', 'spacingPx', 'labelLines', 'sort', 'blendIcons'];
   const batchKindHas = (f, prop) => BATCH_BEHAVIOUR.includes(prop) ? prop !== 'hideWhenEmpty' || !f.tool
-    : (!desktopIconsFence(f) || DESKTOP_ICONS_PROPS.includes(prop)) && (!LAYOUT_PROPS.includes(prop) || !f.tool);
+    : (!desktopIconsFence(f) || DESKTOP_ICONS_PROPS.includes(prop)) && (!BATCH_ICONS.includes(prop) || !f.tool);
   // Whether the property does anything on this fence as it is now, as for a single fence:
   // 文字大小 on notes and script fences, 只给标题栏上色 with a tint, 鼠标移入时保持透明 with 全透明,
   // 图标名称 where icons show.
   const batchNowHas = (f, prop) => (prop !== 'textSize' || ['note', 'script'].includes(f.tool?.kind))
     && (prop !== 'tintTitleOnly' || !!f.tint) && (prop !== 'transparentOnHover' || f.opacity === 'transparent')
-    && (prop !== 'labelLines' || iconsShown(f));
+    && (prop !== 'labelLines' || iconsShown(f)) && (prop !== 'blendIcons' || !!state.settings.icons.chameleon);
   const oncePerWindow = (fences, prop) => WINDOW_FENCE_PROPS.has(prop) ? [...new Map(fences.map(f => [windowOfFence(f), f])).values()] : fences;
   const fenceChangeId = (f, prop) => WINDOW_FENCE_PROPS.has(prop) ? windowOfFence(f) : f.id;
   function batchFenceTargets(scope, prop) {
