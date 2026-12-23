@@ -37,6 +37,8 @@ const CMD_ITEM_OPEN: u32 = 100;
 const CMD_ITEM_LOCATION: u32 = 101;
 /// Canonical verb of Windows' 打开文件所在的位置 on a shortcut (its target's folder).
 const SHELL_VERB_TARGET_LOCATION: &str = "opencontaining";
+/// Windows' 共享, a button of the command row in Windows 11's look.
+const SHELL_VERB_SHARE: &str = "Windows.ModernShare";
 /// Windows' entries of a shortcut's menu that look up its program: 打开文件所在的位置 and
 /// 添加到收藏夹 (measured for GitHub #244; `run_hidden_in_explorer`).
 const VERBS_THAT_NEED_THE_TARGET: [&str; 2] = [SHELL_VERB_TARGET_LOCATION, "pintohomefile"];
@@ -88,6 +90,11 @@ impl ShellPart {
         own: Vec<(&'static str, u32)>,
     ) -> Self {
         menu.set_rows(0, &shell_rows(entries, &own));
+        // What Windows' part has, without its texts: a report of a missing row starts here.
+        tracing::debug!(
+            verbs = ?entries.iter().filter(|e| !e.separator).map(|e| (&e.verb, e.sub.is_some())).collect::<Vec<_>>(),
+            "item menu: Windows' part, by verb and whether it opens a submenu"
+        );
         let verbs = entries.iter().map(|e| (e.id, e.verb.clone())).collect();
         Self { id, own, verbs }
     }
@@ -115,7 +122,10 @@ pub(super) fn start_pin_refused(verb: Option<&str>, denied: bool) -> bool {
 /// Separators at the ends and doubled ones go: the part lies between separators of our own.
 fn shell_rows(entries: &[Entry], own: &[(&'static str, u32)]) -> Vec<MenuRow> {
     let mut rows: Vec<MenuRow> = Vec::new();
-    for e in entries {
+    // Windows' own rows without a picture get one from the icon font where the menu has
+    // Windows 11's look, whose rows have one each.
+    let w11 = pecofence_platform::tray::windows_11_menus();
+    for (i, e) in entries.iter().enumerate() {
         let ours = own
             .iter()
             .find(|(verb, _)| e.verb.eq_ignore_ascii_case(verb));
@@ -125,6 +135,15 @@ fn shell_rows(entries: &[Entry], own: &[(&'static str, u32)]) -> Vec<MenuRow> {
         {
             continue;
         }
+        // 创建快捷方式 stood with 删除 and 重命名, which are buttons there: it joins the rows above.
+        if w11 && e.verb.eq_ignore_ascii_case("link") && rows.last().is_some_and(|r| r.separator) {
+            rows.pop();
+        }
+        // 发送到 has no verb; it is the submenu before 剪切.
+        let next = || entries[i + 1..].iter().find(|e| !e.separator);
+        let send_to = |e: &Entry| {
+            e.verb.is_empty() && e.sub.is_some() && next().is_some_and(|n| n.verb == "cut")
+        };
         rows.push(MenuRow {
             id: ours.map_or(e.id, |(_, cmd)| *cmd),
             text: e.text.clone(),
@@ -134,6 +153,11 @@ fn shell_rows(entries: &[Entry], own: &[(&'static str, u32)]) -> Vec<MenuRow> {
             radio: e.radio,
             default: e.default,
             icon: e.icon.as_ref().and_then(|p| Some((p.w, p.h, p.pixels()?))),
+            glyph: match w11 {
+                true if send_to(e) => Some(glyph::SEND),
+                true => glyph::of_verb(&e.verb),
+                false => None,
+            },
             mark: e.mark,
             sub: e.sub.as_ref().map(|s| (s.id, shell_rows(&s.entries, &[]))),
         });
@@ -406,6 +430,34 @@ pub(super) mod glyph {
     pub const REMOVE: char = '\u{E738}';
     /// Copy: 复制路径 in the menu of a Peek search result.
     pub const COPY: char = '\u{E8C8}';
+    pub const CUT: char = '\u{E8C6}';
+    pub const SHARE: char = '\u{E72D}';
+    pub const SEND: char = '\u{E724}';
+    /// Windows' own rows in Windows 11's look, by their verbs: People (授予访问权限), OpenWith,
+    /// Print, Link, History, Pin, FavoriteStar and those above. All in Segoe MDL2 Assets too.
+    const OF_VERBS: [(&str, char); 17] = [
+        ("cut", CUT),
+        ("copy", COPY),
+        ("paste", PASTE),
+        ("delete", DELETE),
+        ("rename", RENAME),
+        ("properties", REPAIR),
+        ("Windows.Share", '\u{E716}'),
+        ("openas", '\u{E7AC}'),
+        ("opencontaining", FOLDER_OPEN),
+        ("edit", EDIT),
+        ("print", '\u{E749}'),
+        ("copyaspath", COPY),
+        ("link", '\u{E71B}'),
+        ("PreviousVersions", '\u{E81C}'),
+        ("pintostartscreen", '\u{E718}'),
+        ("pintohome", '\u{E718}'),
+        ("pintohomefile", '\u{E734}'),
+    ];
+    pub fn of_verb(verb: &str) -> Option<char> {
+        let found = OF_VERBS.iter().find(|(v, _)| verb.eq_ignore_ascii_case(v));
+        found.map(|(_, glyph)| *glyph)
+    }
     /// Shield: 以管理员身份运行 (Windows' UAC prompt).
     pub const SHIELD: char = '\u{E7EF}';
     pub const VIEW: char = '\u{E890}';
@@ -468,6 +520,9 @@ pub(super) mod glyph {
             MOVE_TO,
             REMOVE,
             COPY,
+            CUT,
+            SHARE,
+            SEND,
             VIEW,
             SHIELD,
             hide(),
@@ -478,6 +533,25 @@ pub(super) mod glyph {
             MESSAGE,
             exit(),
         ]
+        .into_iter()
+        .chain(OF_VERBS.map(|(_, glyph)| glyph))
+        .collect()
+    }
+}
+
+/// Our `text` for an entry with the access letter that `windows`, Windows' text for it, has:
+/// 剪切 and `剪切(&T)` give `剪切(&T)\tCtrl+X`, Couper and `Co&uper` give `Co&uper`. A letter the
+/// text does not have goes behind it in brackets, as Windows writes it in Chinese.
+fn lettered(text: &str, windows: &str) -> String {
+    let letter = (windows.split('&').nth(1)).and_then(|rest| rest.chars().next());
+    let Some(letter) = letter.filter(|c| c.is_alphanumeric()) else {
+        return text.to_string();
+    };
+    let (label, shortcut) = text.split_at(text.find('\t').unwrap_or(text.len()));
+    let same = |c: char| c.to_lowercase().eq(letter.to_lowercase());
+    match label.char_indices().find(|(_, c)| same(*c)) {
+        Some((at, _)) => format!("{}&{}{shortcut}", &label[..at], &label[at..]),
+        None => format!("{label}(&{letter}){shortcut}"),
     }
 }
 
@@ -513,6 +587,7 @@ impl App {
             .borrow()
             .as_ref()
             .is_some_and(|a| a.fences_hidden());
+        pecofence_platform::tray::menu_opens_at(x, y);
         let menu = PopupMenu::new();
         // A newer version stays offered at the top until it is installed.
         if let Some(version) = self.update_offered() {
@@ -1013,6 +1088,9 @@ impl App {
         asked: Asked,
     ) -> Option<(PopupMenu, Option<ShellPart>, Vec<PathBuf>)> {
         let started = Instant::now();
+        if let Some((x, y)) = at {
+            pecofence_platform::tray::menu_opens_at(x, y);
+        }
         let menu = PopupMenu::new();
         // Namespace items (Recycle Bin, ...) have no file: rename and "open location" are off.
         let single_namespace = matches!(
@@ -1078,10 +1156,22 @@ impl App {
         // duplicate ours, and so does its 以管理员身份运行 when ours is there. Its 剪切, 复制
         // and 属性 stay where they are and choose our commands: no clipboard data and no
         // property sheet in a process that may be replaced, or in this one.
+        // In Windows 11's look (菜单样式) the menu is arranged as File Explorer's own: 剪切,
+        // 复制, 重命名, 共享 and 删除 are buttons side by side and 属性 is the last row, so
+        // Windows' rows for them stay out.
+        let w11 = pecofence_platform::tray::windows_11_menus();
+        let command = |cmd: u32| if w11 { 0 } else { cmd };
         let mut own = vec![("open", 0), ("delete", 0), ("rename", 0), ("empty", 0)];
-        own.extend([("cut", CMD_ITEM_CUT), ("copy", CMD_ITEM_COPY)]);
-        own.push(("properties", CMD_ITEM_PROPERTIES));
+        own.extend([
+            ("cut", command(CMD_ITEM_CUT)),
+            ("copy", command(CMD_ITEM_COPY)),
+        ]);
+        own.push(("properties", command(CMD_ITEM_PROPERTIES)));
         own.extend(admin.then_some(("runas", 0)));
+        let share = entries
+            .iter()
+            .find(|e| w11 && e.verb.eq_ignore_ascii_case(SHELL_VERB_SHARE));
+        own.extend(share.map(|_| (SHELL_VERB_SHARE, 0)));
         let part = id.map(|id| ShellPart::add(&menu, id, &entries, own));
         // For the log: what Windows sent (`shell_ids`), and what of it is in the menu
         // (`shell_rows`: without the rows our own stand for, the rows with nothing to show
@@ -1089,6 +1179,63 @@ impl App {
         let (shell_items, shell_rows) = (entries.len(), menu.len());
         let verbs_done = started.elapsed();
         menu.insert_from(0);
+        // 剪切, 复制 and 属性 are not for the Recycle Bin and the other special icons, which
+        // cannot be cut or copied; 重命名 and 删除 not for a special icon alone.
+        let no_files = paths.iter().all(|p| shell::is_namespace_path(p));
+        let some_file = |id: &ItemId| self.state.item(*id).is_some_and(|it| !it.is_namespace());
+        let can_rename = items.iter().any(some_file);
+        // The letters of Explorer's 打开(O), 重命名(M) and 删除(D): they do not show, and
+        // work as there (right-click, then M).
+        let rename = || {
+            menu.item(
+                CMD_ITEM_RENAME,
+                pecofence_core::i18n::text("重命名\tF2"),
+                false,
+                false,
+            )
+            .icon(glyph::RENAME)
+            .key('M');
+        };
+        let delete = || {
+            menu.item(
+                CMD_ITEM_DELETE,
+                pecofence_core::i18n::text("删除\tDelete"),
+                false,
+                false,
+            )
+            .icon(glyph::DELETE)
+            .key('D');
+        };
+        // Windows' text of a row that ours stands for.
+        let windows = |verb: &str| {
+            let row = (entries.iter()).find(|e| e.verb.eq_ignore_ascii_case(verb));
+            row.map_or("", |e| e.text.as_str())
+        };
+        let buttons = || {
+            let before = menu.len();
+            if !no_files {
+                let cut = lettered(pecofence_core::i18n::text("剪切\tCtrl+X"), windows("cut"));
+                let copy = lettered(pecofence_core::i18n::text("复制\tCtrl+C"), windows("copy"));
+                menu.item(CMD_ITEM_CUT, &cut, false, false)
+                    .icon(glyph::CUT)
+                    .key('T')
+                    .item(CMD_ITEM_COPY, &copy, false, false)
+                    .icon(glyph::COPY)
+                    .key('C');
+            }
+            if can_rename {
+                rename();
+            }
+            if let Some(share) = share {
+                let text = lettered(pecofence_core::i18n::text("共享"), &share.text);
+                menu.item(share.id, &text, false, share.grey)
+                    .icon(glyph::SHARE);
+            }
+            if !single_namespace {
+                delete();
+            }
+            menu.len() - before
+        };
         // PecoFence's own entries have a glyph each, as in the fence menu and the tray menu.
         menu.item(
             CMD_ITEM_OPEN,
@@ -1097,8 +1244,6 @@ impl App {
             false,
         )
         .icon(glyph::OPEN)
-        // The letters of Explorer's 打开(O), 重命名(M) and 删除(D): they do not show, and
-        // work as there (right-click, then M).
         .key('O')
         .default_item(CMD_ITEM_OPEN);
         if admin {
@@ -1137,26 +1282,13 @@ impl App {
             )
             .icon(glyph::FOLDER_OPEN);
         }
-        let some_file = |id: &ItemId| self.state.item(*id).is_some_and(|it| !it.is_namespace());
-        if items.iter().any(some_file) {
-            menu.item(
-                CMD_ITEM_RENAME,
-                pecofence_core::i18n::text("重命名\tF2"),
-                false,
-                false,
-            )
-            .icon(glyph::RENAME)
-            .key('M');
+        // Where 剪切, 复制, 重命名, 共享 and 删除 go in Windows 11's look when they are no buttons.
+        let after_open = menu.len() - shell_rows;
+        if can_rename && !w11 {
+            rename();
         }
-        if !single_namespace {
-            menu.item(
-                CMD_ITEM_DELETE,
-                pecofence_core::i18n::text("删除\tDelete"),
-                false,
-                false,
-            )
-            .icon(glyph::DELETE)
-            .key('D');
+        if !single_namespace && !w11 {
+            delete();
         }
         menu.separator();
         if self.single_folder_of(items).is_some() {
@@ -1267,10 +1399,8 @@ impl App {
         menu.append_again();
         // 剪切, 复制 and 属性 are always ours. Windows' part has rows for them, which choose
         // our commands; without them the rows are ours too, in Explorer's place and by the
-        // code of Ctrl+X, Ctrl+C and Alt+Enter. Not for the Recycle Bin and the other special
-        // icons, which cannot be cut or copied.
-        let no_files = paths.iter().all(|p| shell::is_namespace_path(p));
-        if !has("cut") && !(part.is_some() && no_files) {
+        // code of Ctrl+X, Ctrl+C and Alt+Enter.
+        if !w11 && !has("cut") && !(part.is_some() && no_files) {
             menu.item(
                 CMD_ITEM_CUT,
                 pecofence_core::i18n::text("剪切\tCtrl+X"),
@@ -1287,16 +1417,37 @@ impl App {
             .key('C')
             .separator();
         }
-        if !has("properties") {
-            menu.item(
-                CMD_ITEM_PROPERTIES,
-                pecofence_core::i18n::text("属性\tAlt+Enter"),
-                false,
-                false,
-            )
-            .key('R');
+        if w11 || !has("properties") {
+            let text = pecofence_core::i18n::text("属性\tAlt+Enter");
+            let text = lettered(text, windows("properties"));
+            menu.item(CMD_ITEM_PROPERTIES, &text, false, false).key('R');
+            if w11 {
+                menu.icon(glyph::REPAIR);
+            }
         }
         menu.tidy_separators();
+        if w11 {
+            // Beside the pointer, as in File Explorer's menu: below the rows when the menu comes
+            // up over the icon.
+            match at.map_or(Some(false), |at| menu.command_row_place(at)) {
+                Some(true) => {
+                    menu.separator();
+                    menu.command_row(buttons());
+                }
+                Some(false) => {
+                    menu.insert_from(0);
+                    menu.command_row(buttons());
+                    menu.separator();
+                }
+                None => {
+                    menu.insert_from(after_open);
+                    buttons();
+                }
+            }
+            menu.append_again();
+            menu.tidy_separators();
+        }
+        menu.windows_11_look();
         {
             // Where the build's time went: finding the files, binding Windows' menu object,
             // Windows' and the menu extensions' entries (QueryContextMenu), reading the
@@ -1515,6 +1666,7 @@ impl App {
         };
         let host = self.state.host_of(fence);
         let h = self.state.fence(host).cloned().unwrap_or_else(|| f.clone());
+        pecofence_platform::tray::menu_opens_at(x, y);
         let menu = PopupMenu::new();
         // What 新建 offers beside 文件夹 and 文本文档, where the fence takes new files.
         let new_kinds = if f.tool.is_none() && f.smart.is_none() {
@@ -2435,6 +2587,20 @@ mod tests {
         assert!(!super::start_pin_refused(Some("PinToStartScreen"), false));
         assert!(!super::start_pin_refused(Some("properties"), true));
         assert!(!super::start_pin_refused(None, true));
+    }
+
+    /// A row of ours in Windows' place keeps Windows' access letter, in every language.
+    #[test]
+    fn a_row_in_windows_place_has_its_letter() {
+        let same = |text: &str, windows: &str, want: &str| {
+            assert_eq!(super::lettered(text, windows), want);
+        };
+        same("剪切\tCtrl+X", "剪切(&T)", "剪切(&T)\tCtrl+X");
+        same("Cut\tCtrl+X", "Cu&t", "Cu&t\tCtrl+X");
+        same("Couper\tCtrl+X", "Co&uper", "Co&uper\tCtrl+X");
+        same("Share", "共享(&S)", "&Share");
+        same("复制\tCtrl+C", "", "复制\tCtrl+C");
+        same("共享", "A && B", "共享");
     }
 
     /// A glyph the icon font of this Windows lacks is drawn as an empty box beside the menu

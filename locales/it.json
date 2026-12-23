@@ -1095,7 +1095,7 @@
   "菜单颜色": "Colore dei menu",
   "托盘菜单，以及栅栏和图标的右键菜单": "Il menu dell’area di notifica e i menu contestuali dei riquadri e delle icone",
   "菜单样式": "Stile dei menu",
-  "栅栏的右键菜单和托盘菜单的样式。“紧凑”和图标的右键菜单一样；“Windows 11”的行更高，高亮带圆角": "L’aspetto del menu contestuale dei riquadri e del menu dell’area di notifica. «Compatto» è uguale al menu contestuale delle icone; «Windows 11» ha righe più alte e un’evidenziazione arrotondata",
+  "右键菜单和托盘菜单的样式。“紧凑”是 Windows 的经典样子；“Windows 11”的行更高，高亮带圆角，图标菜单里的剪切、复制、重命名和删除是一排按钮": "L’aspetto dei menu contestuali e del menu dell’area di notifica. «Compatto» è l’aspetto classico di Windows; «Windows 11» ha righe più alte, un’evidenziazione arrotondata e, nel menu di un’icona, una fila di pulsanti per tagliare, copiare, rinominare ed eliminare",
   "紧凑": "Compatto",
   "Windows 10 的菜单都是紧凑样式": "In Windows 10 tutti i menu sono compatti",
   "高对比度主题下，菜单都是紧凑样式": "Con un tema a contrasto elevato tutti i menu sono compatti",
@@ -1294,5 +1294,6 @@
   "直角": "Squadrati",
   "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "Con «Squadrati» tutti i riquadri hanno angoli squadrati, con qualsiasi tema",
   "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.7": "Questa vista usa contenitori: plugin.json deve indicare minPecoFence 0.5.7.",
-  "这部分显示不了：{0}": "Questa parte non può essere mostrata: {0}"
+  "这部分显示不了：{0}": "Questa parte non può essere mostrata: {0}",
+  "共享": "Condividi"
 }

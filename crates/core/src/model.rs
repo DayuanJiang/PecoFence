@@ -266,9 +266,8 @@ pub struct Settings {
     /// entries Windows adds, their tips), on their own or following `theme`.
     #[serde(default)]
     pub menu_color: MenuColor,
-    /// 菜单样式: the fence menu and the tray menu compact, as Windows draws its own menus and
-    /// the menu of an icon (the default, so the three look alike), or in the look of Windows
-    /// 11's menus. 0.5.4, the first version with the setting, had the Windows 11 look as the
+    /// 菜单样式: the menu of an icon, the fence menu and the tray menu compact, as Windows draws
+    /// its classic menus (the default), or in the look of Windows 11's own menus. 0.5.4, the first version with the setting, had the Windows 11 look as the
     /// default and saved it into every file: `windows11` in a file that 0.5.4 saved is read as
     /// `compact`, once.
     #[serde(default)]
@@ -782,8 +781,7 @@ pub enum MenuColor {
     Dark,
 }
 
-/// 菜单样式. The item menu is Windows' classic menu in both: most of its entries are Windows'
-/// and other programs'. So are all menus on Windows 10 and under a high-contrast theme.
+/// 菜单样式. On Windows 10 and under a high-contrast theme all menus are compact.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -791,7 +789,8 @@ pub enum MenuStyle {
     /// 紧凑. The menus Windows draws: the compact ones of every version before 0.5.2.
     #[default]
     Compact,
-    /// Rows 32 DIPs tall with a rounded highlight, as Windows 11 draws its own menus.
+    /// Rows 32 DIPs tall with a rounded highlight, and buttons side by side for 剪切, 复制,
+    /// 重命名, 共享 and 删除 in the menu of an icon, as Windows 11 draws its own menus.
     Windows11,
 }
 
