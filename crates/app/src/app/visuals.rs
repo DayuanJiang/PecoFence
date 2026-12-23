@@ -40,6 +40,7 @@ pub(super) fn theme_for(
     };
     if corners == pecofence_core::FenceCorners::Square {
         theme.corner_radius = 0.0;
+        theme.strip_radius = 0.0;
     }
     theme
 }
@@ -2353,6 +2354,7 @@ mod ready_theme_tests {
                 assert_eq!(square.corner_radius, 0.0);
                 let rounded_again = Theme {
                     corner_radius: radius,
+                    strip_radius: 8.0,
                     ..square
                 };
                 assert_eq!(rounded_again, round);

@@ -594,9 +594,9 @@ hover-front-row    1   ec2    debug   hover-front-row.ps1
 hover-front-any    2   ec2    release hover-front-any.ps1
 hover-front-any-150 3  resize release free-placement.ps1             --part ABCF --steps hover-front-any.ps1 --var Scale=150
 hover-front-any-admin 1 manual release hover-front-any.ps1           --var Part=E
-# 停靠到屏幕两侧 (feedback #192, #98, #297, GitHub #353): the strip with the name at the edge, hover, click, drags along and off the edge with Ctrl+Z, files, tabs, several at one edge and from one strip to the next, a maximised window over the edge, 自动高度, 速览, restarts, a snapshot, 收起时缩到标题的宽度, show desktop, virtual desktops, a hiding taskbar. 0.5.6 has none of it. The manual line: a console box with two virtual monitors.
-side-dock          8   ec2    debug   side-dock.ps1
-side-dock-150      8   resize debug   free-placement.ps1             --part ABCDEFGIJKL --steps side-dock.ps1 --var Scale=150
+# 停靠到屏幕两侧 (feedback #192, #98, #297, GitHub #353): the strip with the name at the edge, hover, click, drags along and off the edge with Ctrl+Z, files, tabs, several at one edge and from one strip to the next, a maximised window over the edge, 自动高度, 速览, restarts, a snapshot, 收起时缩到标题的宽度, show desktop, virtual desktops, a hiding taskbar, and that a pointer that passes over the strips (in sight or under a window) opens nothing. 0.5.6 has none of it. The manual line: a console box with two virtual monitors.
+side-dock          11  ec2    debug   side-dock.ps1
+side-dock-150      11  resize debug   free-placement.ps1             --part ABCDEFGIJKLP --steps side-dock.ps1 --var Scale=150
 side-dock-screens  3   resize debug   free-placement.ps1             --part H --steps side-dock.ps1
 side-dock-monitors 2   manual debug   side-dock-monitors.ps1
 # The same on a box of the Windows 10 kind (Windows Server 2022), where side-dock.ps1 and side-dock-monitors.ps1 pass too: the taskbar dragged to each side of the screen, one at the left that hides itself, and (--var Part=M, a console box with two virtual monitors) a change of resolution or scale, at which Windows moves the windows itself.

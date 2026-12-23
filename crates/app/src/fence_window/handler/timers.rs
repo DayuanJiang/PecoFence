@@ -315,8 +315,8 @@ pub(super) fn on_timer_scrollbar_contract(
 pub(super) fn on_timer_peek_open(
     h: &HandlerCtx,
     hwnd: HWND,
-    _wparam: usize,
-    _lparam: isize,
+    wparam: usize,
+    lparam: isize,
 ) -> Option<isize> {
     let HandlerCtx {
         view,
@@ -326,6 +326,13 @@ pub(super) fn on_timer_peek_open(
     } = h;
     window::kill_timer(hwnd, TIMER_PEEK_OPEN);
     peek_armed.set(false);
+    // A quick pass: the pointer was off the window again before the move over it was handled,
+    // and Windows sent no leave message for it. Now it counts as having left.
+    let pt = window::cursor_pos();
+    if desktop::root_ancestor(desktop::window_from_point(pt.x, pt.y)) != hwnd {
+        tracing::debug!("hover expand: the pointer is gone and no leave message came; not opened");
+        return super::nc::on_ncmouseleave(h, hwnd, wparam, lparam);
+    }
     if in_size_move.get() || window::key_down(msg::VK_LBUTTON) {
         // Modal move/size loop (or a press about to start one) owns the
         // window rect: do not fight it with a peek animation.
