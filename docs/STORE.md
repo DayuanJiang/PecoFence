@@ -115,9 +115,13 @@ PecoFence first; both builds share the single-instance mutex.
   - Windows 11 shows its menu without waiting for the command: a DLL that answered 4 s late had
     its row added 4 s after the menu was up. Starting the helper process takes too little time to
     be seen (the row was there with the menu in 18 of 18 first right-clicks).
-  - The first right-click after an install or an update can lack the row (6 of 11 updates from a
-    package without the command, build 26100): Windows does not ask the command at that one. The
-    next right-click has it.
+  - Windows takes a new package's command over some seconds after the install (build 26100): a
+    right-click 8 s after an update lacked the row and one 12 s after it had it; on a box that never
+    had the package it was missing at 22 s and there at 30 s. It comes by itself, whether the
+    desktop was right-clicked before or not.
+  - Helper processes started (Windows' record of process starts, 45 right-clicks, build 26100): one
+    for each right-click on the desktop, 0 in folder windows (empty space, a folder, a file; the
+    Desktop folder in a window too).
   - Windows knows the item type (`desktop10:ItemType`) from Windows 11 22H2 (build 22621) on.
     An older one leaves the entry out and installs the package all the same (tried on build
     20348): there the Store edition has no row, and Settings does not show the switch.

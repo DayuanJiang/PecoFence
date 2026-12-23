@@ -74,8 +74,8 @@ CloseWindows; StoreOut
 Remove-Item -Recurse -Force $Pkg, $PkgData, "$env:APPDATA\PecoFence", "$env:LOCALAPPDATA\PecoFence" -ErrorAction SilentlyContinue
 $err = StoreIn; $p = Get-AppxPackage DayuanJiang.PecoFence
 Check 'the package with the menu command installs' ($p -and $p.PackageFamilyName -eq $Pfn) "$($p.PackageFullName) $($p.SignatureKind) $err"
-# (Windows takes a new package's menu commands over a few seconds later.)
-Start-Sleep -Seconds 12
+# (Windows takes the menu command of a new package over some seconds later: up to 30 s on a box that never had it.)
+Start-Sleep -Seconds 30
 
 if ($Part -eq 'T') {
   Case 'pictures'
@@ -114,8 +114,6 @@ StoreStart
 Ipf settings set language en | Out-Null; Ipf settings set featureTips false | Out-Null; CloseNotice | Out-Null
 $spot = FreeRect 420 320 700 160; $at = @(($spot[0] + 20), ($spot[1] + 20))
 [G]::Click($at[0], $at[1]); Start-Sleep -Milliseconds 400
-# The first menu after an install or an update can lack the row: Windows does not ask a new command then.
-Log "the first menu: $(RightRows $at)"
 $t = RightRows $at
 Check 'the row is in the menu itself, once' (([regex]::Matches($t, 'New fence')).Count -eq 1) $t
 $t = ClassicRows $at
