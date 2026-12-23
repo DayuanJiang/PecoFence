@@ -642,6 +642,15 @@ pub fn post_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) {
     }
 }
 
+/// Lets a program without administrator rights post `msg` to `hwnd`, a window of this process,
+/// when this process has them: Windows holds such messages back otherwise.
+pub fn allow_message(hwnd: HWND, msg: u32) {
+    windows_core::link!("user32.dll" "system" fn ChangeWindowMessageFilterEx(hwnd: HWND, message: u32, action: u32, status: *mut core::ffi::c_void) -> windows_core::BOOL);
+    const MSGFLT_ALLOW: u32 = 1;
+    // SAFETY: plain FFI call; no status is asked for.
+    let _ = unsafe { ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, std::ptr::null_mut()) };
+}
+
 /// The owner handed to the shell for one open (`ShellExecuteEx`'s `hwnd`): a hidden window
 /// made for that open.
 ///
