@@ -143,7 +143,7 @@ function NwWatch($sw, $until) {
     $now = [int]$sw.ElapsedMilliseconds
     if ($m -and -not $cur) {
       $r = Rect $m
-      $cur = [pscustomobject]@{ at = $now; gone = -1; x = $r.L; y = $r.T; h = $m; texts = ''; lit = '' }
+      $cur = [pscustomobject]@{ at = $now; gone = -1; x = $r.L; y = $r.T; b = $r.B; h = $m; texts = ''; lit = '' }
       $seen += $cur
     } elseif ($m -and $cur -and -not $cur.texts -and $now - $cur.at -ge 250) {
       $cur.texts = MenuTexts $m
@@ -271,8 +271,10 @@ function NwCell($label, [scriptblock]$do, $until = 6500, $arm = '', [switch]$Key
   Log "OBS $label | input done at $did ms | $($o.menus) | in front at the end: $fg | Peek=$peek rename box=$rename | $sel | files left $files of 6, in Nw2: $in2 | fence picture changed by 1.7 s: $($o.changed) | $(NwFactText $f)"
   return $o
 }
+# Whether a menu shows at the point of a click. With the button row it is taller than the room below the click and slides up beside the pointer.
+function NwAt($m, $p) { return ([Math]::Abs($m.x - $p[0]) -le 4 -and ([Math]::Abs($m.y - $p[1]) -le 4 -or ($m.texts -match '(^|\| )Cut ~ Ctrl' -and $m.y -lt $p[1] -and $m.b -gt $p[1]))) }
 # The menu of the first right-click: one that shows at the point of that click.
-function NwFirstMenu($o) { return @($o.seen | Where-Object { [Math]::Abs($_.x - $script:NwA[0]) -le 4 -and [Math]::Abs($_.y - $script:NwA[1]) -le 4 }) }
+function NwFirstMenu($o) { return @($o.seen | Where-Object { NwAt $_ $script:NwA }) }
 
 if ($dll -and $Part -match 'I') {
   Case 'I what an input does while the menu is being built'
@@ -285,7 +287,7 @@ if ($dll -and $Part -match 'I') {
   Check 'I1 a click on another icon: no menu comes, the icon is selected at once' (@($o.seen).Count -eq 0 -and $o.sel -match 'selected=1 focused=Some\("nw b"\)' -and $o.changed -gt 0) "$($o.menus); $($o.sel); $($o.facts.ended)"
 
   $o = NwCell 'I2-right-click' { [G]::RClick($script:NwB[0], $script:NwB[1]) } 9500
-  $mb = @($o.seen | Where-Object { [Math]::Abs($_.x - $script:NwB[0]) -le 4 -and [Math]::Abs($_.y - $script:NwB[1]) -le 4 })
+  $mb = @($o.seen | Where-Object { NwAt $_ $script:NwB })
   Check 'I2 a right-click on another icon: one menu, the one of that icon, with Windows'' entries from a new helper' (@($o.seen).Count -eq 1 -and $mb.Count -eq 1 -and $mb[0].texts -match 'PF fault test' -and $o.sel -match 'focused=Some\("nw b"\)') "$($o.menus); $($o.sel); $($o.facts.ended)"
 
   $o = NwCell 'I3-esc' { [G]::Press(0x1B) }
