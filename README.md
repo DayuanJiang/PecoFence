@@ -88,6 +88,9 @@ shortcut in Settings.
 
 ![Pressing Ctrl twice opens Peek with its search box; typing "meet" lists Meeting notes.docx from a fence, then two files Everything found on the computer; the down arrow picks one and Enter opens it.](docs/assets/search.gif)
 
+To search one fence only, click it and type: it shows just the icons that match. **Enter** opens
+the selected one, **↓** moves to the icons, and **Esc** shows everything again.
+
 ### The right folder in Open and Save dialogs.
 
 In an Open or Save dialog, switch to File Explorer and back, and the dialog jumps to the folder

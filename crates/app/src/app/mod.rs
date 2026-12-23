@@ -628,6 +628,9 @@ pub struct App {
     smart: smart::SmartState,
     /// 筛选: the text each filtered fence is filtered by (runtime only).
     fence_filters: HashMap<FenceId, String>,
+    /// The fence whose filter was typed into it without Ctrl+F: that one goes when the user
+    /// leaves the fence (`watch_typed_filter`).
+    typed_filter: Option<FenceId>,
     /// Per fence, the folders an up (Backspace, the back button) left, newest last: the
     /// forward button goes back into them. Any other navigation forgets them.
     portal_forward: HashMap<FenceId, Vec<PathBuf>>,
@@ -1325,6 +1328,10 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::PluginWheel { .. }
             // One for every typed character or move of the caret in a note.
             | Command::PeekSearchType(_)
+            | Command::TypeFenceFilter(..)
+            | Command::FilterKeyToFence(..)
+            | Command::AcceptFenceFilter(_)
+            | Command::WatchTypedFilter
             | Command::PeekSearchChanged
             | Command::FenceFilterText { .. }
             | Command::EditorMessage(_)
@@ -2159,6 +2166,7 @@ impl App {
                                 | rating::TIMER_RATING_WATCH
                                 | TIMER_PORTAL_BACK
                                 | TIMER_CONFIG_LOCKED
+                                | filter::TIMER_TYPED_FILTER
                                 | desktop_import::TIMER_WINDOWS_PLACES
                                 | TIMER_STARTUP_BACKDROPS => {
                                     if let Ok(mut guard) = cell.try_borrow_mut()
@@ -2221,6 +2229,7 @@ impl App {
                                             }
                                             TIMER_PORTAL_BACK => app.check_missing_portals(),
                                             TIMER_CONFIG_LOCKED => app.retry_locked_config(),
+                                            filter::TIMER_TYPED_FILTER => app.end_left_filter(),
                                             desktop_import::TIMER_WINDOWS_PLACES => {
                                                 app.finish_windows_places()
                                             }
@@ -2500,6 +2509,7 @@ impl App {
                                     app.sync_web_occlusion();
                                     app.name_wait_front(HWND(lparam as *mut core::ffi::c_void));
                                     app.notices_below(HWND(lparam as *mut core::ffi::c_void));
+                                    app.watch_typed_filter();
                                     app.follow_desktop_paste(HWND(
                                         lparam as *mut core::ffi::c_void,
                                     ));
@@ -2996,6 +3006,7 @@ impl App {
             portal_watchers: HashMap::new(),
             smart: Default::default(),
             fence_filters: HashMap::new(),
+            typed_filter: None,
             portal_forward: HashMap::new(),
             watcher_retry: HashMap::new(),
             share_reads: HashMap::new(),
@@ -4916,7 +4927,11 @@ impl App {
                 self.open_smart_editor(fence, (x, y), by)
             }
             Command::SmartResults { kind, bytes } => self.on_smart_results(kind, &bytes),
-            Command::OpenFenceFilter(fence) => self.open_fence_filter(fence, "ctrl+f"),
+            Command::OpenFenceFilter(fence) => self.open_fence_filter(fence, "ctrl+f", false),
+            Command::TypeFenceFilter(fence, text) => self.type_fence_filter(fence, &text),
+            Command::FilterKeyToFence(fence, key) => self.filter_key_to_fence(fence, key),
+            Command::AcceptFenceFilter(fence) => self.accept_fence_filter(fence),
+            Command::WatchTypedFilter => self.watch_typed_filter(),
             Command::FenceFilterText { fence, text } => {
                 self.set_fence_filter(fence, text, "filter box")
             }
@@ -4924,9 +4939,12 @@ impl App {
                 tracing::info!(%fence, filtered = self.fence_filter(fence).is_some(), "filter box closed");
                 self.sync_filter_view(fence);
                 self.apply_portal_deco(self.state.host_of(fence));
+                self.apply_auto_height(fence);
+                self.reconcile_fence_activation();
+                self.watch_typed_filter();
             }
             Command::ClearFenceFilter(fence) => {
-                self.set_fence_filter(fence, String::new(), "esc in the fence")
+                self.set_fence_filter(fence, String::new(), "esc in the fence, or another tab")
             }
             Command::NewScript { x, y } => self.new_script_near(x, y, None),
             Command::StartWebFence(host) => self.start_web_fence(host),
