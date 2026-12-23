@@ -1938,10 +1938,13 @@ pub struct CornerMark<'a> {
 const CORNER_MARK_H: f32 = 20.0;
 const CORNER_MARK_PAD: f32 = 8.0;
 
-/// How far outside its rectangle a cell may leave ink (DIPs): the keyboard ring, and the halo
-/// and soft shadow of its name, which a theme file can make as wide as 3 + 4 + three times 8.
+/// How far outside its rectangle a cell may leave ink (DIPs): the keyboard ring, and the soft
+/// shadow of its name or a theme file's edge, which can be as wide as 3 + 4 + three times 8.
 pub fn cell_ink_margin(theme: &Theme) -> f32 {
     let reach = |fx: &TextFx| {
+        if *fx == TextFx::NONE {
+            return TextShadow::built_in(true, 1.0).reach();
+        }
         let shadow = fx.shadow.map_or(0.0, |_| {
             fx.shadow_offset.unwrap_or(TextFx::SHADOW_OFFSET)
                 + 3.0 * fx.shadow_blur.unwrap_or(TextFx::SHADOW_BLUR)
