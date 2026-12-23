@@ -4576,7 +4576,11 @@ impl FenceChrome {
         }
         // Turned Latin and Cyrillic letters have their middle left of the line's.
         let turned = !to_top && !name.chars().any(upright);
-        let dx = if turned { (0.5 * scale).round() / scale } else { 0.0 };
+        let dx = if turned {
+            (0.5 * scale).round() / scale
+        } else {
+            0.0
+        };
         let area = Rect::from_xywh(area.left + dx, area.top, width, area.height());
         let legible = if theme.text_halo {
             Some(Legible::new(session)?)
