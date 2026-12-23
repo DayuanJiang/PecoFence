@@ -369,7 +369,13 @@ impl App {
                     queue.push(Command::DockEdgeRested(id));
                 }
             };
-            let wait = self.ctx.behavior.dock_rest_ms();
+            // (At the right edge people throw the pointer to the window's scroll bar.)
+            let least = if w.dock() == Some(HorizontalAnchor::Right) {
+                250
+            } else {
+                0
+            };
+            let wait = self.ctx.behavior.dock_rest_ms().max(least);
             match EdgeStrip::create(r, wait, tell, w.drop_handler(&self.ctx)) {
                 Ok(edge) => {
                     self.dock_edges.insert(id, (r, edge));

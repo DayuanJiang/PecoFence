@@ -415,7 +415,8 @@ animation away whatever it says),
 docked at the left or right edge of the screen, in ms: how long the pointer rests on the strip
 before the fence slides out, 0 to 2000, and how long it slides out, 50 to 1000; both default to
 100; it slides back in half of that time, but in no less than 83 ms; a value out of range is taken
-as the nearest one in it),
+as the nearest one in it; over a window that covers the right edge the pointer rests for at least
+250 ms),
 `rollUp.pushNeighbors` (an expanded fence pushes the
 fences stacked below it down and they slide back when it rolls up; their `rect` stays where it was;
 when they reach the bottom of the work area, a fence opened by a click or by the command line opens

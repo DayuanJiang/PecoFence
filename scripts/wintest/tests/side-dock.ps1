@@ -11,8 +11,8 @@
 #   J  long and Latin names, strips that move apart, from one strip to the next, the strip of an open fence
 #   K  a maximised window over the edge: opened from there, presses, the switch, a full-screen program, a file
 #   P  the two times of docked fences (鼠标停多久滑出, 滑出用多久) at the default and at other values, and what
-#      opens nothing: a pointer that passes along the strips or goes to the edge and back, slowly and fast,
-#      in sight and under a window; with a wait of 0.4 s the scroll bar of the window over the edge
+#      opens nothing: a pointer that passes along the strips or goes to the edge and back, slowly and fast, or
+#      leaves before the wait is over, in sight and under a window; the scroll bar of that window
 #   L  show desktop, virtual desktops, a group dragged with a strip in it, a taskbar that hides itself
 #   H  (free-placement.sh, which can change the screen) another resolution and another scale while docked
 #   G  双击隐藏, 速览, a search in it; a restart with the strip and with it open; dock-top and fence move
@@ -529,6 +529,20 @@ public static class Ps {
     for (long e = w.ElapsedMilliseconds + after; w.ElapsedMilliseconds < e;) { foreach (var h in hs) seen |= Wide(h) > strip + 1; Thread.Sleep(5); }
     return seen;
   }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(long p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+  static IntPtr Over(int x, int y) { return GetAncestor(WindowFromPoint(((long)y << 32) | (uint)x), 2); }
+  // The pointer comes to x, y, stays so many ms and goes to ax, ay: whether the fence opened meanwhile or in the
+  // 500 ms after, or another window came to the place sx, sy.
+  public static bool Leave(IntPtr h, int strip, int x, int y, int stay, int ax, int ay, int sx, int sy) {
+    timeBeginPeriod(1); Put(ax, ay); Thread.Sleep(400); IntPtr was = Over(sx, sy); bool seen = false, gone = false;
+    Put(x, y); var w = Stopwatch.StartNew();
+    while (w.ElapsedMilliseconds < stay + 500) {
+      if (!gone && w.ElapsedMilliseconds >= stay) { Put(ax, ay); gone = true; }
+      seen |= Wide(h) > strip + 1 || Over(sx, sy) != was; Thread.Sleep(1);
+    }
+    return seen;
+  }
   // The pointer comes to x, y and rests: ms until the window is wider than a strip, -1 when it is not within the time.
   public static int Opens(IntPtr h, int strip, int x, int y, int within) {
     timeBeginPeriod(1); Put(x, y); var w = Stopwatch.StartNew();
@@ -551,6 +565,11 @@ public static class Ps {
     Check "P the fence comes $($w[0]) ms after the pointer stopped, and slides for $($w[1]) ms" ($ms -ge $w[0] - 25 -and $ms -le $w[0] + 90 -and [Math]::Abs($f[1] - $f[0] - $w[1] - 25) -le 45) "$ms ms; first frame $($f[0]) ms and last frame $($f[1]) ms after the rest"
   }
   Pf settings set rollUp.dockWaitMs 100 | Out-Null; Pf settings set rollUp.dockSlideMs 100 | Out-Null; Away
+  # What was seen of a pointer that leaves in the last frames of the wait: 'at 60 ms, ...', '' when nothing.
+  function Left($h, $x, $ax, $sx, $sy) { return (@(foreach ($s in 60, 75, 90, 97) { foreach ($i in 1..3) { if ([Ps]::Leave($h, $StripW, $x, $y, $s, $ax, ($y + (S 40)), $sx, $sy)) { "$s ms" } } }) -join ', ') }
+  Case 'P leaving before the wait is over, the strips in sight'
+  $a = Left $h1 (S 8) (S 480) (S 120) ($FY + (S 100)); $b = Left $h2 ($r - (S 8)) ($r - (S 480)) ($r - (S 120)) ($FY + (S 100)); Away
+  Check 'P a pointer that leaves 60 to 97 ms after it came sees nothing of the fence, at both edges' (-not $a -and -not $b -and -not (StandIns)) "left '$a', right '$b', strips beside a fence '$(StandIns)'"
   Case 'P passing by, the strips in sight'
   foreach ($v in 300, 900, 2500) {
     Start-Sleep -Milliseconds 1200
@@ -572,18 +591,20 @@ public static class Ps {
     $c = [Ps]::Pass(@($h2), $StripW, (S $v), 500, ($r - (S 500)), $y, ($r - 1), $y, ($r - (S 500)), ($y + (S 60))); Away
     Check "P at $v px a second nothing opens under a window either" (-not $a -and -not $b -and -not $c) "along the left $a, along the right $b, there and back $c"
   }
+  Case 'P leaving before the wait is over, a window over them'
+  $a = Left $h1 0 (S 480) (S 8) $y; $b = Left $h2 ($r - 1) ($r - (S 480)) ($r - (S 8)) $y; Away
+  Check 'P under a window neither the fence nor a strip is seen then, at both edges' (-not $a -and -not $b) "left '$a', right '$b'"
+  $a = [Ps]::Opens($h1, $StripW, 0, $y, 2500); Away; $b = [Ps]::Opens($h2, $StripW, ($r - 1), $y, 2500); Away
+  Check 'P under a window the fence comes after the same 100 ms at the left edge, after 250 ms at the right one' ($a -ge 75 -and $a -le 200 -and $b -ge 245 -and $b -le 370) "left $a ms, right $b ms"
   Case 'P the scroll bar under the edge'
-  # The pointer is thrown to the edge at the height of the strip, waits, and presses there. (With the default of
-  # 0.1 s the fence comes first.)
-  Pf settings set rollUp.dockWaitMs 400 | Out-Null
-  foreach ($p in 60, 120, 180, 240) {
+  # The pointer is thrown to the edge at the height of the strip, waits, and presses there.
+  foreach ($p in 60, 120, 180) {
     [void][Sdp]::SendMessageW($ed, 0xB6, [IntPtr]::Zero, [IntPtr](-5000)); Away
     $came = [Ps]::Pass(@($h2), $StripW, (S 3000), $p, ($r - (S 400)), ($y + (S 200)), ($r - 1), $y)
     MDown; Nap 60; MUp; Start-Sleep -Milliseconds 700; $l = Line0; $o = At 照片
-    Check "P with 0.4 s, pressed $p ms after it came: the scroll bar scrolls and nothing opens" ($l -gt 0 -and -not $came -and $o -match "^$($r - $StripW),") "first line $l, 照片 $o"
+    Check "P pressed $p ms after it came: the scroll bar scrolls and nothing opens" ($l -gt 0 -and -not $came -and $o -match "^$($r - $StripW),") "first line $l, 照片 $o"
     Away; if (-not ((At 照片) -match "^$($r - $StripW),")) { Pf fence roll 照片 | Out-Null; Start-Sleep -Milliseconds 700 }
   }
-  Pf settings set rollUp.dockWaitMs 100 | Out-Null
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 1; Remove-Item -LiteralPath $long -ErrorAction SilentlyContinue
 }
 

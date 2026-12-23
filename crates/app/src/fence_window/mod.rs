@@ -455,10 +455,13 @@ impl Behavior {
     /// `dock_wait_ms` less the three frames that pass before the slide is seen (`dock_step`):
     /// the fence comes when the wait is over.
     pub fn dock_rest_ms(&self) -> u32 {
+        self.dock_wait_ms.get() - self.dock_frames_ms()
+    }
+
+    /// The time of those three frames, or all of the wait when it is shorter.
+    pub fn dock_frames_ms(&self) -> u32 {
         let frames = 3 * pecofence_platform::frameclock::refresh_interval();
-        self.dock_wait_ms
-            .get()
-            .saturating_sub(frames.as_millis() as u32)
+        self.dock_wait_ms.get().min(frames.as_millis() as u32)
     }
 
     /// A rolled fence expanded under the pointer: the next ones wait the short time.

@@ -403,7 +403,11 @@ impl FenceViewState {
         });
         // (The arrow stands as at the end from the start: the picture is not drawn meanwhile.)
         self.roll_t = Tween::at(rolled as u8 as f32, now);
-        if !self.at_strip {
+        if rolled && hands_over && self.dock_opened == 2 {
+            // (Its shadow goes now, the picture with the next frame, `dock_step`: with both in
+            // one, the shadow was seen alone for a picture.)
+            self.dock_opened = 3;
+        } else if !self.at_strip {
             self.slide(rolled, dur, curve);
         }
         // (Not a frame later: gone at once, a fence left its shadow behind.)
@@ -412,6 +416,28 @@ impl FenceViewState {
             self.arm_clock();
         }
         self.frames.request();
+    }
+
+    /// The pointer is on the strip, and has not pressed on a window that covers it.
+    fn pointer_rests_on_strip(&self) -> bool {
+        let (r, p) = (self.strip_rect(), window::cursor_pos());
+        let there = p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+        there && !(self.dock_from_edge && window::key_down_async(msg::VK_LBUTTON))
+    }
+
+    /// The pointer left the strip before the wait was over: the fence stays closed. Nothing of
+    /// it was seen yet.
+    fn call_off_opening(&mut self) {
+        tracing::debug!(fence = %self.fence_id, "docked fence not opened: the pointer left before the wait was over");
+        let before = self.dock_takes;
+        self.peeking = false;
+        self.dock_hands_over = true;
+        self.start_roll_anim(true);
+        if let Some(other) = before {
+            // That fence is still the open one of the edge.
+            let edge = self.strip_rect().left;
+            self.behavior.dock_open.set(Some((other, edge)));
+        }
     }
 
     /// The next strip the pointer comes to does not take this fence's place (`Behavior::dock_open`).
@@ -470,6 +496,18 @@ impl FrameHandle {
             let v = guard.as_mut()?;
             let anim = v.roll_anim.as_ref().filter(|_| v.dock.is_some())?;
             let (rolled, done) = (anim.rolled_at_end, anim.height.is_done(now));
+            // The frames before the slide are the last ones of the wait: the pointer may still
+            // go. (Over another open fence, which it takes the place of, until the last one.)
+            let waits = v.at_strip || v.dock_opened < if v.dock_takes.is_some() { 1 } else { 2 };
+            if !rolled && waits && v.peeking && v.pointer_peek {
+                if !v.pointer_rests_on_strip() {
+                    v.call_off_opening();
+                    return Some(true);
+                }
+                if v.dock_opened == 1 && !v.at_strip && now < v.dock_due {
+                    return Some(true);
+                }
+            }
             if v.at_strip && !rolled {
                 // The first frame of an opening: the stand-in shows. With the next one the
                 // picture goes out of the window's sight behind it, and with the third the
@@ -485,6 +523,9 @@ impl FrameHandle {
                 (false, 0) => {
                     v.dock_opened = 1;
                     v.slide(true, Duration::ZERO, Curve::Linear);
+                    if v.dock_takes.is_some() {
+                        v.hover_opens();
+                    }
                     return Some(true);
                 }
                 (false, 1) => {
@@ -493,6 +534,11 @@ impl FrameHandle {
                     v.title_hover = false;
                     v.chrome_fades.snap(ChromeKey::Hover, 0.0, now);
                     v.dock_open_rect()
+                }
+                (true, 3) => {
+                    v.dock_opened = 2;
+                    v.slide(true, Duration::ZERO, Curve::Linear);
+                    return Some(true);
                 }
                 _ if !done => return Some(true),
                 // Back the same way: the window is the strip again with one frame, its picture
@@ -537,6 +583,10 @@ impl FrameHandle {
             v.slide(false, if at_once { Duration::ZERO } else { dur }, curve);
             if v.peeking {
                 window::set_timer(self.hwnd, TIMER_PEEK_CLOSE, PEEK_CLOSE_MS);
+                // (Above a window all strips of the edge come with it, not before.)
+                if !at_once {
+                    v.hover_opens();
+                }
             }
         }
         Some(true)
@@ -728,6 +778,8 @@ impl FenceWindow {
                 && !v.retired
                 && desktop::is_visible(v.hwnd)
             {
+                let due = Duration::from_millis(v.behavior.dock_frames_ms().into());
+                (v.dock_due, v.dock_from_edge) = (Instant::now() + due, true);
                 v.hover_open();
             }
         });
