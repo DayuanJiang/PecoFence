@@ -747,6 +747,13 @@ pub(super) fn on_timer_peek_close(
         {
             v.peeking = false;
             v.start_roll_anim(true);
+        } else if let Some(v) = guard.as_mut()
+            && v.peeking
+            && v.roll_anim.is_some()
+        {
+            // Still opening (展开动画快慢 慢 takes longer than this countdown): asked again. It
+            // stayed open until the pointer had come and gone once more.
+            window::set_timer(hwnd, TIMER_PEEK_CLOSE, PEEK_CLOSE_MS);
         }
     }
     Some(0)
