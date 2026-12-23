@@ -5,6 +5,9 @@
 #   F  an English menu: the text is as wide as Windows' menu font draws it, the log names the family
 #   S  with Windows' font smoothing off the text has no coloured ClearType edges
 #   H  a Chinese menu keeps the Han face
+# Windows stores its menu font with ClearType asked for (lfQuality 5) once the scale has changed in a
+# session; its own menus and PecoFence's keep the colour then whatever the font smoothing is. The steps
+# take that wish out of the menu font for their time.
 # run.sh [--bin <build>] scripts/wintest/tests/fb258-menu-font.ps1      (about 1 minute; F and S fail on 0.5.2)
 trap { PfTrap $_; continue }
 Add-Type -ReferencedAssemblies System.Drawing @'
@@ -27,6 +30,15 @@ public static class Fb258 {
     SystemParametersInfoW(0x29, 504, b, 0);
     string face = Encoding.Unicode.GetString(b, 252, 64); int z = face.IndexOf('\0');
     return z >= 0 ? face.Substring(0, z) : face;
+  }
+  // The font smoothing the menu font itself asks for (lfMenuFont.lfQuality; 0: Windows' setting), for this
+  // session only. Returns what it was.
+  public static int MenuQuality(int q) {
+    var b = new byte[504]; BitConverter.GetBytes(504).CopyTo(b, 0);
+    SystemParametersInfoW(0x29, 504, b, 0);
+    int was = b[250]; b[250] = (byte)q;
+    if (was != q) SystemParametersInfoW(0x2A, 504, b, 0);
+    return was;
   }
   // Windows' font smoothing (SPI_GETFONTSMOOTHING / SPI_SETFONTSMOOTHING), for this session only.
   public static bool Smoothing() { int v = 0; SystemParametersInfoW(0x4A, 0, ref v, 0); return v != 0; }
@@ -87,6 +99,8 @@ function F2TrayRow($crop) {
 }
 
 Case 'F an English menu is in Windows'' menu font'
+$quality = [Fb258]::MenuQuality(0)
+Log "lfQuality of Windows' menu font: $quality, for these steps $([Fb258]::MenuQuality(0))"
 PfStart -Lang 'en'
 Start-Sleep -Seconds 5
 # The checks are about the Windows 11 look, which is the other choice of 菜单样式 since 2026-12-02.
@@ -123,3 +137,4 @@ Check 'H the text of a Chinese row is as wide as Microsoft YaHei UI draws it' ($
 Case 'end'
 F2Esc
 PfQuit
+$null = [Fb258]::MenuQuality($quality)
