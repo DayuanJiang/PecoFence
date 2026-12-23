@@ -256,6 +256,10 @@ if ($Part -match 'E') {
   Pf fence set 工作 dock left | Out-Null; Pf fence set 照片 dock left | Out-Null; Start-Sleep -Milliseconds 1600; Away
   $a = Rect (FWin 工作); $b = Rect (FWin 照片)
   Check 'E two docked in one breath are two strips, one beside the other' (($a.R - $a.L) -eq $StripW -and ($b.R - $b.L) -eq $StripW -and ($b.T -ge $a.B -or $b.B -le $a.T)) "$(At 工作) and $(At 照片)"
+  # (The change comes while the fence still opens. It kept the width of the strip then: 20 px on the screen, 64 saved.)
+  $w = @(foreach ($i in 1..3) { Pf fence set 照片 dock none | Out-Null; Pf fence set 照片 tint '"#2b88d8"' | Out-Null; Start-Sleep -Milliseconds 1100; $q = Rect (FWin 照片); "$($q.R - $q.L)/$((FenceGet 照片).rect.w)"; Pf fence set 照片 tint null | Out-Null; Dock 照片 left })
+  Check 'E no longer docked and changed in one breath, a fence has its width again' (($w | Select-Object -Unique) -eq "$(S 260)/$(S 260)") "$($w -join ', '), wanted $(S 260)"
+  Away; $a = Rect (FWin 工作)
   Case 'E at the lower end of the edge'
   HoverStrip left ($a.T + (S 40))
   DragTo (S 120) ($a.T + (S 18)) (S 120) ($work.Bottom - (S 60)); Away
