@@ -60,7 +60,7 @@
   "新栅栏的标题会自己变成输入框，直接输入名字，再按 <kbd>Enter</kbd>。": "El título del grupo nuevo se convierte solo en un cuadro de texto. Escribe el nombre y presiona <kbd>Enter</kbd>.",
   "把图标拖进新栅栏。": "Arrastra iconos al nuevo grupo.",
   "也可以右键某个栅栏的标题栏，在「添加到桌面」里选「新建栅栏」，新栅栏会放在它旁边的空位上。托盘菜单里也有「新建栅栏」。": "También puedes hacer clic con el botón derecho en la barra de título de un grupo y elegir «Nuevo grupo» en «Añadir al escritorio»: el grupo nuevo aparece en un hueco libre a su lado. El menú de la bandeja también tiene «Nuevo grupo».",
-  "在桌面空白处点右键，菜单里也有「新建栅栏」；Windows 11 上要先点「显示更多选项」，微软商店版可以直接看到它。": "«Nuevo grupo» también está en el menú que se abre al hacer clic derecho en una zona vacía del escritorio. En Windows 11, elige antes «Mostrar más opciones». En la edición de Microsoft Store aparece directamente en el menú.",
+  "在桌面空白处点右键，菜单里也有「新建栅栏」；Windows 11 上要先点「显示更多选项」。微软商店版在 Windows 11 上直接就能看到，在 Windows 10 上没有这一项。": "«Nuevo grupo» también está en el menú que se abre al hacer clic derecho en una zona vacía del escritorio. En Windows 11, elige antes «Mostrar más opciones». En la edición de Microsoft Store aparece directamente en el menú en Windows 11; en Windows 10 no está.",
   "以后想改名，就右键栅栏的标题栏，选「重命名」；或者点一下标题，鼠标留在标题上按 <kbd>F2</kbd>。": "Para cambiarle el nombre más adelante, haz clic con el botón derecho en la barra de título del grupo y elige «Cambiar nombre». O haz clic en el título, deja el cursor sobre él y presiona <kbd>F2</kbd>.",
   "刚建的栅栏不想要了，趁它还空着按 <kbd>Ctrl</kbd>+<kbd>Z</kbd>，它就没了。": "Si al final no quieres el grupo nuevo, presiona <kbd>Ctrl</kbd>+<kbd>Z</kbd> mientras sigue vacío y desaparece.",
   "1.3 · 上手": "1.3 · Primeros pasos",

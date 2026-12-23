@@ -893,6 +893,7 @@ impl App {
             "pickedColors": self.picked_colors,
             "version": env!("CARGO_PKG_VERSION"),
             "storeEdition": super::rating::store_edition(),
+            "desktopMenu": super::desktop_menu::possible(),
             // Store edition: Windows' state of the startup switch (`StartupState` names).
             "startupState": self.store_startup_state.map(|s| format!("{s:?}")),
             "cliCommand": cli_command(),

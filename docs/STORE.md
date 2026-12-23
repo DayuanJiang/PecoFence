@@ -103,19 +103,22 @@ PecoFence first; both builds share the single-instance mutex.
   `PecoFenceSettings`; started through its alias, PecoFence is the application
   `…!PecoFence`, as from the Start menu.
 - 「新建栅栏」 in Windows' desktop menu (from 0.5.7 on): the registry key that the other
-  editions write would stay inside the package, so the manifest declares a command for
-  `Directory\Background` (`crates/deskmenu`, `pecofence_menu.dll`). Windows 11 shows such a
+  editions write would stay inside the package, so the manifest declares a command for the item
+  type `DesktopBackground` (`crates/deskmenu`, `pecofence_menu.dll`). Windows 11 shows such a
   command in the menu itself, the registry's entries only under "Show more options". Windows
   loads the DLL into a helper process of its own (`dllhost.exe`, which ends some seconds after
-  the last menu) and asks it at every right-click beside the files of a folder, folder windows
-  included. The command shows its row on the desktop alone (the window in front belongs to the
-  desktop's thread) and while PecoFence keeps a hidden window of the class
-  `PecoFence.DesktopMenu`, whose title is the row's text; a click posts to that window. There is
-  no item type for the desktop alone. The log has `「新建栅栏」 offered to Windows' desktop menu`.
-  Measured on Windows Server 2025 (the menu of Windows 11): a right-click shows its menu after 128
-  to 142 ms with the package and after 127 to 158 ms without. After an install Windows knows
-  the command some seconds later; an uninstall takes it along. Steps:
-  `scripts/wintest/tests/store-desktop-menu.ps1`.
+  the last menu) at a right-click on the desktop, never in a folder window. The command shows
+  its row while PecoFence keeps a hidden window of the class `PecoFence.DesktopMenu`, whose
+  title is the row's text; a click posts to that window. The log has `「新建栅栏」 offered to
+  Windows' desktop menu`. After an install Windows knows the command some seconds later; an
+  uninstall takes it along. Steps: `scripts/wintest/tests/store-desktop-menu.ps1`.
+  - Windows knows the item type (`desktop10:ItemType`) from Windows 11 22H2 (build 22621) on.
+    An older one leaves the entry out and installs the package all the same (tried on build
+    20348): there the Store edition has no row, and Settings does not show the switch.
+  - The item type of a folder's empty space, `Directory\Background` of `desktop5:ItemType`, is
+    no way around that: build 20348 never asks a command of that type, and Windows 10 does not
+    show Windows Terminal's (microsoft/terminal#14979). Windows 11 asks it in every folder window
+    too.
 - The second Start menu entry: `PecoFenceSettings` is `pecofence.exe --open-settings`,
   and the Start menu shows it under the settings window's title in the display language
   (「PecoFence 设置」, "PecoFence Settings"; `ms-resource:SettingsEntry`, written by

@@ -3099,6 +3099,11 @@ async function runTests() {
     frame.contentWindow.testRefresh(); await settle();
     assert(!rate.hidden && rate.offsetWidth > 0, 'Rating button missing in the Store edition');
     assert(!doc.getElementById('desktopMenuCard').hidden && menuHelp.hidden, 'The desktop menu switch is not there in the Store edition, or sends its reader to 显示更多选项');
+    current().desktopMenu = false;
+    frame.contentWindow.testRefresh(); await settle();
+    assert(doc.getElementById('desktopMenuCard').hidden, 'The desktop menu switch shows where Windows has no such entry for the Store edition');
+    current().desktopMenu = true;
+    frame.contentWindow.testRefresh(); await settle();
     const actions = () => frame.contentWindow.testMessages.filter(m => m.type === 'action').map(m => m.name);
     manual.click(); rate.click(); star.click(); await settle();
     assert(actions().slice(-3).join() === 'openManual,rateInStore,openRepository', 'About buttons did not post their actions');

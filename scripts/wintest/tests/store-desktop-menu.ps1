@@ -2,7 +2,7 @@
 # (packaging/msix/AppxManifest.xml, crates/deskmenu, crates/app/src/app/desktop_menu.rs). The build's files as a
 # loose package with the Store's identity (developer mode: run.sh --devmode), the startup task taken out of the
 # manifest so that nothing starts at a sign-in. The row stands in Windows 11's menu itself, on the desktop alone and
-# while PecoFence runs with the setting on.
+# while PecoFence runs with the setting on. Before Windows 11 22H2 there is none (on such a box one short case runs).
 # Manual (not in the suite's own runs): it registers a package for pf.
 #   run.sh --devmode --extra packaging/msix scripts/wintest/tests/store-desktop-menu.ps1
 #   --var Part=T  only the pictures (with 「新建栅栏」 in Chinese)
@@ -13,7 +13,7 @@ trap { PfTrap $_; continue }
 $Pkg = "$env:USERPROFILE\pf-store-pkg"
 $Pfn = 'DayuanJiang.PecoFence_0bme5nfnaj27p'
 $PkgData = "$env:LOCALAPPDATA\Packages\$Pfn"
-$Win11 = [Environment]::OSVersion.Version.Build -ge 22000
+$HasPlace = [Environment]::OSVersion.Version.Build -ge 22621
 Remove-Item Env:\PECOFENCE_INSTANCE, Env:\RUST_LOG -ErrorAction SilentlyContinue
 PfUseUser
 function StoreQuit() {
@@ -88,6 +88,19 @@ if ($Part -eq 'T') {
   if ($r) { [G]::Click($r[0], $r[1]) }; $null = NameBox; Start-Sleep -Milliseconds 700; Shot 'new-fence'; [G]::Press(0x0D); Start-Sleep -Seconds 1
   $f = FolderAt $PfDesk; [G]::RClick($f[0], $f[1]); $null = RowsNow; Start-Sleep -Seconds 1; Shot 'folder-window'; EscAll; CloseWindows
   Check 'the pictures are made' ($null -ne $r) ''
+} elseif (-not $HasPlace) {
+Case 'a Windows without a place for it'
+StoreStart
+Ipf settings set language en | Out-Null; Ipf settings set featureTips false | Out-Null; CloseNotice | Out-Null
+$at = FreeSpot 700 400
+$t = RightRows $at; $c = ClassicRows $at
+Check 'PecoFence runs and the desktop''s menu has no row of ours' (@([W]::Tops('PecoFence.Fence')).Count -gt 0 -and $t -match 'Refresh' -and "$t $c" -notmatch 'New fence') "$t; with Shift: $c"
+$lines = @(Get-Content (StoreLog) -Encoding UTF8 -ErrorAction SilentlyContinue)
+Check 'its log does not say that one is offered, and has no error' ($lines.Count -gt 0 -and -not @($lines | Where-Object { $_ -match "offered to Windows' desktop menu" -or $_ -cmatch ' ERROR |panicked' }).Count) "$($lines.Count) lines"
+Start-Process explorer.exe "shell:AppsFolder\$Pfn!PecoFenceSettings"; $s = WaitWin 'PecoFence.Settings' 30; Start-Sleep -Seconds 5
+# (The page's names come some time after the first question for them.)
+$names = @(); for ($k = 0; $k -lt 20 -and -not ($names -match 'New fence').Count; $k++) { Start-Sleep -Milliseconds 700; $names = @([Windows.Automation.AutomationElement]::FromHandle($s).FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) }
+Check 'and Settings does not show the switch' (($names -match 'New fence').Count -gt 0 -and -not ($names -match 'desktop.s right-click menu').Count) "$(@($names -match 'New fence|right-click' | Select-Object -Unique) -join ' | ')"
 } else {
 Case 'installed, PecoFence not running'
 $at = FreeSpot 700 400
@@ -184,7 +197,7 @@ Start-Process "$zip\pecofence.exe" -ArgumentList '--portable' -WorkingDirectory 
 $script:CliExe = "$zip\pecofence-cli.exe"; Ipf settings set language en | Out-Null; Ipf settings set featureTips false | Out-Null; CloseNotice | Out-Null; Start-Sleep -Milliseconds 700
 $at = FreeSpot 700 400
 $t = RightRows $at; $c = ClassicRows $at
-Check 'with the ZIP edition running instead there is one row, its own' (($Win11 -eq ($t -notmatch 'New fence')) -and ([regex]::Matches($c, 'New fence')).Count -eq 1) "$t; classic: $c"
+Check 'with the ZIP edition running instead there is one row, its own' ($t -match 'Refresh' -and $t -notmatch 'New fence' -and ([regex]::Matches($c, 'New fence')).Count -eq 1) "$t; classic: $c"
 StoreQuit
 }
 

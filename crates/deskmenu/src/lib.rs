@@ -1,9 +1,8 @@
 //! 「新建栅栏」 in Windows' desktop menu, for the Store edition: a package cannot write the
 //! registry key that the other editions have there (`platform::desktop_verb`), it can only
 //! declare a command (packaging/msix/AppxManifest.xml), which Windows loads into a helper
-//! process of its own. Windows asks the command at every right-click beside the files of a
-//! folder, the desktop or a folder window. Its row shows on the desktop alone and while PecoFence
-//! keeps the window that this file looks for (`app::desktop_menu`); a click posts to that window.
+//! process of its own when the desktop is right-clicked. The row shows while PecoFence keeps the
+//! window that this file looks for (`app::desktop_menu`); a click posts to that window.
 #![allow(non_snake_case, clippy::missing_safety_doc)]
 
 use core::ffi::c_void;
@@ -52,8 +51,6 @@ windows_core::interface_decl! {
 
 link!("user32.dll" "system" fn FindWindowW(class: PCWSTR, title: PCWSTR) -> Raw);
 link!("user32.dll" "system" fn GetWindowTextW(window: Raw, text: *mut u16, len: i32) -> i32);
-link!("user32.dll" "system" fn GetForegroundWindow() -> Raw);
-link!("user32.dll" "system" fn GetShellWindow() -> Raw);
 link!("user32.dll" "system" fn GetWindowThreadProcessId(window: Raw, process: *mut u32) -> u32);
 link!("user32.dll" "system" fn AllowSetForegroundWindow(process: u32) -> i32);
 link!("user32.dll" "system" fn PostMessageW(window: Raw, message: u32, w: usize, l: isize) -> i32);
@@ -66,18 +63,6 @@ fn pecofence() -> Option<Raw> {
     // SAFETY: a static class name, and null for "any title".
     let window = unsafe { FindWindowW(MENU_CLASS, PCWSTR::null()) };
     (!window.is_null()).then_some(window)
-}
-
-/// The menu is the desktop's: the window in front is the desktop, or the menu itself when that is
-/// already up, and both are of the desktop's own thread. A folder window and its menu have
-/// another one. (Windows 11 says nothing about the place: no items, and a site that must not be
-/// asked during this call.)
-fn on_the_desktop() -> bool {
-    // SAFETY: calls without pointers of ours; a null window has thread 0.
-    unsafe {
-        let desktop = GetWindowThreadProcessId(GetShellWindow(), null_mut());
-        desktop != 0 && desktop == GetWindowThreadProcessId(GetForegroundWindow(), null_mut())
-    }
 }
 
 /// The icon the other editions' row has: `pecofence.exe` beside this DLL.
@@ -134,9 +119,8 @@ impl IExplorerCommand_Impl for Command_Impl {
     }
 
     unsafe fn GetState(&self, _: Raw, _: i32, state: *mut u32) -> HRESULT {
-        let shown = pecofence().is_some() && on_the_desktop();
         // SAFETY: Windows' out-pointer.
-        unsafe { *state = if shown { ECS_ENABLED } else { ECS_HIDDEN } };
+        unsafe { *state = pecofence().map_or(ECS_HIDDEN, |_| ECS_ENABLED) };
         S_OK
     }
 

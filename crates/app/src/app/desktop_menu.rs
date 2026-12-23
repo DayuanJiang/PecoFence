@@ -10,6 +10,15 @@ use pecofence_platform::desktop_verb;
 /// it says that the row was chosen. (`crates/deskmenu` has the same name.)
 const MENU_CLASS: &str = "PecoFence.DesktopMenu";
 
+/// Windows shows a package's command in the desktop's menu from Windows 11 22H2 on
+/// (`desktop10:ItemType`). The registry's entry is in the menu of every Windows.
+const PACKAGE_COMMAND_BUILD: u32 = 22621;
+
+/// Whether this copy can have the entry.
+pub(super) fn possible() -> bool {
+    !pecofence_platform::process::is_packaged() || desktop::os_build() >= PACKAGE_COMMAND_BUILD
+}
+
 /// What stands for the entry now.
 pub(super) struct DesktopMenuEntry {
     text: &'static str,
@@ -22,7 +31,7 @@ impl App {
     /// ended without its exit may have left one. A named instance (developer testing) has none:
     /// Explorer would start the copy without its name.
     pub(super) fn sync_desktop_menu_entry(&mut self, start: bool) {
-        if self.instance.is_some() {
+        if self.instance.is_some() || !possible() {
             return;
         }
         let packaged = pecofence_platform::process::is_packaged();

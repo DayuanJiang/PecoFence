@@ -11,10 +11,10 @@
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
-  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+  xmlns:desktop10="http://schemas.microsoft.com/appx/manifest/desktop/windows10/10"
   xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap5 uap10 desktop desktop4 desktop5 com rescap">
+  IgnorableNamespaces="uap uap5 uap10 desktop desktop4 desktop10 com rescap">
 
   <Identity
     Name="__IDENTITY_NAME__"
@@ -86,9 +86,9 @@
           </uap5:AppExecutionAlias>
         </uap5:Extension>
         <!-- 「新建栅栏」 in the menu of a right-click on the empty desktop (crates/deskmenu). Windows
-             runs the command in a helper process of its own (dllhost.exe) and asks it at every
-             right-click beside the files of a folder too: there, and while PecoFence does not
-             run or its setting is off, the command says that it is hidden. -->
+             runs the command in a helper process of its own (dllhost.exe). While PecoFence does not
+             run or its setting is off, the command says that it is hidden. Windows 11 22H2 and later
+             know the item type DesktopBackground; older ones leave the entry out. -->
         <com:Extension Category="windows.comServer">
           <com:ComServer>
             <com:SurrogateServer DisplayName="PecoFence desktop menu">
@@ -98,9 +98,9 @@
         </com:Extension>
         <desktop4:Extension Category="windows.fileExplorerContextMenus">
           <desktop4:FileExplorerContextMenus>
-            <desktop5:ItemType Type="Directory\Background">
-              <desktop5:Verb Id="NewFence" Clsid="8f6b1d3c-52e4-4a7b-9c0e-7d1a65c2f04b" />
-            </desktop5:ItemType>
+            <desktop10:ItemType Type="DesktopBackground">
+              <desktop10:Verb Id="NewFence" Clsid="8f6b1d3c-52e4-4a7b-9c0e-7d1a65c2f04b" />
+            </desktop10:ItemType>
           </desktop4:FileExplorerContextMenus>
         </desktop4:Extension>
       </Extensions>
