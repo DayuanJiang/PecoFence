@@ -309,7 +309,8 @@ if ($dll -and $Part -match 'T') {
   $p = ShPt $script:ShNames[0]; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 400
   Chord 0x12 0x0D
   $sheet = $null; for ($i = 0; $i -lt 40 -and -not $sheet; $i++) { Start-Sleep -Milliseconds 200; $sheet = @(ProcTops '#32770' 'pecofence-shell' | Where-Object { [W]::Title($_) -match 'Properties' }) | Select-Object -First 1 }
-  $mods = @((Get-Process -Id $script:ShPid).Modules | ForEach-Object { $_.FileName } | Where-Object { $_ -notlike "$env:WINDIR\*" -and $_ -notlike "$PfApp\*" })
+  # tiptsf.dll is Windows' touch keyboard, which comes into any process on some boxes; the module guard lets it in too.
+  $mods = @((Get-Process -Id $script:ShPid).Modules | ForEach-Object { $_.FileName } | Where-Object { $_ -notlike "$env:WINDIR\*" -and $_ -notlike "$PfApp\*" -and $_ -notlike '*\microsoft shared\ink\tiptsf.dll' })
   Check 'T after three deaths Alt+Enter opens 属性 in a process of its own, and no other program''s module is in pecofence.exe' ((ShSame) -and $sheet -and $mods.Count -eq 0) "sheet: $(if ($sheet) { [W]::Info($sheet) } else { 'none' }); modules of pecofence.exe outside Windows and its own folder: $($mods -join ', ')"
   if ($sheet) { [W]::PostMessageW($sheet, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
   PfQuit; PfStart; Start-Sleep -Seconds 4

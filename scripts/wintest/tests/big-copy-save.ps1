@@ -164,7 +164,8 @@ if ($Part -match 'B') {
   $g2 = BcSaved 'BcMove'
   $tmp = Test-Path -LiteralPath "$BcCfg.tmp"
   Check 'B the place it was dragged to is in config.json once the process is gone' ($g2 -and [Math]::Abs(($g2.y - $g1.y) - 80) -le 30 -and -not $tmp -and -not (PfAlive)) "y in the file: $($g1.y) before, $($g2.y) after a drag of 80 px; temp file left: $tmp"
-  $last = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Last 3) -join ' / '
+  # After it come the helper process' last lines (three on 2026-12-23).
+  $last = @(Get-Content (PfLogPath) -Encoding UTF8 | Select-Object -Last 8) -join ' / '
   Check 'B the log ends with the line of a normal exit' ($last -match 'process exiting') "last lines: $last"
   PfStart
   $w2 = (FenceGet 'BcMove').windowRect
