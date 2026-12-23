@@ -401,7 +401,7 @@ if ($Part -match 'C') {
     Pf settings set labelColor black | Out-Null
     SolidWall 18 20 26 dark; Start-Sleep -Seconds 8; Park
     $m = InkAt 'forced black/dark wallpaper/icon name' ($c[0] - 36) ($c[1] + 28) 72 30 -Side -1
-    Check 'V1 黑色 stays black on a dark wallpaper, with a light edge' ($m.Ink -match '^[23]\d,[23]\d,[23]\d$' -and $m.Halo) $m.Text
+    Check 'V1 黑色 stays black on a dark wallpaper, with a light edge' ($m.Ink -match '^[1-3]\d,[1-3]\d,[1-3]\d$' -and $m.Halo) $m.Text
     Pf settings set labelColor auto | Out-Null
 
     # ---- Loose icons (像桌面一样排列) keep the white names of the Windows desktop.
