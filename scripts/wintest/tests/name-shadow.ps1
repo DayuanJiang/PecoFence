@@ -169,7 +169,7 @@ if ($Part -match 'F') {
   Pf fence set 资料 opacity default | Out-Null
 
   Case 'F a note'
-  Pf fence create --tool note --title 便签 --text '今天要做的事' --rect "$($places.sky + (S 380)),$top,$(S 240),$(S 140)" | Out-Null
+  Pf fence create --tool note --title 便签 --text '今天要做的事' --rect "$($places.sky),$($top + $H + (S 20)),$(S 240),$(S 140)" | Out-Null
   Start-Sleep -Milliseconds 1200; Away
   $f = (FenceGet 便签).windowRect; $b = [Px]::Grab($f.x + (S 14), $f.y + (S 40), (S 120), (S 26)); $n = [Nh]::Read($b); $b.Dispose()
   Check 'keeps dark text over the sky in Liquid Glass' (Plain $n) (Told $n)

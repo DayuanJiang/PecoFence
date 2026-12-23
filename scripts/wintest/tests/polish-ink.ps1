@@ -198,13 +198,14 @@ if ($Part -match 'A') {
           Check "V1 $mode mode, $wall wallpaper: $($q[0]) reads" (Reads $m $q[5]) "$($m.Text) (needs $($q[5]) : 1, or 2.6 : 1 with a halo)"
         }
       }
-      # A wallpaper of light and dark blocks: every fence lies over both and gets white text.
+      # A wallpaper of light and dark blocks: every fence lies over both. In dark mode the plate stays
+      # dark under the dark blocks, and dark text could not be read there.
       Case "V1 $mode mode, busy wallpaper"
       Wall 'busy'; Park
       Shot "A-$mode-busy"
       $picks = @{}
       foreach ($line in PfLogAll) { if ($line -match 'text colour picked from the plate fence=(\S+).* dark_text=(\w+)') { $picks[$Matches[1]] = $Matches[2] } }
-      Check "V1 $mode mode, busy wallpaper: a fence over light and dark has white text" ($picks['文档'] -eq 'false') "last picks, dark text: $(($picks.Keys | ForEach-Object { "$_ $($picks[$_])" }) -join ', ')"
+      if ($mode -eq 'dark') { Check 'V1 dark mode, busy wallpaper: a fence over light and dark has white text' ($picks['文档'] -eq 'false') "last picks, dark text: $(($picks.Keys | ForEach-Object { "$_ $($picks[$_])" }) -join ', ')" }
     }
   }
   PartA
