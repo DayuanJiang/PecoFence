@@ -194,6 +194,10 @@ if ($Part -match 'C') {
   DragTo ($w2.L + (S 120)) ($w2.T + (S 18)) ($w2.L - (S 300)) ($w2.T + (S 18)); Away
   Check 'C locked it opens and closes, and a drag of its title leaves it docked' ((FenceGet 工作).dock -eq 'right' -and $was -match "^$($w2.L)," -and (At 工作) -eq (StripAt right $y2)) "open $was then $(At 工作) dock=$((FenceGet 工作).dock)"
   Pf fence set 工作 locked false | Out-Null
+  Pf fence resize 工作 --w (S 280) | Out-Null; Start-Sleep -Milliseconds 600
+  $j = FenceGet 工作
+  Check 'C made narrower by the command line it keeps to its edge of the screen, docked' ($j.dock -eq 'right' -and ($j.rect.x + $j.rect.w) -eq $work.Right -and $j.rect.w -eq (S 280) -and (At 工作) -eq (StripAt right $y2)) "dock=$($j.dock) rect $(Saved 工作) window $(At 工作)"
+  Pf fence resize 工作 --w $FW | Out-Null
 }
 
 if ($Part -match 'D') {

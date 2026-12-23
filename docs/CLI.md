@@ -189,7 +189,8 @@ setting; until 0.5.6 it worked only for a fence docked at the top of its screen)
 left/right/none (none by default: the fence goes to that edge of its screen and rolls up to a strip
 with its name there, beside which a hover or a click opens it; `rect` in `fence get` lies flush
 with the edge, its `y` is the strip's and its size the open fence's, `windowRect` is what shows;
-docking switches `raiseOnHover` on, ending it switches that off; `fence move` to a place off
+docking switches `raiseOnHover` on, ending it switches that off; `fence resize --w` keeps the edge
+at the screen; `fence move` to a place off
 the edge, `fence dock-top` and `none` end it, and `none` leaves the fence open), `excludeFromQuickHide`, `opacity`
 default/clear/solid/transparent (transparent: no glass, rim or shadow until the pointer is over the
 fence), `tint` `"#RRGGBB"` or `null`, `tintTitleOnly` (the tint washes only the title row),
