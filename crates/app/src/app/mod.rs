@@ -787,6 +787,8 @@ pub struct App {
     /// 智能栅栏编辑器: its window class and the editor while it is open (one at a time).
     editor_class: WindowClass,
     smart_editor: Option<smart_editor::SmartEditor>,
+    /// Editors closed while the browser gives no answer, until their windows are gone.
+    hosts_going: Vec<SettingsHost>,
     theme_mode: ThemeMode,
     /// The user's accent palette at the last visual refresh (None = built-in default look).
     accent: Option<systheme::AccentPalette>,
@@ -3130,6 +3132,7 @@ impl App {
             settings_class,
             editor_class,
             smart_editor: None,
+            hosts_going: Vec::new(),
             theme_mode,
             accent,
             custom_theme,
@@ -5439,6 +5442,12 @@ impl App {
             }
             Command::SettingsActivated => self.query_store_startup(),
             Command::WindowGone(hwnd) => {
+                // Settings and the editor share one browser: a window that went with its input
+                // taken apart from it took the other window's apart too.
+                let editor = self.smart_editor.as_ref().map(|ed| ed.hwnd());
+                let mut open = self.settings.iter().map(|h| h.hwnd()).chain(editor);
+                let other = open.find(|h| *h != hwnd).unwrap_or(hwnd);
+                pecofence_platform::hangwatch::join_again(hwnd, other);
                 if let Some(h) = self.settings.as_ref().filter(|h| h.hwnd() == hwnd) {
                     // The next open in this run starts where this window was closed.
                     if let Some(at) = h.closed_at() {
@@ -5452,6 +5461,7 @@ impl App {
                     self.resume_hotkeys();
                 }
                 self.smart_editor_gone(hwnd);
+                self.hosts_going.retain(|h| h.hwnd() != hwnd);
             }
             Command::FadeOutDone(hwnd) => {
                 // Dropping the window destroys it (RevokeDragDrop + DestroyWindow).

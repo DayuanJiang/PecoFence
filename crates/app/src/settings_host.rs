@@ -414,11 +414,36 @@ const THEME_FALLBACK_MS: u32 = 250;
 /// programs in while a handler holds the state, a `WM_CLOSE` among them.
 const CLOSE_AGAIN_TIMER: usize = 4;
 const CLOSE_AGAIN_MS: u32 = 15;
-/// The same for a close while the browser gives no answer.
-const CLOSE_SILENT_MS: u32 = 100;
-/// `WM_TIMER` id of the host window: the same for the minimize box.
+/// `WM_TIMER` id of the host window: the same for the minimize box (`put_off`).
 const MINIMIZE_AGAIN_TIMER: usize = 5;
 const SC_MINIMIZE: usize = 0xF020;
+
+/// Whether a close or a minimize (`timer` is its `WM_TIMER` id) has to wait because the browser
+/// gives no answer. Hiding, minimizing and destroying the window take the keyboard from the
+/// browser, and Windows waits for its thread there without a limit; so does every click on a
+/// fence. Once a finger was used in the session, Windows' touch keyboard has that thread look up
+/// the box with the keyboard, and now and then that takes it 2 s. The window goes out of sight
+/// at once, the next click on a fence is freed from the browser (`part_at_press`), and the timer
+/// asks again. What a click took apart is joined again only for a window that is used again:
+/// joined right before the close it was a new keyboard for the touch keyboard to look up, and
+/// the close waited after all (5 of 44).
+fn put_off(hwnd: HWND, kind: HostKind, away: &Cell<bool>, timer: usize) -> bool {
+    if hangwatch::browser_answers(hwnd, 20) {
+        hangwatch::press_hook_off();
+        return false;
+    }
+    if !away.replace(true) {
+        let _ = desktop::set_cloak(hwnd, true);
+        hangwatch::part_at_press(hwnd);
+        tracing::info!(
+            ?kind,
+            minimize = timer == MINIMIZE_AGAIN_TIMER,
+            "settings: closed or minimized while the browser gives no answer, out of sight and asked again"
+        );
+    }
+    window::set_timer(hwnd, timer, 100);
+    true
+}
 
 pub struct SettingsHost {
     window: Window,
@@ -438,6 +463,9 @@ pub struct SettingsHost {
     created: Rc<Cell<Option<Result<Controller>>>>,
     /// What the person last asked for: the window open, or closed (`Closing`).
     open: Rc<Cell<bool>>,
+    /// Closed or minimized while the browser gave no answer, and not used again since
+    /// (`put_off`).
+    away: Rc<Cell<bool>>,
     /// The browser gave no controller once, and a new one was asked (`load`).
     again: bool,
     /// Caption icons (small/big); destroyed with the host.
@@ -530,6 +558,8 @@ impl SettingsHost {
         // What the person last asked for: the window open (true) or closed.
         let open = Rc::new(Cell::new(true));
         let wanted = open.clone();
+        let out_of_sight = Rc::new(Cell::new(false));
+        let away = out_of_sight.clone();
         let handler: MessageHandler = {
             let state = state.clone();
             let queue = queue.clone();
@@ -590,6 +620,15 @@ impl SettingsHost {
                             Some(0)
                         }
                         msg::WM_SETFOCUS => {
+                            // Minimized while the browser gave no answer (`put_off`), and now
+                            // used again.
+                            if away.get() {
+                                if desktop::is_cloaked(hwnd) {
+                                    return Some(0);
+                                }
+                                away.set(false);
+                                hangwatch::join_again(hwnd, hwnd);
+                            }
                             // Keyboard focus belongs to the page, not the host window. A page
                             // that still loads gets it at `reveal`: WebView2 shows its window on
                             // this thread meanwhile, and waited 2 s for the browser when that was
@@ -656,46 +695,22 @@ impl SettingsHost {
                             }
                             Some(0)
                         }
-                        // The browser's thread gives no answer: once a finger was used in the
-                        // session, Windows' touch keyboard has it look up the box with the
-                        // keyboard, and now and then that takes it 2 s. Hiding or destroying the
-                        // window waits for that thread, and every fence stood still for as long.
-                        // The window is only put out of sight, and the close comes again.
-                        msg::WM_CLOSE if !hangwatch::browser_answers(hwnd, 20) => {
+                        msg::WM_CLOSE if put_off(hwnd, kind, &away, CLOSE_AGAIN_TIMER) => {
                             wanted.set(false);
-                            if !desktop::is_cloaked(hwnd) {
-                                let _ = desktop::set_cloak(hwnd, true);
-                                tracing::info!(
-                                    ?kind,
-                                    "settings: close asked while the browser gives no answer, out of sight and asked again"
-                                );
-                            }
-                            window::set_timer(hwnd, CLOSE_AGAIN_TIMER, CLOSE_SILENT_MS);
                             Some(0)
                         }
-                        // Minimizing takes the keyboard from the browser as well.
                         msg::WM_SYSCOMMAND
                             if wparam & 0xFFF0 == SC_MINIMIZE
-                                && !hangwatch::browser_answers(hwnd, 20) =>
+                                && put_off(hwnd, kind, &away, MINIMIZE_AGAIN_TIMER) =>
                         {
-                            if !desktop::is_cloaked(hwnd) {
-                                let _ = desktop::set_cloak(hwnd, true);
-                                tracing::info!(
-                                    ?kind,
-                                    "settings: minimize asked while the browser gives no answer, out of sight and asked again"
-                                );
-                            }
-                            window::set_timer(hwnd, MINIMIZE_AGAIN_TIMER, CLOSE_SILENT_MS);
                             Some(0)
                         }
                         msg::WM_TIMER if wparam == MINIMIZE_AGAIN_TIMER => {
                             window::kill_timer(hwnd, MINIMIZE_AGAIN_TIMER);
-                            // In sight: it was opened again meanwhile.
-                            if desktop::is_cloaked(hwnd) {
-                                window::send_message(hwnd, msg::WM_SYSCOMMAND, SC_MINIMIZE, 0);
-                                if desktop::is_iconic(hwnd) {
-                                    let _ = desktop::set_cloak(hwnd, false);
-                                }
+                            // Else it was opened again meanwhile.
+                            if away.get() && !put_off(hwnd, kind, &away, MINIMIZE_AGAIN_TIMER) {
+                                desktop::minimize_window(hwnd);
+                                let _ = desktop::set_cloak(hwnd, false);
                             }
                             Some(0)
                         }
@@ -949,6 +964,7 @@ impl SettingsHost {
             asked: false,
             created: Rc::default(),
             open,
+            away: out_of_sight,
             again: false,
             icons: Vec::new(),
             _registrations: Vec::new(),
@@ -964,15 +980,13 @@ impl SettingsHost {
             // Dropped, not closed: there is no browser left to close them in.
             (s.webview, s.controller) = (None, None);
             (s.parked, s.creating) = (true, false);
-            // A window that waits for its page before it goes: the wait is over. Closed, it
-            // goes now; opened again meanwhile, it stays and loads its page again.
-            if s.closing != Closing::No {
-                s.closing = if self.open.get() {
-                    Closing::No
-                } else {
-                    Closing::Now
-                };
-            }
+            // Closed meanwhile (it waited for its page or for the browser's answer), the window
+            // goes now; open, or opened again, it stays and loads its page again.
+            s.closing = if self.open.get() {
+                Closing::No
+            } else {
+                Closing::Now
+            };
         }
         // Sent, not posted: no open can come between the wait's end and the window's.
         if self.state.borrow().closing == Closing::Now {
@@ -1259,9 +1273,16 @@ impl SettingsHost {
     /// browser's answer stays open.
     pub fn show_again(&self) {
         let hwnd = self.hwnd();
-        if desktop::is_cloaked(hwnd) {
+        if self.away.replace(false) {
             self.open.set(true);
+            // The page was told to finish its edit at that close; the next one tells it again.
+            let mut s = self.state.borrow_mut();
+            if s.closing == Closing::Now {
+                s.closing = Closing::No;
+            }
+            drop(s);
             let _ = desktop::set_cloak(hwnd, false);
+            hangwatch::join_again(hwnd, hwnd);
         }
         window::show_normal(hwnd);
     }
@@ -1380,8 +1401,14 @@ impl SettingsHost {
 
     /// Closes the browser and destroys the window. The browser is taken out of the state
     /// before it closes: closing it sends the window messages (focus, size) whose handling
-    /// reads the state.
-    pub fn close(self) {
+    /// reads the state. While the browser gives no answer the window goes as by its close box
+    /// (`put_off`), and the host comes back: it is kept until its `WindowGone`.
+    #[must_use]
+    pub fn close(self) -> Option<Self> {
+        if !hangwatch::browser_answers(self.window.hwnd(), 20) {
+            window::send_message(self.window.hwnd(), msg::WM_CLOSE, 0, 0);
+            return Some(self);
+        }
         // The window goes in one frame, hidden before the browser is closed. With the browser
         // gone the client area is blank, and Windows faded that blank window out: the smart
         // fence editor was white for a few frames after 创建 or 取消, in dark mode too.
@@ -1396,6 +1423,7 @@ impl SettingsHost {
             let _ = c.close();
         }
         drop(self.window);
+        None
     }
 }
 
