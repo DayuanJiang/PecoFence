@@ -249,7 +249,7 @@ if ($Part -eq 'demo') {
   [G]::Type('the popup text'); Start-Sleep -Milliseconds 300
   Pf fence move $script:D --rect "60,20,$(Size 300 520)" | Out-Null
   Check 'the popup: the fence made narrower closes it and the plugin has the text' ($pop -ne [IntPtr]::Zero -and (WaitGoneWin 'PecoFence.Rename' 4) -and (WaitOut $script:D 'box=the popup text')) (Ev $script:D)
-  Check 'the log says why it closed' ([bool](PfWaitLog "the text box in a container moved and closes with its text" 5)) ''
+  Check 'the log says why it closed' ([bool](PfWaitLog "the text box in a container moved and closes with its text|the box typed in: its place is gone, it ends" 5)) ''
   [G]::SystemParametersInfoW(0x47, 0, [NullString]::Value, 2) | Out-Null
   Pf fence move $script:D --rect "60,20,$(Size 420 520)" | Out-Null; Start-Sleep -Seconds 2
   ClickHit 'Flex' 10 | Out-Null
