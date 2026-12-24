@@ -645,6 +645,8 @@ pub struct DesktopIconPlaces {
     /// an icon's cell in its list (px) with the DPI of the monitor the icon is on.
     pub reported: (i32, i32),
     pub cell: Option<(i32, u32)>,
+    /// How large Windows draws an icon (DIPs).
+    pub icon: f32,
     /// Windows' 「自动排列图标」 is on.
     pub auto_arrange: bool,
     /// Each icon's parsing name (a file path, or `::{CLSID}` for This PC, the Recycle Bin, ...)
@@ -735,10 +737,11 @@ unsafe fn desktop_view() -> Result<(IFolderView, POINT, HWND), (&'static str, St
     }
 }
 
-/// [`DesktopIconPlaces`]' spacing, and the two numbers it is worked out from.
+/// [`DesktopIconPlaces`]' spacing with the two numbers it is worked out from, and the icon size.
 fn read_spacing(
     view: &IFolderView,
     list: HWND,
+    origin: POINT,
 ) -> Result<DesktopIconPlaces, (&'static str, String)> {
     let mut named = POINT::default();
     // SAFETY: a live view; the out-pointer is a local.
@@ -748,7 +751,23 @@ fn read_spacing(
     let reported = (named.x, named.y);
     let first = crate::focus::child_location(list, 1).filter(|r| r.width > 0);
     let cell = first.map(|r| (r.width, dpi_at((r.x + r.width / 2, r.y + r.height / 2))));
+    // SAFETY: a live view; its item ID list is freed once.
+    let place = unsafe {
+        view.Item(0).and_then(|pidl| {
+            let at = view.GetItemPosition(pidl);
+            ILFree(Some(pidl));
+            at
+        })
+    };
+    // The picture stands in the middle of its cell, and an icon's place is its left edge.
+    let icon = match (first, cell, place) {
+        (Some(r), Some((w, dpi)), Ok(p)) => {
+            (w - 2 * (p.x + origin.x - r.x)) as f32 * 96.0 / dpi as f32
+        }
+        _ => 0.0,
+    };
     Ok(DesktopIconPlaces {
+        icon: if icon >= 16.0 { icon } else { 48.0 },
         spacing: grid_in_dips(reported, cell, dpi_at((0, 0))),
         reported,
         cell,
@@ -763,7 +782,7 @@ const SVSI_DESELECTOTHERS: u32 = 0x4;
 const SVSI_POSITIONITEM: u32 = 0x80;
 
 /// Puts icons of Windows' own desktop where the user let them go: `wanted` holds each file's
-/// path and the middle of its new place (screen px). As a drag on the Windows desktop does,
+/// path and where the middle of its picture is now (screen px). As a drag on the Windows desktop does,
 /// the icons are selected, and Explorer lines them up with its grid when that is on (with
 /// 「自动排列图标」 it keeps its own order). For icons dragged out of a fence while Windows
 /// shows its desktop icons: the file's icon is on that desktop already, somewhere else.
@@ -776,7 +795,7 @@ pub fn place_desktop_icons(
     // item ID list the view hands out is freed once.
     unsafe {
         let (folder_view, origin, list) = desktop_view()?;
-        let spacing = read_spacing(&folder_view, list)?.spacing;
+        let icon = read_spacing(&folder_view, list, origin)?.icon;
         let names = SHGetDesktopFolder().map_err(|e| ("desktop folder", e.to_string()))?;
         let count = folder_view
             .ItemCount(SVGIO_ALLVIEW)
@@ -798,11 +817,12 @@ pub fn place_desktop_icons(
                 String::new()
             };
             if let Some((_, middle)) = wanted.iter().find(|(p, _)| p.eq_ignore_ascii_case(&path)) {
-                // The place's top-left, in the view's own coordinates.
-                let half = |dips: f32| (dips * dpi_at(*middle) as f32 / 192.0) as i32;
+                // The picture's top-left, in the view's own coordinates, as Windows' own drag
+                // has it: Explorer takes the cell nearest to it.
+                let half = (icon * dpi_at(*middle) as f32 / 192.0).round() as i32;
                 let at = POINT {
-                    x: middle.0 - half(spacing.0) - origin.x,
-                    y: middle.1 - half(spacing.1) - origin.y,
+                    x: middle.0 - half - origin.x,
+                    y: middle.1 - half - origin.y,
                 };
                 let others = if placed == 0 { SVSI_DESELECTOTHERS } else { 0 };
                 let item = pidl as LPCITEMIDLIST;
@@ -893,7 +913,7 @@ pub fn desktop_icon_places() -> Result<DesktopIconPlaces, (&'static str, String)
     // item ID list the view hands out is freed once.
     unsafe {
         let (folder_view, origin, list) = desktop_view()?;
-        let read = read_spacing(&folder_view, list)?;
+        let read = read_spacing(&folder_view, list, origin)?;
         let auto_arrange = folder_view.GetAutoArrange() == S_OK;
         let names = SHGetDesktopFolder().map_err(|e| ("desktop folder", e.to_string()))?;
         let count = folder_view

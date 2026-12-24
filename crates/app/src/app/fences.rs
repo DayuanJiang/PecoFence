@@ -1887,6 +1887,7 @@ impl App {
         to.note_desktop_landing(&crate::commands::DesktopDrop {
             cursor: middle,
             centres,
+            picture_dy: 0,
             bare: false,
         });
     }

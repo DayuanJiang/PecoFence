@@ -155,6 +155,8 @@ explorer-icons     3   ec2    release explorer-busy.ps1              --var Part=
 explorer-select    2   ec2    release explorer-busy.ps1              --var Part=select
 free-placement     2   ec2    release free-placement.ps1             --var Part=A
 free-place-size    3   resize release free-placement.ps1             --part B
+# An icon dragged out of a fence (icons, a list, details) onto the desktop: with Windows' own icons shown it stands where Windows puts an icon of its own dragged there, with 自由摆放 in the cell under the pointer.
+drag-out-place     5   ec2    release drag-out-place.ps1
 free-place-scale   3   resize release free-placement.ps1             --part C
 # The first start after the scale was changed since the sign-in: each icon in its column and row of Windows' desktop, with the scale alone changed, with the size of the screen, and one after the other. The second line: two monitors of different scales (a console box with two virtual monitors, see the header).
 icon-grid-scale    5   resize release free-placement.ps1             --part S --steps icon-grid-scale.ps1
