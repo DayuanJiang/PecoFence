@@ -263,21 +263,17 @@ impl ScreenCopy {
         }
     }
 
-    /// `take` for a place whose icons are about to move away: what shows `gap` px beside `r`
-    /// now stands for it, the left side's pixels in its left half, the right side's in the other.
-    pub fn take_beside(r: RECT, gap: i32) -> Option<Self> {
+    /// `take` for a place that shows something else in a moment (icons that move away, a focus
+    /// mark): the colour the screen has at the point `left` stands for its left half, that at
+    /// `right` for the other.
+    pub fn take_plain(r: RECT, left: (i32, i32), right: (i32, i32)) -> Option<Self> {
         let copy = Self::take(r)?;
         let half = copy.w / 2;
         // SAFETY: plain GDI calls on our memory DC and the screen's, which is released here.
         unsafe {
             let screen = GetDC(core::ptr::null_mut());
-            for (to, w, from) in [
-                (0, half, r.left - gap),
-                (half, copy.w - half, r.right + gap - 1),
-            ] {
-                let _ = StretchBlt(
-                    copy.dc, to, 0, w, copy.h, screen, from, r.top, 1, copy.h, SRCCOPY,
-                );
+            for (to, w, (x, y)) in [(0, half, left), (half, copy.w - half, right)] {
+                let _ = StretchBlt(copy.dc, to, 0, w, copy.h, screen, x, y, 1, 1, SRCCOPY);
             }
             ReleaseDC(core::ptr::null_mut(), screen);
         }

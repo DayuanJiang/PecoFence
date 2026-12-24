@@ -288,7 +288,8 @@ if ($Part -match 'R') {
     Key 0x0D; Start-Sleep -Milliseconds 1500; $s = Seen
     Check "$($say): and while the keyboard is with the icons" ($s.rolled -eq 'false' -and $s.items -eq 2) (Tell $s)
     DeskClick | Out-Null; Start-Sleep -Milliseconds 2000; $s = Seen; Shot "R-rolled-left-$narrow"
-    Check "$($say): left, it rolls up again and keeps the filter with its tag" ($s.rolled -eq 'true' -and $s.tag -match '"rep"') (Tell $s)
+    $fit = (Dump).raw -replace '.*(tag_fit=.*?) peek_faded.*', '$1'
+    Check "$($say): left, it rolls up again, with the whole tag in its row" ($s.rolled -eq 'true' -and $s.tag -match '"rep"' -and $fit -match 'text: "rep", count: true') "$fit; $((FenceGet $Main).windowRect.w) wide; $(Tell $s)"
     Pf fence unroll $Main | Out-Null; Start-Sleep -Milliseconds 1200; Into; Key 0x1B
   }
   Pf settings set rollUp.compactRolled false | Out-Null
@@ -304,6 +305,12 @@ if ($Part -match 'R') {
     $top = if ($below) { $r.h - $Row + (Px2 4) } else { Px2 4 }; $under = if ($below) { 0 } else { $Row }
     Check "$($say): the box has the title row's place and the icons stand beside it" ($rest.y -eq 0 -and $s.y -eq $under -and $b -and [math]::Abs($b.T - $r.y - $top) -le 1 -and $s.items -eq 2) "title_below=$below; box $($b.L),$($b.T) to $($b.R),$($b.B); fence $($r.x),$($r.y) $($r.w)x$($r.h); $(Tell $s)"
     Shot "R-box-$up"
+    if (-not $up) {
+      # Its field: 82 % the light colour of a text box, 18 % the plate. The first icon's focus mark, where the row comes, is not in it.
+      $c = Crop 'R-field' ($r.x + (Px2 300)) ($r.y + (Px2 16)) 4 (Px2 200); $field = $c.GetPixel(1, 1); $plate = $c.GetPixel(1, (Px2 180)); $c.Dispose()
+      $off = [math]::Max([math]::Abs($field.R - 206 - 0.18 * $plate.R), [math]::Abs($field.B - 206 - 0.18 * $plate.B))
+      Check "$($say): the box has the colour of a text box over the plate" ($off -le 6) "field $($field.R),$($field.G),$($field.B); plate $($plate.R),$($plate.G),$($plate.B); $([math]::Round($off, 1)) off"
+    }
     Key 0x1B; $s = Seen
     Check "$($say): Esc takes the row away again" ($s.y -eq 0 -and $s.items -eq (All) -and -not (FilterBoxOpen)) (Tell $s)
     Into; Chord 0x11 0x46; Start-Sleep -Milliseconds 600; Keys 'rep'; Key 0x0D; $s = Seen

@@ -499,7 +499,7 @@ impl FenceViewState {
     }
 
     /// The filter tag (筛选) of the fence shown, as drawn.
-    fn filter_tag_ref(&self) -> Option<(&str, &str, &str)> {
+    pub(super) fn filter_tag_ref(&self) -> Option<(&str, &str, &str)> {
         self.filter_tag
             .as_ref()
             .map(|(k, t, c)| (k.as_str(), t.as_str(), c.as_str()))

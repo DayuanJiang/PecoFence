@@ -1074,6 +1074,14 @@ impl FenceViewState {
                 self.style.title_size,
                 self.deco,
             );
+            // A filter that stays has its tag in the row; it carries the count.
+            let row = match self.filter_tag_ref() {
+                Some(tag) => {
+                    let end = self.deco.end_w() + count_or_view;
+                    self.chrome.row_with_tag(row, end, tag)
+                }
+                None => row,
+            };
             // The count shows only where the row keeps 64 DIPs for the name and 44 for the
             // chevron beside it (`header_count_width`).
             if count > 0.0 {

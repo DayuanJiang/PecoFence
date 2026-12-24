@@ -3359,6 +3359,23 @@ impl FenceChrome {
         Some(fit)
     }
 
+    /// How wide a title row `row` DIPs wide has to be to show all of the filter `tag` too
+    /// (`filter_tag_fit`); `end_w`: what stands between the tag and the chevron.
+    pub fn row_with_tag(
+        &self,
+        row: f32,
+        end_w: f32,
+        (kind, text, count): (&str, &str, &str),
+    ) -> f32 {
+        let count_w = match count {
+            "" => 0.0,
+            _ => 8.0 + crate::text::measure_width(count, &self.count_format),
+        };
+        let text_w = crate::text::measure_width(text, &self.tag_format);
+        let tag = 22.0 + TAG_CLEAR_W + self.tag_kind_w(kind) + text_w + count_w;
+        (row + tag + 6.0).max(tag / 0.6 + end_w).ceil() + 1.0
+    }
+
     /// The type chip's room in the tag (its gap after it included); 0 without a type.
     fn tag_kind_w(&self, kind: &str) -> f32 {
         if kind.is_empty() {
@@ -10205,6 +10222,31 @@ mod tests {
             with_capsule.rect.left >= TAG_LEFT_LIMIT && !with_capsule.kind,
             "{with_capsule:?}"
         );
+    }
+
+    /// A rolled title row as wide as its name (`rollUp.compactRolled`) has room for the tag.
+    #[test]
+    fn a_row_with_room_for_the_tag_shows_all_of_it_and_the_title() {
+        use pecofence_core::TitleAlign::Left;
+        let chrome = FenceChrome::new().unwrap();
+        for tag in [
+            ("", "rep", "2 / 11"),
+            ("类型：PDF", "季度报告", "3 / 40"),
+            ("", "a", ""),
+        ] {
+            for title in ["Work", "Files and documents"] {
+                let deco = TitleDeco::default();
+                let row = chrome.lone_title_width(title, None, 1, deco);
+                let w = chrome.row_with_tag(row, deco.end_w(), tag);
+                let fit = chrome
+                    .filter_tag_fit(w - deco.end_w(), 36.0, tag, None)
+                    .unwrap();
+                assert!(fit.whole(tag), "{title} {tag:?} at {w}: {fit:?}");
+                let (_, shown, _) =
+                    chrome.lone_title_place(title, None, Some(tag), 1, Left, w, deco, 0.0);
+                assert_eq!(shown, title, "{tag:?} at {w}");
+            }
+        }
     }
 
     /// Beside a left tab column the tag stands in the row above the content: right of the

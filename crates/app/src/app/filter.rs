@@ -234,12 +234,14 @@ impl App {
             .unwrap_or_default();
         let cue = pecofence_core::i18n::format("筛选“{0}”", &[title]);
         let current = self.fence_filters.get(&fence).cloned().unwrap_or_default();
+        let plain = w.plate_beside_row();
         let new_row = w.set_filter_row(true, None);
         // Rolled up it shows none of the icons that the filter leaves.
-        w.open_while_typed();
+        let opens = w.open_while_typed();
+        let plain = plain.filter(|(_, marked)| new_row || opens || *marked);
         filter_box::open(
             w.hwnd(),
-            (w.title_row_rect(), new_row),
+            (w.title_row_rect(), plain.map(|(at, _)| at)),
             fence,
             &current,
             &cue,

@@ -1648,8 +1648,10 @@ impl FenceWindow {
     }
 
     /// A rolled-up fence opens for a box that is typed in, as it does under the pointer: it
-    /// rolls up again once nothing is typed into it and the pointer is not on it.
-    pub fn open_while_typed(&self) {
+    /// rolls up again once nothing is typed into it and the pointer is not on it. Returns
+    /// whether it opens for that.
+    pub fn open_while_typed(&self) -> bool {
+        let mut opens = false;
         self.with_view(|v| {
             if !v.roll_target() || v.peeking || v.retired {
                 return;
@@ -1663,7 +1665,27 @@ impl FenceWindow {
             v.start_roll_anim(false);
             v.hover_opens();
             v.resume_peek_close();
+            opens = true;
         });
+        opens
+    }
+
+    /// Two points on the screen where the fence shows its bare plate, and whether the
+    /// keyboard's focus mark stands in its title row now. They are 3 DIPs in from the window's
+    /// edge on the title row's side, above that mark and above the first icon's, and far enough
+    /// from the corners for the largest (28 DIPs).
+    pub fn plate_beside_row(&self) -> Option<([(i32, i32); 2], bool)> {
+        let r = self.window.window_rect();
+        let view = self.view.borrow();
+        let v = view.as_ref()?;
+        let px = |dip: f32| (dip * v.scale()).round() as i32;
+        let y = if v.title_below() {
+            r.bottom - 1 - px(3.0)
+        } else {
+            r.top + px(3.0)
+        };
+        let points = [(r.left + px(18.0), y), (r.right - 1 - px(18.0), y)];
+        Some((points, v.title_focus()))
     }
 
     /// The fence-title rename popup opened / closed. While it is open a hover peek stays
