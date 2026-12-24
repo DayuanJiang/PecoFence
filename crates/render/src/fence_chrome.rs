@@ -550,6 +550,9 @@ pub const RAIL_ROW_INSET: f32 = 4.0;
 pub const RAIL_ROW_RIGHT: f32 = 6.0;
 pub const RAIL_BOTTOM: f32 = 44.0;
 pub const RAIL_COLLAPSED_BOTTOM: f32 = RAIL_TOP;
+/// The middle of the first tab of the column. What 筛选 has in the row beside the column stands
+/// on the same line.
+pub const RAIL_MIDDLE: f32 = RAIL_TOP + RAIL_ROW_H * 0.5;
 
 /// Title-row decorations of a single title: a folder portal's folder glyph before the title
 /// and, once the portal has navigated into a subfolder, an "up" button (the folder glyph itself,
@@ -3349,15 +3352,9 @@ impl FenceChrome {
 
     /// The tag in the row that 筛选 takes beside a left tab column `rail` DIPs wide
     /// (`filter_tag_fit`): that row has no chevron at its right end.
-    pub fn rail_tag_fit(
-        &self,
-        width: f32,
-        rail: f32,
-        title_h: f32,
-        tag: (&str, &str, &str),
-    ) -> Option<TagFit> {
+    pub fn rail_tag_fit(&self, width: f32, rail: f32, tag: (&str, &str, &str)) -> Option<TagFit> {
         let row = width - rail + TitleDeco::CHEVRON_W;
-        let mut fit = self.filter_tag_fit(row, title_h, tag, None)?;
+        let mut fit = self.filter_tag_fit(row, RAIL_MIDDLE * 2.0, tag, None)?;
         (fit.rect.left, fit.rect.right) = (fit.rect.left + rail, fit.rect.right + rail);
         Some(fit)
     }
@@ -3915,7 +3912,7 @@ impl FenceChrome {
             }
             // 筛选: its tag, in the row it has above the content beside the column.
             if let Some(tag) = filter_tag
-                && let Some(fit) = self.rail_tag_fit(width, style.tab_rail, title_h, tag)
+                && let Some(fit) = self.rail_tag_fit(width, style.tab_rail, tag)
             {
                 let open = 1.0 - roll_t.clamp(0.0, 1.0);
                 self.draw_filter_tag(session, theme, scale, &fit, tag, open)?;
@@ -10217,16 +10214,21 @@ mod tests {
         let chrome = FenceChrome::new().unwrap();
         for width in [200.0, 250.0, 560.0, 1200.0] {
             for rail in [96.0, 160.0] {
-                let Some(f) = chrome.rail_tag_fit(width, rail, 36.0, ("", "rep", "2 / 11")) else {
+                let Some(f) = chrome.rail_tag_fit(width, rail, ("", "rep", "2 / 11")) else {
                     assert!(width - rail < 80.0, "{width} with {rail}: no tag");
                     continue;
                 };
                 assert!(f.rect.left >= rail, "{width} with {rail}: {f:?}");
                 assert_eq!(f.rect.right, width - 6.0, "{width} with {rail}: {f:?}");
-                assert!(f.rect.top >= 0.0 && f.rect.bottom <= 36.0, "{f:?}");
+                let middle = (f.rect.top + f.rect.bottom) / 2.0;
+                assert_eq!(
+                    middle,
+                    RAIL_TOP + RAIL_ROW_H / 2.0,
+                    "the first tab's: {f:?}"
+                );
             }
         }
-        let whole = chrome.rail_tag_fit(560.0, 96.0, 36.0, ("", "rep", "2 / 11"));
+        let whole = chrome.rail_tag_fit(560.0, 96.0, ("", "rep", "2 / 11"));
         assert!(whole.unwrap().whole(("", "rep", "2 / 11")));
     }
 

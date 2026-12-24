@@ -514,7 +514,7 @@ impl FenceViewState {
         }
         if self.tabs_on_rail() {
             let width = self.chrome_panel.size_px().0 as f32 / self.scale();
-            return (self.chrome).rail_tag_fit(width, self.rail_w(), self.theme.title_height, tag);
+            return self.chrome.rail_tag_fit(width, self.rail_w(), tag);
         }
         // As drawn: before the view button's place and a locked fence's lock glyph's slot.
         let width = self.row_w_px() as f32 / self.scale() - self.laid_deco().end_w();

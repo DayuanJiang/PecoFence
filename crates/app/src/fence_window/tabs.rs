@@ -835,11 +835,20 @@ impl FenceViewState {
     /// title row for its box and its tag: beside a left tab column and with 「不显示」. Without
     /// one of its own the box lay over the first tab and the first icons.
     pub(super) fn filter_head_px(&self) -> i32 {
-        if self.filter_row() && (self.tabs_on_rail() || self.rowless()) {
+        if self.filter_row() && self.tabs_on_rail() {
+            self.rail_row_drop_px() + self.title_h_px()
+        } else if self.filter_row() && self.rowless() {
             self.title_h_px()
         } else {
             0
         }
+    }
+
+    /// How far under the window's top edge the title row that 筛选 has beside a left tab column
+    /// starts: the box, in its middle, stands on one line with the first tab (`RAIL_MIDDLE`).
+    pub(super) fn rail_row_drop_px(&self) -> i32 {
+        let middle = (pecofence_render::fence_chrome::RAIL_MIDDLE * self.scale()).round() as i32;
+        (middle - self.title_h_px() / 2).max(0)
     }
 
     /// The title row stands along the window's bottom edge and the content above it: a 向上展开

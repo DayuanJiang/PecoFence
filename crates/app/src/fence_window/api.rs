@@ -3905,7 +3905,8 @@ impl FenceWindow {
                 }
             }
             if v.tabs_on_rail() && !v.roll_target() {
-                r.left += v.content_x;
+                let drop = v.rail_row_drop_px();
+                (r.left, r.top, r.bottom) = (r.left + v.content_x, r.top + drop, r.bottom + drop);
             }
         }
         r
