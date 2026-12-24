@@ -21,7 +21,7 @@ impl App {
                 id: f.id,
                 folder: self.state.portal_path(f.id),
                 // A navigated portal's tab names the subfolder actually shown / dropped into.
-                title: self.state.display_title(f),
+                title: self.filter_title(f.id, self.state.display_title(f)),
                 color: (f.appearance.as_ref())
                     .and_then(|a| a.tab_rgb.or(a.tint_rgb))
                     .or(window_tint),

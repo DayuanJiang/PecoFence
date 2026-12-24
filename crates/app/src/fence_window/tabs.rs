@@ -820,13 +820,35 @@ impl FenceViewState {
 
     /// Height above the content now: `open_head_px`, and the title row of a fence without
     /// one while that row is out over the open fence (its title is being renamed, a fence is
-    /// dragged over it to merge): the content stands under it for that time.
+    /// dragged over it to merge, 筛选): the content stands under it for that time.
     pub(super) fn head_px(&self) -> i32 {
-        if self.rowless() && !self.roll_target() && self.title_visible_target() {
+        if self.roll_target() {
+            self.open_head_px()
+        } else if self.rowless() && self.title_visible_target() {
             self.title_h_px()
         } else {
-            self.open_head_px()
+            self.open_head_px() + self.filter_head_px()
         }
+    }
+
+    /// Height of the row that 筛选 takes above the content of the open fence where there is no
+    /// title row for its box and its tag: beside a left tab column and with 「不显示」. Without
+    /// one of its own the box lay over the first tab and the first icons.
+    pub(super) fn filter_head_px(&self) -> i32 {
+        if self.filter_row() && self.tabs_on_rail() {
+            self.rail_row_drop_px() + self.title_h_px()
+        } else if self.filter_row() && self.rowless() {
+            self.title_h_px()
+        } else {
+            0
+        }
+    }
+
+    /// How far under the window's top edge the title row that 筛选 has beside a left tab column
+    /// starts: the box, in its middle, stands on one line with the first tab (`RAIL_MIDDLE`).
+    pub(super) fn rail_row_drop_px(&self) -> i32 {
+        let middle = (pecofence_render::fence_chrome::RAIL_MIDDLE * self.scale()).round() as i32;
+        (middle - self.title_h_px() / 2).max(0)
     }
 
     /// The title row stands along the window's bottom edge and the content above it: a 向上展开
@@ -912,6 +934,7 @@ impl FenceViewState {
             rowless = self.rowless(),
             renaming = self.title_renaming,
             merge_hint = self.merge_hint,
+            filter = self.filter_row(),
             "content moves: the title row above it came or went"
         );
         if let Err(e) = self.layout_panels(w, h).and_then(|_| self.redraw()) {
@@ -1051,6 +1074,14 @@ impl FenceViewState {
                 self.style.title_size,
                 self.deco,
             );
+            // A filter that stays has its tag in the row; it carries the count.
+            let row = match self.filter_tag_ref() {
+                Some(tag) => {
+                    let end = self.deco.end_w() + count_or_view;
+                    self.chrome.row_with_tag(row, end, tag)
+                }
+                None => row,
+            };
             // The count shows only where the row keeps 64 DIPs for the name and 44 for the
             // chevron beside it (`header_count_width`).
             if count > 0.0 {

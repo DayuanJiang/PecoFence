@@ -273,6 +273,7 @@ impl FenceWindow {
             filter_active: false,
             filter_typed: false,
             filter_tag: None,
+            filter_box: false,
             refuses_drops: false,
             plugin_drop: None,
             label_w: 0.0,
@@ -1646,6 +1647,47 @@ impl FenceWindow {
         desktop::window_from_point(x, y) == hwnd
     }
 
+    /// A rolled-up fence opens for a box that is typed in, as it does under the pointer: it
+    /// rolls up again once nothing is typed into it and the pointer is not on it. Returns
+    /// whether it opens for that.
+    pub fn open_while_typed(&self) -> bool {
+        let mut opens = false;
+        self.with_view(|v| {
+            if !v.roll_target() || v.peeking || v.retired {
+                return;
+            }
+            tracing::info!(fence = %v.fence_id, "rolled-up fence opens for the box typed in");
+            v.peeking = true;
+            v.pointer_peek = false;
+            if v.expanded_h_px <= v.title_h_px() {
+                v.expanded_h_px = v.title_h_px() + (200.0 * v.scale()) as i32;
+            }
+            v.start_roll_anim(false);
+            v.hover_opens();
+            v.resume_peek_close();
+            opens = true;
+        });
+        opens
+    }
+
+    /// Two points on the screen where the fence shows its bare plate, and whether the
+    /// keyboard's focus mark stands in its title row now. They are 3 DIPs in from the window's
+    /// edge on the title row's side, above that mark and above the first icon's, and far enough
+    /// from the corners for the largest (28 DIPs).
+    pub fn plate_beside_row(&self) -> Option<([(i32, i32); 2], bool)> {
+        let r = self.window.window_rect();
+        let view = self.view.borrow();
+        let v = view.as_ref()?;
+        let px = |dip: f32| (dip * v.scale()).round() as i32;
+        let y = if v.title_below() {
+            r.bottom - 1 - px(3.0)
+        } else {
+            r.top + px(3.0)
+        };
+        let points = [(r.left + px(18.0), y), (r.right - 1 - px(18.0), y)];
+        Some((points, v.title_focus()))
+    }
+
     /// The fence-title rename popup opened / closed. While it is open a hover peek stays
     /// expanded (the popup is part of the fence); closing it restarts the close countdown.
     pub fn set_title_renaming(&self, on: bool) {
@@ -2123,14 +2165,22 @@ impl FenceWindow {
         self.with_view(|v| (v.filter_active, v.filter_typed) = (active, typed));
     }
 
-    /// 筛选: the tag in the title row (`tag`: the type, the text and the count; None: no tag).
-    pub fn set_filter_tag(&self, tag: Option<(String, String, String)>) {
+    /// 筛选: what stands in the title row for the fence shown: its box (`open`), or once that is
+    /// closed the tag of a filter that stays (`tag`: the type, the text and the count). A fence
+    /// without a title row gets one for them (`FenceViewState::filter_row`). Returns whether
+    /// its content moved for that.
+    pub fn set_filter_row(&self, open: bool, tag: Option<(String, String, String)>) -> bool {
+        let mut moved = false;
         self.with_view(|v| {
-            if v.filter_tag != tag {
-                v.filter_tag = tag;
+            if (v.filter_box, &v.filter_tag) != (open, &tag) {
+                (v.filter_box, v.filter_tag) = (open, tag);
+                let from = v.content_y;
+                v.sync_head();
+                moved = v.content_y != from;
                 let _ = v.redraw_chrome_only();
             }
         });
+        moved
     }
 
     /// 智能栅栏: the fence shown takes no drops (it shows a search).
@@ -3880,12 +3930,25 @@ impl FenceWindow {
         }
     }
 
-    /// The title row on the screen.
+    /// The title row on the screen, where the filter box opens; with the tabs in a left column
+    /// the row beside it, at the top of the content. In a fence that is opening: where that row
+    /// is once it is open.
     pub fn title_row_rect(&self) -> RECT {
         let mut r = self.window.window_rect();
         if let Some(v) = self.view.borrow().as_ref() {
             r.top += v.row_top_px();
             r.bottom = r.top + v.title_h_px();
+            if let Some((w, align)) = v.width_target_px().filter(|_| !v.roll_target()) {
+                if align == HorizontalAnchor::Right {
+                    r.left = r.right - w;
+                } else {
+                    r.right = r.left + w;
+                }
+            }
+            if v.tabs_on_rail() && !v.roll_target() {
+                let drop = v.rail_row_drop_px();
+                (r.left, r.top, r.bottom) = (r.left + v.content_x, r.top + drop, r.bottom + drop);
+            }
         }
         r
     }

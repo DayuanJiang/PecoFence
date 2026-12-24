@@ -1945,6 +1945,13 @@ impl App {
                 if let Some(w) = self.fences.get(&host) {
                     w.sync_tab_bar();
                 }
+                // A filter that stays has a tag beside the column and is in the caption of a
+                // tab in the strip.
+                let shown = self.state.active_tab_of(host);
+                if let Some(w) = self.fences.get(&host) {
+                    w.set_tabs(self.tab_views(host), shown);
+                }
+                self.sync_filter_view(shown);
                 self.apply_auto_height(host);
             }
         }

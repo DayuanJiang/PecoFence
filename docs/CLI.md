@@ -201,8 +201,8 @@ boxes and clickable rows, 12/14/18/24 DIPs; normal by default; other fences refu
 clock's text follows the size of its fence instead),
 `titleOnHover` default/hover/always/never (hover: the title row folds away until the pointer is over the
 fence; never: the open fence has no title row, its content starts at its top edge and that edge moves
-it; rolled up it is its title row, and a rename or a fence dragged onto its top brings the row for that
-time; a fence whose tabs run along the top keeps the row, which the pointer brings as with hover;
+it; rolled up it is its title row, and a rename, a filter (Ctrl+F or typing) or a fence dragged onto its
+top brings the row for that time; a fence whose tabs run along the top keeps the row, which the pointer brings as with hover;
 default follows `rollUp.titleOnHover`), `transparentOnHover` (a fence whose `opacity` is
 transparent stays transparent while the pointer is over it: no glass, rim or shadow, and a title
 row hidden by `titleOnHover` stays hidden, though it still moves the fence; off by default; no

@@ -319,6 +319,12 @@ fence-search       1   ec2    release instant-fence-search.ps1
 typing-filter-A    2   ec2    release typing-filter.ps1              --var Part=A
 typing-filter-B    2   ec2    release typing-filter.ps1              --var Part=B
 typing-filter-ime  1   ec2    release typing-filter.ps1              --var Part=C
+# 筛选 in a fence without a title row (tabs at the left, 显示标题栏 off): the box and the tag have a row of their own, the tabs stand still, the icons start under it; another tab, rolled up, details, 自动高度, opened upward, a narrow fence, more tabs than fit; the caption of a filtered tab along the top; what the command line does to the fence under its box.
+left-tabs-filter   4   ec2    release left-tabs-filter.ps1           --var Part=KTGCRX
+left-tabs-filter-150 5 resize release free-placement.ps1             --part KTCRX --steps left-tabs-filter.ps1 --var Scale=150
+left-tabs-filter-ime 1 ec2    release left-tabs-filter.ps1           --var Part=I
+# The name box of a fence and of an icon and a note's editor while the command line moves, rolls up, deletes or hides their fence: the box goes along, or ends with its text.
+typed-boxes-follow 2   ec2    release typed-boxes-follow.ps1
 smart-fallback     2   ec2    release smart-fallback.ps1
 smart-idle-log     1   ec2    release smart-idle-log.ps1
 smart-perf         1   ec2    release smart-perf.ps1

@@ -550,6 +550,9 @@ pub const RAIL_ROW_INSET: f32 = 4.0;
 pub const RAIL_ROW_RIGHT: f32 = 6.0;
 pub const RAIL_BOTTOM: f32 = 44.0;
 pub const RAIL_COLLAPSED_BOTTOM: f32 = RAIL_TOP;
+/// The middle of the first tab of the column. What 筛选 has in the row beside the column stands
+/// on the same line.
+pub const RAIL_MIDDLE: f32 = RAIL_TOP + RAIL_ROW_H * 0.5;
 
 /// Title-row decorations of a single title: a folder portal's folder glyph before the title
 /// and, once the portal has navigated into a subfolder, an "up" button (the folder glyph itself,
@@ -3347,6 +3350,32 @@ impl FenceChrome {
         .map(|(_, fit)| fit)
     }
 
+    /// The tag in the row that 筛选 takes beside a left tab column `rail` DIPs wide
+    /// (`filter_tag_fit`): that row has no chevron at its right end.
+    pub fn rail_tag_fit(&self, width: f32, rail: f32, tag: (&str, &str, &str)) -> Option<TagFit> {
+        let row = width - rail + TitleDeco::CHEVRON_W;
+        let mut fit = self.filter_tag_fit(row, RAIL_MIDDLE * 2.0, tag, None)?;
+        (fit.rect.left, fit.rect.right) = (fit.rect.left + rail, fit.rect.right + rail);
+        Some(fit)
+    }
+
+    /// How wide a title row `row` DIPs wide has to be to show all of the filter `tag` too
+    /// (`filter_tag_fit`); `end_w`: what stands between the tag and the chevron.
+    pub fn row_with_tag(
+        &self,
+        row: f32,
+        end_w: f32,
+        (kind, text, count): (&str, &str, &str),
+    ) -> f32 {
+        let count_w = match count {
+            "" => 0.0,
+            _ => 8.0 + crate::text::measure_width(count, &self.count_format),
+        };
+        let text_w = crate::text::measure_width(text, &self.tag_format);
+        let tag = 22.0 + TAG_CLEAR_W + self.tag_kind_w(kind) + text_w + count_w;
+        (row + tag + 6.0).max(tag / 0.6 + end_w).ceil() + 1.0
+    }
+
     /// The type chip's room in the tag (its gap after it included); 0 without a type.
     fn tag_kind_w(&self, kind: &str) -> f32 {
         if kind.is_empty() {
@@ -3362,15 +3391,10 @@ impl FenceChrome {
         session: &DrawingSession<'_>,
         theme: &Theme,
         scale: f32,
-        width: f32,
-        title_h: f32,
+        fit: &TagFit,
         tag: (&str, &str, &str),
-        title_count: Option<&str>,
         alpha: f32,
     ) -> Result<()> {
-        let Some(fit) = self.filter_tag_fit(width, title_h, tag, title_count) else {
-            return Ok(());
-        };
         let kind = if fit.kind { tag.0 } else { "" };
         let count = if fit.count { tag.2 } else { "" };
         let text = &fit.text;
@@ -3903,6 +3927,13 @@ impl FenceChrome {
                     session, &backdrop, theme, scale, opacity, style.tint, box_r, lock_a,
                 )?;
             }
+            // 筛选: its tag, in the row it has above the content beside the column.
+            if let Some(tag) = filter_tag
+                && let Some(fit) = self.rail_tag_fit(width, style.tab_rail, tag)
+            {
+                let open = 1.0 - roll_t.clamp(0.0, 1.0);
+                self.draw_filter_tag(session, theme, scale, &fit, tag, open)?;
+            }
             // The view button on the chevron's other side.
             if let Some(view) = state.view {
                 let open = 1.0 - roll_t.clamp(0.0, 1.0);
@@ -4357,17 +4388,10 @@ impl FenceChrome {
                     title_a,
                 )?;
             }
-            if let Some(tag) = filter_tag {
-                self.draw_filter_tag(
-                    session,
-                    theme,
-                    scale,
-                    width - end_w,
-                    title_h,
-                    tag,
-                    title_count,
-                    title_a,
-                )?;
+            if let Some(tag) = filter_tag
+                && let Some(fit) = self.filter_tag_fit(width - end_w, title_h, tag, title_count)
+            {
+                self.draw_filter_tag(session, theme, scale, &fit, tag, title_a)?;
             }
         }
         if count_a > 0.0
@@ -10198,6 +10222,56 @@ mod tests {
             with_capsule.rect.left >= TAG_LEFT_LIMIT && !with_capsule.kind,
             "{with_capsule:?}"
         );
+    }
+
+    /// A rolled title row as wide as its name (`rollUp.compactRolled`) has room for the tag.
+    #[test]
+    fn a_row_with_room_for_the_tag_shows_all_of_it_and_the_title() {
+        use pecofence_core::TitleAlign::Left;
+        let chrome = FenceChrome::new().unwrap();
+        for tag in [
+            ("", "rep", "2 / 11"),
+            ("类型：PDF", "季度报告", "3 / 40"),
+            ("", "a", ""),
+        ] {
+            for title in ["Work", "Files and documents"] {
+                let deco = TitleDeco::default();
+                let row = chrome.lone_title_width(title, None, 1, deco);
+                let w = chrome.row_with_tag(row, deco.end_w(), tag);
+                let fit = chrome
+                    .filter_tag_fit(w - deco.end_w(), 36.0, tag, None)
+                    .unwrap();
+                assert!(fit.whole(tag), "{title} {tag:?} at {w}: {fit:?}");
+                let (_, shown, _) =
+                    chrome.lone_title_place(title, None, Some(tag), 1, Left, w, deco, 0.0);
+                assert_eq!(shown, title, "{tag:?} at {w}");
+            }
+        }
+    }
+
+    /// Beside a left tab column the tag stands in the row above the content: right of the
+    /// column, and at the row's end, where a title row has its chevron.
+    #[test]
+    fn the_tag_beside_a_left_tab_column_stays_right_of_it() {
+        let chrome = FenceChrome::new().unwrap();
+        for width in [200.0, 250.0, 560.0, 1200.0] {
+            for rail in [96.0, 160.0] {
+                let Some(f) = chrome.rail_tag_fit(width, rail, ("", "rep", "2 / 11")) else {
+                    assert!(width - rail < 80.0, "{width} with {rail}: no tag");
+                    continue;
+                };
+                assert!(f.rect.left >= rail, "{width} with {rail}: {f:?}");
+                assert_eq!(f.rect.right, width - 6.0, "{width} with {rail}: {f:?}");
+                let middle = (f.rect.top + f.rect.bottom) / 2.0;
+                assert_eq!(
+                    middle,
+                    RAIL_TOP + RAIL_ROW_H / 2.0,
+                    "the first tab's: {f:?}"
+                );
+            }
+        }
+        let whole = chrome.rail_tag_fit(560.0, 96.0, ("", "rep", "2 / 11"));
+        assert!(whole.unwrap().whole(("", "rep", "2 / 11")));
     }
 
     /// At the minimum width a fence may be sized to, the title shows the start of its name:
