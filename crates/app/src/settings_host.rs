@@ -114,6 +114,7 @@ pub fn read_library_file_ahead() {
 /// (`read_library_file_ahead`: Settings opened in the first 3 s of a run, a web plugin fence
 /// there at the start). With the library in the process the ask only finds it.
 pub fn load_library() {
+    wait_for_last_browser();
     let started = std::time::Instant::now();
     let file = pecofence_platform::process::webview_library_file();
     // Beside the load, another thread has Windows read every page of the file: the ask runs
@@ -157,6 +158,38 @@ pub fn load_library() {
         loaded,
         program_read,
         "settings: WebView2 library loaded, and the browser's program file opened once, on a worker thread before the environment is asked for (not found or not loaded: the ask loads it on the UI thread, as before)"
+    );
+}
+
+/// On a worker thread, before the first WebView2 environment of a run: waits until the browser
+/// of the PecoFence that ended before has let go of its data folder. A browser ends about 0.2 s
+/// after its program, later on a busy PC, and while it is there WebView2 refuses one with other
+/// options (ERROR_INVALID_STATE): right after the update from 0.5.6, which had tracking
+/// prevention on, a web plugin's fence and Settings used up their tries at once and stayed
+/// without a page. The browser holds the file `lockfile` open for as long as it runs; one that
+/// was left by a power cut is held by nobody. A browser that never ends is not waited for
+/// longer than `LONGEST`.
+fn wait_for_last_browser() {
+    const LONGEST: std::time::Duration = std::time::Duration::from_secs(5);
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let lock = user_data_folder().join("EBWebView").join("lockfile");
+    let held = || {
+        let opened = std::fs::OpenOptions::new().write(true).open(&lock);
+        opened.is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+    };
+    if !held() {
+        return;
+    }
+    let started = std::time::Instant::now();
+    let mut there = true;
+    while there && started.elapsed() < LONGEST {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        there = held();
+    }
+    tracing::info!(
+        ms = started.elapsed().as_millis() as u64,
+        there,
+        "settings: the browser of the PecoFence before was still there; waited for its end before a new one is asked for (there: it stayed, a new one is asked for all the same)"
     );
 }
 
