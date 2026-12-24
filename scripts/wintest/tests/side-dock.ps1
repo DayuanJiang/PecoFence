@@ -719,6 +719,20 @@ if ($Part -match 'H') {
     [G]::MoveTo([int]($wa.Width / 2), $wa.Bottom - 40); Start-Sleep -Milliseconds 1300
   }
   Check 'H back at the first one both are where they were' ("$(At 工作) $(At 照片)" -eq $before) "$before then $(At 工作) $(At 照片)"
+  # PecoFence keeps for each resolution where a fence is and whether it is rolled up. Up to 2026-12-24 a fence docked at
+  # one resolution stood open beside its strip at another where it was open last, and one no longer docked came rolled up.
+  Case 'H docked at one resolution, not at another'
+  function Size($to) { Set-Content C:\pf\resize-want.txt $to -Encoding ASCII; for ($k = 0; $k -lt 150 -and (Test-Path C:\pf\resize-want.txt); $k++) { Start-Sleep -Seconds 1 }; Start-Sleep -Seconds 4; Away; $j = FenceGet 工作; $script:q = Rect (FWin 工作); $script:wa = WorkNow; return "$to $(At 工作) dock=$($j.dock) rolled=$($j.rolledUp)" }
+  $base = "$(S 1600)x$(S 900)@$Scale"
+  Pf fence set 照片 dock none | Out-Null; FreshWork; $open = At 工作
+  $n = Size '1280x720'
+  Check 'H no longer docked at one resolution, a fence is open at the other one too' ($n -match 'dock= rolled=False' -and ($q.R - $q.L) -eq [int]($FW / $Zoom) -and ($q.B - $q.T) -eq [int]($FH / $Zoom)) "before $open, then $n"
+  Pf fence unroll 工作 2>$null | Out-Null; Start-Sleep -Milliseconds 700
+  [void](Size $base); Dock 工作 right; $strip = At 工作
+  $n = Size '1280x720'
+  Check 'H docked at one resolution, it shows its strip at the other one too, where it was open' ($n -match 'dock=right rolled=True' -and $q.R -eq $wa.Right -and ($q.R - $q.L) -eq 20) "before $strip, then $n"
+  $n = Size $base
+  Check 'H and it is back where it was' ((At 工作) -eq $strip) "$n, before $strip"
 }
 
 Case 'end'
