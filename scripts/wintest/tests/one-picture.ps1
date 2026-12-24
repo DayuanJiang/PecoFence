@@ -4,7 +4,8 @@
 #   C  the same with a row as wide as its title
 #   B  a fence with 向上展开 was at its new place with its old height, without its title row
 #   R  a row as wide as its title at the right of the screen had its right end elsewhere
-#   T  such a row with 标题对齐 at 右 stood without its title before it opened in one step and after it rolled up
+#   T  such a row with 标题对齐 at 右 or 居中 stood without its title, or with the title elsewhere, before it opened in
+#      one step and after it rolled up
 # PECOFENCE_LATE_CHANGES holds every such change back until that long before a refresh, the moment at which it was
 # torn; dwm::clear_of_refresh then lets the refresh pass. Without that 2 to 20 of 24 rolls fail in each part, on
 # Windows Server 2025 with 0.3 ms and on Windows Server 2022 with 0.05 ms.
@@ -29,8 +30,8 @@ public static class Plate1 {
     }
     return s;
   }
-  // How many pixels of line y between x0 and x1 are dark: the letters on a light plate.
-  public static int Dark(Bitmap b, int y, int x0, int x1) { int n = 0; for (int x = x0; x <= x1; x++) { Color c = b.GetPixel(x, y); if (c.R + c.G + c.B < 3 * 100) n++; } return n; }
+  // The first column between x0 and x1 with a dark pixel in lines y0..y1, where the letters on a light plate begin; -1: none.
+  public static int Letters(Bitmap b, int y0, int y1, int x0, int x1) { for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) { Color c = b.GetPixel(x, y); if (c.R + c.G + c.B < 3 * 100) return x; } return -1; }
 }
 '@
 $AnimWas = [Anim]::Get(); [Anim]::Set($true)
@@ -106,22 +107,26 @@ if ($Part -match 'R') {
   PfQuit
 }
 if ($Part -match 'T') {
-  Case 'T a title-wide row whose title is at the right end of the open fence'
-  Fresh1
-  Pf settings set rollUp.rollSpeed instant | Out-Null; Pf settings set rollUp.compactRolled true | Out-Null; Pf settings set titleAlign right | Out-Null
-  Pf fence create --title 'Name1' --rect "$X,$Y,$W,300" | Out-Null; Pf fence set 'Name1' autoHeight false | Out-Null
-  Pf fence roll 'Name1' | Out-Null; Start-Sleep -Milliseconds 700
-  $r = Win 'Name1'; $rows = 0; $bare = @()
-  foreach ($n in 1..[int]$Rounds) { foreach ($act in 'unroll', 'roll') {
-    [Shown]::Start($X, $Y, $W, $r.B - $r.T); Pf fence $act 'Name1' | Out-Null; Start-Sleep -Milliseconds 500; [Shown]::Stop()
-    for ($i = 0; $i -lt [Shown]::Got.Count; $i++) {
-      # The row alone: the plate ends where the row does.
-      $b = [Shown]::Got[$i]; $c = $b.GetPixel($r.R - $r.L + 40, 5); if ($c.R + $c.G + $c.B -gt 420) { continue }
-      $rows++; $dark = 0; foreach ($y1 in 12..24) { $dark += [Plate1]::Dark($b, $y1, 8, $r.R - $r.L - 60) }
-      if ($dark -lt 20) { $bare += "$act $n at $([Shown]::Times[$i]) ms: $dark" }
-    }
-  } }
-  Check 'T: in every picture of the row its title is there' ($rows -ge [int]$Rounds -and $bare.Count -eq 0) "$rows pictures of the row, $($bare.Count) without the title: $(($bare | Select-Object -First 6) -join ', ')"
-  PfQuit
+  foreach ($kind in 'right', 'center', 'right, two tabs') {
+    Case "T a title-wide row, the open fence's title at the $kind"
+    Fresh1
+    Pf settings set rollUp.rollSpeed instant | Out-Null; Pf settings set rollUp.compactRolled true | Out-Null; Pf settings set titleAlign ($kind -split ',')[0] | Out-Null
+    Pf fence create --title 'Name1' --rect "$X,$Y,$W,300" | Out-Null; Pf fence set 'Name1' autoHeight false | Out-Null
+    if ($kind -match 'tabs') { Pf fence create --title 'Name2' --rect "$X,$($Y + 320),$W,200" | Out-Null; Pf fence merge 'Name2' --into 'Name1' | Out-Null; Start-Sleep -Milliseconds 900 }
+    Pf fence roll 'Name1' | Out-Null; Start-Sleep -Milliseconds 700
+    $r = @('Name1', 'Name2' | ForEach-Object { Win $_ } | Where-Object { $_.R -gt $_.L })[0]; $rows = @()
+    foreach ($n in 1..[int]$Rounds) { foreach ($act in 'unroll', 'roll') {
+      [Shown]::Start($X, $Y, $W, $r.B - $r.T); Pf fence $act 'Name1' | Out-Null; Start-Sleep -Milliseconds 500; [Shown]::Stop()
+      for ($i = 0; $i -lt [Shown]::Got.Count; $i++) {
+        # The row alone: the plate ends where the row does.
+        $b = [Shown]::Got[$i]; $c = $b.GetPixel($r.R - $r.L + 40, 5); if ($c.R + $c.G + $c.B -gt 420) { continue }
+        $rows += , @("$act $n", [Shown]::Times[$i], [Plate1]::Letters($b, 12, 24, 8, $r.R - $r.L - 60))
+      }
+    } }
+    $at = [int](@($rows | Group-Object { $_[2] } | Sort-Object Count -Descending)[0].Name)
+    $off = @($rows | Where-Object { [math]::Abs($_[2] - $at) -gt 3 })
+    Check "T: $kind, in every picture of the row its title is in its place" ($at -gt 0 -and $rows.Count -ge [int]$Rounds -and $off.Count -eq 0) "$($rows.Count) pictures of the row, its title begins at $at, elsewhere in $($off.Count) (-1: no title): $(($off | Select-Object -First 6 | ForEach-Object { "$($_[0]) at $($_[1]) ms: $($_[2])" }) -join ', ')"
+    PfQuit
+  }
 }
 [Anim]::Set($AnimWas)
