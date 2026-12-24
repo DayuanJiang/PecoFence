@@ -211,10 +211,10 @@ pub fn browser_answers(host: HWND, ms: u32) -> bool {
 }
 
 thread_local! {
-    /// The window whose browser gives no answer (`part_at_press`), and whether a press has
-    /// taken its input apart from the browser's.
-    static PARTED: std::cell::Cell<(HWND, bool)> =
-        const { std::cell::Cell::new((HWND(std::ptr::null_mut()), false)) };
+    /// The windows whose browser gives no answer (`part_at_press`), each with whether its input
+    /// was taken apart from the browser's. Each on its own: Windows counts, and joins the two
+    /// threads once for every window with one of the browser's inside.
+    static PARTED: std::cell::RefCell<Vec<(HWND, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
     static PRESS_HOOK: std::cell::Cell<HHOOK> =
         const { std::cell::Cell::new(HHOOK(std::ptr::null_mut())) };
 }
@@ -227,8 +227,11 @@ thread_local! {
 /// long (17 of 68 closes after touch input).
 pub fn part_at_press(host: HWND) {
     press_hook_off();
-    // (Still apart when another window of the browser was closed before this one.)
-    PARTED.set((host, PARTED.get().1));
+    PARTED.with_borrow_mut(|parted| {
+        if !parted.iter().any(|(h, _)| *h == host) {
+            parted.push((host, false));
+        }
+    });
     // SAFETY: a low-level hook needs no module handle.
     PRESS_HOOK.set(unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(part_proc), None, 0) });
 }
@@ -236,9 +239,17 @@ pub fn part_at_press(host: HWND) {
 /// The same before this thread takes the keyboard for a window of its own without a press (Peek
 /// from the command line). Nothing while the browser answers.
 pub fn part_now() {
-    let (host, parted) = PARTED.get();
-    if !parted && !PRESS_HOOK.get().0.is_null() {
-        PARTED.set((host, true));
+    if PRESS_HOOK.get().0.is_null() {
+        return;
+    }
+    let mut hosts = Vec::new();
+    PARTED.with_borrow_mut(|parted| {
+        for (host, apart) in parted.iter_mut().filter(|(_, apart)| !apart) {
+            *apart = true;
+            hosts.push(*host);
+        }
+    });
+    for host in hosts {
         join_input(host, false);
     }
 }
@@ -269,12 +280,17 @@ unsafe extern "system" fn part_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
 
 /// Joins the input again that a press took apart for `host`: keys do not reach the page without.
 /// `by` is the window it is joined with: `host` itself, or, when that one is gone, another one
-/// of the same browser. A window that is used again joins it whichever of the two was closed last.
+/// of the same browser (Windows took that one's apart with it), unless it is apart itself.
 pub fn join_again(host: HWND, by: HWND) {
-    press_hook_off();
-    let (last, parted) = PARTED.get();
-    if parted && (last == host || host == by) {
-        PARTED.set((HWND(std::ptr::null_mut()), false));
+    let (apart, waits) = PARTED.with_borrow_mut(|parted| {
+        let at = parted.iter().position(|(h, _)| *h == host);
+        let apart = at.is_some_and(|at| parted.swap_remove(at).1);
+        (apart && !parted.contains(&(by, true)), !parted.is_empty())
+    });
+    if !waits {
+        press_hook_off();
+    }
+    if apart {
         join_input(by, true);
     }
 }
