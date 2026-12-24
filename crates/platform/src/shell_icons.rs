@@ -639,13 +639,12 @@ fn toggle_within(
 /// PecoFence hides them): 自由摆放 starts from these places when it has no cells of its own.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DesktopIconPlaces {
-    /// The spacing of Windows' icon grid as Explorer reports it: one column, one row, in px of
-    /// the scale Explorer started at ([`Self::explorer_dpi`]).
-    pub spacing: (i32, i32),
-    /// The system DPI of Explorer's process (the scale it started at). After a scale change
-    /// Explorer keeps reporting the spacing in that scale until it restarts, while the icon
-    /// places follow the new scale (measured: 76 x 104 reported at 150 %, icons 114 x 156 apart).
-    pub explorer_dpi: Option<u32>,
+    /// The spacing of Windows' icon grid: one column, one row, in DIPs ([`grid_in_dips`]).
+    pub spacing: (f32, f32),
+    /// What it was worked out from, for the log: the spacing Explorer names (px), and the width of
+    /// an icon's cell in its list (px) with the DPI of the monitor the icon is on.
+    pub reported: (i32, i32),
+    pub cell: Option<(i32, u32)>,
     /// Windows' 「自动排列图标」 is on.
     pub auto_arrange: bool,
     /// Each icon's parsing name (a file path, or `::{CLSID}` for This PC, the Recycle Bin, ...)
@@ -658,24 +657,22 @@ const SWC_DESKTOP: i32 = 8;
 const SWFO_NEEDDISPATCH: i32 = 1;
 /// `IFolderView::ItemCount` / `Item`: every item of the view, not only the selected ones.
 const SVGIO_ALLVIEW: u32 = 2;
-windows_core::link!("user32.dll" "system" fn GetSystemDpiForProcess(hprocess: HANDLE) -> u32);
 
-/// The system DPI of the process that owns the desktop window (Explorer).
-fn explorer_system_dpi() -> Option<u32> {
-    let pid = crate::desktop::window_pid(crate::desktop::shell_window());
-    if pid == 0 {
-        return None;
-    }
-    // SAFETY: plain FFI calls; the handle is closed before returning.
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION as u32, false, pid);
-        if process.0.is_null() {
-            return None;
-        }
-        let dpi = GetSystemDpiForProcess(process);
-        let _ = CloseHandle(process);
-        (dpi > 0).then_some(dpi)
-    }
+/// The DPI of the monitor at a screen point.
+fn dpi_at((x, y): (i32, i32)) -> u32 {
+    let monitor = crate::monitors::query(crate::monitors::monitor_from_point(x, y));
+    monitor.map_or(96, |m| m.dpi.max(96))
+}
+
+/// The spacing of Windows' icon grid in DIPs. The one Explorer names (`reported`, px) can be that
+/// of a scale the monitor had before (measured on Windows 11 after a change of the scale alone:
+/// 76 x 104 named at 150 %, the icons 114 x 156 apart; 152 x 200 named at 125 %, 95 x 125 apart).
+/// The cell of an icon in Explorer's list is as wide as a column always: `cell` is that width
+/// (px) and the DPI of the icon's monitor. Without it `reported` counts, at `dpi`.
+fn grid_in_dips(reported: (i32, i32), cell: Option<(i32, u32)>, dpi: u32) -> (f32, f32) {
+    let (w, dpi) = cell.unwrap_or((reported.0, dpi));
+    let cx = w as f32 * 96.0 / dpi as f32;
+    (cx, reported.1 as f32 * cx / reported.0.max(1) as f32)
 }
 
 /// `GetSystemMetrics`: the top-left of all monitors together.
@@ -688,7 +685,7 @@ const SM_YVIRTUALSCREEN: i32 = 77;
 ///
 /// # Safety
 /// COM must be initialized on the calling thread (a worker thread: Explorer answers itself).
-unsafe fn desktop_view() -> Result<(IFolderView, POINT), (&'static str, String)> {
+unsafe fn desktop_view() -> Result<(IFolderView, POINT, HWND), (&'static str, String)> {
     use windows_core::Interface;
     // SAFETY: COM calls on interfaces this function owns; every result is checked.
     unsafe {
@@ -718,11 +715,12 @@ unsafe fn desktop_view() -> Result<(IFolderView, POINT), (&'static str, String)>
             x: GetSystemMetrics(SM_XVIRTUALSCREEN),
             y: GetSystemMetrics(SM_YVIRTUALSCREEN),
         };
+        let mut list = HWND::default();
         if let Some(host) = crate::desktop::resolve_icon_host(crate::desktop::detect_generation())
             && !host.def_view.0.is_null()
         {
             let class = to_wide("SysListView32");
-            let list = FindWindowExW(
+            list = FindWindowExW(
                 Some(host.def_view),
                 None,
                 PCWSTR(class.as_ptr()),
@@ -733,8 +731,29 @@ unsafe fn desktop_view() -> Result<(IFolderView, POINT), (&'static str, String)>
                 origin = at;
             }
         }
-        Ok((folder_view, origin))
+        Ok((folder_view, origin, list))
     }
+}
+
+/// [`DesktopIconPlaces`]' spacing, and the two numbers it is worked out from.
+fn read_spacing(
+    view: &IFolderView,
+    list: HWND,
+) -> Result<DesktopIconPlaces, (&'static str, String)> {
+    let mut named = POINT::default();
+    // SAFETY: a live view; the out-pointer is a local.
+    unsafe { view.GetSpacing(&mut named) }
+        .ok()
+        .map_err(|e| ("GetSpacing", e.to_string()))?;
+    let reported = (named.x, named.y);
+    let first = crate::focus::child_location(list, 1).filter(|r| r.width > 0);
+    let cell = first.map(|r| (r.width, dpi_at((r.x + r.width / 2, r.y + r.height / 2))));
+    Ok(DesktopIconPlaces {
+        spacing: grid_in_dips(reported, cell, dpi_at((0, 0))),
+        reported,
+        cell,
+        ..Default::default()
+    })
 }
 
 /// `IFolderView::SelectAndPositionItems`: select the item, take the selection from the
@@ -756,12 +775,8 @@ pub fn place_desktop_icons(
     // SAFETY: COM calls on interfaces this function owns; every result is checked, and every
     // item ID list the view hands out is freed once.
     unsafe {
-        let (folder_view, origin) = desktop_view()?;
-        let mut spacing = POINT::default();
-        folder_view
-            .GetSpacing(&mut spacing)
-            .ok()
-            .map_err(|e| ("GetSpacing", e.to_string()))?;
+        let (folder_view, origin, list) = desktop_view()?;
+        let spacing = read_spacing(&folder_view, list)?.spacing;
         let names = SHGetDesktopFolder().map_err(|e| ("desktop folder", e.to_string()))?;
         let count = folder_view
             .ItemCount(SVGIO_ALLVIEW)
@@ -784,9 +799,10 @@ pub fn place_desktop_icons(
             };
             if let Some((_, middle)) = wanted.iter().find(|(p, _)| p.eq_ignore_ascii_case(&path)) {
                 // The place's top-left, in the view's own coordinates.
+                let half = |dips: f32| (dips * dpi_at(*middle) as f32 / 192.0) as i32;
                 let at = POINT {
-                    x: middle.0 - spacing.x / 2 - origin.x,
-                    y: middle.1 - spacing.y / 2 - origin.y,
+                    x: middle.0 - half(spacing.0) - origin.x,
+                    y: middle.1 - half(spacing.1) - origin.y,
                 };
                 let others = if placed == 0 { SVSI_DESELECTOTHERS } else { 0 };
                 let item = pidl as LPCITEMIDLIST;
@@ -834,7 +850,7 @@ pub fn deselect_hidden_desktop_icons(def_view: HWND) {
             let _com = crate::com::MtaGuard::init();
             // SAFETY: COM calls on an interface this thread owns; every result is checked.
             let outcome = unsafe {
-                desktop_view().and_then(|(view, _)| {
+                desktop_view().and_then(|(view, ..)| {
                     let selected = view
                         .ItemCount(SVGIO_SELECTION)
                         .map_err(|e| ("ItemCount", e.to_string()))?;
@@ -876,12 +892,8 @@ pub fn desktop_icon_places() -> Result<DesktopIconPlaces, (&'static str, String)
     // SAFETY: COM calls on interfaces this function owns; every result is checked, and every
     // item ID list the view hands out is freed once.
     unsafe {
-        let (folder_view, origin) = desktop_view()?;
-        let mut spacing = POINT::default();
-        folder_view
-            .GetSpacing(&mut spacing)
-            .ok()
-            .map_err(|e| ("GetSpacing", e.to_string()))?;
+        let (folder_view, origin, list) = desktop_view()?;
+        let read = read_spacing(&folder_view, list)?;
         let auto_arrange = folder_view.GetAutoArrange() == S_OK;
         let names = SHGetDesktopFolder().map_err(|e| ("desktop folder", e.to_string()))?;
         let count = folder_view
@@ -910,10 +922,9 @@ pub fn desktop_icon_places() -> Result<DesktopIconPlaces, (&'static str, String)
             }
         }
         Ok(DesktopIconPlaces {
-            spacing: (spacing.x, spacing.y),
-            explorer_dpi: explorer_system_dpi(),
             auto_arrange,
             icons,
+            ..read
         })
     }
 }
@@ -921,6 +932,35 @@ pub fn desktop_icon_places() -> Result<DesktopIconPlaces, (&'static str, String)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Measured on Windows 11 (Server 2025) and Windows 10 (Server 2022): what Explorer names, the
+    /// width of an icon's cell, the monitor's DPI, and how far apart the icons stand there.
+    #[test]
+    fn the_icon_grid_is_the_one_the_icons_stand_on() {
+        for (named, cell, dpi, real) in [
+            // Windows 11, the scale alone from 100 to 150 %, and from 150 to 100 %.
+            ((76, 104), 114, 144, (114, 156)),
+            ((114, 153), 76, 96, (76, 102)),
+            // Its size too; then the scale alone back to 100 %, from 200 to 125 and to 150 %.
+            ((114, 153), 114, 144, (114, 153)),
+            ((112, 147), 74, 96, (75, 98)),
+            ((152, 200), 94, 120, (95, 125)),
+            ((152, 204), 114, 144, (114, 153)),
+            // Windows 10 names the new one always.
+            ((114, 159), 114, 144, (114, 159)),
+            ((76, 103), 76, 96, (76, 103)),
+        ] {
+            let (x, y) = grid_in_dips(named, Some((cell, dpi)), 96);
+            let px = |dips: f32| (dips * dpi as f32 / 96.0).round() as i32;
+            // Two px at most: 20 columns or rows on, still less than half a cell.
+            let off = ((px(x) - real.0).abs(), (px(y) - real.1).abs());
+            assert!(
+                off.0 <= 2 && off.1 <= 2,
+                "{named:?} {cell} {dpi}: {x} x {y}"
+            );
+        }
+        assert_eq!(grid_in_dips((114, 153), None, 144), (76.0, 102.0));
+    }
 
     #[test]
     fn the_point_of_a_handed_on_double_click_is_outside_the_icon_view() {

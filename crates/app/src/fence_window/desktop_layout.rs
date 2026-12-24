@@ -1256,25 +1256,6 @@ mod tests {
         assert_eq!(g.place(&[from_left, bin], &[])[0], (0, 0));
     }
 
-    /// After a scale change Explorer reports its spacing in the scale it started at (measured on
-    /// the test box): 76 x 104 at 150 % with icons 114 x 156 apart, 114 x 153 back at 100 %.
-    #[test]
-    fn windows_spacing_follows_the_monitor_scale() {
-        let at = |spacing, explorer_dpi| WindowsIconPlaces {
-            spacing,
-            explorer_dpi,
-            places: BTreeMap::new(),
-        };
-        assert_eq!(at((76, 104), Some(96)).spacing_at(1.5), (114, 156));
-        assert_eq!(at((114, 153), Some(144)).spacing_at(1.0), (76, 102));
-        assert_eq!(at((114, 156), Some(144)).spacing_at(1.5), (114, 156));
-        assert_eq!(
-            at((76, 102), None).spacing_at(1.5),
-            (76, 102),
-            "not known: as reported"
-        );
-    }
-
     #[test]
     fn windows_places_fill_the_grid_without_stacking_icons() {
         let g = free_grid(&[]);

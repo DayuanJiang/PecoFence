@@ -93,25 +93,18 @@ pub struct DesktopArea {
 /// Windows' own desktop icons, as Explorer's desktop view had them when PecoFence read it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowsIconPlaces {
-    /// The spacing of Windows' icon grid as Explorer reports it (px at `explorer_dpi`).
-    pub spacing: (i32, i32),
-    /// The scale Explorer started at, which its reported spacing stays in.
-    pub explorer_dpi: Option<u32>,
+    /// The spacing of Windows' icon grid in DIPs.
+    pub spacing: (f32, f32),
     /// The top-left of each icon's place on Windows' desktop (screen px).
     pub places: BTreeMap<ItemId, (i32, i32)>,
 }
 
 impl WindowsIconPlaces {
-    /// Windows' grid spacing in px on a monitor at `scale` (its DPI / 96): Explorer reports it
-    /// in the scale it started at, while the icons stand at the monitor's scale.
+    /// Windows' grid spacing in px on a monitor at `scale` (its DPI / 96).
     pub fn spacing_at(&self, scale: f32) -> (i32, i32) {
-        let k = self
-            .explorer_dpi
-            .filter(|d| *d > 0)
-            .map_or(1.0, |d| scale * 96.0 / d as f32);
         (
-            (self.spacing.0 as f32 * k).round() as i32,
-            (self.spacing.1 as f32 * k).round() as i32,
+            (self.spacing.0 * scale).round() as i32,
+            (self.spacing.1 * scale).round() as i32,
         )
     }
 }
