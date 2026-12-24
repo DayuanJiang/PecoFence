@@ -231,9 +231,16 @@ impl WebEnvironment {
         }
         // The web plugins' pages (`web_plugin::SCHEME`): a scheme of the app's own never goes to
         // the network, so a system proxy does not hear which plugins the user has.
+        //
+        // No tracking prevention: every page is PecoFence's own or a web plugin's, which frames
+        // no site and reaches only the hosts it declares (`web_plugin`'s CSP). With it the
+        // browser waits for Edge's lists of trackers while it makes a plugin's profile, on its
+        // main thread; in 24 of 190 starts (WebView2 158) nothing read them, and it gave no
+        // answer for the 5 s that wait may take (`hangwatch::watch_browser`).
         let options = EnvironmentOptions::new()
             .user_data_folder(user_data.to_string_lossy().to_string())
             .additional_browser_arguments(args)
+            .without_tracking_prevention()
             .custom_scheme(
                 crate::web_plugin::SCHEME,
                 &[&format!("{}://*", crate::web_plugin::SCHEME)],

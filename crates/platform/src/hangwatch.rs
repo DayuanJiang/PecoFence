@@ -331,13 +331,14 @@ fn browser_window(pid: u32) -> Option<HWND> {
 /// is left alone, however long it gives no answer.
 ///
 /// With such a window open and the browser's window not inside it yet, the UI thread
-/// answering, nothing waits either, and the browser gets twice as long. A browser asked
-/// right after another PecoFence ended can give no answer for about five seconds and then
-/// go on by itself (21 such starts on the test boxes, each silent for five checks; why is
-/// not known). Ended in its fifth second because Settings had just been opened, one had a
-/// successor that was as silent while WebView2's library made its window a child of
-/// Settings (`SetWindowLongPtrW` of the style, which Windows sends to the browser's
-/// thread), and the UI thread stood there for 5.1 s.
+/// answering, nothing waits either, and the browser gets twice as long. A browser that made a
+/// web plugin's profile gave no answer for five seconds in about every eighth start and then
+/// went on by itself: its main thread waited for Edge's lists of trackers, which nothing read
+/// (the environment is made without tracking prevention since, `settings_host`; a WebView2
+/// that waits for something else may come). Ended in its fifth second because Settings had
+/// just been opened, one had a successor that was as silent while WebView2's library made its
+/// window a child of Settings (`SetWindowLongPtrW` of the style, which Windows sends to the
+/// browser's thread), and the UI thread stood there for 5.1 s.
 fn watch_browser(ui: HWND, thread: u32, stack: (u64, u64)) {
     windows_core::link!("kernel32.dll" "system" fn TerminateProcess(process: HANDLE, code: u32) -> windows_core::BOOL);
     let (mut silent, mut pid, mut window) = (0u32, 0u32, HWND::default());

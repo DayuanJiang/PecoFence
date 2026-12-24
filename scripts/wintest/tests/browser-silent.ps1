@@ -15,8 +15,8 @@
 #       actions none close reopen (closed and opened again half a second later) minimize menu clickpage delete quit
 #   --var Hold=45000   another hold for the rounds whose hold is 10 s or more
 # A browser that gives no answer while Settings shows its frame and the browser's window is not inside it yet,
-# the UI thread answering, gets twice as long (nine seconds): nothing waits for it. A browser asked right after
-# another PecoFence ended can be that silent for about five seconds by itself; ended in its fifth second, one
+# the UI thread answering, gets twice as long (nine seconds): nothing waits for it. A browser that made a web
+# plugin's profile could be that silent for five seconds by itself (web-start-wait.ps1); ended in its fifth second, one
 # had a successor that was as silent while WebView2's library made its window a child of Settings, and the UI
 # thread stood 5.1 s (round 2026-12-18, plugin-local-load on a test box). The three rounds with a hold of 6 s at
 # the setup stage are that start: the browser's window gets inside Settings 250 to 350 ms after the browser
