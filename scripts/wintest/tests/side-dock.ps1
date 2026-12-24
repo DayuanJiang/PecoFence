@@ -476,7 +476,8 @@ if ($Part -match 'K') {
   Pf settings set rollUp.dockWaitMs 400 | Out-Null; Start-Sleep -Milliseconds 500
   Case 'K presses at the edge'
   $fg = [L]::GetForegroundWindow()
-  [G]::Click([int]($work.Right / 2), $work.Bottom + (S 10)); Start-Sleep -Milliseconds 500
+  # A free place of the taskbar: in its middle Windows 11 has its buttons, and Task View (over the screen) took the click at the edge.
+  [G]::Click($work.Right - (S 400), $work.Bottom + (S 10)); Start-Sleep -Milliseconds 500
   [G]::MoveTo((S 300), $y); Start-Sleep -Milliseconds 200; [G]::MoveTo(0, $y); Start-Sleep -Milliseconds 80; MDown; Nap 40; MUp; Start-Sleep -Milliseconds 1100
   Check 'K a click at the edge is the window''s, and opens nothing' ([L]::GetForegroundWindow() -eq $fg -and (At 工作) -match '^0,') "front $([L]::GetForegroundWindow()), the window $fg, $(At 工作)"
   [G]::MoveTo((S 500), (S 500)); Start-Sleep -Milliseconds 200; MDown; Glide (S 500) (S 500) 0 $y 10 14; Start-Sleep -Milliseconds 1200; $held = At 工作; MUp; Start-Sleep -Milliseconds 300
