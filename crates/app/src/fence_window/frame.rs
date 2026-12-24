@@ -156,7 +156,14 @@ impl FrameHandle {
             // The glide's clock starts with its first frame: what the caller did after asking
             // for it (an import saves and repaints first) does not eat the motion.
             g.begin(now);
-            Some(g.at(now))
+            let (at, goal) = (g.at(now), g.to);
+            // A roll that moves the same edges began meanwhile: it starts from the goal
+            // (`start_glide` does not begin during one).
+            Some(if v.roll_moves_place() {
+                (goal, true)
+            } else {
+                at
+            })
         }) else {
             return (false, false);
         };
@@ -465,7 +472,7 @@ impl FrameHandle {
     pub fn land(&self, rolled_at_end: Option<bool>) {
         let hwnd = self.hwnd();
         // Phase 3: final geometry — lay the frozen content out once and rasterise everything.
-        let (queue, behavior, own_drag) = {
+        let (queue, behavior, own_drag, goal) = {
             let mut guard = self.view.borrow_mut();
             let Some(v) = guard.as_mut() else {
                 return;
@@ -502,7 +509,7 @@ impl FrameHandle {
                 // The title row it shrank to is no longer under the pointer (rolled up from
                 // its menu, or with the pointer over the content): nothing to wait for.
                 if rolled && v.peek_blocked && !v.pointer_in_rect() {
-                    v.lift_peek_block("the rolled fence is not under the pointer");
+                    v.pointer_off("the rolled fence is not under the pointer");
                 }
                 // The pointer left while it rolled up at its full width (`compact_hold`).
                 if rolled && !v.compact_hold && v.compacts() && !v.compact_collapsed {
@@ -545,7 +552,8 @@ impl FrameHandle {
             let own_drag = v.remote_drag.as_ref().is_some_and(|d| {
                 d.hwnd == hwnd && matches!(d.origin, super::tabs::WindowDragOrigin::Caption { .. })
             });
-            (v.queue.clone(), v.behavior.clone(), own_drag)
+            let goal = v.glide.as_ref().map(|g| g.to);
+            (v.queue.clone(), v.behavior.clone(), own_drag, goal)
         };
         // Landed while its title is being dragged: the drag's end records where the fence
         // rests. Recorded here, the place it was passing became a step of Ctrl+Z, also for a
@@ -560,6 +568,22 @@ impl FrameHandle {
             tracing::debug!(fence = %self.id, "roll landed during a title drag: bounds wait for its end");
             return;
         }
-        queue_bounds_changed(&queue, &behavior, self.id, hwnd);
+        // On its way to another place (Ctrl+Z, a drop on another fence): it rests there. Saved
+        // where it was passing, the place was the user's newest move for the app, and a row at the
+        // right of its fence came back at the left.
+        let mut rect = window::window_rect(hwnd);
+        if let Some((x, y)) = goal {
+            rect = RECT {
+                left: x,
+                top: y,
+                right: x + rect.right - rect.left,
+                bottom: y + rect.bottom - rect.top,
+            };
+        }
+        let rect = behavior.resting_rect(hwnd, rect);
+        queue.push(Command::FenceBoundsChanged {
+            fence: self.id,
+            rect,
+        });
     }
 }

@@ -37,6 +37,8 @@ tabs-compact       2   ec2    release tabs-column-compact.ps1
 compact-side-A     3   ec2    release gh344-compact-side.ps1         --var Part=A
 compact-side-B     3   ec2    release gh344-compact-side.ps1         --var Part=B
 compact-side-C     2   ec2    release gh344-compact-side.ps1         --var Part=C
+compact-side-fast  2   ec2    release gh344-compact-side.ps1         --var Part=C --var Speed=fast
+compact-side-instant 2 ec2    release gh344-compact-side.ps1         --var Part=C --var Speed=instant
 # D: the right end of such a fence in every frame on the screen while it rolls up and opens, also with the first six pictures left out (the picture stands on the window's right edge).
 compact-side-D     2   ec2    release gh344-compact-side.ps1         --var Part=D
 compact-side-150   4   resize release free-placement.ps1             --part A --steps gh344-compact-side.ps1 --var Scale=150
@@ -177,6 +179,9 @@ rolled-AB          4   ec2    release rolled-fences.ps1              --var Part=
 rolled-CD          3   ec2    release rolled-fences.ps1              --var Part=CD
 # Stress round 2026-11-27 (拖动栅栏换位置, 点击收起或展开栅栏): one part per finding, see the file's header.
 stress-fence       7   ec2    release stress-fence.ps1
+# The arrow clicked twice under a resting pointer and Ctrl+Z while a fence opens, at the default speed (快) and at 瞬间: the roll-up is over before the fences around it have moved, the opening before the fence is back at its place.
+stress-fence-fast  2   ec2    release stress-fence.ps1               --var Part=c03c04 --var Speed=fast
+stress-fence-instant 2 ec2    release stress-fence.ps1               --var Part=c03c04 --var Speed=instant
 # Native resize hit tests stay off during expansion and return when the fence lands.
 roll-resize-hit    1   ec2    release roll-resize-hit.ps1
 # The real mouse: a hover peek after its top edge was dragged (#262), a press while it opens.

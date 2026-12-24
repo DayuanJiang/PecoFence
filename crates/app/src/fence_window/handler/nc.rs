@@ -373,7 +373,7 @@ pub(super) fn on_ncmouseleave(
         }
         if !inside {
             v.set_mouse_inside(false);
-            v.lift_peek_block("the pointer left the title row");
+            v.pointer_off("the pointer left the title row");
         }
         // Off the Task View glyph's or the filter tag's caption spot: its infotip goes
         // (WM_MOUSEMOVE decides over the client area).
@@ -850,6 +850,7 @@ pub(super) fn on_move(h: &HandlerCtx, hwnd: HWND, _wparam: usize, _lparam: isize
     let mut docked = false;
     if let Some(v) = guard.as_mut() {
         docked = v.dock.is_some() && v.dragged();
+        v.moved_at = Some(Instant::now());
         if h.behavior.defer_backdrop.get() {
             // Moved by a title drag on a mouse move: the next frame redraws the backdrop.
             v.backdrop_stale = true;

@@ -5,6 +5,7 @@
 # dragged, C the other ways a row gets its place (name, switch, command line, undo, tabs on the left,
 # restart), D the frames on the screen of a fence at the right that rolls up and opens. Default: all.
 #   --var Scale=150   at 150 %, run by tests/free-placement.sh --part A --steps gh344-compact-side.ps1
+#   --var Speed=fast  (or instant) at another 展开动画快慢: part C has a run at each
 if (-not $Part) { $Part = 'ABCD' }
 if (-not $Scale) { $Scale = 100 }
 $Fac = [int]$Scale / 100
@@ -70,7 +71,7 @@ function Fresh() {
   ClearFences | Out-Null
   Pf settings set rollUp.compactRolled true | Out-Null
   # 普通: the steps look at a fence on its way, and it is there for twice as long as with 快, the default.
-  Pf settings set rollUp.rollSpeed normal | Out-Null
+  Pf settings set rollUp.rollSpeed $(if ($Speed) { $Speed } else { 'normal' }) | Out-Null
   Start-Sleep -Milliseconds 400
 }
 

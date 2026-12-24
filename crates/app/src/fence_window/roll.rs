@@ -757,6 +757,14 @@ impl FenceViewState {
         self.roll_anim.is_some() || self.height_anim.is_some()
     }
 
+    /// A roll or height animation sets the window's left or top edge at every step: a row at the
+    /// right opens or closes, or a fence with its title row at the bottom.
+    pub(super) fn roll_moves_place(&self) -> bool {
+        let width = self.roll_anim.as_ref().and_then(|a| a.width);
+        width.is_some_and(|w| w.align != HorizontalAnchor::Left)
+            || (self.height_animating() && self.anim_upward)
+    }
+
     /// A name, a note or a filter is being typed in the fence, which stays open meanwhile.
     pub(super) fn typed_into(&self) -> bool {
         self.renaming.is_some()
@@ -1412,11 +1420,45 @@ impl FenceViewState {
         }
     }
 
+    /// The window goes from under the pointer by itself: it rolls up, or it slides back as the
+    /// fence that pushed it does (a step in every frame; a tenth of a second covers slow ones).
+    /// A docked fence is pushed by none.
+    fn slides(&self) -> bool {
+        self.dock.is_none()
+            && (self.roll_anim.is_some()
+                || (self.moved_at).is_some_and(|t| t.elapsed() < Duration::from_millis(100)))
+    }
+
+    /// The pointer is off the fence. While the window slides that may be the window's doing: a row
+    /// at the bottom of the screen, rolled up by its arrow in 83 ms, came back under the resting
+    /// pointer 0.1 s later, and the hover peek opened it again.
+    pub(super) fn pointer_off(&mut self, reason: &'static str) {
+        if self.peek_blocked && self.slides() {
+            self.left_sliding = true;
+            tracing::debug!(fence = %self.fence_id, reason, "the fence slides: hover peek stays blocked until the pointer comes to it at rest");
+            self.end_compact_hold(reason);
+        } else {
+            self.lift_peek_block(reason);
+        }
+    }
+
+    /// The pointer comes to the fence: from elsewhere, or the window slid back under it.
+    pub(super) fn pointer_on(&mut self) {
+        if self.left_sliding && !self.slides() {
+            self.lift_peek_block("the pointer came back to the fence at rest");
+        }
+    }
+
     /// The pointer has left the fence (or the fence opens): a hover peek may start again.
     pub(super) fn lift_peek_block(&mut self, reason: &'static str) {
+        self.left_sliding = false;
         if std::mem::take(&mut self.peek_blocked) {
             tracing::debug!(fence = %self.fence_id, reason, "hover peek allowed again");
         }
+        self.end_compact_hold(reason);
+    }
+
+    fn end_compact_hold(&mut self, reason: &'static str) {
         // The row that kept its width under the pointer narrows now (at once, as when its
         // name changes; a roll still in flight does it when it lands).
         if std::mem::take(&mut self.compact_hold) && self.compacts() {

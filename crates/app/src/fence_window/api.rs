@@ -475,6 +475,8 @@ impl FenceWindow {
             pointer_peek: false,
             hover_raised: false,
             peek_blocked: false,
+            left_sliding: false,
+            moved_at: None,
             peek_arrow_at: None,
             arrow_click_at: None,
             capped_h_px: None,
@@ -2888,6 +2890,7 @@ impl FenceWindow {
             // resting pointer as a move on it. That must not start a hover peek.
             if rolled {
                 v.peek_blocked = v.pointer_in_rect();
+                v.left_sliding = false;
                 // 收起时缩到标题的宽度, rolled up by a press on the title row (the arrow, a
                 // double-click): the row keeps its width until the pointer leaves it. Narrowed
                 // at once, the arrow went from under the pointer, and the click that should
@@ -3213,8 +3216,8 @@ impl FenceWindow {
     /// Moves the window to `to` with a glide from where it is now (167 ms, decelerate): a
     /// fence let go a little over another one arrives at its free spot instead of jumping
     /// there. False when the caller should place it at once: animations off, a hidden window,
-    /// another size, 2 px or less to go, or a roll that moves its left edge at every step (a row at
-    /// the right opens or closes): both would set where the window is.
+    /// another size, 2 px or less to go, or a roll that moves its left or top edge at every step
+    /// (`roll_moves_place`): both would set where the window is.
     pub fn glide_to(&self, to: RECT) -> bool {
         self.end_zoom();
         self.start_glide(to, motion::FAST, Curve::Decelerate, true)
@@ -3228,12 +3231,10 @@ impl FenceWindow {
             r.right - r.left == to.right - to.left && r.bottom - r.top == to.bottom - to.top;
         let far = (to.left - r.left).abs() > 2 || (to.top - r.top).abs() > 2;
         self.view.borrow_mut().as_mut().is_some_and(|v| {
-            let left_moves = (v.roll_anim.as_ref())
-                .and_then(|a| a.width)
-                .is_some_and(|w| w.align != HorizontalAnchor::Left);
+            let roll_moves = v.roll_moves_place();
             let glide = same_size
                 && far
-                && !left_moves
+                && !roll_moves
                 && v.motion.enabled()
                 && !v.retired
                 && desktop::is_visible(hwnd);
@@ -3242,7 +3243,7 @@ impl FenceWindow {
                 from = ?(r.left, r.top),
                 to = ?(to.left, to.top),
                 same_size,
-                left_moves,
+                roll_moves,
                 glide,
                 by_user = notify,
                 "fence goes to its landing place"

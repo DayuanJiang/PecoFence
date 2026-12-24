@@ -744,6 +744,9 @@ impl FenceViewState {
         if !self.mouse_inside && self.peeking && self.pointer_peek {
             self.queue.push(Command::ResumeHoverFront(self.hwnd));
         }
+        if !self.mouse_inside {
+            self.pointer_on();
+        }
         self.set_mouse_inside(true);
     }
 
