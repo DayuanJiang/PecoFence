@@ -70,11 +70,14 @@ function OpenEditor() { $n = LogCount; $m = TrayMenu; MenuPick '^New smart fence
 function Stood($n) { $z = @(LogSince $n 'UI thread responding again' | ForEach-Object { if ($_ -match ' ms=(\d+)') { [int]$Matches[1] } }); return [int](($z | Measure-Object -Maximum).Maximum) }
 function Gone($h, $ms) { $sw = [Diagnostics.Stopwatch]::StartNew(); while ($sw.ElapsedMilliseconds -lt $ms -and [Sc]::State($h) -ne 'gone') { Start-Sleep -Milliseconds 30 }; return ([Sc]::State($h) -eq 'gone') }
 
+# The clicks go to the first icon of Programs. Windows Server 2022 has no shortcut on its desktop.
+if (-not (Get-ChildItem "$env:PUBLIC\Desktop\*.lnk", "$PfDesk\*.lnk" -ErrorAction SilentlyContinue)) { DeskLink 'Notepad.lnk' | Out-Null }
 PfStart -Lang ''; Start-Sleep -Seconds 5
 Pf settings set featureTips false | Out-Null
 $id = @(Get-Process pecofence)[0].Id
 # The menu once before, so that its helper is warm.
 [G]::RClick(1392, 84); Log "the menu of an icon with no window open: after $([Sc]::Menu($id, 6000)) ms"; CloseMenus; [G]::MoveTo(1100, 780)
+Check 'the menu is an icon''s, not that of the empty fence' (@(LogSince 0 'fence menu built').Count -eq 0) "lines 'fence menu built': $(@(LogSince 0 'fence menu built').Count)"
 
 if ($Part -match 'A') {
   foreach ($how in 'close', 'close, a click on the desktop', 'close, a click on the taskbar', 'minimize') {
