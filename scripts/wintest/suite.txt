@@ -324,7 +324,7 @@ left-tabs-filter   4   ec2    release left-tabs-filter.ps1           --var Part=
 left-tabs-filter-150 5 resize release free-placement.ps1             --part KTCRX --steps left-tabs-filter.ps1 --var Scale=150
 left-tabs-filter-ime 1 ec2    release left-tabs-filter.ps1           --var Part=I
 # The name box of a fence and of an icon and a note's editor while the command line moves, rolls up, deletes or hides their fence: the box goes along, or ends with its text.
-typed-boxes-follow 2   ec2    release typed-boxes-follow.ps1
+typed-boxes-follow 3   ec2    release typed-boxes-follow.ps1
 smart-fallback     2   ec2    release smart-fallback.ps1
 smart-idle-log     1   ec2    release smart-idle-log.ps1
 smart-perf         1   ec2    release smart-perf.ps1
@@ -1123,6 +1123,8 @@ title-bottom-150   4   resize release free-placement.ps1             --part A --
 # 展开动画快慢 (feedback #280): at 快 (the default) and 普通 a fence opens in 167 and 333 ms and rolls up in half of that, at 瞬间 in one step, timed in the app's log: under the pointer, by a click on the title and on the arrow, by the command line, with tabs and with 向上展开; the wait before a hover opens it stays the same; the fence below keeps its gap on the way, at 瞬间 it is at its place at once and no picture is on the way; with Windows' animation effects off it is open at once.
 roll-speed         3   ec2    release roll-speed.ps1
 roll-speed-150     4   resize release free-placement.ps1             --part DTNIO --steps roll-speed.ps1 --var Scale=150
+# What changes together is on screen in one picture, read from the pictures Windows really showed, while every change is made to begin right before a refresh: a fence that opens in one step and the fence it pushes, the same with a row as wide as its title, a fence whose title row stays at the bottom, and a title-wide row at the right of the screen.
+one-picture        4   ec2    release one-picture.ps1
 # Feedback #377: 为空时自动隐藏 on a group of tabs. The group's window goes while every tab is empty and has the option and is back where it stood, with every tab, with the first icon; a tab without the option keeps it; a fence of its own as before. 3 of the 17 checks fail on 0.5.6.
 empty-tab-group    1   ec2    release fb377-empty-tab-group.ps1
 # Feedback #384: the Store edition and a program that asks for administrator rights together with uiAccess (Lenovo Legion Toolkit 2.36 and later), which Windows refuses to a process with a package identity: its box "The request is not supported". Three signed test programs (both, administrator rights only, uiAccess only) are opened from a fence of the build under test, run as a Store package; the one that asks for both is opened by Explorer's own process, and 以管理员身份运行 of the two with uiAccess goes the same way. Manual: the Store rig first (assets/store-drive-rig.ps1), and pf an administrator whom UAC does not ask (uac.sh admin-on). 6 of the 17 checks fail on 0.5.6.

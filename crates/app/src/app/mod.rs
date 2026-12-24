@@ -635,9 +635,9 @@ pub struct App {
     portal_watchers: HashMap<FenceId, (PathBuf, DirWatcher)>,
     /// 智能栅栏: each smart fence's last run and folder watcher.
     smart: smart::SmartState,
-    /// The fence under the open name box or note's editor, and where it was after the last
-    /// batch of commands (`settle_typed_boxes`).
-    box_over: Option<(FenceId, RECT)>,
+    /// What the open name box or note's editor stood on after the last batch of commands
+    /// (`settle_typed_boxes`).
+    box_over: Option<boxes::Seat>,
     /// 筛选: the text each filtered fence is filtered by (runtime only).
     fence_filters: HashMap<FenceId, String>,
     /// The fence whose filter was typed into it without Ctrl+F: that one goes when the user

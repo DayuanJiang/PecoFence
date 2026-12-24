@@ -348,6 +348,40 @@ impl FenceViewState {
         self.update_shadow();
     }
 
+    /// Where the title, or the first tab, starts (px) in a title row `w` px wide of the fence as
+    /// it is now, rolled up or open. (A left tab column stands at the left end of both.)
+    fn title_x_in(&self, w: i32) -> f32 {
+        if self.tabs_on_rail() {
+            return 0.0;
+        }
+        let scrolled = self.tab_scroll.get();
+        self.row_w_for.set(Some(w));
+        let x = if self.title_row_strip() {
+            self.tab_rects().first().map_or(0.0, |(x, _)| *x)
+        } else {
+            self.lone_title_text_span().0
+        };
+        self.row_w_for.set(None);
+        self.tab_scroll.set(scrolled);
+        x * self.scale()
+    }
+
+    /// Without an animation the picture of the open fence, `w` x `h`, can show for a moment in
+    /// the window of the row, which is narrower with `rollUp.compactRolled`: before the window
+    /// grows (`draw_ahead`), and after it shrank until the row is drawn. Its title stands where
+    /// the row's does then, wherever 标题对齐 puts it.
+    fn glue_title(&self, w: i32, h: i32) -> Result<()> {
+        let at = self.title_moves.get();
+        // Anew at the window's next size (`update_shape_clip`), where it is the same place.
+        self.root_anchor.set((Some(-1), None));
+        let keeps_bottom = self.row_bottom || self.anim_upward;
+        self.motion.anchor_at(
+            &self.root,
+            Some((at, w as f32)),
+            keeps_bottom.then_some(h as f32),
+        )
+    }
+
     /// The chrome's picture and the clip for window rect `r`, which the window gets in the next
     /// frame (`FrameHandle::draws_ahead`). What lies outside the window does not show yet.
     pub(super) fn draw_ahead(&mut self, r: RECT) {
@@ -355,6 +389,13 @@ impl FenceViewState {
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let drawn = self
             .update_shape_clip(w, h)
+            .and_then(|_| {
+                if window::window_rect_size(self.hwnd).0 < w {
+                    self.glue_title(w, h)
+                } else {
+                    Ok(())
+                }
+            })
             .and_then(|_| self.chrome_panel.resize(w, h))
             .and_then(|_| self.draw_chrome_panel());
         if let Err(e) = drawn {
@@ -1279,10 +1320,16 @@ impl FenceViewState {
     }
 
     /// A width animation begins: what is drawn now stands on the edge the animation keeps before
-    /// its first step (`update_shape_clip`).
-    fn anchor_for_width_anim(&self) {
+    /// its first step (`update_shape_clip`), or by its title when the window takes the width in
+    /// one step (`glue_title`).
+    fn anchor_for_width_anim(&self, one_step: bool) {
         let (w, h) = self.chrome_panel.size_px();
-        if let Err(error) = self.update_shape_clip(w, h) {
+        let anchored = if one_step {
+            self.glue_title(w, h)
+        } else {
+            self.update_shape_clip(w, h)
+        };
+        if let Err(error) = anchored {
             tracing::warn!(%error, "the picture was not put on the edge its fence keeps");
         }
     }
@@ -1512,7 +1559,8 @@ impl FenceViewState {
             rolled_at_end: true,
             drawn_ahead: false,
         });
-        self.anchor_for_width_anim();
+        // (Animated at every 展开动画快慢: a row that takes a new width is not a roll.)
+        self.anchor_for_width_anim(false);
         tracing::debug!(
             fence = %self.fence_id,
             from_w,
@@ -1578,6 +1626,11 @@ impl FenceViewState {
             .map(|t| t.id)
             .zip(self.tab_draw_xs(now))
             .collect();
+        let title_x = if self.roll_animates() {
+            0.0
+        } else {
+            self.title_x_in(self.row_w_px())
+        };
         // 向上展开: which way the fence opens is decided as it starts to expand, from the room
         // on either side of its title row, which stays where it is. A roll that takes over a
         // running height animation keeps moving the same edge.
@@ -1747,8 +1800,12 @@ impl FenceViewState {
             rolled_at_end: rolled,
             drawn_ahead: false,
         });
-        if to_w.is_some() {
-            self.anchor_for_width_anim();
+        if let Some(to_w) = to_w {
+            if to_w != cur_w && !self.roll_animates() {
+                self.title_moves
+                    .set((self.title_x_in(to_w) - title_x) / (to_w - cur_w) as f32);
+            }
+            self.anchor_for_width_anim(!self.roll_animates());
         }
         // A fence that gets smaller: its shadow sets out a frame before the plate does
         // (`shadow_step_rect`), so the first step finds no shadow standing below the plate.

@@ -262,9 +262,20 @@ impl Motion {
     /// size where it was on the screen, also when the window's new size reaches the screen before
     /// the next picture does. `None`: back at the parent's top or left edge.
     pub fn anchor_far(&self, v: &Visual, width: Option<f32>, height: Option<f32>) -> Result<()> {
+        self.anchor_at(v, width.map(|w| (1.0, w)), height)
+    }
+
+    /// [`Motion::anchor_far`] with any point of `v` glued to the same point of its parent across:
+    /// `across` is that point (0 the left end, 0.5 the middle, 1 the right end) and `v`'s width.
+    pub fn anchor_at(
+        &self,
+        v: &Visual,
+        across: Option<(f32, f32)>,
+        height: Option<f32>,
+    ) -> Result<()> {
         let visual = raw_visual(v)?;
-        let far = |size: Option<f32>| size.map_or((0.0, 0.0), |s| (1.0, -s));
-        let ((rel_x, x), (rel_y, y)) = (far(width), far(height));
+        let (rel_x, x) = across.map_or((0.0, 0.0), |(at, width)| (at, -at * width));
+        let (rel_y, y) = height.map_or((0.0, 0.0), |h| (1.0, -h));
         visual.SetRelativeOffsetAdjustment(Vector3::new(rel_x, rel_y, 0.0))?;
         visual.SetOffset(Vector3::new(x, y, 0.0))
     }
