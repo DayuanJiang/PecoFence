@@ -10,7 +10,7 @@ use crate::name_pictures::{Drawn, NameEdge, NamePictures, NameText, halo_ways};
 use crate::painted::{PaintClip, Part, Records};
 use crate::panel::Clip;
 use crate::text::TextLayouts;
-use crate::text_shadow::{TextShadow, TextShadows};
+use crate::text_shadow::{ShadowTexts, ShadowsAhead, TextShadow, TextShadows};
 use crate::theme::{TextFx, Theme, font_display, font_small, font_text, lerp, with_alpha};
 use pecofence_platform::shell::CloudMark;
 use pecofence_plugin_host::view::{Canvas, Chart, Span};
@@ -2678,13 +2678,26 @@ impl FenceChrome {
     }
 
     /// Drawing has gone quiet: lets go of what only new text shadows and new pictures of
-    /// names need (the masks and the pictures stay).
+    /// names need, and of the shadows and pictures nothing shows (`TextShadows::trim`,
+    /// `NamePictures::trim`).
     pub fn trim(&self) {
         if let Ok(mut shadows) = self.text_shadows.try_borrow_mut() {
             shadows.trim();
         }
         if let Ok(mut names) = self.name_pictures.try_borrow_mut() {
             names.trim();
+        }
+    }
+
+    /// The texts on screen whose shadows a new graphics device will need.
+    pub fn shadow_texts(&self) -> ShadowTexts {
+        (self.text_shadows.try_borrow()).map_or_else(|_| ShadowTexts::default(), |s| s.texts())
+    }
+
+    /// The device the shadows of `ahead` were made for takes over.
+    pub fn take_over_shadows(&self, ahead: ShadowsAhead) {
+        if let Ok(mut shadows) = self.text_shadows.try_borrow_mut() {
+            shadows.take_over(ahead);
         }
     }
 
@@ -7903,7 +7916,14 @@ impl FenceChrome {
             };
             let origin = Vector2::new(label_rect.left, label_rect.top);
             match names.draw(session, name, origin, ink, edge, may_wait) {
-                Drawn::Yes => return false,
+                Drawn::Yes => {
+                    if let (Some(shadow), Ok(mut shadows)) =
+                        (edge.shadow, self.text_shadows.try_borrow_mut())
+                    {
+                        shadows.touch(session, name, origin, shadow);
+                    }
+                    return false;
+                }
                 Drawn::Waits => return true,
                 Drawn::No => {}
             }
