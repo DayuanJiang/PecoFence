@@ -2348,7 +2348,7 @@ fn edge_round(left: i32, top: i32, radius: i32) -> Option<isize> {
 /// a big one lies further inside the window than its straight edges are deep.
 #[test]
 fn a_rounded_corner_resizes_along_its_arc() {
-    for radius in [8, 16, 22, 28] {
+    for radius in [8i32, 16, 22, 28] {
         for (x, y) in (0..radius).flat_map(|x| (0..radius).map(move |y| (x, y))) {
             let from_centre = ((radius - x).pow(2) as f32 + (radius - y).pow(2) as f32).sqrt();
             if (radius as f32 - 4.0..=radius as f32).contains(&from_centre) {
