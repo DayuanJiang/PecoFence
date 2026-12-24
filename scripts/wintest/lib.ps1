@@ -825,6 +825,9 @@ function DesktopBack([string]$when = '') {
 function CloseWindows() {
   (New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+  # A question of Explorer's that an earlier line on the box left open stood in the middle of the screen, over
+  # the spot where free-place-scale lets an icon go.
+  foreach ($q in @([W]::Tops('#32770'))) { if ([W]::ProcOf($q) -eq 'explorer' -and [W]::Title($q) -match 'cancel all transfers') { [L]::PostMessageW($q, 0x111, [IntPtr]6, [IntPtr]::Zero) | Out-Null } }
   Start-Sleep -Milliseconds 400
 }
 
