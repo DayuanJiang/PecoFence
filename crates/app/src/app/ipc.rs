@@ -331,6 +331,19 @@ pub(super) fn patch_settings_path(
         }
         root["snapping"]["onePixelGap"] = json!(half);
     }
+    // A word or a number: serde's own error names neither.
+    if pointer == "/fenceCorners" {
+        use pecofence_core::FenceCorners;
+        let corners = serde_json::from_value(root["fenceCorners"].clone());
+        if !corners.is_ok_and(|c| !matches!(c, FenceCorners::Px(px) if px > FenceCorners::MAX_PX)) {
+            let max = FenceCorners::MAX_PX;
+            return Err(IpcError::new(
+                ErrorCode::ValidationFailed,
+                format!("fenceCorners is followTheme, square or a whole number from 0 to {max}"),
+            )
+            .details(json!({ "allowed": ["followTheme", "square"], "min": 0, "max": max })));
+        }
+    }
     // Checked before loading, which rounds a size into the range, and only when it changes,
     // like the ranges below: a size stored outside the range does not block other paths.
     if let Some(size) = root.get("iconSize").and_then(Value::as_u64)

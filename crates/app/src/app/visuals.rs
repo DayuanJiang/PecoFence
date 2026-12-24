@@ -7,8 +7,9 @@ use pecofence_core::{READY_THEME_PREFIX, READY_THEMES};
 
 /// The theme for `mode`, retinted with the user's accent when it could be read (WinUI
 /// AccentFillColorDefault: AccentLight2 on dark, AccentDark1 on light). A custom theme
-/// starts from its own base style and its values win over the accent. 栅栏圆角 at 直角 wins
-/// over both: no rounding, as a theme file with `cornerRadius` 0 gives (GitHub #310).
+/// starts from its own base style and its values win over the accent. A size chosen in 栅栏圆角
+/// wins over both, as a theme file with that `cornerRadius` (GitHub #310); the name strip of a
+/// docked fence is never rounder than the fences.
 pub(super) fn theme_for(
     mode: ThemeMode,
     style: pecofence_core::ThemeStyle,
@@ -38,9 +39,9 @@ pub(super) fn theme_for(
         Some(c) => c.apply(theme),
         None => theme,
     };
-    if corners == pecofence_core::FenceCorners::Square {
-        theme.corner_radius = 0.0;
-        theme.strip_radius = 0.0;
+    if let Some(radius) = corners.radius() {
+        theme.corner_radius = radius;
+        theme.strip_radius = theme.strip_radius.min(radius);
     }
     theme
 }
@@ -2033,12 +2034,19 @@ impl App {
         let style_changed = self.ctx.theme.borrow().liquid_glass
             != (style == pecofence_core::ThemeStyle::LiquidGlass)
             || custom != self.custom_theme;
-        if mode == self.theme_mode && !style_changed && !accent_changed && !force {
+        let corners = self.state.config.settings.fence_corners;
+        let theme = theme_for(mode, style, custom.as_ref(), accent.as_ref(), corners);
+        // 栅栏圆角 alone keeps the wallpaper sets and the icons, so it shows at once.
+        let corners_changed = self.ctx.theme.borrow().corner_radius != theme.corner_radius;
+        if mode == self.theme_mode
+            && !style_changed
+            && !accent_changed
+            && !corners_changed
+            && !force
+        {
             return;
         }
         let theme_changed = mode != self.theme_mode || style_changed;
-        let corners = self.state.config.settings.fence_corners;
-        let theme = theme_for(mode, style, custom.as_ref(), accent.as_ref(), corners);
         // The wallpaper sets are accent-independent and expensive: rebuild them only for a
         // mode change (or a forced refresh), not for a Settings › Colours retint. They are
         // decoded on a worker thread, and until the pictures are there nothing changes: this
@@ -2153,6 +2161,7 @@ impl App {
             theme = theme_label(chosen),
             loaded = self.custom_theme.is_some(),
             square_corners = corners == pecofence_core::FenceCorners::Square,
+            corner_dip = theme.corner_radius,
             accent = ?accent.map(|a| a.accent),
             "theme refreshed"
         );
@@ -2350,6 +2359,11 @@ mod ready_theme_tests {
                 let theme = |corners| theme_for(mode, style, custom, None, corners);
                 let round = theme(FenceCorners::FollowTheme);
                 let square = theme(FenceCorners::Square);
+                let own = theme(FenceCorners::Px(20));
+                assert_eq!((own.corner_radius, own.strip_radius), (20.0, 8.0));
+                let small = theme(FenceCorners::Px(4));
+                assert_eq!((small.corner_radius, small.strip_radius), (4.0, 4.0));
+                assert_eq!(theme(FenceCorners::Px(0)), square);
                 assert_eq!(round.corner_radius, radius);
                 assert_eq!(square.corner_radius, 0.0);
                 let rounded_again = Theme {

@@ -379,7 +379,7 @@
     background: repeating-linear-gradient(0deg, transparent 0 23px, #ffffff0d 23px 24px), repeating-linear-gradient(90deg, transparent 0 23px, #ffffff0d 23px 24px), var(--wall); }
   .mini-fence { position: relative; width: 84%; max-width: 230px; overflow: hidden; display: flex; flex-direction: column; }
   .tile-fluent .mini-fence { border-radius: 8px; background: var(--mini-panel); backdrop-filter: blur(14px) saturate(120%); border: 1px solid var(--mini-stroke); box-shadow: 0 8px 16px #0000003d; }
-  .square-fences .tile .mini-fence { border-radius: 0 !important; }
+  .own-corners .tile .mini-fence { border-radius: var(--corners) !important; }
   .tile-glass .mini-fence { border-radius: 16px; box-shadow: 0 12px 22px -8px #15162250, 0 3px 6px -2px #15162224; }
   .tile-glass .mini-fence::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 2;
     padding: 1px; background: linear-gradient(145deg, #fffffff5, #ffffff25 36%, #53566338 58%, #ffffffcc 88%);
@@ -886,8 +886,8 @@
             <div class="s" id="customThemeHelp"></div>
             <div class="s error" id="customThemeError" aria-live="polite" hidden></div>
           </div></details></div>
-      <div class="card"><div class="l"><span class="ic">&#xE739;</span><div><div class="t">栅栏圆角</div><div class="s">选“直角”后，所有栅栏的四角都是直角，换主题也不变</div></div></div>
-        <select data-bind="fenceCorners"><option value="followTheme">跟随主题</option><option value="square">直角</option></select></div>
+      <div class="card"><div class="l"><span class="ic">&#xE739;</span><div><div class="t">栅栏圆角</div><div class="s">所有栅栏都用这个大小；选“跟随主题”时用主题自己的圆角</div></div></div>
+        <select data-bind="fenceCorners"><option value="followTheme">跟随主题</option><option value="0">0 px（直角）</option><option value="2">2 px</option><option value="4">4 px</option><option value="6">6 px</option><option value="8">8 px</option><option value="10">10 px</option><option value="12">12 px</option><option value="14">14 px</option><option value="16">16 px</option><option value="18">18 px</option><option value="20">20 px</option><option value="22">22 px</option><option value="24">24 px</option><option value="26">26 px</option><option value="28">28 px</option></select></div>
       <div class="card" id="liveRealtimeCard"><div class="l"><span class="ic" data-alt="&#xE7C4;">&#xE7C4;</span><div><div class="t">动态壁纸实时渲染</div><div class="s">Liquid Glass 栅栏里显示正在播放的壁纸；关闭后显示壁纸的静止截图或半透明玻璃</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="liveWallpaper.realtime"></div></div>
       <div class="card" id="liveFpsCard"><div class="l"><span class="ic">&#xE9D9;</span><div><div class="t">实时帧率</div><div class="s">每秒从动态壁纸取多少帧</div></div></div>
         <select data-bind="liveWallpaper.fps"><option value="15">15 fps</option><option value="30">30 fps</option><option value="60">60 fps</option></select></div>
@@ -1445,8 +1445,9 @@
     // A custom theme's base style comes with the host's next state.
     const glass = settings.customTheme ? state.styleInUse === 'liquidGlass' : settings.themeStyle === 'liquidGlass';
     document.documentElement.classList.toggle('liquid-glass', glass);
-    // 栅栏圆角 at 直角: the pictures of the styles show square fences too.
-    document.documentElement.classList.toggle('square-fences', settings.fenceCorners === 'square');
+    // 栅栏圆角 at a size: the pictures of the styles have those corners too.
+    const corners = settings.fenceCorners === 'square' ? 0 : settings.fenceCorners, page = document.documentElement;
+    page.classList.toggle('own-corners', Number.isFinite(corners)); page.style.setProperty('--corners', corners + 'px');
     // Liquid Glass over a live wallpaper (the host's `liveWallpaper`): how the fences look
     // there and why. A wallpaper whose picture cannot be read gives a see-through pane, one
     // that can be read a frosted still picture.
@@ -2168,6 +2169,8 @@
         } else {
           // 「0.5 px」 is stored as gapPx 1 together with onePixelGap true.
           if (path === 'snapping.gapPx' && root.snapping.onePixelGap) cur = 0.5;
+          // `fenceCorners: "square"` (from the command line) shows as 「0 px（直角）」.
+          if (path === 'fenceCorners' && cur === 'square') cur = 0;
           const value = String(cur);
           const times = path.startsWith('rollUp.dock');
           if (times) {
@@ -2177,13 +2180,14 @@
           }
           if (path === 'snapping.gapPx') {
             el.closest('.card').querySelector('.s').textContent = cur === 0.5 ? t("栅栏之间、栅栏与屏幕边缘只留一个屏幕像素；缩放低于 150% 的屏幕上和 1 px 一样") : t("移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离");
-            ensureOption(el, value, tf("{0} px", cur));
           }
-          if (times || path === 'snapping.gapPx') {
+          const sizes = path === 'snapping.gapPx' || path === 'fenceCorners';
+          if (sizes) ensureOption(el, value, tf("{0} px", cur));
+          if (times || sizes) {
             // A value that is no preset stands among the presets by its size: 5 px after 4 px,
-            // and 64 px before 「自定义…」, which stays last.
+            // and 64 px before 「自定义…」, which stays last. 跟随主题 stays first.
             const custom = el.querySelector('[data-custom]');
-            if (custom) el.insertBefore(custom, [...el.options].find(o => !(Number(o.value) <= cur)) || null);
+            if (custom) el.insertBefore(custom, [...el.options].find(o => o.value !== 'followTheme' && !(Number(o.value) <= cur)) || null);
           }
           el.value = value;
         }

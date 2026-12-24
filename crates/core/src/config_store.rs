@@ -233,9 +233,19 @@ impl ConfigStore {
         let text = fs::read_to_string(path).map_err(ReadError::Io)?;
         // Windows PowerShell 5.1 `Set-Content -Encoding utf8` and Notepad can add a BOM.
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-        let cfg: Config =
+        let mut cfg: Config =
             serde_json::from_str(text).map_err(|e| ReadError::Invalid(e.to_string()))?;
         validate(&cfg).map_err(ReadError::Invalid)?;
+        // 栅栏圆角 came with 0.5.7 and is 8 for everybody. A theme file of the user's own keeps
+        // the corners it gave until then.
+        let own_theme = (cfg.settings.custom_theme.as_deref())
+            .is_some_and(|name| !name.starts_with(crate::READY_THEME_PREFIX));
+        if own_theme
+            && serde_json::from_str::<serde_json::Value>(text)
+                .is_ok_and(|v| v["settings"].get("fenceCorners").is_none())
+        {
+            cfg.settings.fence_corners = crate::model::FenceCorners::FollowTheme;
+        }
         Ok(cfg)
     }
 
@@ -1075,6 +1085,38 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("searchHistory") && text.contains("Tokyo"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 栅栏圆角 in a file from before it: 8, and the theme's own corners only with a theme file of
+    /// the user's own.
+    #[test]
+    fn a_file_without_fence_corners_has_8_and_an_own_theme_keeps_its_corners() {
+        let dir = tmpdir("fence-corners");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let read = |theme: Option<&str>, corners: Option<serde_json::Value>| {
+            let mut json = serde_json::to_value(sample()).unwrap();
+            json["settings"]["customTheme"] = theme.into();
+            let settings = json["settings"].as_object_mut().unwrap();
+            settings.remove("fenceCorners");
+            if let Some(corners) = corners {
+                settings.insert("fenceCorners".into(), corners);
+            }
+            fs::write(&path, json.to_string()).unwrap();
+            ConfigStore::parse_file(&path)
+                .unwrap()
+                .settings
+                .fence_corners
+        };
+        assert_eq!(read(None, None), FenceCorners::Px(8));
+        assert_eq!(read(Some("builtin:frosted"), None), FenceCorners::Px(8));
+        assert_eq!(read(Some("mine"), None), FenceCorners::FollowTheme);
+        assert_eq!(read(Some("mine"), Some(12.into())), FenceCorners::Px(12));
+        assert_eq!(
+            read(None, Some("followTheme".into())),
+            FenceCorners::FollowTheme
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

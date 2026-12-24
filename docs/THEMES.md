@@ -14,7 +14,7 @@ and for each of four ready-made themes; one click applies a card.
 | Card | Name in `customTheme` | What it is |
 |---|---|---|
 | 纯色 | `builtin:solid` | A plate that covers the wallpaper: light in light mode, dark in dark mode. |
-| 磨砂玻璃 | `builtin:frosted` | Liquid Glass with frosting and rounder corners. |
+| 磨砂玻璃 | `builtin:frosted` | Liquid Glass with frosting; rounder corners with 「栅栏圆角」 at 「跟随主题」. |
 | 暖色 | `builtin:warm` | Fluent in warm colours with an orange accent. |
 | 夜蓝 | `builtin:midnight` | A dark blue plate with white text in both colour modes. |
 
@@ -31,6 +31,7 @@ repository under [`ui/themes`](../ui/themes), to read and to copy from.
 2. Put a theme file there, or copy one and change it. Each `.json` file is one theme, and its
    file name is the name Settings lists.
 3. Choose it in the list of that row. A click on a card goes back to that style or theme.
+4. Its `cornerRadius` counts while 「栅栏圆角」, right under the cards, is at 「跟随主题」.
 
 Up to 0.5.1 a new `themes` folder got three example themes (Frosted Glass, Warm, Rounded, named
 in the interface language). The cards took their place: an example that is still as it was
@@ -91,7 +92,7 @@ wallpaper or the theme changes. Liquid Glass then bends the result through its l
 
 | Key | Range | What it does |
 |---|---|---|
-| `cornerRadius` | 0 to 32 | Corner radius in DIPs; 0 gives square corners. Built in, Fluent uses 8 and Liquid Glass 16. With 「栅栏圆角」 at 「直角」 in Settings the corners are square whatever the file says. |
+| `cornerRadius` | 0 to 32 | Corner radius in DIPs; 0 gives square corners. Built in, Fluent uses 8 and Liquid Glass 16. It counts while Settings › 常规 › 外观 › 「栅栏圆角」 is at 「跟随主题」; at a size (8 px by default) every fence has that size, whatever the file says. |
 | `shadowOpacity` | 0 to 1 | Darkness of the shadow at its edge (built in 0.16 light, 0.30 dark); 0 removes it. |
 | `shadowBlur` | 0 to 24 | Softness of the shadow in DIPs (built in 8 Fluent, 12 Liquid Glass). |
 | `shadowOffset` | 0 to 16 | How far the shadow falls below the fence, in DIPs (built in 4 Fluent, 5 Liquid Glass). |

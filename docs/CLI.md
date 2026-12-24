@@ -383,9 +383,10 @@ or tab with a `titleColor` of its own keeps it; default auto),
 `builtin:midnight`, or the name of a theme file in the `themes` folder next to `config.json`,
 without `.json`; while it loads, its base style takes the place of `themeStyle`; `null` = the
 built-in style; see [THEMES.md](THEMES.md)),
-`fenceCorners` (「栅栏圆角」: followTheme/square: the corners of every fence as the style or the theme
-file gives them (Fluent 8 DIPs, Liquid Glass 16, a theme file's `cornerRadius`), or square
-whatever the theme says; default followTheme),
+`fenceCorners` (「栅栏圆角」: a whole number from 0 to 28: the corners of every fence have that radius
+in DIPs, whatever the theme says; the settings page lists the even ones; default 8; `square` = 0;
+`followTheme` = as the style or the theme file gives them: Fluent 8, Liquid Glass 16, a theme
+file's `cornerRadius`),
 `font` (「字体」 on the settings page: the family of the fence titles, tabs and item names, such as
 `"Malgun Gothic"` or `"微软雅黑"`; it takes the place of the theme file's fonts and of Windows'
 fonts at their sizes and weights; a family that is not installed is left aside; `null` = 默认),

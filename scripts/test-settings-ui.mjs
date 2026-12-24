@@ -26,7 +26,7 @@ const fixture = {
   settings: {
     language: 'zh-CN', idleOpacity: 1, newFences: null,
     autostart: false, hideRealIcons: false, keepIconsHidden: false, hideInboxWhenIconsShown: false, offerNewFence: true, desktopMenuNewFence: true, keepInDesktopPeek: false, featureTips: true, undoNotices: true, showTrayIcon: true, autoCheckUpdates: true, perDesktopFences: false, quickHide: { enabled: true },
-    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 'followTheme', labelSize: 'normal', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
+    showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 8, labelSize: 'normal', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
     rollUp: { hoverPeek: true, clickToExpand: false, hoverSpeed: 'normal', rollSpeed: 'fast', dockWaitMs: 100, dockSlideMs: 100, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
@@ -1489,23 +1489,32 @@ async function runTests() {
     current().menuStyleForced = null; frame.contentWindow.testRefresh(); await settle();
     assert(!sel.disabled && !card.classList.contains('disabled') && !note.offsetHeight && mark.offsetWidth && note.textContent === info, 'Not on again: ' + note.textContent);
   });
-  await test('栅栏圆角 offers 跟随主题 (the default) and 直角 right under 主题风格, posts the choice, and the pictures of the styles follow it (GitHub #310)', async () => {
+  await test('栅栏圆角 lists 跟随主题 and 0 to 28 px right under 主题风格, 8 px chosen, posts the number, and the pictures of the styles follow it (GitHub #310)', async () => {
     doc = await reset();
-    const sel = doc.querySelector('[data-bind=fenceCorners]'), card = sel.closest('.card');
-    const radii = () => [...doc.querySelectorAll('.tile .mini-fence')].map(f => frame.contentWindow.getComputedStyle(f).borderTopLeftRadius).join();
-    assert([...sel.options].map(o => o.value + '=' + o.textContent).join() === 'followTheme=跟随主题,square=直角', 'Options: ' + [...sel.options].map(o => o.value + '=' + o.textContent).join());
-    assert(sel.value === 'followTheme', 'Default not shown: ' + sel.value);
+    const win = frame.contentWindow, sel = doc.querySelector('[data-bind=fenceCorners]'), card = sel.closest('.card');
+    const list = () => [...sel.options].map(o => o.value + '=' + o.textContent).join();
+    const radii = () => [...new Set([...doc.querySelectorAll('.tile .mini-fence')].map(f => win.getComputedStyle(f).borderTopLeftRadius))].join();
+    const posted = () => win.testMessages.filter(m => m.type === 'patchSettings').at(-1)?.settings.fenceCorners;
+    const pick = async v => { sel.value = v; sel.dispatchEvent(new win.Event('change', { bubbles: true })); await settle(); };
+    const store = async v => { current().settings.fenceCorners = v; win.testRefresh(); await settle(); };
+    const plain = 'followTheme=跟随主题,0=0 px（直角）' + Array.from({ length: 14 }, (_, i) => ',' + (i + 1) * 2 + '=' + (i + 1) * 2 + ' px').join('');
+    assert(list() === plain, 'Options: ' + list());
+    assert(sel.value === '8' && radii() === '8px', 'By default: ' + sel.value + ', pictures ' + radii());
     assert(card.querySelector('.t').textContent === '栅栏圆角' && card.previousElementSibling.querySelector('#themeStyleTitle'), 'Not right under 主题风格');
-    const round = radii();
-    assert(round.startsWith('8px,16px') && !round.split(',').includes('0px'), 'The pictures of the styles are not round: ' + round);
-    sel.value = 'square'; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle();
-    const patch = frame.contentWindow.testMessages.filter(m => m.type === 'patchSettings').at(-1);
-    assert(patch && patch.settings.fenceCorners === 'square', 'Not posted: ' + JSON.stringify(patch && patch.settings.fenceCorners));
-    // The host answers with its state, as after every change.
-    current().settings.fenceCorners = 'square'; frame.contentWindow.testRefresh(); await settle();
-    assert(radii().split(',').every(r => r === '0px'), 'The pictures of the styles are not square: ' + radii());
-    current().settings.fenceCorners = 'followTheme'; frame.contentWindow.testRefresh(); await settle();
-    assert(radii() === round, 'Not round again: ' + radii());
+    await pick('16');
+    assert(posted() === 16 && radii() === '16px', 'Picked 16: posted ' + posted() + ', pictures ' + radii());
+    await pick('0');
+    assert(posted() === 0 && radii() === '0px', 'Picked 0: posted ' + posted() + ', pictures ' + radii());
+    await pick('followTheme');
+    assert(posted() === 'followTheme' && radii() === '8px,16px,6px,22px,12px,14px', 'Back at the themes: posted ' + posted() + ', pictures ' + radii());
+    await store('square');
+    assert(sel.value === '0' && list() === plain && radii() === '0px', 'The word square shows as ' + sel.value + ', pictures ' + radii());
+    // A number from the command line that is not in the list has an entry at its place.
+    await store(5);
+    assert(sel.value === '5' && sel.selectedOptions[0].textContent === '5 px' && list() === plain.replace(',6=', ',5=5 px,6=') && radii() === '5px', '5 shows as ' + list());
+    await store(8);
+    assert(sel.value === '8' && list() === plain, 'The entry stayed: ' + list());
+    doc = await reset();
   });
   await test('图标名称字号 has the four steps of 标题字号 right under 字体, posts the choice, and 字号 finds it (feedback #239, #391)', async () => {
     doc = await reset();
@@ -2217,6 +2226,8 @@ async function runTests() {
     const style = frame.contentWindow.getComputedStyle.bind(frame.contentWindow);
     const fence = name => doc.querySelector(`.tile:has(input[value="builtin:${name}"]) .mini-fence`);
     const title = name => style(fence(name).querySelector('.preview-title')).color;
+    // 栅栏圆角 at 跟随主题: each card has its theme's own corners.
+    current().settings.fenceCorners = 'followTheme'; frame.contentWindow.testRefresh(); await settle();
     // Dark mode (the fixture): the plate of 纯色 is #202020 with nothing behind it showing.
     assert(style(fence('solid')).backgroundImage.startsWith('linear-gradient(rgb(32, 32, 32), rgb(32, 32, 32))') && style(fence('solid')).borderRadius === '6px', 'The dark 纯色 card: ' + style(fence('solid')).backgroundImage + ' ' + style(fence('solid')).borderRadius);
     assert(style(fence('frosted')).borderRadius === '22px' && style(fence('frosted')).backdropFilter === 'blur(9px)' && fence('frosted').closest('.tile').classList.contains('tile-glass'), 'The 磨砂玻璃 card has no frosting, corner or rim: ' + style(fence('frosted')).backdropFilter);

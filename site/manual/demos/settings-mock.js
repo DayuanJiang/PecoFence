@@ -482,8 +482,8 @@
             const c = ctrl(style, 'set-tile', tw, TILE_H, { left: 34 + i * (tw + 8), top: 32, label: null });
             const shot = el('div', 'set-shot', c.n);
             const mini = el('div', 'set-mini ' + (k === 'so' ? 'fl' : k), shot);
-            // 纯色: the Fluent panel as an opaque plate with a thin edge and smaller corners
-            if (k === 'so') Object.assign(mini.style, { background: '#f3f3f3', borderRadius: '3px', outline: '1px solid rgba(0, 0, 0, .2)', outlineOffset: '-1px' });
+            // 纯色: the Fluent panel as an opaque plate with a thin edge
+            if (k === 'so') Object.assign(mini.style, { background: '#f3f3f3', outline: '1px solid rgba(0, 0, 0, .2)', outlineOffset: '-1px' });
             el('span', 'set-mini-t', mini, T('工作空间'));
             [['folder', '\uE8B7'], ['', '\uE8A5'], ['sheet', '\uE9F9']].forEach(([cls, gl], j) => {
                 const ic = el('span', 'set-mini-i set-ic ' + cls, mini, gl);
@@ -509,7 +509,7 @@
             const help = el('div', 'set-s', style.n, T('主题文件放在 themes 文件夹里，文件保存后栅栏立即更新'));
             Object.assign(help.style, { left: '34px', top: ROW + 28 + 'px', width: g.cardW - 34 - 12 + 'px' });
         }
-        select(card(g, { ic: '\uE739', t: '栅栏圆角', s: '选“直角”后，所有栅栏的四角都是直角，换主题也不变', textW: g.cardW - sw - 60 }), '跟随主题', sw);
+        select(card(g, { ic: '\uE739', t: '栅栏圆角', s: '所有栅栏都用这个大小；选“跟随主题”时用主题自己的圆角', textW: g.cardW - sw - 60 }), '8 px', sw);
         select(card(g, { ic: '\uE7A1', t: '颜色模式', textW: 120 }), '跟随 Windows 模式', sw);
         select(card(g, { ic: '\uE8D3', t: '文字颜色', s: '图标名称，以及标题颜色为“跟随主题”的栅栏标题和标签页。自动：看得见壁纸时，图标的名称用白字，和 Windows 桌面图标一样；列表、详细信息和有底色的栅栏按背后的明暗选深色或浅色', textW: g.cardW - sw - 60 }), '自动', sw);
         select(card(g, { ic: '\uE8E4', t: '标题对齐', textW: 120 }), '左对齐', sw);

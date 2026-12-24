@@ -1,14 +1,15 @@
 # GitHub #310 (a comment by cuokamen: "栅栏四周能不能设置成直角"): Settings › 常规 › 外观 › 栅栏圆角,
-# 跟随主题 (the default: what the style or the theme file gives) or 直角, and
-# pecofence-cli settings set fenceCorners square. The choice wins over the theme.
+# a size from 0 to 28 (8 by default) or 跟随主题 (what the style or the theme file gives), and
+# pecofence-cli settings set fenceCorners 12 (square is 0). A size wins over the theme.
 # The checks read the screen over a black wallpaper: a rounded corner leaves the window's
 # outermost corner pixel to the wallpaper (black, and no shadow shows on black), a square
 # corner fills it with the fence's edge.
-#   C  (the default) the setting's default and its bad value; in Fluent and Liquid Glass, light
+#   C  (the default) the setting's default, 8 in both styles, and its bad value; in Fluent and Liquid Glass, light
 #      and dark: an open fence, a fence with two tabs and a rolled fence have four round corners,
 #      four square ones with 直角 and round ones again; a theme file's radius of 24 loses to 直角
-#      and is back with 跟随主题; a fence zoomed by a double-click; a restart keeps 直角; the log
-#      and the configuration schema name it
+#      and is back with 跟随主题; the numbers 4, 12 and 28 give corners of that size, a rolled
+#      fence at most half its height; a fence zoomed by a double-click; a restart keeps 直角 and
+#      a number; the log and the configuration schema name it
 #   P  pictures for a person over the box's own wallpaper: the same three fences round and
 #      square in both styles and colour modes, the corners four times enlarged, the Settings page
 # run.sh --var Part=P ...; another scale: tests/free-placement.sh --steps gh310-square-corners.ps1
@@ -38,6 +39,8 @@ function WaitCorners([bool]$square, $sec = 10) {
   }
   return @{ ok = $ok; text = $text }
 }
+# How far a window's top left corner is cut along its top row, in px; a radius of r px cuts r - sqrt(r).
+function CutPx($h) { $r = Rect $h; $b = [Px]::Grab($r.L, $r.T, 80, 1); $n = 0; while ($n -lt 80) { $c = $b.GetPixel($n, 0); if ([int]$c.R + [int]$c.G + [int]$c.B -ge 24) { break }; $n++ }; $b.Dispose(); return $n }
 function SetCorners($v) { return (Pf settings set fenceCorners $v) }
 function CornersNow() { return "$((PfJson settings get).fenceCorners)" }
 function Look($style, $mode) { Pf settings set themeStyle $style | Out-Null; Pf settings set theme $mode | Out-Null; Start-Sleep -Milliseconds 2500 }
@@ -91,7 +94,7 @@ Pf fence roll Rolled | Out-Null
 ParkMouse ([int](1200 * $Q)) ([int](820 * $Q))
 Start-Sleep -Seconds 2
 Check 'setup: three fences, one with two tabs, one rolled up' ((FWin 'Docs') -ne [IntPtr]::Zero -and (FWin 'Work') -ne [IntPtr]::Zero -and (FWin 'Rolled') -ne [IntPtr]::Zero) "Docs=$(FWin 'Docs') Work=$(FWin 'Work') Rolled=$(FWin 'Rolled')"
-Check 'a new configuration has 栅栏圆角 at 跟随主题' ($def -eq 'followTheme') "fenceCorners=$def"
+Check 'a new configuration has 栅栏圆角 at 8' ($def -eq '8') "fenceCorners=$def"
 
 if ($Part -match 'P') {
   Case 'P pictures over the wallpaper of the box'
@@ -133,7 +136,15 @@ if ($Part -match 'P') {
 }
 
 if ($Part -match 'C') {
-  Case 'C the command line'
+  Case 'C the default and the command line'
+  BlackWallpaper; Start-Sleep -Seconds 3
+  foreach ($style in 'fluent', 'liquidGlass') {
+    Look $style 'light'
+    $cut = CutPx (FWin 'Docs'); $want = 8 * $Q - [math]::Sqrt(8 * $Q)
+    Check "$($style): without a choice the corners are 8 px round" ([math]::Abs($cut - $want) -le 2 * $Q) "cut $cut px, a radius of $(8 * $Q) px cuts $([math]::Round($want, 1))"
+  }
+  Look 'fluent' 'light'
+  SetCorners followTheme | Out-Null
   $bad = SetCorners round
   Check 'C a value that is not on the list is refused and nothing changes' ($bad -match 'followTheme' -and $bad -match 'square' -and (CornersNow) -eq 'followTheme') "answer: $("$bad".Trim()); fenceCorners=$(CornersNow)"
   BlackWallpaper
@@ -175,6 +186,23 @@ if ($Part -match 'C') {
   $r8 = Lum ($r.L + $in) ($r.T + $in)
   Check 'C without the file the radius is the style''s own' ($r8 -ge 24 -and (WaitCorners $false).ok) "4 DIPs in: $r8"
 
+  Case 'C a size of one''s own'
+  foreach ($style in 'fluent', 'liquidGlass') {
+    Look $style 'light'
+    foreach ($n in 4, 12, 28) {
+      SetCorners $n | Out-Null; Start-Sleep -Milliseconds 1200
+      $ok = (CornersNow) -eq "$n"; $parts = @()
+      foreach ($t in 'Docs', 'Work', 'Rolled') {
+        $w = FWin $t; $r = Rect $w; $px = [math]::Min($n * $Q, ($r.B - $r.T) / 2); $cut = CutPx $w; $want = $px - [math]::Sqrt($px)
+        $ok = $ok -and [math]::Abs($cut - $want) -le 3 * $Q; $parts += "$($t): cut $cut px, a radius of $px px cuts $([math]::Round($want, 1))"
+      }
+      Check "$($style): the number $n gives the three fences corners of $n DIPs, the rolled one at most half its height" $ok ($parts -join ' | ')
+    }
+  }
+  $bad = "$(SetCorners 29) $(SetCorners 1.5)"
+  Check 'C 29 and 1.5 are refused and nothing changes' ([regex]::Matches($bad, 'a whole number from 0 to 28').Count -eq 2 -and (CornersNow) -eq '28') "answers: $bad; fenceCorners=$(CornersNow)"
+  Look 'fluent' 'light'
+
   Case 'C a zoomed fence'
   Pf settings set zoom.enabled true | Out-Null
   SetCorners square | Out-Null
@@ -195,6 +223,13 @@ if ($Part -match 'C') {
   ParkMouse ([int](1200 * $Q)) ([int](820 * $Q))
   $s = WaitCorners $true
   Check 'C after a restart the setting is 直角 and the fences come up square' ((CornersNow) -eq 'square' -and $s.ok) "fenceCorners=$(CornersNow); $($s.text)"
+  SetCorners 12 | Out-Null; Start-Sleep -Milliseconds 800
+  PfQuit
+  PfStart -Lang 'zh-CN'
+  Start-Sleep -Seconds 5
+  ParkMouse ([int](1200 * $Q)) ([int](820 * $Q)); Start-Sleep -Milliseconds 800
+  $cut = CutPx (FWin 'Docs'); $want = 12 * $Q - [math]::Sqrt(12 * $Q)
+  Check 'C after a restart a number is kept too' ((CornersNow) -eq '12' -and [math]::Abs($cut - $want) -le 3 * $Q) "fenceCorners=$(CornersNow); cut $cut px of $([math]::Round($want, 1))"
   SetCorners followTheme | Out-Null
   $f = WaitCorners $false
   $line2 = "$(@(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'theme refreshed' })[-1])"
@@ -203,7 +238,7 @@ if ($Part -match 'C') {
   # The config schema with the new key, for site/schema/config.json.
   $schema = & "$PfApp\pecofence-cli.exe" describe --schema Config --compact | Out-String
   [IO.File]::WriteAllText("$PfShots\config-schema.json", $schema.Trim(), (New-Object Text.UTF8Encoding($false)))
-  Check 'C the configuration schema has fenceCorners with its two values' ($schema -match '"fenceCorners"' -and $schema -match '"const":"followTheme"' -and $schema -match '"const":"square"') "length=$($schema.Length)"
+  Check 'C the configuration schema has fenceCorners with its two words and the number' ($schema -match '"fenceCorners"' -and $schema -match '"FenceCorners":\{[^\]]*"const":"followTheme"[^\]]*"const":"square"[^\]]*"type":"integer"') "length=$($schema.Length)"
 }
 
 Case 'end'
