@@ -124,13 +124,17 @@ foreach ($round in ($Rounds -split ',')) {
   if ($action -eq 'menu' -and -not $long) { $menu = ((MenuWin 2) -ne [IntPtr]::Zero); CloseMenus }
   PfStallEnd
   Start-Sleep -Seconds 4
+  # A browser suspended before it had a window: in 7 rounds of 96 the page came 5.2 s after the hold, in the others
+  # within 0.3 s (2026-12-24, two builds alike). A page that is still missing gets eight seconds more.
+  $page = if ($part -eq 'W') { 'web plugin: page loading' } elseif ($part -eq 'E') { 'smart fence editor: page ready' } else { 'settings: page ready' }
+  if ($stage -ne 'loaded' -and $action -eq 'none') { for ($i = 0; $i -lt 40 -and -not @(@(LogLines $n0) -match $page).Count; $i++) { Start-Sleep -Milliseconds 200 } }
   $log = @(LogLines $n0)
   $stalls = @($log | ForEach-Object { if ($_ -match 'UI thread responding again ms=(\d+)') { [int]$Matches[1] } })
   $longest = if ($stalls.Count) { ($stalls | Measure-Object -Maximum).Maximum } else { 0 }
   $ended = @($log -match 'browser process ended: it gave no answer')
   # What the log has after the line of the ending: the page of the window, or of the web fence, made again.
   $after = if ($ended.Count) { @($log | Select-Object -Skip ([array]::IndexOf($log, $ended[0]) + 1)) } else { @() }
-  $ready = @($after -match $(if ($part -eq 'W') { 'web plugin: page loading' } elseif ($part -eq 'E') { 'smart fence editor: page ready' } else { 'settings: page ready' })).Count
+  $ready = @($after -match $page).Count
   $left = @([Diagnostics.Process]::GetProcessesByName('msedgewebview2') | Where-Object { $before -notcontains $_.Id }).Count
   $said = "UI thread stood $longest ms at the longest ($($stalls -join ', ')); browser ended: $($ended.Count); page made again after that: $ready; tooltip on a fence at 8 s: $tip; menu: $menu; quit: $quitMs ms; browser processes left: $left; PecoFence ran at the hold's end: $ran; the browser's window inside at the hold's start: $inside"
   Log "RESULT $part | $stage | $action | $ms ms | $said"
@@ -148,7 +152,7 @@ foreach ($round in ($Rounds -split ',')) {
     # box's first job).
     $early = $stage -ne 'loaded' -and -not $stalls.Count -and -not $ended.Count -and @($log -match 'browser process has no window to ask yet').Count
     if ($early) {
-      $came = @($log -match $(if ($part -eq 'W') { 'web plugin: page loading' } elseif ($part -eq 'E') { 'smart fence editor: page ready' } else { 'settings: page ready' })).Count
+      $came = @($log -match $page).Count
       Check 'the browser was suspended before it had a window: nothing waited for it, and the page came after the hold' ($came -ge 1) $said
     }
     if (-not $early -and ($part -ne 'W' -or $stalls.Count)) { Check 'the browser that gave no answer was ended, once' ($ended.Count -eq 1) $said }
