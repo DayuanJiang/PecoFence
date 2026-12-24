@@ -164,8 +164,9 @@ pub(super) fn opens_under_way() -> usize {
 
 impl App {
     /// The end of `shutdown` when the process outlives its fences: it stays for an open
-    /// that is still with Windows (`wait_for_opens`), or it starts the new version of the ZIP
-    /// edition before it ends. Nothing else of this PecoFence stays. The command line's pipe
+    /// that is still with Windows (`wait_for_opens`) or for scripts that tidy up
+    /// (`EndingScripts::wait`), or it starts the new version of the ZIP edition before it ends.
+    /// Nothing else of this PecoFence stays. The command line's pipe
     /// closes, the hooks on other programs' windows and on the mouse go, and every window of
     /// this thread goes (a settings window or a notice that was open, the Control window with
     /// the hotkeys, timers and raw input Windows keeps for it). So no key, command or dialog
@@ -173,7 +174,7 @@ impl App {
     /// meanwhile finds the pipe and the hotkeys free: one that found the pipe taken ran
     /// without the command line. The hidden owners of the opens stay: Windows calls into
     /// them until the programs have started.
-    pub(super) fn leave_the_process(&mut self, new_version: bool) {
+    pub(super) fn leave_the_process(&mut self, new_version: bool, scripts: usize) {
         let began = Instant::now();
         let control = self.control.hwnd();
         pecofence_platform::hangwatch::ending();
@@ -186,21 +187,34 @@ impl App {
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
             a.end_hooks();
         }
-        // Their browsers close with them, as when the user closes these windows.
-        self.settings = None;
-        self.smart_editor = None;
+        let long = new_version || with_windows() > 0;
+        if long {
+            // Their browsers close with them, as when the user closes these windows.
+            self.settings = None;
+            self.smart_editor = None;
+        } else {
+            // For the second that scripts take to tidy up they are only taken off the screen
+            // and left to end with the process, as the fences with a web page (`shutdown`):
+            // closing one waits for its browser.
+            let editor = self.smart_editor.take().map(|e| e.host);
+            for host in self.settings.take().into_iter().chain(editor) {
+                let _ = pecofence_platform::desktop::set_cloak(host.hwnd(), true);
+                std::mem::forget(host);
+            }
+        }
         // The helper gets no further request and ends itself: at once when it is idle, one
         // with a copy running or a prompt up when that is through.
         self.shell_host.borrow_mut().retire_all("PecoFence ends");
         // So does the process kept for the next dialog or file operation.
         crate::shell_shot::let_kept_go();
-        let windows = window::destroy_thread_windows("PecoFence.");
+        let windows = window::destroy_thread_windows("PecoFence.", long);
         tracing::info!(
             opens = with_windows(),
+            scripts,
             new_version,
             windows,
             ms = began.elapsed().as_millis() as u64,
-            "exit: the pipe, the hooks and the windows of this PecoFence are gone; the process alone stays (for an open that is still with Windows, or to start the new version)"
+            "exit: the pipe, the hooks and the windows of this PecoFence are gone; the process alone stays (for an open that is still with Windows, for scripts that tidy up, or to start the new version)"
         );
     }
 }

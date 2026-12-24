@@ -111,6 +111,7 @@ mod tools;
 mod undo;
 mod updates;
 pub(crate) use items::wait_for_opens;
+pub(crate) use tools::EndingScripts;
 pub(crate) use updates::{confirm_zip_update, finish_zip_update};
 mod usage;
 mod vdesktops;
@@ -2731,7 +2732,11 @@ impl App {
                             // Windows may end the process any time from here: the line
                             // that says why is in the file first.
                             pecofence_core::log_file::written(pecofence_core::log_file::LINE_WAIT);
-                            if cell.try_borrow_mut().is_err() {
+                            if let Ok(mut guard) = cell.try_borrow_mut() {
+                                if let Some(app) = guard.as_mut() {
+                                    app.ask_scripts_to_end();
+                                }
+                            } else {
                                 // A menu holds the App, and its loop keeps running past the
                                 // quit below: close it, then quit as 退出 does (saving first)
                                 // once the App is free again.
@@ -5389,6 +5394,7 @@ impl App {
             }
             Command::Quit(reason) => {
                 tracing::info!(reason, "quitting");
+                self.ask_scripts_to_end();
                 self.go_on_after_saves(true);
                 if self.state.save_and_wait("quit") {
                     self.note_take_over_saved();
@@ -5590,7 +5596,9 @@ impl App {
         }
     }
 
-    pub fn shutdown(&mut self) {
+    /// The scripts that still run are the caller's to wait for, once this is through.
+    pub(crate) fn shutdown(&mut self) -> Option<EndingScripts> {
+        self.ask_scripts_to_end();
         self.quit_light();
         self.drop_desktop_menu_entry();
         self.end_peek_now();
@@ -5619,12 +5627,13 @@ impl App {
         self.notices_written();
         self.save_usage();
         self.tray = None;
-        // Last, with the fences and the tray icon already gone: it may take up to a second.
-        self.end_streams_at_quit();
+        let scripts = self.script_runs.ending.take();
+        let ending = scripts.as_ref().map_or(0, EndingScripts::running);
         let new_version = crate::START_NEW_VERSION.load(std::sync::atomic::Ordering::Relaxed);
-        if items::opens_under_way() > 0 || new_version {
-            self.leave_the_process(new_version);
+        if items::opens_under_way() > 0 || new_version || ending > 0 {
+            self.leave_the_process(new_version, ending);
         }
+        scripts
     }
 }
 

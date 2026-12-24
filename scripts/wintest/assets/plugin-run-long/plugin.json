@@ -1,0 +1,11 @@
+{
+  "id": "plugin-run-long",
+  "version": "1.0.0",
+  "api": 1,
+  "layer": "light",
+  "name": { "en": "Long program", "zh-CN": "长时间的程序" },
+  "description": { "en": "A test plugin whose program still runs when PecoFence quits.", "zh-CN": "测试用的插件：PecoFence 退出时，它的程序还在运行。" },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.4.0",
+  "permissions": { "system": ["ping.exe"] }
+}

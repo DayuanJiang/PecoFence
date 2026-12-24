@@ -17,11 +17,6 @@
 # (the start, the steps before and after, the quit). One whose own test program makes a command
 # slow names the commands in $PfAllowSlowCommands (a regex, with
 # the reason in a comment beside it): those commands may take long, a stall still fails the job.
-# The end of the session gives the scripts that keep running a second to end by themselves
-# (end_streams_at_quit). A steps file that ends with such a script running names that in
-# $PfAllowEndWait: a record that begins after "session ending: quitting", holds the line
-# "quit: streaming scripts asked to end" with a wait of that second and ends with the process is
-# logged and is no finding. A longer wait, or one that is not at the session's end, is one.
 # A start that finds its configuration files held open by another program waits for them, 10 s at
 # most, and that is how it is meant (it must not take the files for missing and start with new
 # fences). A steps file that locks the files across a start says so in $PfAllowLockedStart: such
@@ -63,7 +58,6 @@ $GuardWarpMs = [int]$GuardWarpMs
 if (-not (Get-Variable GuardImeMs -ErrorAction SilentlyContinue)) { $GuardImeMs = 1000 }
 $GuardImeMs = [int]$GuardImeMs
 $PfAllowSlowCommands = ''
-$PfAllowEndWait = ''
 $PfAllowLockedStart = ''
 if ($GuardMs -gt 0) { $env:PECOFENCE_HANG_MS = "$GuardMs" } else { Remove-Item Env:\PECOFENCE_HANG_MS -ErrorAction SilentlyContinue }
 
@@ -121,11 +115,6 @@ function GuardFindings() {
     if ($l -match ': config files held open by another program at load; waited waited_ms=(\d+)') { $lockWait = [int]$Matches[1] }
     if ($l -match 'UI thread not responding ms=\d+ command="?([^" ]+)') {
       $cmd = $Matches[1]; $frames = @(); $total = '?'; $start = -1; $mods = @(); $warp = $false; $ime = $false; $endAt = $null
-      $scriptWait = -1; $exitAt = ''; $afterEnd = $false
-      for ($b = $i - 1; $b -ge [Math]::Max(0, $i - 100); $b--) {
-        if ($lines[$b] -match 'hang watch started|: process started ') { break }
-        if ($lines[$b] -match ': session ending: quitting') { $afterEnd = $true; break }
-      }
       for ($j = $i + 1; $j -lt [Math]::Min($i + 600, $lines.Count); $j++) {
         if ($lines[$j] -match '^\s+(pecofence\.exe\+0x[0-9a-f]+)' -and $frames.Count -lt 4) { $frames += $Matches[1] }
         if ($mods.Count -lt 8 -and $lines[$j] -match '(?:stack=|^)\s+([^\s+]+)\+0x[0-9a-f]+\s*$') { $mods += $Matches[1] }
@@ -133,8 +122,6 @@ function GuardFindings() {
         if ($lines[$j] -match '(?:stack=|^)\s+msctfuimanager\.dll\+0x') { $ime = $true }
         if ($lines[$j] -match 'UI thread not responding|hang watch started') { break }
         if ($lines[$j] -match ': startup done ms=(\d+)') { $start = [int]$Matches[1] }
-        if ($lines[$j] -match ': quit: streaming scripts asked to end; .* waited_ms=(\d+)') { $scriptWait = [int]$Matches[1] }
-        if ($lines[$j] -match ': process exiting ') { $exitAt = $lines[$j]; break }
         if ($lines[$j] -match 'UI thread responding again ms=(\d+)') { $total = $Matches[1]; $endAt = GuardTime $lines[$j]; break }
       }
       # The start's last message can end right as the hang watch writes its line: the UI
@@ -193,20 +180,6 @@ function GuardFindings() {
         if ($imeSeen -eq '' -or $imeSeen -eq $key) {
           $imeSeen = $key
           $script:GuardWaits += "Windows makes the window of Microsoft Pinyin's candidates (msctfuimanager.dll on the stack): $total ms while the thread that took the key waits for it (limit $GuardImeMs ms, the first time in a process); the same wait in every program"
-          continue
-        }
-      }
-      # The session's end giving the scripts that keep running their second, in a job whose steps
-      # named that wait: the record begins after the session's end began and ends with the process.
-      # How long the thread was away: what the record's first line says plus the time to the end.
-      if ($PfAllowEndWait -and $afterEnd -and $total -eq '?' -and $exitAt -and $scriptWait -ge 0 -and $scriptWait -le 1100) {
-        $away = -1
-        if ($l -match '^(\S+Z)\s.* not responding ms=(\d+)') {
-          $t0 = [datetime]::Parse($Matches[1]); $said = [int]$Matches[2]
-          if ($exitAt -match '^(\S+Z)\s') { $away = $said + [int]([datetime]::Parse($Matches[1]) - $t0).TotalMilliseconds }
-        }
-        if ($away -ge 0 -and $away -le $scriptWait + $GuardMs) {
-          $script:GuardWaits += "the session's end waited $scriptWait ms for the scripts that keep running to end (UI thread away $away ms, until the process ended): a wait by design, no stall; $PfAllowEndWait"
           continue
         }
       }
