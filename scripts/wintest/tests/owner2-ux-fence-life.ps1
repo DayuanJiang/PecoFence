@@ -209,6 +209,8 @@ if ($Part -match 'X') {
   # ---- FL-3: at a start the Windows desktop icons go while the fences fade in. They used to
   # go about 0.1 s before the first fence showed: an empty desktop in between.
   Case 'FL-3 start without an empty desktop'
+  # (Shortcuts of its own: a box can have lost the two it came with, and one icon was not enough then.)
+  foreach ($i in 1, 2) { [IO.File]::WriteAllText("$PfDesk\fl-site$i.url", "[InternetShortcut]`r`nURL=https://example.com/$i`r`n") }
   PfFresh
   Pf settings set language zh-CN | Out-Null
   FlStyle
