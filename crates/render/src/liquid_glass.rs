@@ -190,7 +190,9 @@ fn inward_direction(
 }
 
 /// Width of the GPU plate's curved bezel in DIPs. kube's profile assumes a corner at least
-/// this round, so smaller corners (rolled fences, tabs) shrink the bezel with them.
+/// this round: under a smaller corner the bezel takes its direction from a box rounded this
+/// far, so the edges bend the wallpaper alike at every corner size, without a crease in the
+/// corner. Only a plate too short for it shrinks it.
 pub(crate) const BEZEL_DIP: f32 = 16.0;
 /// Flat glass thickness and bezel height as multiples of the bezel width. The fence plate
 /// uses kube's shape at a 16 DIP bezel: ~18 DIP of displacement at the rim.
@@ -310,7 +312,8 @@ pub(crate) fn displacement_field(
     let scale = scale.max(0.5);
     let (w, h) = (width as f32 / scale, height as f32 / scale);
     let radius = radius.min(w.min(h) * 0.5).max(0.0);
-    let bezel = BEZEL_DIP.min(radius);
+    let bezel = BEZEL_DIP.min(w.min(h) * 0.5);
+    let bezel_radius = bezel.max(radius);
     let tail = TAIL_DIP.min(w.min(h) * 0.5);
     let tail_amount = TAIL_AMOUNT_DIP * (tail / TAIL_DIP).min(bezel / BEZEL_DIP);
     // The tail reaches past the corner radius: take its direction from a box rounded as
@@ -338,7 +341,8 @@ pub(crate) fn displacement_field(
             if inner_row && px > reach + 1.0 {
                 continue;
             }
-            let (nx, ny, depth) = edge(px, py, w, h, radius);
+            let (_, _, depth) = edge(px, py, w, h, radius);
+            let (nx, ny, _) = edge(px, py, w, h, bezel_radius);
             let rim = if bezel > 0.0 && depth < bezel {
                 bezel * bezel_offset(depth / bezel)
             } else {
@@ -902,13 +906,34 @@ mod tests {
             );
             assert_eq!(field.rim.len(), (field.rim_pitch * (h + 1)) as usize);
         }
-        let sharp = displacement_field(200, 200, 1.5, 0.0);
-        assert!(
-            sharp
-                .rgba
-                .chunks(4)
-                .all(|t| t[0] == 0x3800 && t[1] == 0x3800)
-        );
+    }
+
+    /// The size of the corners changes the corners alone: along the edges the wallpaper bends
+    /// as beside a corner of 16, down to a square one, and in no corner do two neighbouring
+    /// points move further apart than at an edge.
+    #[test]
+    fn small_corners_keep_the_bend_of_the_edges() {
+        let usual = displacement_field(300, 200, 1.0, 16.0);
+        let step = |f: &DisplacementField, a: (usize, usize), b: (usize, usize)| {
+            let (a, b) = (texel_offset(f, a.0, a.1), texel_offset(f, b.0, b.1));
+            (a.0 - b.0).hypot(a.1 - b.1)
+        };
+        for radius in [0.0, 4.0, 8.0] {
+            let field = displacement_field(300, 200, 1.0, radius);
+            assert_eq!(field.scale_px, usual.scale_px);
+            for d in 0..100 {
+                assert_eq!(texel_offset(&field, 150, d), texel_offset(&usual, 150, d));
+                assert_eq!(texel_offset(&field, d, 100), texel_offset(&usual, d, 100));
+            }
+            for (x, y) in (0..40).flat_map(|x| (0..40).map(move |y| (x, y))) {
+                // Outside of the corner's arc nothing is seen.
+                let outside = edge(x as f32 + 0.5, y as f32 + 0.5, 300.0, 200.0, radius).2 < 0.5;
+                for next in [(x + 1, y), (x, y + 1)] {
+                    let far = step(&field, (x, y), next);
+                    assert!(outside || far < 6.1, "radius {radius}: {far} at {x},{y}");
+                }
+            }
+        }
     }
 
     #[test]
