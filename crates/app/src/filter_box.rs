@@ -60,6 +60,8 @@ struct FilterSession {
     window: Window,
     edit: edit::EditControl,
     fence: FenceId,
+    /// The row of the fence it stands in the middle of (`follow`).
+    row: RECT,
     queue: CommandQueue,
     dpi: u32,
     /// How many files show, at the right ("4 / 31", or all of them while the text is empty).
@@ -300,6 +302,7 @@ pub fn open(
             window,
             edit: ctl,
             fence,
+            row,
             queue,
             dpi,
             count: String::new(),
@@ -613,6 +616,31 @@ fn on_key(vk: u32) -> bool {
 /// The fence whose filter box is open, if one is.
 pub fn active_fence() -> Option<FenceId> {
     ACTIVE.with(|a| a.try_borrow().ok()?.as_ref().map(|s| s.fence))
+}
+
+/// The row of its fence is at `row` now: the box goes there with it. A row of another size
+/// needs another box: false, and it stays where it is.
+pub fn follow(row: RECT) -> bool {
+    let to = ACTIVE.with(|a| {
+        let mut a = a.try_borrow_mut().ok()?;
+        let s = a.as_mut()?;
+        let size = |r: &RECT| (r.right - r.left, r.bottom - r.top);
+        if size(&row) != size(&s.row) {
+            return Some(None);
+        }
+        let (dx, dy) = (row.left - s.row.left, row.top - s.row.top);
+        s.row = row;
+        let at = window::window_rect(s.window.hwnd());
+        let moved = (dx, dy) != (0, 0);
+        Some(Some(
+            moved.then(|| (s.window.hwnd(), at.left + dx, at.top + dy)),
+        ))
+    });
+    match to {
+        Some(Some(Some((hwnd, x, y)))) => window::move_window_to(hwnd, x, y).is_ok(),
+        Some(None) => false,
+        _ => true,
+    }
 }
 
 /// Closes the box; the filter stays as typed.

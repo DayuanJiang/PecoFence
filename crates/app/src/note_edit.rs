@@ -786,6 +786,15 @@ fn word_back_from(text: &str, at: usize) -> usize {
     }
 }
 
+/// Moves the open editor by (`dx`, `dy`) px: its fence was moved under it.
+pub fn move_by(dx: i32, dy: i32) {
+    let hwnd = ACTIVE.with(|a| a.try_borrow().ok()?.as_ref().map(|s| s.window.hwnd()));
+    if let Some(hwnd) = hwnd {
+        let r = window::window_rect(hwnd);
+        let _ = window::move_window_to(hwnd, r.left + dx, r.top + dy);
+    }
+}
+
 /// Closes the editor (if open); `commit` hands its text to the App.
 pub fn end_active(commit: bool) {
     let session = ACTIVE.with(|a| a.borrow_mut().take());

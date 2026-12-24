@@ -1,7 +1,7 @@
 # 筛选 in a fence whose title row is not there: with 标签栏位置 → 左侧 and two or more tabs, and with
 # 显示标题栏 → 不显示. The filter box, and the tag of a filter that stays, get a row of their own above
 # the content; until 0.5.6 the box lay over the first tab and the upper part of the first icons, and a
-# filter that stayed had no sign at all. The parts (--var Part=...), default KTCR:
+# filter that stayed had no sign at all. The parts (--var Part=...), default KTCRX:
 #   K  the tabs at the left: where the box is, what is under it, the tag, its ×, a click and a drag
 #      in the row, the tabs do not move
 #   T  another tab, rolled up to the column and open again, the details view, 自动高度, and the tabs
@@ -9,13 +9,15 @@
 #   G  the corners of the fence (pictures), a narrow fence, more tabs than fit
 #   C  Ctrl+F in a fence rolled up to its column, and typing in one that the pointer opened
 #   R  a fence without a title row, also one that opens upward
+#   X  what happens to the fence while its box is typed in, by the command line: rolled up, deleted, the
+#      tabs to the other side, hidden: the box closes; moved: it goes along
 #   I  Microsoft Pinyin from the first letter with the tabs at the left (adds the language)
 #   M  the frames of opening and closing (pictures)
 #   P  pictures for a person: the box and the tag, Liquid Glass and Fluent, light and dark
 #      (--var Zh=1: in Chinese)
 # Another scale: tests/free-placement.sh --steps left-tabs-filter.ps1 --var Scale=150, or a box that has it
 # (box.sh up with WINTEST_SIZE=2400x1350 WINTEST_SCALE=150) and --var Scale=150.
-if (-not $Part) { $Part = 'KTCR' }
+if (-not $Part) { $Part = 'KTCRX' }
 if (-not $Scale) { $Scale = 100 }
 $Q = [int]$Scale / 100
 trap { PfTrap $_; continue }
@@ -49,7 +51,9 @@ function Seen() {
   return [pscustomobject]@{ x = [int](DumpVal $w 'content_x'); y = [int](DumpVal $w 'content_y'); items = [int](DumpVal $w 'items'); focused = $f; tag = $tag; tabs = $rects; rolled = (DumpVal $w 'rolled'); scroll = (DumpVal $w 'scroll'); h = [int]$w.ch }
 }
 function Tell($s) { return "content at $($s.x),$($s.y), items=$($s.items) focused=[$($s.focused)] tag=$($s.tag) rolled=$($s.rolled) box=$(FilterBoxOpen) filter=[$((FilterOf $Main).text)]" }
-$Row = Px2 36
+# The row that comes: a title row's height, and beside the column the box stands on one line with the
+# first tab, 6 lower.
+$Row = Px2 36; $Beside = Px2 42
 function All() { return (FenceGet $Main).itemCount }
 # The middle of the i-th icon as the content stands now.
 function IconAt($i) { $s = Seen; $r = (FenceGet $Main).windowRect; return @([int]($r.x + $s.x + (Px2 8) + ($i + 0.5) * (Px2 88)), [int]($r.y + $s.y + (Px2 40))) }
@@ -94,8 +98,8 @@ if ($Part -match 'K') {
   $rest = Seen
   Into; Keys 'rep'
   $s = Seen; $b = Box; $r = (FenceGet $Main).windowRect
-  Check 'the box is beside the column, as wide as the content, 6 from both sides' ($b -and [math]::Abs($b.L - $r.x - $s.x - (Px2 6)) -le 1 -and [math]::Abs($r.x + $r.w - $b.R - (Px2 6)) -le 1 -and [math]::Abs($b.T - $r.y - (Px2 4)) -le 1) "box $($b.L),$($b.T) to $($b.R),$($b.B); fence $($r.x),$($r.y) $($r.w)x$($r.h); $(Tell $s)"
-  Check 'the content starts under it, as under a title row' ($rest.y -eq 0 -and $s.y -eq $Row -and $s.x -eq $rest.x) "at rest $($rest.x),$($rest.y); $(Tell $s)"
+  Check 'the box is beside the column, as wide as the content, 6 from both sides, on one line with the first tab (8 to 40)' ($b -and [math]::Abs($b.L - $r.x - $s.x - (Px2 6)) -le 1 -and [math]::Abs($r.x + $r.w - $b.R - (Px2 6)) -le 1 -and [math]::Abs(($b.T + $b.B) / 2 - $r.y - (Px2 24)) -le 1) "box $($b.L),$($b.T) to $($b.R),$($b.B); fence $($r.x),$($r.y) $($r.w)x$($r.h); $(Tell $s)"
+  Check 'the content starts under it, as under a title row' ($rest.y -eq 0 -and $s.y -eq $Beside -and $s.x -eq $rest.x) "at rest $($rest.x),$($rest.y); $(Tell $s)"
   Check 'the tabs stand where they stood' ($s.tabs -eq $rest.tabs) "$($rest.tabs) then $($s.tabs)"
   Check 'the two reports are left' ($s.items -eq 2 -and $s.focused -eq 'Report final') (Tell $s)
   Key 0x1B; $s = Seen
@@ -104,20 +108,20 @@ if ($Part -match 'K') {
   Case 'K a filter that stays'
   Into; Chord 0x11 0x46; Start-Sleep -Milliseconds 600; Keys 'rep'; Key 0x0D
   $s = Seen
-  Check 'after Enter the tag stands in that row' (-not (FilterBoxOpen) -and $s.y -eq $Row -and $s.items -eq 2 -and $s.tag -match '"rep", "2 / 11"' -and $s.tabs -eq $rest.tabs) (Tell $s)
+  Check 'after Enter the tag stands in that row' (-not (FilterBoxOpen) -and $s.y -eq $Beside -and $s.items -eq 2 -and $s.tag -match '"rep", "2 / 11"' -and $s.tabs -eq $rest.tabs) (Tell $s)
   $p = IconAt 1; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 700
   Check 'a click on the second icon picks the second icon' ((Seen).focused -eq 'Report summary') "at $($p -join ','): $(Tell (Seen))"
-  $r = (FenceGet $Main).windowRect; $x = $r.x + $s.x + (Px2 60); $y = $r.y + (Px2 18)
+  $r = (FenceGet $Main).windowRect; $x = $r.x + $s.x + (Px2 60); $y = $r.y + (Px2 24)
   [G]::MoveTo($x, $y); Nap 200; MDown; Nap 100; Glide $x $y ($x + (Px2 60)) ($y + (Px2 40)); Nap 200; MUp; Start-Sleep -Milliseconds 900
   $r2 = (FenceGet $Main).windowRect
   Check 'the free part of the row moves the fence, as a title row does' ([math]::Abs($r2.x - $r.x - (Px2 60)) -le (Px2 14) -and [math]::Abs($r2.y - $r.y - (Px2 40)) -le (Px2 14)) "$($r.x),$($r.y) then $($r2.x),$($r2.y)"
   Pf fence move $Main --x $r.x --y $r.y | Out-Null; Start-Sleep -Milliseconds 700
   Into; Chord 0x11 0x46; Start-Sleep -Milliseconds 900; $s = Seen
-  Check 'Ctrl+F again: the box with its text in the same place' ((FilterBoxOpen) -and $s.y -eq $Row -and (FilterOf $Main).text -eq 'rep') (Tell $s)
+  Check 'Ctrl+F again: the box with its text in the same place' ((FilterBoxOpen) -and $s.y -eq $Beside -and (FilterOf $Main).text -eq 'rep') (Tell $s)
   Key 0x0D
   $w = Dump; $e = [regex]::Match($w.raw, 'tag_fit=Some\(TagFit \{ rect: Rect \{ left: ([\d.]+), top: ([\d.]+), right: ([\d.]+), bottom: ([\d.]+)')
   $tr = @(1..4 | ForEach-Object { [double]$e.Groups[$_].Value })
-  Check 'the tag is inside the row, 6 from the right edge' ($tr[0] * $Q -gt $s.x -and [math]::Abs($r.w / $Q - $tr[2] - 6) -le 1.5 -and $tr[1] -ge 0 -and $tr[3] -le 36) "tag $($tr -join ' '), fence $($r.w / $Q) wide"
+  Check 'the tag is on that line too, 6 from the right edge' ($tr[0] * $Q -gt $s.x -and [math]::Abs($r.w / $Q - $tr[2] - 6) -le 1.5 -and ($tr[1] + $tr[3]) / 2 -eq 24) "tag $($tr -join ' '), fence $($r.w / $Q) wide"
   [G]::Click([int]($r.x + ($tr[2] - 10) * $Q), [int]($r.y + ($tr[1] + $tr[3]) / 2 * $Q)); Start-Sleep -Milliseconds 900
   $s = Seen
   Check 'its × ends the filter and the row' ($s.items -eq (All) -and $s.y -eq 0 -and $s.tag -eq 'None') (Tell $s)
@@ -130,14 +134,14 @@ if ($Part -match 'T') {
   TabClick $Tabs[1]; $s = Seen
   Check 'the tab without a filter has no row' ($s.y -eq 0 -and $s.tag -eq 'None' -and $s.tabs -eq $places) (Tell $s)
   TabClick $Main; $s = Seen
-  Check 'back at the filtered one: the row and its tag' ($s.y -eq $Row -and $s.tag -match '"rep"' -and $s.items -eq 2) (Tell $s)
+  Check 'back at the filtered one: the row and its tag' ($s.y -eq $Beside -and $s.tag -match '"rep"' -and $s.items -eq 2) (Tell $s)
 
   Case 'T rolled up to the column'
   Pf fence roll $Main | Out-Null; Start-Sleep -Milliseconds 1500; $s = Seen; $rr = (FenceGet $Main).windowRect
   Shot 'T-rolled'
   Check 'the column shows the three tabs and nothing beside them' ($s.rolled -eq 'true' -and [math]::Abs($rr.w - $s.x) -le 1) "$($rr.w)x$($rr.h), $(Tell $s)"
   Pf fence unroll $Main | Out-Null; Start-Sleep -Milliseconds 1500; $s = Seen
-  Check 'open again: the row, the tag and the two icons' ($s.rolled -eq 'false' -and $s.y -eq $Row -and $s.tag -match '"rep"' -and $s.items -eq 2 -and $s.tabs -eq $places) (Tell $s)
+  Check 'open again: the row, the tag and the two icons' ($s.rolled -eq 'false' -and $s.y -eq $Beside -and $s.tag -match '"rep"' -and $s.items -eq 2 -and $s.tabs -eq $places) (Tell $s)
   Shot 'T-open-again'
 
   Case 'T the details view'
@@ -145,7 +149,7 @@ if ($Part -match 'T') {
   $r = (FenceGet $Main).windowRect
   Shot 'T-details'
   [G]::Click($r.x + $s.x + (Px2 60), $r.y + $s.y + (Px2 28) + (Px2 45)); Start-Sleep -Milliseconds 700
-  Check 'the column header stands under the row, and a click on the second line picks it' ($s.y -eq $Row -and (Seen).focused -eq 'Report summary') (Tell (Seen))
+  Check 'the column header stands under the row, and a click on the second line picks it' ($s.y -eq $Beside -and (Seen).focused -eq 'Report summary') (Tell (Seen))
   Into; Chord 0x11 0x46; Start-Sleep -Milliseconds 900; Shot 'T-details-box'; Key 0x1B; Start-Sleep -Milliseconds 600
   Check 'Esc in the box: all the lines, no row' ((Seen).y -eq 0 -and (Seen).items -eq (All)) (Tell (Seen))
   Pf fence set $Main layout icons | Out-Null; Start-Sleep -Milliseconds 900
@@ -158,7 +162,7 @@ if ($Part -match 'T') {
   Check 'typed, the fence keeps its height, and after it' ($h0 -eq $h1 -and $h0 -eq $h2) "$h0, typed $h1, after $h2"
   Into; Chord 0x11 0x46; Start-Sleep -Milliseconds 600; Keys 'e'; Key 0x0D; Start-Sleep -Milliseconds 1500
   $f = FenceGet $Main; $s = Seen
-  Check 'with a filter that stays every match has room under the row' (-not $f.fit.overflow -and $s.y -eq $Row) "height $($f.windowRect.h), fitting $($f.fit.fittingHeight), rows $($f.fit.rows); $(Tell $s)"
+  Check 'with a filter that stays every match has room under the row' (-not $f.fit.overflow -and $s.y -eq $Beside) "height $($f.windowRect.h), fitting $($f.fit.fittingHeight), rows $($f.fit.rows); $(Tell $s)"
   Shot 'T-autoheight'
   Into; Key 0x1B; Start-Sleep -Milliseconds 1500; $h3 = (FenceGet $Main).windowRect.h
   Check 'the filter gone: the height from before' ($h3 -eq $h0) "$h0 then $h3; $(Tell (Seen))"
@@ -175,7 +179,7 @@ if ($Part -match 'T') {
   Check 'Ctrl+F and Enter again: the same; Esc: the name alone' ($again -contains "$Main · Filter: rep" -and $plain -contains $Main) "$($again -join ' | ') then $($plain -join ' | ')"
   Into; Chord 0x11 0x46; Start-Sleep -Milliseconds 600; Keys 'rep'; Key 0x0D
   Pf settings set tabBar left | Out-Null; Start-Sleep -Milliseconds 1500; $s = Seen
-  Check 'back at the left: the row with the tag, and the plain name' ($s.y -eq $Row -and $s.x -gt 0 -and $s.tag -match '"rep"' -and @((Dump).tabs) -contains $Main) "$(@((Dump).tabs) -join ' | '); $(Tell $s)"
+  Check 'back at the left: the row with the tag, and the plain name' ($s.y -eq $Beside -and $s.x -gt 0 -and $s.tag -match '"rep"' -and @((Dump).tabs) -contains $Main) "$(@((Dump).tabs) -join ' | '); $(Tell $s)"
   Into; Key 0x1B; Start-Sleep -Milliseconds 600
 }
 
@@ -188,14 +192,14 @@ if ($Part -match 'G') {
   Pf settings set fenceCorners 8 | Out-Null
   Pf fence resize $Main --w (Px2 250) --h (Px2 330) | Out-Null; Start-Sleep -Milliseconds 900
   Into; Chord 0x11 0x46; Start-Sleep -Milliseconds 700; Keys 'rep'; Pic 'g-narrow-box'; Key 0x0D; Pic 'g-narrow-tag'; $s = Seen
-  Check 'a narrow fence: the row, its tag, and an icon under it' ($s.y -eq $Row -and $s.items -eq 2) "$(Tell $s) $((Dump).raw -replace '.*(tag_fit=.*?) peek_faded.*', '$1')"
+  Check 'a narrow fence: the row, its tag, and an icon under it' ($s.y -eq $Beside -and $s.items -eq 2) "$(Tell $s) $((Dump).raw -replace '.*(tag_fit=.*?) peek_faded.*', '$1')"
   Into; Key 0x1B
   Pf fence resize $Main --w (Px2 560) --h (Px2 190) | Out-Null; Start-Sleep -Milliseconds 900
   foreach ($t in 'Four', 'Five', 'Six', 'Seven', 'Eight') { Pf fence create --title $t --rect "$(Px2 900),$(Px2 120),$(Px2 300),$(Px2 200)" | Out-Null; Pf fence merge $t --into $Main | Out-Null; Start-Sleep -Milliseconds 300 }
   Pf fence resize $Main --w (Px2 560) --h (Px2 190) | Out-Null; Start-Sleep -Milliseconds 900
   [G]::MoveTo((FenceGet $Main).windowRect.x + (Px2 40), (FenceGet $Main).windowRect.y + (Px2 60)); foreach ($i in 1..12) { Wheel ((FenceGet $Main).windowRect.x + (Px2 40)) ((FenceGet $Main).windowRect.y + (Px2 60)) 1 }; Start-Sleep -Milliseconds 700
   TabClick $Main; $rest = Seen; Into; Keys 'rep'; $s = Seen; Pic 'g-many'
-  Check 'more tabs than fit: the column stays as it is' ($s.y -eq $Row -and $s.tabs -eq $rest.tabs -and $s.items -eq 2) "$($rest.tabs) then $(Tell $s)"
+  Check 'more tabs than fit: the column stays as it is' ($s.y -eq $Beside -and $s.tabs -eq $rest.tabs -and $s.items -eq 2) "$($rest.tabs) then $(Tell $s)"
   Key 0x1B
   foreach ($t in 'Four', 'Five', 'Six', 'Seven', 'Eight') { Pf fence detach $t | Out-Null; Pf fence delete $t | Out-Null }
   Pf fence resize $Main --w (Px2 560) --h (Px2 330) | Out-Null; Start-Sleep -Milliseconds 900
@@ -223,7 +227,7 @@ if ($Part -match 'I') {
     if ((FilterOf $Main).text -match '[一-鿿]') { $ok = $true; break }
     Key 0x1B; Key 0x1B; [G]::Press(0x10); Start-Sleep -Milliseconds 700
   }
-  if ($ok) { Check 'the word is composed in the box beside the tabs and filters' ($mid -eq "box=True y=$Row" -and (FilterOf $Main).text -eq '报告' -and $s.items -eq 1 -and $s.y -eq $Row) $said }
+  if ($ok) { Check 'the word is composed in the box beside the tabs and filters' ($mid -eq "box=True y=$Beside" -and (FilterOf $Main).text -eq '报告' -and $s.items -eq 1 -and $s.y -eq $Beside) $said }
   else { Log "the box's input method does not compose: the check is left out. $said" }
   Key 0x1B; Key 0x1B
   for ($i = 0; $i -lt 3 -and [L]::Layout() -match '0804$'; $i++) { [G]::KeyDown(0x5B); [G]::Press(0x20); [G]::KeyUp(0x5B); Start-Sleep -Milliseconds 1200 }
@@ -256,7 +260,7 @@ if ($Part -match 'C') {
   Case 'C Ctrl+F in a fence rolled up to its column, and one the pointer opened'
   Into; Pf fence roll $Main | Out-Null; Start-Sleep -Milliseconds 1500
   Chord 0x11 0x46; Start-Sleep -Milliseconds 1200; Shot 'C-ctrlf-rolled'; $s = Seen; $b = Box; $r = (FenceGet $Main).windowRect
-  Check 'Ctrl+F in the collapsed column opens the fence, with the box in its row' ($s.rolled -eq 'false' -and $s.y -eq $Row -and $b -and [math]::Abs($b.L - $r.x - $s.x - (Px2 6)) -le 1 -and [math]::Abs($r.x + $r.w - $b.R - (Px2 6)) -le 1) "box $($b.L),$($b.T) to $($b.R),$($b.B); fence $($r.x),$($r.y) $($r.w)x$($r.h); $(Tell $s)"
+  Check 'Ctrl+F in the collapsed column opens the fence, with the box in its row' ($s.rolled -eq 'false' -and $s.y -eq $Beside -and $b -and [math]::Abs($b.L - $r.x - $s.x - (Px2 6)) -le 1 -and [math]::Abs($r.x + $r.w - $b.R - (Px2 6)) -le 1) "box $($b.L),$($b.T) to $($b.R),$($b.B); fence $($r.x),$($r.y) $($r.w)x$($r.h); $(Tell $s)"
   Keys 'rep'; Check 'and typing filters it' ((Seen).items -eq 2) (Tell (Seen))
   Key 0x1B; Start-Sleep -Milliseconds 500; $s = Seen
   Check 'Esc: every icon, no row' ($s.y -eq 0 -and $s.items -eq (All) -and $s.rolled -eq 'false') (Tell $s)
@@ -265,7 +269,7 @@ if ($Part -match 'C') {
   [G]::MoveTo($rr.x + (Px2 30), $rr.y + (Px2 60)); Start-Sleep -Milliseconds 100; [G]::MoveTo($rr.x + (Px2 40), $rr.y + (Px2 24)); Start-Sleep -Milliseconds 200; [G]::MoveTo($rr.x + (Px2 44), $rr.y + (Px2 24))
   Start-Sleep -Milliseconds 2500; Shot 'C-peek'; Log "hovered: $(Tell (Seen)) $((FenceGet $Main).windowRect | ConvertTo-Json -Compress)"
   $p = IconAt 1; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500; Keys 'rep'
-  $s = Seen; Shot 'C-peek-typed'; Check 'opened by the pointer: typing gives it the row' ($s.y -eq $Row -and $s.items -eq 2) (Tell $s)
+  $s = Seen; Shot 'C-peek-typed'; Check 'opened by the pointer: typing gives it the row' ($s.y -eq $Beside -and $s.items -eq 2) (Tell $s)
   Key 0x1B; ParkMouse (Px2 1300) (Px2 700); Start-Sleep -Milliseconds 2500; $s = Seen
   Check 'the pointer gone: it is the column again' ($s.rolled -eq 'true') (Tell $s)
   Pf fence unroll $Main | Out-Null; Start-Sleep -Milliseconds 1200
@@ -291,5 +295,39 @@ if ($Part -match 'R') {
     Into; Key 0x1B; $s = Seen
     Check "$($say): Esc in the fence ends it" ($s.y -eq 0 -and $s.items -eq (All)) (Tell $s)
   }
+  # 显示标题栏 → 鼠标悬停时显示: the row is folded away without the pointer, except while it holds the tag.
+  Pf fence set $Main expandUpward false | Out-Null; Pf fence set $Main titleOnHover hover | Out-Null; Start-Sleep -Milliseconds 900
+  Into; Chord 0x11 0x46; Start-Sleep -Milliseconds 600; Keys 'rep'; Key 0x0D
+  ParkMouse (Px2 1300) (Px2 120); Start-Sleep -Milliseconds 1200; $with = DumpVal (Dump) 'plate_inset'; Shot 'R-hover-tag'
+  Into; Key 0x1B; ParkMouse (Px2 1300) (Px2 120); Start-Sleep -Milliseconds 1200; $without = DumpVal (Dump) 'plate_inset'
+  Check 'shown on hover only: the row stays while a filter stays, and folds away after it' ($with -eq '0' -and $without -ne '0') "folded away $with px with the filter, $without px without"
+}
+
+if ($Part -match 'X') {
+  if ($Part -match 'R') { Pf fence set $Main titleOnHover default | Out-Null; Pf fence set $Main expandUpward false | Out-Null; Pf fence unroll $Main | Out-Null }
+  foreach ($t in $Tabs[1..2]) { if (@((Dump).tabs) -notcontains $t) { Pf fence create --title $t --rect "$(Px2 900),$(Px2 120),$(Px2 300),$(Px2 200)" | Out-Null; Pf fence merge $t --into $Main | Out-Null; Start-Sleep -Milliseconds 400 } }
+  Pf fence move $Main --rect "$(Px2 160),$(Px2 120),$(Px2 560),$(Px2 330)" | Out-Null; Start-Sleep -Milliseconds 900
+  function Typed() { TabClick $Main; Into; Keys 'rep'; if (-not (Box)) { Log 'the box did not open' } }
+  Case 'X the fence changes under its box'
+  Typed; $b0 = Box; $r0 = (FenceGet $Main).windowRect
+  Pf fence move $Main --x ($r0.x + (Px2 90)) --y ($r0.y + (Px2 60)) | Out-Null; Start-Sleep -Milliseconds 1200; $b = Box; $r = (FenceGet $Main).windowRect
+  Check 'moved: the box goes with it' ($b -and $b.L - $b0.L -eq $r.x - $r0.x -and $b.T - $b0.T -eq $r.y - $r0.y -and $r.x -ne $r0.x) "fence $($r0.x),$($r0.y) to $($r.x),$($r.y); box $($b0.L),$($b0.T) to $($b.L),$($b.T)"
+  Keys 'o'; Check 'and takes the next letter' ((FilterOf $Main).text -eq 'repo') "[$((FilterOf $Main).text)]"
+  Pf fence move $Main --x $r0.x --y $r0.y | Out-Null; Start-Sleep -Milliseconds 900; Key 0x1B
+  Typed; Pf fence roll $Main | Out-Null; Start-Sleep -Milliseconds 1500; Shot 'X-rolled'
+  Check 'rolled up to its column: the box is gone' (-not (Box) -and (Seen).rolled -eq 'true') (Tell (Seen))
+  Pf fence unroll $Main | Out-Null; Start-Sleep -Milliseconds 1500; Into; Key 0x1B
+  Typed; Pf settings set tabBar top | Out-Null; Start-Sleep -Milliseconds 1500; Shot 'X-top'
+  Check 'the tabs along the top: the box is gone' (-not (Box)) (Tell (Seen))
+  Pf settings set tabBar left | Out-Null; Start-Sleep -Milliseconds 1500; Into; Key 0x1B
+  Typed; Pf fence hide-all | Out-Null; Start-Sleep -Milliseconds 1500; $gone = -not (Box); Pf fence show-all | Out-Null; Start-Sleep -Milliseconds 1500
+  Check 'every fence hidden: the box is gone' $gone (Tell (Seen))
+  Into; Key 0x1B
+  Typed; Pf fence delete $Main | Out-Null; Start-Sleep -Milliseconds 1500; Shot 'X-deleted'
+  $w = DumpOf $Tabs[1]
+  Check 'the filtered tab deleted: the box is gone, the next tab has no row' (-not (Box) -and $w -and [int](DumpVal $w 'content_y') -eq 0) "box=$(FilterBoxOpen) content_y=$(DumpVal $w 'content_y')"
+  $Main = $Tabs[1]; Into; Chord 0x11 0x46; Start-Sleep -Milliseconds 900; $had = [bool](Box)
+  foreach ($t in $Tabs[1..2]) { Pf fence delete $t | Out-Null }; Start-Sleep -Milliseconds 1500
+  Check 'every tab deleted: no box is left on the desktop' ($had -and -not (Box)) "box before $had, now $(FilterBoxOpen)"
 }
 PfQuit

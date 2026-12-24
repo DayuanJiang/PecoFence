@@ -1155,7 +1155,7 @@ impl App {
 
     /// The fences are about to hide by a menu, a shortcut or the command line (no click took
     /// the keyboard away): an open name box of an icon or a fence ends first and keeps what
-    /// was typed, as a click elsewhere ends it. The box stayed alone on the wallpaper where
+    /// was typed, as a click elsewhere ends it, and the filter box closes. The box stayed alone on the wallpaper where
     /// the icon had been, and Enter there still renamed the file.
     pub(super) fn end_rename_before_hide(&mut self, reason: &'static str) {
         let hidden = self
@@ -1167,6 +1167,9 @@ impl App {
             tracing::debug!(reason, "the fences hide: the open name box ends first");
             crate::rename::end_active(true);
             crate::rename::close_leaving();
+        }
+        if !hidden {
+            crate::filter_box::close();
         }
     }
 
@@ -1836,6 +1839,14 @@ impl App {
 
     /// Deletes a fence (or a tab); a deleted host's next tab takes its place and keeps the rest.
     pub(super) fn delete_fence(&mut self, fence: FenceId) {
+        // A note that is typed in (deleted from the command line): its text is saved while
+        // there is a note to save it for, so that a restored snapshot has it.
+        if crate::note_edit::open_for() == Some(fence) {
+            crate::note_edit::end_active(true);
+            if let Some(text) = crate::note_edit::take_committed(fence) {
+                self.note_edited(fence, &text);
+            }
+        }
         self.note_icons_return_to_desktop(fence);
         self.read_places_for_icons_of(fence);
         if self.state.delete_fence(fence) {

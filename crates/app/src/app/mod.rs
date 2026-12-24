@@ -57,6 +57,7 @@ use std::time::{Duration, Instant};
 use windows_core::Result;
 
 mod arrange;
+mod boxes;
 mod busy;
 mod desktop_import;
 mod desktop_menu;
@@ -632,6 +633,9 @@ pub struct App {
     portal_watchers: HashMap<FenceId, (PathBuf, DirWatcher)>,
     /// 智能栅栏: each smart fence's last run and folder watcher.
     smart: smart::SmartState,
+    /// The fence under the open name box or note's editor, and where it was after the last
+    /// batch of commands (`settle_typed_boxes`).
+    box_over: Option<(FenceId, RECT)>,
     /// 筛选: the text each filtered fence is filtered by (runtime only).
     fence_filters: HashMap<FenceId, String>,
     /// The fence whose filter was typed into it without Ctrl+F: that one goes when the user
@@ -3057,6 +3061,7 @@ impl App {
             _shell_watch: shell_watch,
             portal_watchers: HashMap::new(),
             smart: Default::default(),
+            box_over: None,
             fence_filters: HashMap::new(),
             typed_filter: None,
             portal_forward: HashMap::new(),
@@ -4337,6 +4342,7 @@ impl App {
         self.drain_plugins();
         self.drain_light();
         for _ in 0..8 {
+            self.settle_typed_boxes();
             let cmds = self.queue.drain();
             if cmds.is_empty() {
                 break;
