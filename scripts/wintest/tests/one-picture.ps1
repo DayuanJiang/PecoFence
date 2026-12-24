@@ -6,12 +6,13 @@
 #   R  a row as wide as its title at the right of the screen had its right end elsewhere
 #   T  such a row with 标题对齐 at 右 or 居中 stood without its title, or with the title elsewhere, before it opened in
 #      one step and after it rolled up
+#   N  a row as wide as its title at the right of the screen had its right end elsewhere when its name changed
 # PECOFENCE_LATE_CHANGES holds every such change back until that long before a refresh, the moment at which it was
 # torn; dwm::clear_of_refresh then lets the refresh pass. Without that 2 to 20 of 24 rolls fail in each part, on
 # Windows Server 2025 with 0.3 ms and on Windows Server 2022 with 0.05 ms.
 # The pictures are those Windows showed ([Shown]), not reads of the screen, which tear a change by themselves.
-#   --var Part=I (C, B, R, T), --var Late=<ms> (0: as in normal use), --var Rounds=<n>
-if (-not $Part) { $Part = 'ICBRT' }
+#   --var Part=I (C, B, R, T, N), --var Late=<ms> (0: as in normal use), --var Rounds=<n>
+if (-not $Part) { $Part = 'ICBRTN' }
 if (-not $Rounds) { $Rounds = 20 }
 if ($null -eq $Late) { $Late = if ([Environment]::OSVersion.Version.Build -ge 22000) { '0.3' } else { '0.05' } }
 trap { PfTrap $_; continue }
@@ -128,5 +129,23 @@ if ($Part -match 'T') {
     Check "T: $kind, in every picture of the row its title is in its place" ($at -gt 0 -and $rows.Count -ge [int]$Rounds -and $off.Count -eq 0) "$($rows.Count) pictures of the row, its title begins at $at, elsewhere in $($off.Count) (-1: no title): $(($off | Select-Object -First 6 | ForEach-Object { "$($_[0]) at $($_[1]) ms: $($_[2])" }) -join ', ')"
     PfQuit
   }
+}
+if ($Part -match 'N') {
+  # The first six steps make no picture (PECOFENCE_HOLD_STEPS): what shows meanwhile is the row as it was.
+  Case 'N a title-wide row at the right of the screen takes another width with its name, at instant'
+  $env:PECOFENCE_HOLD_STEPS = '6'; Fresh1; Remove-Item Env:PECOFENCE_HOLD_STEPS
+  Pf settings set rollUp.rollSpeed instant | Out-Null; Pf settings set rollUp.compactRolled true | Out-Null
+  $x0 = $wa.Right - 60 - 520; $names = 'Row1', 'Row1 with a longer name than before'; $all = @()
+  Pf fence create --title $names[0] --rect "$x0,$Y,520,300" | Out-Null; Pf fence set $names[0] autoHeight false | Out-Null
+  Pf fence roll $names[0] | Out-Null; Start-Sleep -Milliseconds 900
+  foreach ($n in 1..[int]$Rounds) { foreach ($i1 in 0, 1) {
+    [Shown]::Start(($x0 - 40), ($Y + 3), 600, 2); Pf fence rename $names[$i1] $names[1 - $i1] | Out-Null; Start-Sleep -Milliseconds 600; [Shown]::Stop()
+    for ($i = 0; $i -lt [Shown]::Got.Count; $i++) { $all += , @("rename $n.$i1", [Shown]::Times[$i], [Plate1]::Runs([Shown]::Got[$i], $true)) }
+  } }
+  $end = (@($all | ForEach-Object { ($_[2] -split '[- ]')[-1] }) | Group-Object | Sort-Object Count -Descending | Select-Object -First 1).Name
+  Log "the right end is at $end; the row is $(@($all | ForEach-Object { $_[2] } | Select-Object -Unique) -join ' | ')"
+  $bad = @($all | Where-Object { -not $_[2] -or [math]::Abs([int]($_[2] -split '[- ]')[-1] - [int]$end) -gt 3 })
+  Report 'N: in every picture the right end of the row is in its place' $all $bad
+  PfQuit
 }
 [Anim]::Set($AnimWas)
