@@ -404,7 +404,7 @@
 - The settings of another fence no longer leave the place beside the list empty for a frame when it is picked in Settings › 栅栏 (found in our own recordings; 0.5.6 and earlier). They fade in from a picture that can be read already.
   - For the tests: two cases in `scripts/test-settings-ui.mjs` and part S of `first-pictures.ps1`.
 - A menu comes up whole when Windows' menu animation is off (「动画效果」 off in Windows' settings, or a remote desktop; found in our own recordings; Windows 11, 0.5.6 and earlier). For one frame every menu and every submenu, PecoFence's own and an icon's, was its thin border alone, with the desktop still showing through it. It is on screen as early as before, or one frame later.
-  - Seen with desktop duplication: the border alone in 60 of 60 openings before, in none of 60 now. The log says `popup menu window: held back until the menu had drawn itself`. For the desktop tests: part M of `first-pictures.ps1`.
+  - Seen with desktop duplication on a test PC that was told to draw the borders of menus as a PC with a graphics card does: the border alone in 60 of 60 openings before, in none of 60 now. Not recorded on a real graphics card. The log says `popup menu window: held back until the menu had drawn itself`. For the desktop tests: part M of `first-pictures.ps1`.
 
 ## 0.5.6
 
