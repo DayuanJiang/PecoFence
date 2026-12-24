@@ -235,14 +235,8 @@ impl App {
         let cue = pecofence_core::i18n::format("筛选“{0}”", &[title]);
         let current = self.fence_filters.get(&fence).cloned().unwrap_or_default();
         let new_row = w.set_filter_row(true, None);
-        // Rolled up to its tab column a fence has no place for the box and shows no icons: it
-        // opens, as with a click on a tab.
-        if w.rests_rolled() && w.tab_rail_dip() > 0.0 {
-            self.set_roll(fence, false);
-        }
-        let Some(w) = self.window_for(fence) else {
-            return;
-        };
+        // Rolled up it shows none of the icons that the filter leaves.
+        w.open_while_typed();
         filter_box::open(
             w.hwnd(),
             (w.title_row_rect(), new_row),

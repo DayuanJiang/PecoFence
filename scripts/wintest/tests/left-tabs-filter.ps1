@@ -263,8 +263,9 @@ if ($Part -match 'C') {
   Check 'Ctrl+F in the collapsed column opens the fence, with the box in its row' ($s.rolled -eq 'false' -and $s.y -eq $Beside -and $b -and [math]::Abs($b.L - $r.x - $s.x - (Px2 6)) -le 1 -and [math]::Abs($r.x + $r.w - $b.R - (Px2 6)) -le 1) "box $($b.L),$($b.T) to $($b.R),$($b.B); fence $($r.x),$($r.y) $($r.w)x$($r.h); $(Tell $s)"
   Keys 'rep'; Check 'and typing filters it' ((Seen).items -eq 2) (Tell (Seen))
   Key 0x1B; Start-Sleep -Milliseconds 500; $s = Seen
-  Check 'Esc: every icon, no row' ($s.y -eq 0 -and $s.items -eq (All) -and $s.rolled -eq 'false') (Tell $s)
-  Pf fence roll $Main | Out-Null; Start-Sleep -Milliseconds 1500
+  Check 'Esc: every icon, no row' ($s.y -eq 0 -and $s.items -eq (All)) (Tell $s)
+  ParkMouse (Px2 1300) (Px2 700); Start-Sleep -Milliseconds 1800; $s = Seen
+  Check 'and it is the column again by itself' ($s.rolled -eq 'true' -and (FenceGet $Main).windowRect.w -le (Px2 170)) (Tell $s)
   $rr = (FenceGet $Main).windowRect; ParkMouse (Px2 1300) (Px2 700); Start-Sleep -Milliseconds 600
   [G]::MoveTo($rr.x + (Px2 30), $rr.y + (Px2 60)); Start-Sleep -Milliseconds 100; [G]::MoveTo($rr.x + (Px2 40), $rr.y + (Px2 24)); Start-Sleep -Milliseconds 200; [G]::MoveTo($rr.x + (Px2 44), $rr.y + (Px2 24))
   Start-Sleep -Milliseconds 2500; Shot 'C-peek'; Log "hovered: $(Tell (Seen)) $((FenceGet $Main).windowRect | ConvertTo-Json -Compress)"
@@ -275,8 +276,24 @@ if ($Part -match 'C') {
   Pf fence unroll $Main | Out-Null; Start-Sleep -Milliseconds 1200
 }
 if ($Part -match 'R') {
-  Case 'R a fence without a title row'
+  Case 'R Ctrl+F in a rolled-up fence with a title'
   foreach ($t in $Tabs[1..2]) { Pf fence detach $t | Out-Null; Pf fence delete $t | Out-Null }
+  foreach ($narrow in 'false', 'true') {
+    $say = if ($narrow -eq 'true') { 'rolled to the width of its title' } else { 'rolled up' }
+    Pf settings set rollUp.compactRolled $narrow | Out-Null
+    ParkMouse (Px2 1300) (Px2 700); Into; Pf fence roll $Main | Out-Null; Start-Sleep -Milliseconds 1500; $w0 = (FenceGet $Main).windowRect
+    Chord 0x11 0x46; Start-Sleep -Milliseconds 1200; Keys 'rep'; $s = Seen; $b = Box; $r = (FenceGet $Main).windowRect; Shot "R-rolled-$narrow"
+    Check "$($say): it opens with the box in its title row" ($s.rolled -eq 'false' -and $s.items -eq 2 -and $r.h -gt $w0.h + (Px2 100) -and $b -and [math]::Abs($b.L - $r.x - (Px2 6)) -le 1 -and [math]::Abs($r.x + $r.w - $b.R - (Px2 6)) -le 1 -and [math]::Abs($b.T - $r.y - (Px2 4)) -le 1) "rolled $($w0.w)x$($w0.h); box $($b.L),$($b.T) to $($b.R),$($b.B); fence $($r.x),$($r.y) $($r.w)x$($r.h); $(Tell $s)"
+    Start-Sleep -Milliseconds 1500; Check "$($say): it stays open while the box is" ((Seen).rolled -eq 'false' -and (Box)) (Tell (Seen))
+    Key 0x0D; Start-Sleep -Milliseconds 1500; $s = Seen
+    Check "$($say): and while the keyboard is with the icons" ($s.rolled -eq 'false' -and $s.items -eq 2) (Tell $s)
+    DeskClick | Out-Null; Start-Sleep -Milliseconds 2000; $s = Seen; Shot "R-rolled-left-$narrow"
+    Check "$($say): left, it rolls up again and keeps the filter with its tag" ($s.rolled -eq 'true' -and $s.tag -match '"rep"') (Tell $s)
+    Pf fence unroll $Main | Out-Null; Start-Sleep -Milliseconds 1200; Into; Key 0x1B
+  }
+  Pf settings set rollUp.compactRolled false | Out-Null
+
+  Case 'R a fence without a title row'
   Pf fence set $Main titleOnHover never | Out-Null; Start-Sleep -Milliseconds 1500
   foreach ($up in $false, $true) {
     $say = if ($up) { 'opened upward' } else { 'as it is' }

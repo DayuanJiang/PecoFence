@@ -1647,6 +1647,25 @@ impl FenceWindow {
         desktop::window_from_point(x, y) == hwnd
     }
 
+    /// A rolled-up fence opens for a box that is typed in, as it does under the pointer: it
+    /// rolls up again once nothing is typed into it and the pointer is not on it.
+    pub fn open_while_typed(&self) {
+        self.with_view(|v| {
+            if !v.roll_target() || v.peeking || v.retired {
+                return;
+            }
+            tracing::info!(fence = %v.fence_id, "rolled-up fence opens for the box typed in");
+            v.peeking = true;
+            v.pointer_peek = false;
+            if v.expanded_h_px <= v.title_h_px() {
+                v.expanded_h_px = v.title_h_px() + (200.0 * v.scale()) as i32;
+            }
+            v.start_roll_anim(false);
+            v.hover_opens();
+            v.resume_peek_close();
+        });
+    }
+
     /// The fence-title rename popup opened / closed. While it is open a hover peek stays
     /// expanded (the popup is part of the fence); closing it restarts the close countdown.
     pub fn set_title_renaming(&self, on: bool) {
