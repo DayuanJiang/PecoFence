@@ -70,6 +70,8 @@ function TipComes() {
   for ($i = 0; $i -lt 16; $i++) { Start-Sleep -Milliseconds 100; if (@(LogLines $n | Where-Object { $_ -match 'infotip shown' }).Count) { return $true } }
   return $false
 }
+# The pointer goes to the first icon of Programs. Windows Server 2022 has no shortcut on its desktop.
+if (-not (Get-ChildItem "$env:PUBLIC\Desktop\*.lnk", "$PfDesk\*.lnk" -ErrorAction SilentlyContinue)) { DeskLink 'Notepad.lnk' | Out-Null }
 $n = 0; $nobody = 0
 foreach ($round in ($Rounds -split ',')) {
   $part, $stage, $action, $ms = $round -split ':'
