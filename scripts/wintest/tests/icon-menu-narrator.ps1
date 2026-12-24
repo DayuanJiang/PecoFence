@@ -112,12 +112,14 @@ Start-Sleep -Seconds 1
 Pf item move @('report.docx', 'photo.png', 'project' | ForEach-Object { Join-Path $PfDesk $_ }) --to RD | Out-Null
 $null = PfWaitLog 'shell menu prewarmed|shell menu prewarm failed|shell menu not prewarmed' 60
 Start-Sleep -Seconds 1
+# The name its icon shows: "report", or "report.docx" where Windows has no program for it (Windows 10 has WordPad).
+$Doc = "$((@(PfJson item list --fence RD) | Where-Object { $_.fileName -eq 'report.docx' } | Select-Object -First 1).name)"
 [Reader]::Listen()
 Log "style $Style, a screen reader says it runs: $([Reader]::Flag())"
 $look = PfLogAll | Where-Object { $_ -match 'popup menu look' } | Select-Object -Last 1
 
 Case 'the menu, opened with the keyboard'
-$p = ItemPt RD 'report.docx'
+$p = ItemPt RD $Doc
 [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 500
 $null = Heard
 [G]::KeyDown(0x10); [G]::Press(0x79); [G]::KeyUp(0x10)
@@ -141,7 +143,7 @@ Check 'Down moves the focus from row to row, each told by its name' (($wanted -j
 Check 'Up moves it back' ((Spoken ($back -replace '^focus\|\d+\|', '')) -eq $wanted[$wanted.Count - 2]) "$back, wanted $($wanted[$wanted.Count - 2])"
 
 Case 'submenus'
-$p = ItemPt RD 'report.docx'; [G]::RClick($p[0], $p[1]); $m = MenuWin 8; Start-Sleep -Milliseconds 800
+$p = ItemPt RD $Doc; [G]::RClick($p[0], $p[1]); $m = MenuWin 8; Start-Sleep -Milliseconds 800
 foreach ($sub in 'Move to fence', 'Send to') {
   $row = @(MenuRows $m | Where-Object { (Spoken $_.text) -like "$sub*" }) | Select-Object -First 1
   if (-not $row) { Check "the menu has $sub" $false (MenuTexts $m); continue }
@@ -175,7 +177,7 @@ CloseMenus
 Case 'an entry invoked by the reader does its own work'
 [Windows.Forms.Clipboard]::Clear()
 foreach ($want in @(@('Copy', 5), @('Cut', 2))) {
-  $p = ItemPt RD 'report.docx'
+  $p = ItemPt RD $Doc
   [G]::RClick($p[0], $p[1]); $m = MenuWin 8; Start-Sleep -Milliseconds 700
   $name = @([Reader]::Items($m) | ForEach-Object { ($_ -split ([string][char]9))[1] } | Where-Object { (Spoken $_) -eq $want[0] }) | Select-Object -First 1
   $done = [Reader]::Invoke($m, $name); Start-Sleep -Milliseconds 900
@@ -185,7 +187,7 @@ foreach ($want in @(@('Copy', 5), @('Cut', 2))) {
 }
 # The pointer rests on another entry meanwhile: the invoked one is meant (with the buttons its click lands on the one in the middle, 重命名).
 foreach ($rest in 'Rename', 'Delete') { foreach ($want in @(@('Copy', 5), @('Cut', 2))) {
-  $p = ItemPt RD 'report.docx'; [Windows.Forms.Clipboard]::Clear()
+  $p = ItemPt RD $Doc; [Windows.Forms.Clipboard]::Clear()
   [G]::RClick($p[0], $p[1]); $m = MenuWin 8; Start-Sleep -Milliseconds 700
   $q = MenuPoint $m "^$rest"; [G]::MoveTo($q[0], $q[1]); Start-Sleep -Milliseconds 400
   $name = @([Reader]::Items($m) | ForEach-Object { ($_ -split ([string][char]9))[1] } | Where-Object { (Spoken $_) -eq $want[0] }) | Select-Object -First 1
