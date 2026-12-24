@@ -1657,6 +1657,11 @@ async function runTests() {
     assert(sel.value === 'custom' && !own.hidden && now() === '5 px' && radii() === '5px', '5 shows as ' + sel.value + ', ' + now());
     await store(8);
     assert(sel.value === '8' && own.hidden, '8 shows as ' + sel.value);
+    // The page opened with a size of one's own: its slider stays too while it is dragged over 16.
+    await store(12);
+    slide('cornerSize', '16'); await settle(); await store(16);
+    assert(posted() === 16 && sel.value === 'custom' && !own.hidden, 'Dragged from 12 to 16: posted ' + posted() + ', list ' + sel.value);
+    release('cornerSize');
     doc = await reset();
   });
   await test('Icon size sliders cover 24 to 128 px, snap to the menu sizes and label them', async () => {

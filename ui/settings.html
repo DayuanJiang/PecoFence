@@ -2945,7 +2945,9 @@
     const now = v => { document.getElementById('cornerSizeNow').textContent = tf("{0} px", v); };
     const apply = v => { state.settings.fenceCorners = v; now(v); commit('fenceCorners'); };
     if (sized) { cornerSize.set(px); now(cornerSize.value); }
-    cornerSize.onInput = cornerSize.onChange = v => { if (v !== state.settings.fenceCorners) apply(v); };
+    // Using the slider keeps it open when it passes 4, 8 or 16, which are entries of the list. That
+    // includes a page that opened with 自定义 because the stored size is not in the list.
+    cornerSize.onInput = cornerSize.onChange = v => { ownCorners = true; if (v !== state.settings.fenceCorners) apply(v); };
     sel.onchange = () => {
       ownCorners = sel.value === 'custom';
       // 「自定义」 starts at the size the fences have; with 跟随主题 that is the corner of the
