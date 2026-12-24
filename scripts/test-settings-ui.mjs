@@ -29,7 +29,7 @@ const fixture = {
     showDesktop: 'keepVisible', theme: 'dark', menuColor: 'followMode', menuStyle: 'compact', themeStyle: 'fluent', fenceCorners: 8, labelSize: 'normal', labelColor: 'auto', titleAlign: 'left', tabBar: 'top', backdrop: 'acrylic', iconSize: 48,
     zoom: { enabled: true },
     icons: { tintRgb: null, tintStrength: 0.6, chameleon: false, shortcutArrows: true },
-    rollUp: { hoverPeek: true, clickToExpand: false, hoverSpeed: 'normal', rollSpeed: 'normal', dockWaitMs: 100, dockSlideMs: 100, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
+    rollUp: { hoverPeek: true, clickToExpand: false, hoverSpeed: 'normal', rollSpeed: 'fast', dockWaitMs: 100, dockSlideMs: 100, pushNeighbors: true, titleOnHover: false, hideInactiveScrollbar: false, switchTabOnHover: false, hideCountAndChevron: false, compactRolled: false },
     snapping: { enabled: true, gapPx: 8, onePixelGap: false, sizeToCells: false, guideLines: true, allowOverlap: false }, peek: { enabled: true, dim: true, hotkey: 'ctrlAltSpace', doubleCtrl: false, showSearch: true },
     tools: { enabled: false, clockSeconds: false, dialogJump: false, everything: false, allowSystem: false },
   },
@@ -1342,7 +1342,7 @@ async function runTests() {
     assert(choices(wait) === '100=0.1 秒,200=0.2 秒,400=0.4 秒,1000=1 秒' && wait.value === '100', 'Waits: ' + choices(wait) + ', shown ' + wait.value);
     assert(choices(slide) === '100=0.1 秒,200=0.2 秒,300=0.3 秒' && slide.value === '100', 'Slides: ' + choices(slide) + ', shown ' + slide.value);
     for (const [s, v] of [[wait, '200'], [slide, '300']]) { s.value = v; s.dispatchEvent(new win.Event('change', { bubbles: true })); await settle(); }
-    assert(roll().dockWaitMs === 200 && roll().dockSlideMs === 300 && roll().hoverSpeed === 'normal' && roll().rollSpeed === 'normal', 'Posted: ' + JSON.stringify(roll()));
+    assert(roll().dockWaitMs === 200 && roll().dockSlideMs === 300 && roll().hoverSpeed === 'normal' && roll().rollSpeed === 'fast', 'Posted: ' + JSON.stringify(roll()));
     Object.assign(roll(), { dockWaitMs: 250, dockSlideMs: 1000 }); win.testRefresh(); await settle();
     assert(choices(wait) === '100=0.1 秒,200=0.2 秒,250=0.25 秒,400=0.4 秒,1000=1 秒' && wait.value === '250' && slide.selectedOptions[0].textContent === '1 秒', 'A value of the command line: ' + choices(wait) + ' / ' + choices(slide));
     Object.assign(roll(), { dockWaitMs: 100, dockSlideMs: 100 }); win.testRefresh(); await settle();
@@ -2487,16 +2487,17 @@ async function runTests() {
   await test('展开动画快慢 stands under 悬停等待时间 (展开快慢 up to 0.5.6), shows with every way of opening, posts the choice, and the old name finds the wait (feedback #280)', async () => {
     const sel = doc.querySelector('[data-bind="rollUp.rollSpeed"]'), card = sel.closest('.card');
     const wait = doc.getElementById('hoverSpeedCard'), options = s => [...s.options].map(o => o.value + '=' + o.textContent).join();
-    assert(options(sel) === 'fast=快,normal=默认,slow=慢' && sel.value === 'normal', 'Options: ' + options(sel) + ', shown ' + sel.value);
+    assert(options(sel) === 'instant=瞬间,fast=快,normal=普通' && sel.value === 'fast', 'Options: ' + options(sel) + ', shown ' + sel.value);
     assert(wait.querySelector('.t').textContent === '悬停等待时间' && options(wait.querySelector('select')) === 'fast=短,normal=默认,slow=长', 'The wait: ' + wait.querySelector('.t').textContent + ' ' + options(wait.querySelector('select')));
     assert(wait.closest('.group').nextElementSibling === card, 'Not right under the wait');
     change(doc, 'rollExpand', 'double'); await settle();
     assert(card.offsetHeight > 0 && !sel.disabled, 'Hidden or off with 只在双击标题或点箭头时');
     change(doc, 'rollExpand', 'hover'); await settle();
     const pick = async v => { sel.value = v; sel.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); await settle(); };
-    await pick('fast');
-    assert(current().settings.rollUp.rollSpeed === 'fast' && current().settings.rollUp.hoverSpeed === 'normal', 'Posted: ' + JSON.stringify(current().settings.rollUp));
-    await pick('normal');
+    for (const v of ['instant', 'normal', 'fast']) {
+      await pick(v);
+      assert(current().settings.rollUp.rollSpeed === v && current().settings.rollUp.hoverSpeed === 'normal', 'Posted: ' + JSON.stringify(current().settings.rollUp));
+    }
     const box = doc.getElementById('settingsSearch');
     box.value = '展开快慢'; box.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); await settle();
     const found = [...doc.querySelectorAll('#settingsSearchList [role=option] b')].map(b => b.textContent);

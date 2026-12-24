@@ -135,6 +135,8 @@ foreach ($e in @($AppEnv -split ';' | Where-Object { $_ })) { $n, $v = $e -split
 $dir = "$PfRun\many"; New-Item -ItemType Directory -Force $dir | Out-Null
 1..60 | ForEach-Object { [IO.File]::WriteAllText(("$dir\f{0:D3}.txt" -f $_), 'x') }
 PfStart
+# 普通: the steps look at a fence on its way, and it is there for twice as long as with 快, the default.
+Pf settings set rollUp.rollSpeed normal | Out-Null
 Pf fence create --portal $dir --title Many --rect '40,60,420,600' | Out-Null; Start-Sleep -Seconds 4
 [G]::MoveTo($ux + 150, $uy + 100); Nap 800
 $fs = [IO.File]::Open((PfLogPath), 'Open', 'Read', 'ReadWrite'); $pos = $fs.Length; $fs.Close()

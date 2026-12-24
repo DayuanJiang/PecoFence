@@ -1099,7 +1099,7 @@ impl FenceViewState {
         };
         // Open only by a hover expansion: the chevron keeps the rolled glyph (the roll's own
         // progress is 1 as the peek begins, so nothing jumps) and turns once a click keeps
-        // the fence open, with the timing of a roll-up.
+        // the fence open, in the time of a roll-up (展开动画快慢).
         // The roll-up that ends the peek counts as the peek still: the roll's progress takes
         // the chevron over on its way to 1.
         let closing =
@@ -1109,13 +1109,14 @@ impl FenceViewState {
             if peek > 0.5 || !animate {
                 self.peek_t = Tween::at(peek, now);
             } else {
-                self.peek_t
-                    .retarget(peek, motion::FAST, Curve::Decelerate, now);
+                let turn = self.behavior.roll_speed.get().time(motion::FAST);
+                self.peek_t.retarget(peek, turn, Curve::Decelerate, now);
             }
         }
         let peek = self.peek_t.value_at(now);
         // (The strip of a docked fence looks the same under the pointer.)
         let strip = self.strip_shows();
+        let count_fades = self.roll_animates();
         let f = &mut self.chrome_fades;
         f.set(animate, ChromeKey::Title, title_visible as u8 as f32, now);
         f.set(
@@ -1131,7 +1132,7 @@ impl FenceViewState {
             self.chevron_hovered as u8 as f32,
             now,
         );
-        f.set(animate, ChromeKey::Count, rolled as u8 as f32, now);
+        f.set(count_fades, ChromeKey::Count, rolled as u8 as f32, now);
         f.set(animate, ChromeKey::Lock, lock_shown as u8 as f32, now);
         f.set(animate, ChromeKey::View, view_shown as u8 as f32, now);
         f.set(

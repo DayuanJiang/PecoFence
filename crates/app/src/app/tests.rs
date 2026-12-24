@@ -514,6 +514,11 @@ mod ipc {
                 patch_settings_path(&Settings::default(), "idleOpacity", json!(opacity)).unwrap();
             assert_eq!(patched.idle_opacity, opacity as f32);
         }
+        // A roll speed nobody knows is refused instead of being read as the default.
+        let err = patch_settings_path(&Settings::default(), "rollUp.rollSpeed", json!("quick"))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ValidationFailed);
+        assert!(err.message.contains("instant"), "{}", err.message);
         // A size stored outside the range blocks only a change of the size itself; any other
         // change rounds it into the range, as loading the file does.
         let stored = Settings {

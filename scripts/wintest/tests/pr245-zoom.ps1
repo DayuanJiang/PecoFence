@@ -313,7 +313,8 @@ function PartR() {
   $a = NewPlain '展开中' '200,150,360,300' @('zr1.txt')
   $h = WinOf $a; $r0 = R4 $h; $s0 = Saved $a
   Pf fence roll $a | Out-Null; Start-Sleep -Milliseconds 1200
-  # The expand takes 333 ms: the double-click lands while it runs, on the open fence's lower right.
+  # The expand takes 333 ms (普通): the double-click lands while it runs, on the open fence's lower right.
+  Pf settings set rollUp.rollSpeed normal | Out-Null
   Pf fence unroll $a | Out-Null
   DoubleClick ($r0[2] - 30) ($r0[3] - 24); Start-Sleep -Milliseconds 1500
   if (IsZoomed (R4 $h)) { DblBlank $h }

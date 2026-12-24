@@ -365,8 +365,18 @@ impl FrameHandle {
             y: top,
             size: Some((w, h)),
         };
-        if w <= r.right - r.left
-            && h <= r.bottom - r.top
+        let to = RECT {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        };
+        if done && self.draws_ahead(&r, to) {
+            return true;
+        }
+        let drawn = (self.view.borrow().as_ref())
+            .is_some_and(|v| v.roll_anim.as_ref().is_some_and(|a| a.drawn_ahead));
+        if (drawn || (w <= r.right - r.left && h <= r.bottom - r.top))
             && let Some(behavior) = behavior
             && behavior.defer_position(pos)
         {
@@ -384,6 +394,31 @@ impl FrameHandle {
         }
         self.land(rolled_at_end);
         more
+    }
+
+    /// A fence that opens without an animation (`FenceViewState::roll_animates`), from window
+    /// rect `from` to `to` in one step: its picture for `to` is made a frame ahead of the
+    /// window's size, once. True in that frame. In the next one the window grows in the frame's
+    /// batch, with the fences it pushes. A picture reaches the screen later than window moves of
+    /// the same frame: the pushed fences stood at their new places for a picture with nothing
+    /// above them. (A row that gets wider keeps its order: the open fence's title would show in
+    /// the narrow row.)
+    fn draws_ahead(&self, from: &RECT, to: RECT) -> bool {
+        let mut guard = self.view.borrow_mut();
+        let Some(v) = guard.as_mut() else {
+            return false;
+        };
+        let grows = to.bottom - to.top > from.bottom - from.top
+            && to.right - to.left == from.right - from.left;
+        let animates = v.roll_animates();
+        let Some(roll) = v.roll_anim.as_mut() else {
+            return false;
+        };
+        if animates || !grows || std::mem::replace(&mut roll.drawn_ahead, true) {
+            return false;
+        }
+        v.draw_ahead(to);
+        true
     }
 
     /// A height animation that sized the window once (`on_frame`) is gone without landing (a

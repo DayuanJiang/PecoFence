@@ -50,6 +50,9 @@ CloseWindows
 $AnimWas = [Anim]::Get(); [Anim]::Set($true)
 GreyWallpaper
 PfStart -Script (DumpScript 250 25)
+# 普通: the steps look at a fence on its way, and it is there for twice as long as with 快, the default.
+#   --var Speed=fast  at the default speed
+Pf settings set rollUp.rollSpeed $(if ($Speed) { $Speed } else { 'normal' }) | Out-Null
 # A light plate can be told from the grey wallpaper; that of Windows' dark mode (125 on 128) cannot.
 Pf settings set theme light | Out-Null
 Pf settings set featureTips false | Out-Null

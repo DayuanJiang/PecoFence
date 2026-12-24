@@ -5,6 +5,8 @@ $animationsWereEnabled = [Anim]::Get()
 try {
   [Anim]::Set($true)
   PfStart
+  # 普通: the steps look at a fence on its way, and it is there for twice as long as with 快, the default.
+  Pf settings set rollUp.rollSpeed normal | Out-Null
   Pf fence create --title RollResize --rect '400,340,360,320' | Out-Null
   Pf fence set RollResize autoHeight false | Out-Null
   Pf fence set RollResize expandUpward true | Out-Null
