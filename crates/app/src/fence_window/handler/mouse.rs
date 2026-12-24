@@ -144,7 +144,7 @@ pub(super) fn on_mouseleave(
             if v.rolled_up || v.peeking {
                 h.behavior.note_rolled_title_pointer(false);
             }
-            v.lift_peek_block("the pointer left the fence");
+            v.pointer_off("the pointer left the fence");
             // The pointer went away from the point of its last move: a move back to that very
             // point is a move again and arms the tip. (A menu that opened under a resting
             // pointer leaves it where it was: the move that follows its closing stays none.)
