@@ -497,7 +497,9 @@ check, the UI thread's answer within 300 ms (two lines of 502 in the whole suite
   answers 6, quiet time), so no rating or update card comes (`cards-rating`, `card-ink`). The what's-new
   card offers the Windows 11 menus and never shows there (`cards-whats-new`, the part W of `card-ink`,
   three checks of `cards-rating`). `owner-notices` needs Everything installed and Windows 11's registry
-  entry for the notices.
+  entry for the notices, `smart-editor-A` and `-B` need Everything. `browser-silent` looks for the
+  tooltip of a program's icon that this desktop does not have ("a fence shows its tooltip again", 8
+  checks), and `showdesk-settings` (parts A and B) is made for the raised desktop of Windows 11.
 
 Private settings live outside the repo in `~/.config/pecofence-wintest/`: `config.sh` (pf's
 password on the boxes `WINTEST_PF_PASSWORD` and in the Hyper-V guests `WINTEST_HV_PASSWORD`, AMI,

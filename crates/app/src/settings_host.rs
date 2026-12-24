@@ -10,7 +10,7 @@ use crate::commands::{Command, CommandQueue};
 use pecofence_platform::window::{
     self, ClassOptions, MessageHandler, Window, WindowBuilder, WindowClass, style,
 };
-use pecofence_platform::{HWND, RECT, desktop, dwm, monitors, msg, paint};
+use pecofence_platform::{HWND, RECT, desktop, dwm, hangwatch, monitors, msg, paint};
 use pecofence_render::ThemeMode;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -414,6 +414,11 @@ const THEME_FALLBACK_MS: u32 = 250;
 /// programs in while a handler holds the state, a `WM_CLOSE` among them.
 const CLOSE_AGAIN_TIMER: usize = 4;
 const CLOSE_AGAIN_MS: u32 = 15;
+/// The same for a close while the browser gives no answer.
+const CLOSE_SILENT_MS: u32 = 100;
+/// `WM_TIMER` id of the host window: the same for the minimize box.
+const MINIMIZE_AGAIN_TIMER: usize = 5;
+const SC_MINIMIZE: usize = 0xF020;
 
 pub struct SettingsHost {
     window: Window,
@@ -586,10 +591,11 @@ impl SettingsHost {
                         }
                         msg::WM_SETFOCUS => {
                             // Keyboard focus belongs to the page, not the host window. A page
-                            // that still loads gets it at `reveal` when the pointer is on the
-                            // title bar (`pointer_on_frame`).
-                            if state.try_borrow().is_ok_and(|s| s.parked) && pointer_on_frame(hwnd)
-                            {
+                            // that still loads gets it at `reveal`: WebView2 shows its window on
+                            // this thread meanwhile, and waited 2 s for the browser when that was
+                            // busy with the keyboard it had just been given (a window closed and
+                            // opened again at once, once a finger was used in the session: 5 of 28).
+                            if state.try_borrow().is_ok_and(|s| s.parked) {
                                 if let Ok(mut s) = state.try_borrow_mut() {
                                     s.focus_put_off = true;
                                 }
@@ -647,6 +653,49 @@ impl SettingsHost {
                                     "settings: the page did not say it draws the new colour mode, title bar changed anyway"
                                 );
                                 apply_theme(hwnd, &state, mode, mica);
+                            }
+                            Some(0)
+                        }
+                        // The browser's thread gives no answer: once a finger was used in the
+                        // session, Windows' touch keyboard has it look up the box with the
+                        // keyboard, and now and then that takes it 2 s. Hiding or destroying the
+                        // window waits for that thread, and every fence stood still for as long.
+                        // The window is only put out of sight, and the close comes again.
+                        msg::WM_CLOSE if !hangwatch::browser_answers(hwnd, 20) => {
+                            wanted.set(false);
+                            if !desktop::is_cloaked(hwnd) {
+                                let _ = desktop::set_cloak(hwnd, true);
+                                tracing::info!(
+                                    ?kind,
+                                    "settings: close asked while the browser gives no answer, out of sight and asked again"
+                                );
+                            }
+                            window::set_timer(hwnd, CLOSE_AGAIN_TIMER, CLOSE_SILENT_MS);
+                            Some(0)
+                        }
+                        // Minimizing takes the keyboard from the browser as well.
+                        msg::WM_SYSCOMMAND
+                            if wparam & 0xFFF0 == SC_MINIMIZE
+                                && !hangwatch::browser_answers(hwnd, 20) =>
+                        {
+                            if !desktop::is_cloaked(hwnd) {
+                                let _ = desktop::set_cloak(hwnd, true);
+                                tracing::info!(
+                                    ?kind,
+                                    "settings: minimize asked while the browser gives no answer, out of sight and asked again"
+                                );
+                            }
+                            window::set_timer(hwnd, MINIMIZE_AGAIN_TIMER, CLOSE_SILENT_MS);
+                            Some(0)
+                        }
+                        msg::WM_TIMER if wparam == MINIMIZE_AGAIN_TIMER => {
+                            window::kill_timer(hwnd, MINIMIZE_AGAIN_TIMER);
+                            // In sight: it was opened again meanwhile.
+                            if desktop::is_cloaked(hwnd) {
+                                window::send_message(hwnd, msg::WM_SYSCOMMAND, SC_MINIMIZE, 0);
+                                if desktop::is_iconic(hwnd) {
+                                    let _ = desktop::set_cloak(hwnd, false);
+                                }
                             }
                             Some(0)
                         }
@@ -1204,6 +1253,17 @@ impl SettingsHost {
 
     pub fn hwnd(&self) -> HWND {
         self.window.hwnd()
+    }
+
+    /// Shows the open window again. One that was asked to close and waits out of sight for the
+    /// browser's answer stays open.
+    pub fn show_again(&self) {
+        let hwnd = self.hwnd();
+        if desktop::is_cloaked(hwnd) {
+            self.open.set(true);
+            let _ = desktop::set_cloak(hwnd, false);
+        }
+        window::show_normal(hwnd);
     }
 
     /// After the window was closed: where it stood (screen px) and the scale of its monitor.

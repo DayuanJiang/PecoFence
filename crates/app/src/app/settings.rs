@@ -635,7 +635,7 @@ impl App {
     pub(super) fn open_settings_beside(&mut self, beside: Option<RECT>) {
         self.query_store_startup();
         if let Some(h) = &self.settings {
-            window::show_normal(h.hwnd());
+            h.show_again();
             // Asked for by the command line or a second start, the app did not get the last
             // input and Windows refused a plain request: the window stayed behind the one in
             // front (its taskbar button flashed).

@@ -171,11 +171,10 @@ pub fn browser_host(host: HWND, there: bool) {
     }
 }
 
-/// Whether a window of the process `pid` is somewhere inside `parent`: the browser's window is
-/// in Settings or in the smart fence editor. It sits there inside a window of WebView2's
-/// library, which is this process' own (`Chrome_WidgetWin_0`, then the browser's
-/// `Chrome_WidgetWin_1`).
-fn inside(parent: HWND, pid: u32) -> bool {
+/// The first window inside `parent`, at any depth, whose process `of` accepts. The browser's
+/// window in Settings or in the smart fence editor sits inside a window of WebView2's library,
+/// which is this process' own (`Chrome_WidgetWin_0`, then the browser's `Chrome_WidgetWin_1`).
+fn inside(parent: HWND, of: &dyn Fn(u32) -> bool) -> Option<HWND> {
     let mut child = None;
     loop {
         // SAFETY: plain FFI enumeration of the child windows.
@@ -188,13 +187,27 @@ fn inside(parent: HWND, pid: u32) -> bool {
             )
         };
         if next.0.is_null() {
-            return false;
+            return None;
         }
-        if crate::desktop::window_pid(next) == pid || inside(next, pid) {
-            return true;
+        if of(crate::desktop::window_pid(next)) {
+            return Some(next);
+        }
+        if let Some(found) = inside(next, of) {
+            return Some(found);
         }
         child = Some(next);
     }
+}
+
+/// Whether the browser's window inside `host` answers within `ms`; true when there is none.
+/// Asked before `host` is hidden or destroyed: both take the keyboard from that window, and
+/// Windows waits for its thread there without a limit.
+pub fn browser_answers(host: HWND, ms: u32) -> bool {
+    let own = std::process::id();
+    // Messages of other threads wait meanwhile: each one taken in between made the wait longer
+    // (0.3 s for 20 ms with the window sized by another program all the time).
+    const SMTO_BLOCK: u32 = 1;
+    inside(host, &|pid| pid != own).and_then(|w| answers(w, ms, SMTO_BLOCK)) != Some(false)
 }
 
 /// A window of the process `pid`, to ask whether its thread answers: a top-level one, else one
@@ -271,7 +284,7 @@ fn watch_browser(ui: HWND, thread: u32, stack: (u64, u64)) {
                 "browser process has no window to ask yet"
             );
         }
-        if window.0.is_null() || answers(window, 500) != Some(false) {
+        if window.0.is_null() || answers(window, 500, SMTO_NORMAL as u32) != Some(false) {
             // It answered, or there is none (yet, or any more).
             if silent > 1 {
                 tracing::debug!(silent_checks = silent, "browser process answers again");
@@ -290,7 +303,9 @@ fn watch_browser(ui: HWND, thread: u32, stack: (u64, u64)) {
         if !ui_waits && !host_open {
             continue;
         }
-        let in_host = hosts.iter().any(|&host| inside(HWND(host as *mut _), pid));
+        let in_host = hosts
+            .iter()
+            .any(|&host| inside(HWND(host as *mut _), &|p| p == pid).is_some());
         if !ui_waits && !in_host && silent < BROWSER_SILENT_CHECKS * 2 {
             continue;
         }
@@ -340,7 +355,7 @@ pub fn answer_probe(msg: u32, seq: usize) -> bool {
 }
 
 /// Whether `hwnd` answered a WM_NULL within `ms`; `None` when the window is gone.
-fn answers(hwnd: HWND, ms: u32) -> Option<bool> {
+fn answers(hwnd: HWND, ms: u32, flags: u32) -> Option<bool> {
     let mut result = 0usize;
     // SAFETY: WM_NULL carries nothing; the result pointer is a local.
     let sent = unsafe {
@@ -349,7 +364,7 @@ fn answers(hwnd: HWND, ms: u32) -> Option<bool> {
             WM_NULL as u32,
             WPARAM(0),
             LPARAM(0),
-            SMTO_NORMAL as u32,
+            flags,
             ms,
             Some(&mut result),
         )
@@ -438,7 +453,7 @@ fn watch(hwnd: HWND, thread: u32, stack: (u64, u64), hang_ms: u32, posted: bool)
         if posted {
             takes_posted(hwnd, ms)
         } else {
-            answers(hwnd, ms)
+            answers(hwnd, ms, SMTO_NORMAL as u32)
         }
     };
     // Asked again within half the time (a second at most), so that a stall of that length is
