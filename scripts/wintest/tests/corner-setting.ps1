@@ -1,8 +1,10 @@
 # Settings › 常规 › 外观 › 栅栏圆角 with the real mouse, a debug build (the page is read over CDP):
 # each row of the list is picked by a click, 自定义 opens a slider that is dragged from 8 to 28 and
-# back over the named sizes, and after a restart the page shows the entry of the stored size.
-# Every step is held against the configuration and against the corner of a fence on the screen
-# over a black wallpaper: a radius of r px cuts r - sqrt(r) px off the top row.
+# back over the named sizes, clicked on its rail and moved with the keys, after a restart the page
+# shows the entry of the stored size, and it follows the command line while it is open.
+# Every step is held against config.json and against the corners of an open fence, a fence with two
+# tabs and a rolled one on the screen over a black wallpaper: a radius of r px cuts r - sqrt(r) px
+# off the top row; a rolled fence's radius is at most half its height.
 #   --var Pics=1  keeps the box's own wallpaper and takes a picture at every step instead of
 #                 measuring (at another scale: box.sh up with WINTEST_SCALE=150, --var Scale=150)
 if (-not $Scale) { $Scale = 100 }
@@ -11,12 +13,25 @@ trap { PfTrap $_; continue }
 $Sel = 'select[data-bind=fenceCorners]'
 $Values = 'followTheme', '0', '4', '8', '16', 'custom'
 function Px2($v) { return [int]($v * $Q) }
-function CutPx() { $r = Rect ([G]::FindWindowW('PecoFence.Fence', 'Docs')); $b = [Px]::Grab($r.L, $r.T, 80, 1); $n = 0; while ($n -lt 80) { $c = $b.GetPixel($n, 0); if ([int]$c.R + [int]$c.G + [int]$c.B -ge 24) { break }; $n++ }; $b.Dispose(); return $n }
+function CutPx($title = 'Docs') { $r = Rect ([G]::FindWindowW('PecoFence.Fence', $title)); $b = [Px]::Grab($r.L, $r.T, 80, 1); $n = 0; while ($n -lt 80) { $c = $b.GetPixel($n, 0); if ([int]$c.R + [int]$c.G + [int]$c.B -ge 24) { break }; $n++ }; $b.Dispose(); return $n }
+function Cuts() { return "open $(CutPx), tabs $(CutPx 'Work'), rolled $(CutPx 'Rolled') px" }
 function Want($radius) { return $radius * $Q - [math]::Sqrt($radius * $Q) }
-function CutIs($radius) { if ($Pics) { return $true }; for ($i = 0; $i -lt 20; $i++) { if ([math]::Abs((CutPx) - (Want $radius)) -le 2 * $Q) { return $true }; Start-Sleep -Milliseconds 200 }; return $false }
+function CutIs($radius) {
+  if ($Pics) { return $true }
+  for ($i = 0; $i -lt 20; $i++) {
+    if (@('Docs', 'Work', 'Rolled' | Where-Object { [math]::Abs((CutPx $_) - (Want $(if ($_ -eq 'Rolled') { [math]::Min($radius, 18) } else { $radius }))) -gt 2 * $Q }).Count -eq 0) { return $true }
+    Start-Sleep -Milliseconds 200
+  }
+  return $false
+}
 function Page() { return Js "(() => { const c = document.getElementById('cornerSizeCard'); return { entry: document.querySelector('$Sel').value, open: !c.hidden && c.getClientRects().length > 0, now: document.getElementById('cornerSizeNow').textContent, at: Number(document.getElementById('cornerSize').value) }; })()" }
-function Stored() { return "$((PfJson settings get).fenceCorners)" }
-function Tell($p) { return "page: $($p.entry), slider $(if ($p.open) { "open at $($p.at), $($p.now)" } else { 'away' }); stored $(Stored); cut $(CutPx) px" }
+# What config.json holds, once it agrees with what the program says (it is written a moment later).
+function Stored() {
+  $says = "$((PfJson settings get).fenceCorners)"
+  for ($i = 0; $i -lt 20; $i++) { $has = "$((Get-Content "$PfApp\config\config.json" -Raw -Encoding UTF8 | ConvertFrom-Json).settings.fenceCorners)"; if ($has -eq $says) { return $has }; Start-Sleep -Milliseconds 200 }
+  return "$says, but config.json has '$has'"
+}
+function Tell($p) { return "page: $($p.entry), slider $(if ($p.open) { "open at $($p.at), $($p.now)" } else { 'away' }); stored $(Stored); cut $(Cuts)" }
 function Snap($name) {
   if (-not $Pics) { return }
   $b = Rect $script:Win; Start-Sleep -Milliseconds 700
@@ -62,8 +77,11 @@ $env:PECOFENCE_WEBVIEW_ARGS = '--remote-debugging-port=9352'
 PfStart -Lang zh-CN
 Pf settings set featureTips false | Out-Null; Pf settings set theme light | Out-Null; Pf settings set themeStyle liquidGlass | Out-Null
 ClearFences | Out-Null
-Pf fence set inbox desktopLayout false | Out-Null; Pf fence move inbox --x (Px2 40) --y (Px2 420) | Out-Null
-Pf fence create --title Docs --rect "$(Px2 40),$(Px2 60),$(Px2 340),$(Px2 250)" | Out-Null
+Pf fence set inbox desktopLayout false | Out-Null; Pf fence move inbox --x (Px2 40) --y (Px2 480) | Out-Null
+function Make($title, $y) { Pf fence create --title $title --rect "$(Px2 40),$(Px2 $y),$(Px2 340),$(Px2 150)" | Out-Null }
+Make 'Docs' 40; Make 'Work' 210; Make 'Games' 380
+Pf fence merge Games --into Work | Out-Null
+Make 'Rolled' 380; Pf fence roll Rolled | Out-Null
 if (-not $Pics) {
   $b = New-Object Drawing.Bitmap 32, 32; $g = [Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::Black); $g.Dispose()
   $b.Save("$PfRun\black.bmp", [Drawing.Imaging.ImageFormat]::Bmp); $b.Dispose()
@@ -97,6 +115,16 @@ $bad = DragSize 8 12; $p = Page
 Check 'let go at 12' ($bad.Count -eq 0 -and (Stored) -eq '12' -and (CutIs 12)) (Tell $p)
 Snap 'custom-12'
 
+# A click on the rail takes the thumb there; the keys move it by 2, Home and End to the ends.
+$to = SizeAt 20; [G]::Click($to[0], $to[1]); Start-Sleep -Milliseconds 900; $p = Page
+Check 'a click on the rail at 20' ($p.entry -eq 'custom' -and $p.at -eq 20 -and (Stored) -eq '20' -and (CutIs 20)) (Tell $p)
+foreach ($k in @(@('Left twice, to 16', 0x25, 2, 16), @('Left again', 0x25, 1, 14), @('Right', 0x27, 1, 16), @('Up', 0x26, 1, 18), @('Down', 0x28, 1, 16), @('Home', 0x24, 1, 0), @('End', 0x23, 1, 28))) {
+  for ($i = 0; $i -lt $k[2]; $i++) { [G]::Press($k[1]); Start-Sleep -Milliseconds 120 }
+  Start-Sleep -Milliseconds 900; $p = Page
+  Check "the key $($k[0]): $($k[3])" ($p.entry -eq 'custom' -and $p.open -and $p.at -eq $k[3] -and (Stored) -eq "$($k[3])" -and (CutIs $k[3])) (Tell $p)
+}
+DragSize 28 12 | Out-Null
+
 Case 'after a restart'
 # 12 and 28 are sizes of one's own; 8 has a name, also when the slider gave it.
 foreach ($row in @(@('12', 'custom', 12), @('28', 'custom', 28), @('8', '8', 8), @('0', '0', 0), @('followTheme', 'followTheme', 16))) {
@@ -110,5 +138,12 @@ foreach ($row in @(@('12', 'custom', 12), @('28', 'custom', 28), @('8', '8', 8),
   $p = Page
   Check "restarted with $($row[0]): the fence has the corner before the page opens, the page shows the entry" ($there -and $p.entry -eq $row[1] -and $p.open -eq ($row[1] -eq 'custom') -and (-not $p.open -or $p.at -eq $row[2]) -and (Stored) -eq $row[0] -and (CutIs $row[2])) "before: $before; after: $(Tell $p)"
   Snap "restart-$($row[0])"
+}
+
+Case 'the command line while the page is open'
+foreach ($row in @(@('5', 'custom', 5), @('8', '8', 8), @('square', '0', 0), @('followTheme', 'followTheme', 16))) {
+  Pf settings set fenceCorners $row[0] | Out-Null; Start-Sleep -Milliseconds 1200; $p = Page
+  Check "set to $($row[0]): the page shows the entry, the fences have the corner" ($p.entry -eq $row[1] -and $p.open -eq ($row[1] -eq 'custom') -and (-not $p.open -or $p.at -eq $row[2]) -and (Stored) -eq $row[0] -and (CutIs $row[2])) (Tell $p)
+  Snap "cli-$($row[0])"
 }
 PfQuit
