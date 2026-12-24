@@ -22,10 +22,10 @@ public static class Fp {
     return all == 0 ? -1 : way / all;
   }
   // Pictures of a part of the screen, one after the other, on a thread of its own until Stop: what the steps do meanwhile is in them.
-  public static List<Bitmap> Frames = new List<Bitmap>(); public static List<long> Times = new List<long>(); public static long Mark;
+  public static List<Bitmap> Frames = new List<Bitmap>(); public static List<long> Times = new List<long>();
   static System.Threading.Thread worker; static volatile bool on; static System.Diagnostics.Stopwatch clock;
   public static void Start(int x, int y, int w, int h) {
-    foreach (var f in Frames) f.Dispose(); Frames.Clear(); Times.Clear(); clock = System.Diagnostics.Stopwatch.StartNew(); on = true; Mark = 0;
+    foreach (var f in Frames) f.Dispose(); Frames.Clear(); Times.Clear(); clock = System.Diagnostics.Stopwatch.StartNew(); on = true;
     worker = new System.Threading.Thread(() => { while (on) { var b = new Bitmap(w, h, PixelFormat.Format32bppRgb); using (var g = Graphics.FromImage(b)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h)); long t = clock.ElapsedMilliseconds; Frames.Add(b); Times.Add(t); } });
     worker.Priority = System.Threading.ThreadPriority.AboveNormal; worker.Start(); while (Frames.Count < 2) System.Threading.Thread.Sleep(1);
   }
@@ -34,7 +34,6 @@ public static class Fp {
   public static string Effects() { string s = ""; foreach (uint a in new uint[] { 0x103E, 0x1002, 0x1012 }) { int v = 0; SystemParametersInfoW(a, 0, ref v, 0); s += (s == "" ? "" : ",") + (v != 0 ? 1 : 0); } return s; }
   public static void Menus(string want) { var w = want.Split(','); uint[] a = { 0x103F, 0x1003, 0x1013 }; for (int i = 0; i < 3; i++) SystemParametersInfoW(a[i], 0, (IntPtr)(w[i] == "1" ? 1 : 0), 0); }
   public static void Stop() { on = false; worker.Join(); }
-  public static void Now() { Mark = clock.ElapsedMilliseconds; }
   // The mean colour difference of two pictures.
   public static double Off(Bitmap a, Bitmap b) { byte[] p = Raw(a), q = Raw(b); double s = 0; for (int i = 0; i < p.Length; i++) if (i % 4 != 3) s += Math.Abs(p[i] - q[i]); return s / (p.Length * 0.75); }
   // The spread of the brightness of a part: near 0 where nothing is drawn.
@@ -43,9 +42,16 @@ public static class Fp {
 '@
 function RenameWin() { $h = [G]::FindWindowW('PecoFence.Rename', [NullString]::Value); if ($h -ne [IntPtr]::Zero -and [G]::IsWindowVisible($h)) { return $h }; return [IntPtr]::Zero }
 function WaitRename() { for ($i = 0; $i -lt 60; $i++) { $h = RenameWin; if ($h -ne [IntPtr]::Zero) { return $h }; Start-Sleep -Milliseconds 50 }; return [IntPtr]::Zero }
+# The pictures of a part of the screen from RecStart to RecStop, in $Fr with their times in $Ti (ms since RecStart):
+# those that Windows showed (desktop duplication, [Shown] in pixels.ps1). With --var Reader=bitblt the screen is
+# read again and again in place of that. Each such read has Windows take over what has changed by then, so it can
+# split one change into two pictures that nobody at the screen sees.
+if (-not $Reader) { $Reader = 'shown' }
+function RecStart($x, $y, $w, $h) { if ($Reader -eq 'bitblt') { [Fp]::Start($x, $y, $w, $h) } else { [Shown]::Start($x, $y, $w, $h) }; $script:RecClock = [Diagnostics.Stopwatch]::StartNew() }
+function RecStop() { if ($Reader -eq 'bitblt') { [Fp]::Stop(); $script:Fr = [Fp]::Frames; $script:Ti = [Fp]::Times } else { [Shown]::Stop(); $script:Fr = [Shown]::Got; $script:Ti = [Shown]::Times } }
 # The pictures of the burst as runs of what they show: "box 3 old 2 new 40".
 function Runs($names) { $o = @(); $last = ''; $n = 0; foreach ($x in $names) { if ($x -eq $last) { $n++ } else { if ($n) { $o += "$last $n" }; $last = $x; $n = 1 } }; if ($n) { $o += "$last $n" }; return $o -join ', ' }
-function ShowFrames($name, $idx) { $k = 0; foreach ($i in $idx) { if ($k -lt 4) { [Fp]::Frames[$i].Save("$PfShots\$name-$i.png") }; $k++ } }
+function ShowFrames($name, $idx) { $k = 0; foreach ($i in $idx) { if ($k -lt 4) { $Fr[$i].Save("$PfShots\$name-$i.png") }; $k++ } }
 
 # Lengths are in DIPs times the scale of the monitor.
 Add-Type @'
@@ -96,20 +102,20 @@ if ($Part -match 'N') {
       $old = [Px]::Grab($x, $y, $w, $h)
       [G]::RClick($r.x + (D 200), $r.y + (D 14)); $null = MenuPick '^重命名'
       $box = WaitRename; ParkMouse; Start-Sleep -Milliseconds 300
-      [G]::Type($next); Start-Sleep -Milliseconds 250
-      [Fp]::Start($x, $y, $w, $h); [Fp]::Now(); if ($how -eq 'Enter') { [G]::Press(0x0D) } else { [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }; Start-Sleep -Milliseconds 600; [Fp]::Stop()
+      [G]::Type($next); Start-Sleep -Milliseconds 250; $boxPic = [Px]::Grab($x, $y, $w, $h)
+      RecStart $x $y $w $h; if ($how -eq 'Enter') { [G]::Press(0x0D) } else { [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }; Start-Sleep -Milliseconds 600; RecStop
       Start-Sleep -Milliseconds 700
       $new = [Px]::Grab($x, $y, $w, $h)
       $kinds = @(); $odd = @(); $k = 0
-      foreach ($f in [Fp]::Frames) {
+      foreach ($f in $Fr) {
         $a = [Fp]::Off($f, $old); $b = [Fp]::Off($f, $new)
         # The nearest of the three (the box without its caret is the box too).
-        $c = [Fp]::Off($f, [Fp]::Frames[0]); $kind = if ([math]::Min($a, [math]::Min($b, $c)) -gt 6) { 'other' } elseif ($b -le $a -and $b -le $c) { 'new' } elseif ($c -le $a) { 'box' } else { 'old' }
+        $c = [Fp]::Off($f, $boxPic); $kind = if ([math]::Min($a, [math]::Min($b, $c)) -gt 6) { 'other' } elseif ($b -le $a -and $b -le $c) { 'new' } elseif ($c -le $a) { 'box' } else { 'old' }
         if ($kind -in 'old', 'other') { $odd += $k }; $kinds += $kind; $k++
       }
-      $from = [Fp]::Times[[math]::Max(0, [math]::Min($kinds.IndexOf('old') + 0, $kinds.Count - 1))]; $to = [Fp]::Times[[math]::Max(0, $kinds.IndexOf('new'))]
+      $to = if ($kinds -contains 'new') { $Ti[$kinds.IndexOf('new')] } else { -1 }
       if ($box -ne [IntPtr]::Zero -and (FenceGet $next)) { $seen++ }
-      if ($odd.Count) { $bad += "$i ($([Fp]::Times[$odd[0]]) to $to ms)"; if ($bad.Count -le 2) { ShowFrames "n-$how-$i" $odd } }
+      if ($odd.Count) { $bad += "$i ($($Ti[$odd[0]]) to $to ms)"; if ($bad.Count -le 2) { ShowFrames "n-$how-$i" $odd } }
       Log "N $how $i $now -> $($next): $(Runs $kinds); new at $to ms"
       $now = $next
     }
@@ -118,23 +124,25 @@ if ($Part -match 'N') {
   }
   # A fence drawn on the desktop: its name box opens by itself.
   Case "N a new fence's name"
-  $bad = @(); $seen = 0
+  $bad = @(); $seen = 0; $front = 0
   for ($i = 1; $i -le $Times; $i++) {
     $x0 = D 820; $y0 = D 300; ParkMouse
     DragTo $x0 $y0 ($x0 + (D 320)) ($y0 + (D 200)) 12
     $offer = [IntPtr]::Zero; for ($k = 0; $k -lt 40 -and $offer -eq [IntPtr]::Zero; $k++) { $q = [G]::FindWindowW('PecoFence.MarqueeOffer', [NullString]::Value); if ($q -ne [IntPtr]::Zero -and [G]::IsWindowVisible($q)) { $offer = $q } else { Start-Sleep -Milliseconds 100 } }
     $o = Rect $offer; [G]::Click($o.R - (D 30), [int](($o.T + $o.B) / 2)); $box = WaitRename; ParkMouse; Start-Sleep -Milliseconds 500
     $r = (FenceGet '新栅栏').windowRect; $x = $r.x + (D 8); $y = $r.y + (D 4); $w = D 220; $h = D 28
-    [G]::Type("Bills of $i"); Start-Sleep -Milliseconds 250
-    [Fp]::Start($x, $y, $w, $h); [Fp]::Now(); [G]::Press(0x0D); Start-Sleep -Milliseconds 700; [Fp]::Stop()
-    $f = [Fp]::Frames; $new = $f[$f.Count - 1]; $kinds = @(); $odd = @()
-    for ($k = 0; $k -lt $f.Count; $k++) { $b = [Fp]::Off($f[$k], $new); $c = [Fp]::Off($f[$k], $f[0]); $kind = if ([math]::Min($b, $c) -gt 1.5 -and $b -lt $c -or [math]::Min($b, $c) -gt 6) { 'other' } elseif ($b -le $c) { 'new' } else { 'box' }; if ($kind -eq 'other') { $odd += $k }; $kinds += $kind }
+    [G]::Type("Bills of $i"); Start-Sleep -Milliseconds 250; $boxPic = [Px]::Grab($x, $y, $w, $h)
+    RecStart $x $y $w $h; [G]::Press(0x0D); Start-Sleep -Milliseconds 700; RecStop
+    if ([G]::GetForegroundWindow() -eq [G]::FindWindowW('PecoFence.Fence', "Bills of $i")) { $front++ }
+    $f = $Fr; $new = [Px]::Grab($x, $y, $w, $h); $kinds = @(); $odd = @()
+    for ($k = 0; $k -lt $f.Count; $k++) { $b = [Fp]::Off($f[$k], $new); $c = [Fp]::Off($f[$k], $boxPic); $kind = if ([math]::Min($b, $c) -gt 1.5 -and $b -lt $c -or [math]::Min($b, $c) -gt 6) { 'other' } elseif ($b -le $c) { 'new' } else { 'box' }; if ($kind -eq 'other') { $odd += $k }; $kinds += $kind }
     if ($box -ne [IntPtr]::Zero -and (FenceGet "Bills of $i")) { $seen++ }
     if ($odd.Count) { $bad += $i; if ($bad.Count -le 2) { ShowFrames "n-new-$i" $odd } }
     Log "N new fence $i $(Runs $kinds)"
     Pf fence delete "Bills of $i" | Out-Null; Start-Sleep -Milliseconds 700
   }
   Check "N a new fence shows its name right after the name box" ($seen -eq $Times -and $bad.Count -eq 0) "$seen of $Times names taken; another picture in between in $($bad.Count): $($bad -join ', ')"
+  Check 'N the new fence has the keyboard after Enter' ($front -eq $Times) "in front after $front of $Times"
   Case "N an icon's name"
   $now = 'alpha'; $bad = @(); $seen = 0
   for ($i = 1; $i -le $Times; $i++) {
@@ -146,13 +154,13 @@ if ($Part -match 'N') {
     $x = $q.L; $y = $q.T; $w = $q.R - $q.L; $h = $q.B - $q.T
     $old = [Px]::Grab($x, $y, $w, $h)
     [G]::Press(0x71); $box = WaitRename; Start-Sleep -Milliseconds 400
-    [G]::Type($next); Start-Sleep -Milliseconds 250
-    [Fp]::Start($x, $y, $w, $h); [Fp]::Now(); [G]::Press(0x0D); Start-Sleep -Milliseconds 800; [Fp]::Stop()
+    [G]::Type($next); Start-Sleep -Milliseconds 250; $boxPic = [Px]::Grab($x, $y, $w, $h)
+    RecStart $x $y $w $h; [G]::Press(0x0D); Start-Sleep -Milliseconds 800; RecStop
     $kinds = @(); $odd = @(); $k = 0
-    foreach ($f in [Fp]::Frames) { $a = [Fp]::Off($f, $old); $kind = if ($a -lt 1.5) { 'old' } elseif ([Fp]::Off($f, [Fp]::Frames[0]) -lt 1.5) { 'box' } else { 'else' }; if ($kind -eq 'old') { $odd += $k }; $kinds += $kind; $k++ }
+    foreach ($f in $Fr) { $a = [Fp]::Off($f, $old); $kind = if ($a -lt 1.5) { 'old' } elseif ([Fp]::Off($f, $boxPic) -lt 1.5) { 'box' } else { 'else' }; if ($kind -eq 'old') { $odd += $k }; $kinds += $kind; $k++ }
     Start-Sleep -Milliseconds 600
     $have = @(@(PfJson item list --fence Alpha) | ForEach-Object { $_.name }); if ($have -contains $next) { $seen++ }
-    if ($odd.Count) { $bad += "$i ($([Fp]::Times[$odd[0]]) ms)"; if ($bad.Count -le 2) { ShowFrames "n-icon-$i" $odd } }
+    if ($odd.Count) { $bad += "$i ($($Ti[$odd[0]]) ms)"; if ($bad.Count -le 2) { ShowFrames "n-icon-$i" $odd } }
     Log "N icon $i $now -> $($next): $(Runs $kinds)"
     $now = $next
   }
@@ -164,16 +172,16 @@ if ($Part -match 'M') {
   # One opening: the pictures from the press on, how far the frame and how far the inside of the menu have come in each.
   function Opening($what, $i, $press, $rect) {
     $m = 8; $x = $rect.L - $m; $y = $rect.T - $m; $w = $rect.R - $rect.L + 2 * $m; $h = $rect.B - $rect.T + 2 * $m
-    [Fp]::Start($x, $y, $w, $h); [Fp]::Now(); & $press; Start-Sleep -Milliseconds 700; [Fp]::Stop()
-    $f = [Fp]::Frames; $a = $script:Before; $z = $f[$f.Count - 1]; $o = @(); $odd = @()
+    RecStart $x $y $w $h; & $press; Start-Sleep -Milliseconds 700; RecStop
+    $f = $Fr; $a = $script:Before; $z = [Px]::Grab($x, $y, $w, $h); $o = @(); $odd = @()
     for ($k = 0; $k -lt $f.Count; $k++) {
       $in = [Fp]::Way($f[$k], $a, $z, $m + 6, $m + 6, $w - 2 * $m - 12, $h - 2 * $m - 12)
       $rim = [Fp]::Way($f[$k], $a, $z, $m - 2, $m + 12, 5, $h - 2 * $m - 24)
-      if ($in -lt 0.995 -and ($rim -gt 0.02 -or $in -gt 0.02)) { $o += "$([Fp]::Times[$k])ms rim $([math]::Round($rim, 2)) in $([math]::Round($in, 2))" }
+      if ($in -lt 0.995 -and ($rim -gt 0.02 -or $in -gt 0.02)) { $o += "$($Ti[$k])ms rim $([math]::Round($rim, 2)) in $([math]::Round($in, 2))" }
       if ($rim -gt 0.25 -and $in -lt 0.05) { $odd += $k }
     }
     Log "M $what $($i): $($f.Count) pictures; on the way: $(($o | Select-Object -First 8) -join ' | ')"
-    $script:Whole += $(for ($k = 0; $k -lt $f.Count; $k++) { if ([Fp]::Way($f[$k], $a, $z, $m + 6, $m + 6, $w - 2 * $m - 12, $h - 2 * $m - 12) -gt 0.97) { [Fp]::Times[$k] - [Fp]::Mark; break } })
+    $script:Whole += $(for ($k = 0; $k -lt $f.Count; $k++) { if ([Fp]::Way($f[$k], $a, $z, $m + 6, $m + 6, $w - 2 * $m - 12, $h - 2 * $m - 12) -gt 0.97) { $Ti[$k]; break } })
     if ($odd.Count) { ShowFrames "m-$($what -replace '\W', '-')-$i" $odd }
     return $odd.Count
   }
@@ -230,12 +238,12 @@ if ($Part -match 'S') {
     $bad = @(); $least = 1e9
     for ($i = 1; $i -le $Times; $i++) {
       $p = if ($what -match 'ticked') { RowAt 'Other' '.box' } elseif ($i % 2) { RowAt 'Third' '.name' } else { RowAt 'Alpha' '.name' }
-      [G]::MoveTo($p.cx, $p.cy); Start-Sleep -Milliseconds 500
-      [Fp]::Start($x, $y, $w, $h); [Fp]::Now(); [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 600; [Fp]::Stop()
-      $f = [Fp]::Frames; $spread = @($f | ForEach-Object { [math]::Round([Fp]::Spread($_), 1) }); $rest = [math]::Min($spread[0], $spread[$spread.Count - 1])
+      [G]::MoveTo($p.cx, $p.cy); Start-Sleep -Milliseconds 500; $still = [Fp]::Spread([Px]::Grab($x, $y, $w, $h))
+      RecStart $x $y $w $h; [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 600; RecStop
+      $f = $Fr; $spread = @($f | ForEach-Object { [math]::Round([Fp]::Spread($_), 1) }); $rest = [math]::Round([math]::Min($still, [Fp]::Spread([Px]::Grab($x, $y, $w, $h))), 1)
       $odd = @(for ($k = 0; $k -lt $f.Count; $k++) { if ($spread[$k] -lt $rest * 0.25) { $k } })
       $low = ($spread | Measure-Object -Minimum).Minimum; $least = [math]::Min($least, $low / $rest)
-      Log "S $what $($i): $($f.Count) pictures, spread at rest $rest, least $low; empty at $((@($odd | ForEach-Object { $([Fp]::Times[$_]) }) -join ', ')) ms"
+      Log "S $what $($i): $($f.Count) pictures, spread at rest $rest, least $low; empty at $((@($odd | ForEach-Object { $($Ti[$_]) }) -join ', ')) ms"
       if ($i -eq 1) { ShowFrames "s-$($what -replace '\W', '-')-first" @(0, [array]::IndexOf($spread, $low)) }
       if ($odd.Count) { $bad += $i; if ($bad.Count -le 2) { ShowFrames "s-$($what -replace '\W', '-')-$i" $odd } }
       Start-Sleep -Milliseconds 300

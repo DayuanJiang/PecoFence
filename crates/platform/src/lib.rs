@@ -96,6 +96,7 @@ pub mod live_wallpaper;
 pub mod locale;
 pub mod media;
 pub mod memstats;
+pub mod menu_programs;
 pub mod menu_w11;
 pub mod monitors;
 pub mod msg;

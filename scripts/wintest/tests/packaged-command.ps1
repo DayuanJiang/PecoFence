@@ -18,6 +18,9 @@
 #      in Windows 11's look keep their own commands then; the other rows do not change; then a
 #      folder, Shift+right-click, a click on the row, 发送到, and a start whose background menu
 #      meets a late command (three checks per style and two more fail on 0.5.5)
+#   F  the first right-click on a kind of icon whose menu needs three more programs that do not
+#      run (as 照片 and 画图 for a picture): they start while the button is held; once the menu
+#      of that kind was built, also in the run before, they start side by side
 #   run.sh --extra target/wintest-shellext --devmode scripts/wintest/tests/packaged-command.ps1
 if (-not $Part) { $Part = 'EP' }
 trap { PfTrap $_; continue }
@@ -253,6 +256,112 @@ if ($Part -match 'P' -and $registered) {
   $kept = @(CmdProcs)
   PfQuit
   Check 'P PecoFence ends before any right-click: the process ends too' ($kept.Count -eq 1 -and (CmdProcsGone 15)) "kept: $kept; left: $(@(CmdProcs))"
+}
+
+if ($Part -match 'F' -and $registered) {
+  Case 'F three more programs with an entry for folders alone'
+  $More = 'A1', 'A2', 'A3'
+  foreach ($m in $More) {
+    $dir = "$PfRun\pkg$m"; New-Item -ItemType Directory -Force $dir | Out-Null
+    Copy-Item "$Pkg\*" $dir -Recurse -Force -Exclude 'calls.log', 'AppxManifest.xml', 'microsoft.system.package.metadata'
+    $text = [IO.File]::ReadAllText("$Pkg\AppxManifest.xml") -replace 'Name="PecoFence.TestCommand"', "Name=""PecoFence.TestCommand$m""" -replace '7C0F1E5B-', "7C0F1E$m-"
+    $text = $text -replace '(?s)<desktop5:ItemType Type="\*">.*?</desktop5:ItemType>', ''
+    [IO.File]::WriteAllText("$dir\AppxManifest.xml", $text)
+    try { Add-AppxPackage -Register "$dir\AppxManifest.xml" -ErrorAction Stop } catch { Log "register $m : $_" }
+  }
+  Check 'F they are registered' (@($More | Where-Object { Get-AppxPackage -Name "PecoFence.TestCommand$_" }).Count -eq 3)
+  Start-Sleep -Seconds 12
+  # Their processes, with the time each was started, the first one first.
+  function MoreProcs() { return @(Get-CimInstance Win32_Process -Filter "Name='dllhost.exe'" | Where-Object { $_.CommandLine -match '7C0F1EA[123]-51B6-4E0C' } | Sort-Object CreationDate) }
+  function Spread($procs) { if ($procs.Count -lt 3) { return 99999 }; return [int]($procs[-1].CreationDate - $procs[0].CreationDate).TotalMilliseconds }
+  # The menu of the text file is asked for: the one of the folder is let go, and its programs end.
+  function Cold() { IconMenu 'pc 文本'; CloseMenus; for ($i = 0; $i -lt 40 -and @(MoreProcs).Count; $i++) { Start-Sleep -Milliseconds 500 }; return (@(MoreProcs).Count -eq 0) }
+  # The right button goes down on the folder and up after $hold ms.
+  function PressFolder($hold) {
+    CloseMenus; $p = ItemPt 'PC' 'pc 文件夹'; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
+    [G]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds $hold
+    $script:Held = @(MoreProcs); $script:Before = @([W]::Tops('#32768')).Count
+    [G]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero); $script:Menu = MenuWin 8; Start-Sleep -Milliseconds 500
+  }
+  function OnScreenMs() { $l = @(PfLogAll | Where-Object { $_ -match 'item menu on screen' }) | Select-Object -Last 1; if ($l -match ' ms=([\d.]+)') { return [double]$Matches[1] }; return -1 }
+  function CmdRows() { return @(RowsOf $script:Menu | Where-Object { $_.text -eq $RowText -and -not $_.grey }).Count }
+  Remove-Item "$env:LOCALAPPDATA\PecoFence\menu-programs.txt" -ErrorAction SilentlyContinue
+  function StartF() {
+    PfStart; $null = PfWaitLog 'shell menu prewarmed|shell menu prewarm failed|shell menu not prewarmed' 60; Start-Sleep -Seconds 2
+  }
+  StartF
+  Pf settings set featureTips false | Out-Null; Pf settings set menuStyle compact | Out-Null
+  ClearFences | Out-Null
+  Pf fence create --title PC --rect '300,150,400,220' | Out-Null
+  Start-Sleep -Seconds 2
+  Pf item move (Join-Path $PfDesk 'pc 文本.txt') (Join-Path $PfDesk 'pc 文件夹') --to PC | Out-Null
+  Pf fence set PC sort name | Out-Null; Start-Sleep -Seconds 1
+
+  Case 'F the button is held on the folder'
+  # The first start of the three ever: 0.6 s and more, their files were never read.
+  $cold = Cold
+  PressFolder 2000
+  $first = Spread $Held; $ms = OnScreenMs; $rows = CmdRows
+  Check 'F while the button is down the programs of its menu start, and no menu shows' ($cold -and $Held.Count -eq 3 -and $Before -eq 0) "none ran before: $cold; run while it is held: $($Held.Count); menus before the release: $Before"
+  Check 'F the release shows the menu that was built meanwhile, with their rows' ($rows -eq 4 -and $ms -ge 0 -and $ms -lt 60) "rows: $rows; $ms ms after the release"
+  MenuShot 'F-held'; CloseMenus
+
+  Case 'F the next one of that kind, and after a restart'
+  foreach ($when in 'the same run', 'after a restart') {
+    if ($when -match 'restart') { PfQuit; StartF }
+    $cold = Cold
+    PressFolder 1000
+    $next = Spread $Held; $rows = CmdRows
+    # One after the other, 139 and 145 ms lay between the first start and the last (the very first time, with files that were never read, 0.6 s); side by side 0 and 8 ms.
+    Check "F $($when): the programs start side by side" ($cold -and $rows -eq 4 -and $next -lt 60) "none ran before: $cold; from the first to the last start $next ms, the first time $first ms; rows: $rows"
+    CloseMenus
+  }
+
+  Case 'F the button comes up somewhere else'
+  $p = ItemPt 'PC' 'pc 文件夹'; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 200
+  [G]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [G]::MoveTo($p[0] + 90, $p[1] + 70); [G]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 1200; $none = @([W]::Tops('#32768')).Count -eq 0
+  IconMenu 'pc 文本'; $text = CmdRows; CloseMenus
+  PressFolder 40; $folder = CmdRows; CloseMenus
+  Check 'F no menu then, and the next menus are those of their icons' ($none -and $text -eq 1 -and $folder -eq 4 -and (PfAlive)) "no menu: $none; rows of the text file: $text; of the folder: $folder"
+
+  function LogCount($what) { return @(PfLogAll | Where-Object { $_ -match $what }).Count }
+  Case 'F the icon is dragged with the right button, Esc ends the drag'
+  $dropped = LogCount 'went down is not shown'; $helpers = LogCount 'shell helper: starting one '
+  $p = ItemPt 'PC' 'pc 文件夹'; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 200
+  [G]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); foreach ($i in 1..12) { Start-Sleep -Milliseconds 30; [G]::MoveTo($p[0] + 6 * $i, $p[1] + 5 * $i) }
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 300; [G]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 700
+  $menus = @([W]::Tops('#32768')).Count; Start-Sleep -Milliseconds 4300
+  $dropped = (LogCount 'went down is not shown') - $dropped
+  IconMenu 'pc 文本'; $text = CmdRows; CloseMenus; $helpers = (LogCount 'shell helper: starting one ') - $helpers
+  Check 'F no menu; what was built for the drag is dropped by itself, and the same helper builds the next menu' ($menus -eq 0 -and $dropped -ge 1 -and $text -eq 1 -and $helpers -eq 0) "menus: $menus; lines about it in the two logs: $dropped; rows of the text file: $text; new helpers: $helpers"
+
+  Case 'F the right button on an empty place of the fence'
+  $asked = LogCount 'shell helper: a menu is asked for'
+  [G]::MoveTo(640, 330); Start-Sleep -Milliseconds 200
+  [G]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 700; [G]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero)
+  $script:Menu = MenuWin 8; Start-Sleep -Milliseconds 400; $rows = @(RowsOf $script:Menu).Count; $own = CmdRows; CloseMenus
+  $asked = (LogCount 'shell helper: a menu is asked for') - $asked
+  Check 'F the fence menu, and no icon menu is asked for' ($rows -gt 3 -and $own -eq 0 -and $asked -eq 0) "rows: $rows, of the test command: $own; asked for: $asked"
+
+  Case 'F the Menu key'
+  $cold = Cold
+  $p = ItemPt 'PC' 'pc 文件夹'; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 700
+  [G]::Press(0x5D); $script:Menu = MenuWin 8; Start-Sleep -Milliseconds 500
+  $rows = CmdRows; $next = Spread @(MoreProcs); CloseMenus
+  Check 'F the menu of the folder, its programs started side by side' ($cold -and $rows -eq 4 -and $next -lt 60) "none ran before: $cold; from the first to the last start $next ms; rows: $rows"
+
+  Case 'F one of the programs is uninstalled'
+  function Started() { return [int]((@(PfLogAll | Where-Object { $_ -match 'build: answered' }) | Select-Object -Last 1) -replace '^.* programs=(\d+).*$', '$1') }
+  $null = Cold; PressFolder 1000; $all = Started; CloseMenus
+  Get-AppxPackage -Name 'PecoFence.TestCommandA3' | Remove-AppxPackage; Start-Sleep -Seconds 3
+  $cold = Cold
+  PressFolder 1000; $rows = CmdRows; CloseMenus
+  $started = Started
+  Check 'F it is not started, the others are' ($cold -and $rows -eq 3 -and $all -ge 3 -and $started -eq $all - 1 -and (PfAlive)) "none ran before: $cold; rows: $rows; started: $started, before it was uninstalled $all"
+  PfQuit
+  foreach ($m in $More) { Get-AppxPackage -Name "PecoFence.TestCommand$m" | Remove-AppxPackage }
+  Check 'F they are gone' (-not @($More | Where-Object { Get-AppxPackage -Name "PecoFence.TestCommand$_" }).Count)
 }
 
 Case 'cleanup'

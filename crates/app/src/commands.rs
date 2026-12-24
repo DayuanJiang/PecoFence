@@ -420,6 +420,14 @@ pub enum Command {
         x: i32,
         y: i32,
     },
+    /// The right button went down on an item: its menu is asked for now, and [`Self::ItemMenu`]
+    /// shows it at the release. The fields are those of `ItemMenu`.
+    ItemMenuPressed {
+        items: Vec<ItemId>,
+        lead: ItemId,
+        x: i32,
+        y: i32,
+    },
     /// Context menu on an item at screen coordinates.
     ItemMenu {
         fence: FenceId,

@@ -36,14 +36,15 @@ impl App {
         }
     }
 
-    /// The name box of `lead` closed over `typed`: `lead` and `rest` get that name.
-    pub(super) fn rename_group(&mut self, lead: ItemId, rest: Vec<ItemId>, typed: &str) {
+    /// The name box of `lead` closed over `typed`: `lead` and `rest` get that name. False: there
+    /// is nothing to rename; else `show_awaited_name` runs when the files have their names.
+    pub(super) fn rename_group(&mut self, lead: ItemId, rest: Vec<ItemId>, typed: &str) -> bool {
         let Some(it) = self.state.item(lead) else {
-            return;
+            return false;
         };
         let typed = typed.trim();
         if typed.is_empty() || typed == it.display_name {
-            return;
+            return false;
         }
         let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
         // Each file keeps its own extension (a folder has none). One the box showed is no part
@@ -88,6 +89,7 @@ impl App {
                 .collect()
         };
         self.rename_files(lead, plan, true);
+        true
     }
 
     /// Renames what `plan` says, on a thread (the disk or a share's server may keep it
@@ -162,6 +164,7 @@ impl App {
                 }
                 _ => {}
             }
+            app.show_awaited_name();
         };
         let path = self
             .state
