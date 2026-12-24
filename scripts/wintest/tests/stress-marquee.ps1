@@ -9,7 +9,9 @@
 #   F  marquee-14  「新建栅栏」 changes colour under the pointer and when pressed
 #   G  marquee-07  a 1000 Hz mouse: CPU of a 3.2 s drag
 #   H  marquee-16  the settings window closed by a sent message while it loads: no crash; it
-#                  hides at once and goes when its page is in; opened again meanwhile it stays
+#                  hides at once and goes when its page is in; opened again meanwhile it stays,
+#                  and the page gets the keyboard once it is in the window (given to it before,
+#                  5 of 28 held PecoFence 2 s, once a finger was used in the session)
 #   I  marquee-18  a fence name typed in Settings and the window closed: the name is kept
 #   J  marquee-20  after a click on 「新建栅栏」 the rectangle fades with the buttons
 #   K  marquee-09  the buttons come beside the corner where the mouse was released
@@ -47,6 +49,23 @@ public static class Mq {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] static extern uint GetGuiResources(IntPtr hProcess, uint flags);
+  [StructLayout(LayoutKind.Sequential)] struct RC { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] struct GTI { public int size, flags; public IntPtr active, focus, capture, menu, move, caret; public RC rc; }
+  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint tid, ref GTI g);
+  [DllImport("user32.dll")] static extern bool IsChild(IntPtr h, IntPtr c);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RC r);
+  // Watches the settings window for ms: how many looks found the keyboard in the browser's window while
+  // that still stood beside the client area (the page loads), and whether it is there at the end.
+  public static int Early; public static bool AtEnd;
+  public static void Keyboard(IntPtr h, int ms) {
+    Early = 0; var sw = Stopwatch.StartNew();
+    while (sw.ElapsedMilliseconds < ms) {
+      var g = new GTI(); g.size = Marshal.SizeOf(g); GetGUIThreadInfo(0, ref g); AtEnd = IsChild(h, g.focus);
+      IntPtr b = FindWindowExW(h, IntPtr.Zero, "Chrome_WidgetWin_0", null); RC w, c;
+      if (AtEnd && IsWindowVisible(h) && b != IntPtr.Zero && GetWindowRect(h, out w) && GetWindowRect(b, out c) && c.L >= w.R - 20) Early++;
+      Thread.Sleep(2);
+    }
+  }
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   public static void MoveTo(int x, int y) {
     int w = GetSystemMetrics(0), h = GetSystemMetrics(1);
@@ -572,7 +591,7 @@ function PartH() {
   Case 'H the settings window opened again while it waits hidden'
   # The close 0.3 s after the window showed, the command line's open right behind it: it
   # arrives while the hidden window waits for its page, or just after it went.
-  $again = 0; $shown = 0
+  $again = 0; $shown = 0; $keys = @()
   foreach ($i in 1..5) {
     $before = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'goes now unless it was opened again' -and $_ -match 'reopened=true' }).Count
     Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
@@ -582,14 +601,20 @@ function PartH() {
     $res = [IntPtr]::Zero
     [G]::SendMessageTimeoutW($h, 0x10, [IntPtr]0, [IntPtr]0, 2, 5000, [ref]$res) | Out-Null
     Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
-    Start-Sleep -Milliseconds 2500
+    [Mq]::Keyboard($h, 2500)
     $w = SettingsWin
     if ($w -ne [IntPtr]::Zero -and [G]::IsWindowVisible($w)) { $shown++ }
+    if ($w -eq $h) { $keys += "$([Mq]::Early) $([Mq]::AtEnd)" }
     $again += @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'goes now unless it was opened again' -and $_ -match 'reopened=true' }).Count - $before
     CloseSettings; Start-Sleep -Milliseconds 600
   }
   Check 'H opened again right behind the close, five times: a settings window is open each time, PecoFence goes on' ($shown -eq 5 -and (PfAlive)) "open and shown $shown of 5; the hidden window itself was shown again $again times"
   Check 'H the hidden window that is opened again stays, with its page' ($again -ge 1) "$again of 5 opens came while the window waited hidden"
+  # An ordinary open: the same.
+  Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
+  $h = [IntPtr]::Zero; for ($k = 0; $k -lt 400 -and $h -eq [IntPtr]::Zero; $k++) { $h = SettingsWin; Start-Sleep -Milliseconds 5 }
+  [Mq]::Keyboard($h, 2500); $keys += "$([Mq]::Early) $([Mq]::AtEnd)"; CloseSettings
+  Check 'H the page gets the keyboard once it is in the window, opened again while it loads and at an ordinary open' ($keys.Count -ge 2 -and @($keys | Where-Object { $_ -ne '0 True' }).Count -eq 0) "looks with the keyboard in the page before that, and whether the page has it at the end: $($keys -join ', ')"
 }
 if ($Part -match 'H') { PartH }
 

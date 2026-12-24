@@ -187,17 +187,19 @@ impl App {
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
             a.end_hooks();
         }
-        let long = new_version || with_windows() > 0;
+        let editor = self.smart_editor.take().map(|e| e.host);
+        let hosts = self.settings.take().into_iter().chain(editor);
+        let hosts: Vec<_> = hosts.chain(self.hosts_going.drain(..)).collect();
+        let long = (new_version || with_windows() > 0)
+            && (hosts.iter()).all(|h| pecofence_platform::hangwatch::browser_answers(h.hwnd(), 20));
         if long {
             // Their browsers close with them, as when the user closes these windows.
-            self.settings = None;
-            self.smart_editor = None;
+            drop(hosts);
         } else {
-            // For the second that scripts take to tidy up they are only taken off the screen
-            // and left to end with the process, as the fences with a web page (`shutdown`):
-            // closing one waits for its browser.
-            let editor = self.smart_editor.take().map(|e| e.host);
-            for host in self.settings.take().into_iter().chain(editor) {
+            // For the second that scripts take to tidy up, or with a browser that gives no
+            // answer, they are only taken off the screen and left to end with the process, as
+            // the fences with a web page (`shutdown`): closing one waits for its browser.
+            for host in hosts {
                 let _ = pecofence_platform::desktop::set_cloak(host.hwnd(), true);
                 std::mem::forget(host);
             }

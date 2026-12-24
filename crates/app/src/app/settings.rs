@@ -635,7 +635,7 @@ impl App {
     pub(super) fn open_settings_beside(&mut self, beside: Option<RECT>) {
         self.query_store_startup();
         if let Some(h) = &self.settings {
-            window::show_normal(h.hwnd());
+            h.show_again();
             // Asked for by the command line or a second start, the app did not get the last
             // input and Windows refused a plain request: the window stayed behind the one in
             // front (its taskbar button flashed).
@@ -693,7 +693,8 @@ impl App {
     pub(super) fn host_browser_gone(&mut self, hwnd: HWND) {
         self.web_env = None;
         let editor = self.smart_editor.as_mut().map(|ed| &mut ed.host);
-        for host in [self.settings.as_mut(), editor].into_iter().flatten() {
+        let open = [self.settings.as_mut(), editor].into_iter().flatten();
+        for host in open.chain(&mut self.hosts_going) {
             if host.hwnd() == hwnd {
                 host.browser_gone();
             }
@@ -709,11 +710,9 @@ impl App {
                 Err(e) => {
                     self.web_env_failed(&e);
                     // The tray has said why; the empty frames go again.
-                    if let Some(host) = self.settings.take() {
-                        host.close();
-                    }
-                    if let Some(ed) = self.smart_editor.take() {
-                        ed.host.close();
+                    let editor = self.smart_editor.take().map(|ed| ed.host);
+                    for host in self.settings.take().into_iter().chain(editor) {
+                        self.hosts_going.extend(host.close());
                     }
                     return self.web_env_missing();
                 }
@@ -745,13 +744,13 @@ impl App {
         // A window that is gone stays until its `WindowGone` takes it.
         if let Some(e) = self.settings.as_mut().and_then(|h| h.load(env).err()) {
             if let Some(host) = self.settings.take() {
-                host.close();
+                self.hosts_going.extend(host.close());
             }
             self.settings_failed(&e);
         }
         if let Some(e) = (self.smart_editor.as_mut()).and_then(|ed| ed.host.load(env).err()) {
             if let Some(ed) = self.smart_editor.take() {
-                ed.host.close();
+                self.hosts_going.extend(ed.host.close());
             }
             tracing::error!(error = %e, "smart fence editor window failed");
         }

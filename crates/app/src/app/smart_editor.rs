@@ -68,7 +68,7 @@ impl App {
                 }
             }
             if let Some(ed) = &self.smart_editor {
-                window::show_normal(ed.hwnd());
+                ed.host.show_again();
                 window::bring_to_front(ed.hwnd());
             }
             return;
@@ -308,7 +308,7 @@ impl App {
         if let Some(ed) = self.smart_editor.take() {
             tracing::info!(why, fence = ?ed.fence, unsaved = ed.dirty, "smart fence editor closed");
             self.smart_count_cancel();
-            ed.host.close();
+            self.hosts_going.extend(ed.host.close());
         }
     }
 

@@ -816,6 +816,16 @@ pub fn hide_window(hwnd: HWND) {
     }
 }
 
+/// Minimizes the window, also while a menu of its thread is open: Windows drops an
+/// `SC_MINIMIZE` then.
+pub fn minimize_window(hwnd: HWND) {
+    const SW_MINIMIZE: i32 = 6;
+    // SAFETY: plain FFI call.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_MINIMIZE);
+    }
+}
+
 pub fn show_no_activate(hwnd: HWND) {
     // SAFETY: plain FFI call.
     unsafe {

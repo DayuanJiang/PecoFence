@@ -12,7 +12,7 @@
 # action follows, and the processes go on again after the hold.
 #   --var Rounds=part:stage:action:holdMs,...   parts S (Settings), E (the editor, by the tray menu), W (a web
 #       plugin fence); stages setup<ms> (that long after the first browser process showed) and loaded;
-#       actions none close minimize menu clickpage delete quit
+#       actions none close reopen (closed and opened again half a second later) minimize menu clickpage delete quit
 #   --var Hold=45000   another hold for the rounds whose hold is 10 s or more
 # A browser that gives no answer while Settings shows its frame and the browser's window is not inside it yet,
 # the UI thread answering, gets twice as long (nine seconds): nothing waits for it. A browser asked right after
@@ -29,7 +29,7 @@
 # round that waits (a quit 42 s); after, 4.4 to 4.8 s in 23 rounds, a quit 0.07 s; with holds of 3 s nothing
 # is ended.
 trap { PfTrap $_; continue }
-if (-not (Get-Variable Rounds -ErrorAction SilentlyContinue)) { $Rounds = 'S:setup60:none:20000,S:setup290:none:20000,S:loaded:close:20000,S:loaded:minimize:20000,S:loaded:menu:20000,S:loaded:clickpage:20000,E:setup300:none:20000,E:loaded:close:20000,W:setup300:none:20000,W:loaded:delete:20000,W:loaded:quit:20000,S:loaded:close:3000,S:loaded:menu:3000,W:loaded:delete:3000,S:setup150:none:6000,S:setup200:none:6000,S:setup250:none:6000' }
+if (-not (Get-Variable Rounds -ErrorAction SilentlyContinue)) { $Rounds = 'S:setup60:none:20000,S:setup290:none:20000,S:loaded:close:20000,S:loaded:minimize:20000,S:loaded:menu:20000,S:loaded:clickpage:20000,E:setup300:none:20000,E:loaded:close:20000,W:setup300:none:20000,W:loaded:delete:20000,W:loaded:quit:20000,S:loaded:close:3000,S:loaded:reopen:3000,E:loaded:close:3000,S:loaded:minimize:3000,S:loaded:menu:3000,W:loaded:delete:3000,S:setup150:none:6000,S:setup200:none:6000,S:setup250:none:6000' }
 if (-not (Get-Variable Hold -ErrorAction SilentlyContinue)) { $Hold = '' }
 Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -42,6 +42,12 @@ public static class Silent {
   public static void Resume(IntPtr h) { if (h != IntPtr.Zero) { NtResumeProcess(h); CloseHandle(h); } }
   [DllImport("user32.dll")] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, IntPtr cls, IntPtr title);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
+  // On the screen: visible, not minimized and not hidden by the window manager (cloaked).
+  public static bool Seen(IntPtr h) { int v; return IsWindowVisible(h) && !IsIconic(h) && (DwmGetWindowAttribute(h, 14, out v, 4) != 0 || v == 0); }
   // Whether a window of one of the processes is somewhere inside the window.
   public static bool Inside(IntPtr h, int[] pids) {
     IntPtr c = IntPtr.Zero;
@@ -97,10 +103,11 @@ foreach ($round in ($Rounds -split ',')) {
   # Whether the browser's window is inside Settings or the editor already (it gets there while the page is set up).
   $inside = $h -ne [IntPtr]::Zero -and $pids.Count -and [Silent]::Inside($h, [int[]]$pids)
   $r = if ($h -ne [IntPtr]::Zero) { Rect $h } else { $null }
-  $quitMs = -1; $menu = $null
+  $quitMs = -1; $menu = $null; $seen1 = $null; $seen2 = $null
   switch ($action) {
-    'close' { [L]::PostMessageW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
-    'minimize' { [G]::Click($r.R - 120, $r.T + 15) }
+    { $_ -in 'close', 'reopen' } { [L]::PostMessageW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 400; $seen1 = [Silent]::Seen($h) }
+    'reopen' { PfBg settings open-ui; Start-Sleep -Milliseconds 900; $seen2 = [Silent]::Seen($h) }
+    'minimize' { [G]::Click($r.R - 120, $r.T + 15); Start-Sleep -Milliseconds 400; $seen1 = [Silent]::Seen($h) }
     'clickpage' { [G]::Click($r.L + 400, $r.T + 300) }
     'menu' { [G]::RClick(1392, 84) }
     'delete' { PfBg fence delete Silent }
@@ -176,6 +183,16 @@ foreach ($round in ($Rounds -split ',')) {
       Check 'a browser that is only slow is not ended' ($ended.Count -eq 0 -and $ran) $said
     }
     if ($stage -ne 'loaded') { Check 'its page came' (@($log -match 'settings: page ready').Count -ge 1) $said }
+    # Up to 2026-12-24 hiding, minimizing and destroying the window waited for the browser's thread, as long as it was silent.
+    if ($action -in 'close', 'reopen', 'minimize') {
+      Check 'the window went out of sight at once, and nothing waited for the browser' (-not $seen1 -and $longest -eq 0) "in sight after 0.4 s: $seen1; $said"
+      if ($action -eq 'close') { Check 'the window is gone after the hold' ([G]::FindWindowW($cls, [NullString]::Value) -eq [IntPtr]::Zero) $said }
+      elseif ($action -eq 'minimize') {
+        $down = [Silent]::IsIconic($h); [Silent]::ShowWindowAsync($h, 9) | Out-Null; Start-Sleep -Milliseconds 800
+        Check 'the window is minimized after the hold, and comes back when it is asked for' ($down -and [Silent]::Seen($h)) "minimized: $down; in sight 0.8 s after a restore: $([Silent]::Seen($h))"
+      }
+      else { Check 'opened again meanwhile, the window is back at once and stays' ($seen2 -and [Silent]::Seen($h)) "in sight 0.9 s after the second open: $seen2, after the hold: $([Silent]::Seen($h))" }
+    }
   }
   if ($part -eq 'W' -and (PfAlive)) { foreach ($x in @(@((PfJson fence list)) | Where-Object { $_ -and $_.title -eq 'Silent' })) { Pf fence delete "$($x.id)" | Out-Null } }
   CloseWindows
