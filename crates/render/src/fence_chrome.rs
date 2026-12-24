@@ -2678,7 +2678,8 @@ impl FenceChrome {
     }
 
     /// Drawing has gone quiet: lets go of what only new text shadows and new pictures of
-    /// names need (the masks and the pictures stay).
+    /// names need, and of the shadows and pictures nothing shows (`TextShadows::trim`,
+    /// `NamePictures::trim`).
     pub fn trim(&self) {
         if let Ok(mut shadows) = self.text_shadows.try_borrow_mut() {
             shadows.trim();
@@ -7903,7 +7904,14 @@ impl FenceChrome {
             };
             let origin = Vector2::new(label_rect.left, label_rect.top);
             match names.draw(session, name, origin, ink, edge, may_wait) {
-                Drawn::Yes => return false,
+                Drawn::Yes => {
+                    if let (Some(shadow), Ok(mut shadows)) =
+                        (edge.shadow, self.text_shadows.try_borrow_mut())
+                    {
+                        shadows.touch(session, name, origin, shadow);
+                    }
+                    return false;
+                }
                 Drawn::Waits => return true,
                 Drawn::No => {}
             }
