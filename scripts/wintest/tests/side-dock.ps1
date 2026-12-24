@@ -419,6 +419,8 @@ if ($Part -match 'J') {
   $h1 = FWin 工作; $h2 = FWin 照片; $none = 0; $seen = 0; $clock = [Diagnostics.Stopwatch]::StartNew()
   Glide (S 8) ([int](($a.T + $a.B) / 2)) (S 8) ([int](($b.T + $b.B) / 2)) 5 14
   while ($clock.ElapsedMilliseconds -lt 520) { $seen++; if ((Rect $h1).L -eq 0 -and (Rect $h2).L -eq 0) { $none++ } }
+  # The stand-in of the first one stays 40 ms longer than its window needs to the edge.
+  for ($i = 0; $i -lt 12 -and (StandIns) -match ' '; $i++) { Start-Sleep -Milliseconds 25 }
   $wa = At 工作; $wb = At 照片; $st = StandIns
   Check 'J with one open the next one opens as soon as the pointer is on its strip, and the first is its strip again' ($one -match "^$(S 22)," -and $wa -eq "0,$($a.T),$StripW,$($a.B - $a.T)" -and $wb -match "^$(S 22)," -and $st -eq "0,$($b.T),$StripW,$($b.B - $b.T)") "first $one, then $wa and $wb, strip $st"
   Check 'J one of the two is there all the while' ($seen -gt 20 -and $none -eq 0) "$none of $seen readings with neither"
