@@ -2335,7 +2335,37 @@ fn hover_switch_waits_less_after_the_first_one() {
 
 /// A 300 x 400 px window at 100 %: 6 px edges, corners that reach 16 px along each edge.
 fn edge(left: i32, top: i32) -> Option<isize> {
-    resize_edge_at((left, top, 300 - left, 400 - top), (300, 400), 6, 6, 16)
+    edge_round(left, top, 0)
+}
+
+/// The same window with corners of `radius` px.
+fn edge_round(left: i32, top: i32, radius: i32) -> Option<isize> {
+    let inside = (left, top, 300 - left, 400 - top);
+    resize_edge_at(inside, (300, 400), 6, 6, 16, (radius, radius))
+}
+
+/// All along the arc of a rounded corner that is seen the diagonal resize answers, also where
+/// a big one lies further inside the window than its straight edges are deep.
+#[test]
+fn a_rounded_corner_resizes_along_its_arc() {
+    for radius in [8, 16, 22, 28] {
+        for (x, y) in (0..radius).flat_map(|x| (0..radius).map(move |y| (x, y))) {
+            let from_centre = ((radius - x).pow(2) as f32 + (radius - y).pow(2) as f32).sqrt();
+            if (radius as f32 - 4.0..=radius as f32).contains(&from_centre) {
+                let corners = [(x, y), (300 - x, y), (x, 400 - y), (300 - x, 400 - y)];
+                let codes = corners.map(|(x, y)| edge_round(x, y, radius));
+                let all = [
+                    msg::HTTOPLEFT,
+                    msg::HTTOPRIGHT,
+                    msg::HTBOTTOMLEFT,
+                    msg::HTBOTTOMRIGHT,
+                ];
+                assert_eq!(codes, all.map(Some), "radius {radius}, ({x}, {y})");
+            }
+        }
+        // Inside of it the content begins.
+        assert_eq!(edge_round(radius, radius, radius), None);
+    }
 }
 
 /// The diagonal resize answers along 16 px of both edges of a corner, as a normal window's
@@ -2367,7 +2397,8 @@ fn corners_reach_sixteen_px_along_each_edge() {
 #[test]
 fn corner_beside_a_scrollbar_keeps_the_bars_strip() {
     let at = |left: i32, top: i32| {
-        resize_edge_at((left, top, 300 - left, 400 - top), (300, 400), 6, 3, 16)
+        let inside = (left, top, 300 - left, 400 - top);
+        resize_edge_at(inside, (300, 400), 6, 3, 16, (0, 0))
     };
     assert_eq!(at(295, 390), None);
     assert_eq!(at(298, 390), Some(msg::HTBOTTOMRIGHT));
@@ -2379,11 +2410,11 @@ fn corner_beside_a_scrollbar_keeps_the_bars_strip() {
 /// bottom edge between its corners.
 #[test]
 fn corners_of_a_narrow_window_leave_the_edge_between_them() {
-    let at = |left: i32| resize_edge_at((left, 397, 80 - left, 3), (80, 400), 6, 6, 16);
+    let at = |left: i32| resize_edge_at((left, 397, 80 - left, 3), (80, 400), 6, 6, 16, (0, 0));
     assert_eq!(at(10), Some(msg::HTBOTTOMLEFT));
     assert_eq!(at(40), Some(msg::HTBOTTOM));
     assert_eq!(at(70), Some(msg::HTBOTTOMRIGHT));
-    let tiny = |left: i32| resize_edge_at((left, 397, 30 - left, 3), (30, 400), 6, 6, 16);
+    let tiny = |left: i32| resize_edge_at((left, 397, 30 - left, 3), (30, 400), 6, 6, 16, (0, 0));
     assert_eq!(tiny(15), Some(msg::HTBOTTOM));
 }
 

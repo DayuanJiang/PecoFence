@@ -27,18 +27,29 @@ pub fn view_after_click(now: ViewLayout) -> ViewLayout {
     }
 }
 
+/// Is a point `x` and `y` px off the two edges of a corner rounded by `radius` px within `border`
+/// px of its arc (or outside of it)?
+pub(super) fn on_arc(x: i32, y: i32, radius: i32, border: i32) -> bool {
+    let (dx, dy) = (radius - x, radius - y);
+    dx > 0 && dy > 0 && dx * dx + dy * dy > (radius - border).max(0).pow(2)
+}
+
 /// The resize hit code of a point `inside` (px from the window's left, top, right and bottom
 /// edges) of a window `size` px large, or None off the resize edges. An edge is `border` px
 /// deep (`right_border` on the right, thinner beside a scrollbar). A corner is the part of an
 /// edge within `corner` px of the adjacent edge, as DefWindowProc gives a normal window, so the
 /// diagonal cursor answers along 16 DIPs of each edge and not only in the 6 x 6 square where
-/// two edges cross. On a small window a corner takes at most a third of the edge.
+/// two edges cross. On a small window a corner takes at most a third of the edge. `radii`: the
+/// rounding of the top and of the bottom corners (px). The middle of a big arc lies more than
+/// `border` px off both edges (8 DIPs at a radius of 28), so a corner also answers `border` px
+/// deep along the arc that is seen.
 pub(super) fn resize_edge_at(
     inside: (i32, i32, i32, i32),
     size: (i32, i32),
     border: i32,
     right_border: i32,
     corner: i32,
+    radii: (i32, i32),
 ) -> Option<isize> {
     let (left, top, right, bottom) = inside;
     let (on_left, on_right) = (left < border, right <= right_border);
@@ -49,25 +60,35 @@ pub(super) fn resize_edge_at(
     );
     let (near_left, near_right) = (left < reach_x, right <= reach_x);
     let (near_top, near_bottom) = (top < reach_y, bottom <= reach_y);
-    let code = if (on_left && near_top) || (on_top && near_left) {
-        msg::HTTOPLEFT
-    } else if (on_right && near_top) || (on_top && near_right) {
-        msg::HTTOPRIGHT
-    } else if (on_left && near_bottom) || (on_bottom && near_left) {
-        msg::HTBOTTOMLEFT
-    } else if (on_right && near_bottom) || (on_bottom && near_right) {
-        msg::HTBOTTOMRIGHT
-    } else if on_left {
-        msg::HTLEFT
-    } else if on_right {
-        msg::HTRIGHT
-    } else if on_top {
-        msg::HTTOP
-    } else if on_bottom {
-        msg::HTBOTTOM
-    } else {
-        return None;
-    };
+    let code =
+        if (on_left && near_top) || (on_top && near_left) || on_arc(left, top, radii.0, border) {
+            msg::HTTOPLEFT
+        } else if (on_right && near_top)
+            || (on_top && near_right)
+            || on_arc(right, top, radii.0, right_border)
+        {
+            msg::HTTOPRIGHT
+        } else if (on_left && near_bottom)
+            || (on_bottom && near_left)
+            || on_arc(left, bottom, radii.1, border)
+        {
+            msg::HTBOTTOMLEFT
+        } else if (on_right && near_bottom)
+            || (on_bottom && near_right)
+            || on_arc(right, bottom, radii.1, right_border)
+        {
+            msg::HTBOTTOMRIGHT
+        } else if on_left {
+            msg::HTLEFT
+        } else if on_right {
+            msg::HTRIGHT
+        } else if on_top {
+            msg::HTTOP
+        } else if on_bottom {
+            msg::HTBOTTOM
+        } else {
+            return None;
+        };
     Some(code)
 }
 

@@ -149,6 +149,17 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
     // free part of a left tab column. A fence collapsed to its column has no
     // resize edges.
     let in_rail = left < v.content_x;
+    let radius = ((v.theme.corner_radius * scale).round() as i32).min(w.min(h) / 2);
+    let top_radius = if v.square_top_px() > 0 { 0 } else { radius };
+    // A big corner reaches into the row: along its arc it resizes, also beside the last button.
+    let on_row_corner = |x: i32| {
+        let (y, radius) = if below {
+            (bottom, radius)
+        } else {
+            (top, top_radius)
+        };
+        !rolled && on_arc(x, y, radius, border)
+    };
     let on_control = v.tab_at(left, top).is_some()
         || v.up_button_at(left, top)
         || v.chevron_at(left, top)
@@ -157,7 +168,7 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
     let clear_of_edges = if in_rail {
         rolled || (left >= border && bottom > border)
     } else {
-        in_row && left >= border && right > border
+        in_row && left >= border && right > border && !on_row_corner(left) && !on_row_corner(right)
     };
     if on_control && clear_of_edges {
         return msg::HTCLIENT;
@@ -215,6 +226,7 @@ pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: 
         border,
         right_border,
         corner,
+        (top_radius, radius),
     ) {
         // Without a title row the top edge is what moves the fence (GitHub #283: the place
         // of the row did, and that place is the icons' now); the other edges and all four
