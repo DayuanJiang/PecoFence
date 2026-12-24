@@ -16,9 +16,18 @@ pub(super) struct InternalDrag {
     /// Each item's centre less the press point (screen px): where the icons land when they
     /// are dropped on a 「桌面」 that places them freely (自由摆放).
     pub(super) offsets: Vec<(ItemId, (i32, i32))>,
+    /// Dragged out of a list: an icon goes to the cell under the pointer (`landing`).
+    pub(super) rows: bool,
     /// The drag picture is the icons themselves, each at its own place (`render_drag_image`
     /// answered); false = the shell's stack with the count badge, under the pointer.
     pub(super) in_place: bool,
+}
+
+/// Where an icon dragged onto the desktop lands (screen px, its centre): as far from the pointer
+/// as when the drag began, or, out of a list, at the pointer: the centre of a row is anywhere, half
+/// the width of its fence away.
+pub(super) fn landing(cursor: (i32, i32), by: (i32, i32), rows: bool) -> (i32, i32) {
+    (cursor.0 + if rows { 0 } else { by.0 }, cursor.1 + by.1)
 }
 
 thread_local! {
@@ -1409,8 +1418,9 @@ impl DropHandler for FenceDropHandler {
                             centres: d
                                 .offsets
                                 .iter()
-                                .map(|(id, (dx, dy))| (*id, (pt.x + dx, pt.y + dy)))
+                                .map(|(id, by)| (*id, landing((pt.x, pt.y), *by, d.rows)))
                                 .collect(),
+                            picture_dy: 0,
                             bare: false,
                         };
                         self.queue.push(Command::MoveItemsToInbox {

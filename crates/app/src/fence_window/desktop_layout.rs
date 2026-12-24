@@ -672,6 +672,20 @@ impl FenceViewState {
             .collect()
     }
 
+    /// Whether the fence shows rows (a list), and how far below the centre of a cell the middle of
+    /// its icon's picture is (px; above it in the icons view, where the name is under it).
+    pub(super) fn dragged_picture(&self) -> (bool, i32) {
+        let scale = self.scale();
+        match self.layout(self.content_size_px().0 as f32 / scale) {
+            ItemLayout::Grid(grid) => {
+                let m = &grid.metrics;
+                let down = m.icon_top + (m.icon - m.cell_h) / 2.0;
+                (false, (down * scale).round() as i32)
+            }
+            ItemLayout::Rows { .. } => (true, 0),
+        }
+    }
+
     /// 像桌面一样排列: how many more icons find a whole cell on the screen, one that no other
     /// fence covers and no icon stands in. None for a normal fence.
     pub(super) fn desktop_room(&self) -> Option<usize> {
@@ -1254,25 +1268,6 @@ mod tests {
         );
         // Without the mark it was the other way round: the first in the list took 0,0.
         assert_eq!(g.place(&[from_left, bin], &[])[0], (0, 0));
-    }
-
-    /// After a scale change Explorer reports its spacing in the scale it started at (measured on
-    /// the test box): 76 x 104 at 150 % with icons 114 x 156 apart, 114 x 153 back at 100 %.
-    #[test]
-    fn windows_spacing_follows_the_monitor_scale() {
-        let at = |spacing, explorer_dpi| WindowsIconPlaces {
-            spacing,
-            explorer_dpi,
-            places: BTreeMap::new(),
-        };
-        assert_eq!(at((76, 104), Some(96)).spacing_at(1.5), (114, 156));
-        assert_eq!(at((114, 153), Some(144)).spacing_at(1.0), (76, 102));
-        assert_eq!(at((114, 156), Some(144)).spacing_at(1.5), (114, 156));
-        assert_eq!(
-            at((76, 102), None).spacing_at(1.5),
-            (76, 102),
-            "not known: as reported"
-        );
     }
 
     #[test]

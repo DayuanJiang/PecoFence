@@ -932,7 +932,8 @@ pub struct App {
     /// The auto-height fence whose window is as tall as a room for dragged icons made it
     /// (`follow_drop_room`): that height is not in the layout.
     drop_room_height: Option<FenceId>,
-    /// `set_fence_dock` sent these fences on their way (`dock_arrived`).
+    /// `set_fence_dock` sent these fences on their way (`dock_arrived`, `end_docking`). The layout
+    /// has them where they land; a layout that replaces it empties this.
     docking: HashSet<FenceId>,
     /// Fences dragged off the side edge they were docked at: which edge, the open rect there and
     /// whether they were rolled up, for Ctrl+Z.

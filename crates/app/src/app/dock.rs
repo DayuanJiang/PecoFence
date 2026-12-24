@@ -27,6 +27,7 @@ impl App {
     /// None: it opens beside it and is an ordinary fence again.
     pub(super) fn set_fence_dock(&mut self, fence: FenceId, side: Option<HorizontalAnchor>) {
         let id = self.state.host_of(fence);
+        self.end_docking(id);
         let (Some(w), Some(open)) = (self.fences.get(&id), self.open_rect(id)) else {
             return;
         };
@@ -39,11 +40,17 @@ impl App {
             // has landed (`dock_arrived`).
             let (strip, peeking) = (w.rests_rolled(), w.hover_expanded());
             self.state.set_dock(id, None);
-            self.docking.insert(id);
             if strip || w.rolling() {
                 self.set_roll(id, false);
+                self.docking.insert(id);
+                // The layout has it at once where it lands.
+                if let Some(w) = self.fences.get(&id) {
+                    let (r, h) = (w.resting_rect(), w.expanded_height_px());
+                    self.state.set_fence_bounds(id, r, false, h, false, false);
+                }
                 return;
             }
+            self.docking.insert(id);
             if peeking {
                 self.handle(Command::CommitExpanded(id));
             }
@@ -66,7 +73,7 @@ impl App {
         } else if let Some(w) = self.fences.get(&id) {
             w.restore_geometry(to, true, to.bottom - to.top);
         }
-        self.record_bounds(id, to, !glides, to.bottom - to.top, "docked");
+        self.record_bounds(id, to, true, to.bottom - to.top, "docked");
         self.arrange_strips();
         self.schedule_save();
     }
@@ -90,6 +97,20 @@ impl App {
         self.arrange_strips();
     }
 
+    /// Something else is asked of a fence that `set_fence_dock` has sent on its way: it is at its
+    /// end at once, where the layout has it. (Before, a `fence move` within that tenth of a second
+    /// took the window for a docked one still: it stood at the edge while the layout had it
+    /// elsewhere.)
+    pub(super) fn end_docking(&mut self, id: FenceId) {
+        if self.docking.remove(&id)
+            && let Some(f) = self.state.fence(id).cloned()
+        {
+            tracing::info!(%id, dock = ?f.dock, "docking ends at once: the next change of the fence is here");
+            self.put_dock(id, f.dock);
+            self.place_from_state(&f);
+        }
+    }
+
     /// A box is about to open over the title row (a new name, a filter): a fence of which only
     /// the strip shows opens for it at once.
     pub(super) fn open_strip_now(&mut self, fence: FenceId) {
@@ -107,6 +128,7 @@ impl App {
 
     /// 停靠到屏幕顶部 takes over: the strip becomes the title row it goes there with.
     pub(super) fn leave_side_dock(&mut self, id: FenceId) {
+        self.end_docking(id);
         if self.docked_at(id).is_some()
             && let Some(r) = self.open_rect(id)
         {
@@ -160,7 +182,7 @@ impl App {
     /// `id` is about to be placed at `rect` (its open rect): it stays docked when that lies on a
     /// side edge.
     pub(super) fn dock_for_place(&mut self, id: FenceId, rect: RECT) {
-        self.docking.remove(&id);
+        self.end_docking(id);
         if let Some(side) = self.docked_at(id) {
             self.put_dock(
                 id,

@@ -360,8 +360,9 @@ impl App {
             known = places.len(),
             loose,
             loose_found,
-            spacing = ?read.spacing,
-            explorer_dpi = ?read.explorer_dpi,
+            spacing = ?read.reported,
+            cell = ?read.cell,
+            dips = ?read.spacing,
             auto_arrange = read.auto_arrange,
             left = ?left,
             top = ?top,
@@ -371,7 +372,6 @@ impl App {
         );
         WindowsIconPlaces {
             spacing: read.spacing,
-            explorer_dpi: read.explorer_dpi,
             places,
         }
     }

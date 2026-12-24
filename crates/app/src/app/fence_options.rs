@@ -1342,6 +1342,7 @@ impl App {
     /// module docs). Returns whether the persisted state actually changed.
     pub(super) fn apply_fence_prop(&mut self, fence: FenceId, prop: FenceProp) -> bool {
         let host = self.state.host_of(fence);
+        self.end_docking(host);
         let before = (
             self.state.fence(fence).cloned(),
             self.state.fence(host).cloned(),

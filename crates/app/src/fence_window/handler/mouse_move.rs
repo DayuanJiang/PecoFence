@@ -333,6 +333,7 @@ pub(super) fn on_mousemove(
         v.ole_drag = true;
         v.ole_drag_press = (sx, sy);
         let offsets = v.drag_offsets();
+        let (rows, picture_dy) = v.dragged_picture();
         let prepared = begun.elapsed();
         let _ = v.redraw();
         let redrawn = begun.elapsed() - prepared;
@@ -446,6 +447,7 @@ pub(super) fn on_mousemove(
                         items: ids.clone(),
                         paths: paths.clone(),
                         offsets: offsets.clone(),
+                        rows,
                         in_place: false,
                     })
                 });
@@ -572,8 +574,9 @@ pub(super) fn on_mousemove(
                     cursor: (c.x, c.y),
                     centres: offsets
                         .iter()
-                        .map(|(id, (dx, dy))| (*id, (c.x + dx, c.y + dy)))
+                        .map(|(id, by)| (*id, landing((c.x, c.y), *by, rows)))
                         .collect(),
+                    picture_dy,
                     bare: true,
                 };
                 queue.push(Command::MoveItemsToInbox {
@@ -1219,6 +1222,7 @@ pub(crate) fn found_file_drag_out(
             items: vec![item],
             paths: vec![file.path.clone()],
             offsets: vec![(item, (0, 0))],
+            rows: false,
             in_place: false,
         })
     });
@@ -1289,6 +1293,7 @@ pub(crate) fn found_file_drag_out(
                 at: Some(DesktopDrop {
                     cursor: (pt.x, pt.y),
                     centres: vec![(item, (pt.x, pt.y))],
+                    picture_dy: 0,
                     bare: true,
                 }),
             });

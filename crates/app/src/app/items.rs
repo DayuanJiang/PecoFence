@@ -3102,6 +3102,7 @@ impl App {
                 w.land_moved_icons(&crate::commands::DesktopDrop {
                     cursor: at.cursor,
                     centres,
+                    picture_dy: 0,
                     bare: false,
                 });
             }
@@ -3124,8 +3125,8 @@ impl App {
             .filter(|id| !self.state.is_portal_item(**id))
             .filter_map(|id| {
                 let path = self.state.item(*id)?.path()?.to_string();
-                let middle = at.centres.iter().find(|(i, _)| i == id)?.1;
-                Some((path, middle))
+                let (x, y) = at.centres.iter().find(|(i, _)| i == id)?.1;
+                Some((path, (x, y + at.picture_dy)))
             })
             .collect();
         if wanted.is_empty() {
