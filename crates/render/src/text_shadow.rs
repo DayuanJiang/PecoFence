@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use windows_canvas::{ColorF, DrawingSession, Matrix3x2, TextFormat, Vector2};
+use windows_canvas::{ColorF, DrawingSession, Matrix3x2, TextFormat, TextLayout, Vector2};
 use windows_core::{Interface, Result};
 
 /// Masks kept for all fences together; past this many, the half drawn longest ago goes.
@@ -92,6 +92,83 @@ impl TextShadow {
     }
 }
 
+/// The texts on screen whose shadows another device will need, for the thread that makes it
+/// ([`TextShadows::texts`]).
+#[derive(Default)]
+pub struct ShadowTexts(Vec<ShadowText>);
+
+struct ShadowText {
+    text: String,
+    format: TextFormat,
+    laid: (f32, f32),
+    scale: f32,
+    /// The Gaussian of a theme file's shadow, as in `name`; under 0: Windows' own shadow.
+    blur: f32,
+    part: Vector2,
+}
+
+// SAFETY: strings, numbers and DirectWrite text formats, which nothing changes once they are made
+// and whose factory (the shared one) serves any thread.
+unsafe impl Send for ShadowTexts {}
+
+/// Their masks on that device.
+pub struct ShadowsAhead(TextShadows);
+
+// SAFETY: as for `DeviceAhead`, whose device the masks belong to: none of it belongs to the thread
+// that made it, the maker hands the whole value over and never touches it again.
+unsafe impl Send for ShadowsAhead {}
+
+impl ShadowTexts {
+    /// Draws the masks on `device`. What cannot be drawn is left to the draw that needs it.
+    pub(crate) fn make(self, device: &b::ID2D1Device) -> ShadowsAhead {
+        let mut shadows = TextShadows::default();
+        if let Err(error) = self.make_in(&mut shadows, device) {
+            tracing::debug!(%error, "caption shadows for a device made ahead: not made");
+            shadows = TextShadows::default();
+        }
+        shadows.trim_maker();
+        ShadowsAhead(shadows)
+    }
+
+    fn make_in(self, shadows: &mut TextShadows, device: &b::ID2D1Device) -> Result<()> {
+        shadows.device = Some(Device::new(device.clone())?);
+        let texts: Vec<(ShadowText, TextLayout)> = (self.0.into_iter())
+            .filter_map(|t| {
+                let layout = TextLayout::new(&t.text, &t.format, t.laid.0, t.laid.1).ok()?;
+                Some((t, layout))
+            })
+            .collect();
+        for alike in texts.chunk_by(|(a, _), (b, _)| (a.scale, a.blur) == (b.scale, b.blur)) {
+            let (scale, blur) = (alike[0].0.scale, alike[0].0.blur);
+            let captions: Vec<(NameText<'_>, Vector2)> = (alike.iter())
+                .map(|(t, layout)| {
+                    let caption = NameText {
+                        layout,
+                        text: &t.text,
+                        format: &t.format,
+                    };
+                    let m = layout.metrics();
+                    (
+                        caption,
+                        Vector2::new(t.part.x / scale - m.left, t.part.y / scale - m.top),
+                    )
+                })
+                .collect();
+            let place = Place {
+                transform: Matrix3x2::scale(scale, scale),
+                unit: 1.0,
+                scale,
+            };
+            let shadow = TextShadow {
+                soft: (blur >= 0.0).then_some((blur, 0.0)),
+                ..TextShadow::windows(1.0)
+            };
+            shadows.make(&captions, &place, shadow)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub struct TextShadows {
     device: Option<Device>,
@@ -142,6 +219,8 @@ struct Mask {
     /// Holds the format, so its address stays its name while the mask lives.
     format: TextFormat,
     size: [u32; 6],
+    /// The box the text was laid out in, in DIPs.
+    laid: (f32, f32),
     /// The page holding the mask and its pixels there; None: no glyphs to shadow.
     bitmap: Option<(Rc<Page>, b::D2D_RECT_F)>,
     /// The room round the text in the mask, in pixels, and the part of a pixel the text starts at.
@@ -652,6 +731,7 @@ impl TextShadows {
                     text: caption.text.to_string(),
                     format: caption.format.clone(),
                     size,
+                    laid: (m.layout_width, m.layout_height),
                     bitmap,
                     pad,
                     part,
@@ -725,6 +805,29 @@ impl TextShadows {
         }
     }
 
+    /// The texts on screen, for `ShadowTexts::make`. Passing ones are left out: they have changed
+    /// by the time the other device is there, and some are laid out with GDI's advances.
+    pub fn texts(&self) -> ShadowTexts {
+        let mut texts: Vec<ShadowText> = (self.masks.values())
+            .filter(|m| !m.passing && m.shown.as_ref().is_some_and(Shown::still))
+            .map(|m| ShadowText {
+                text: m.text.clone(),
+                format: m.format.clone(),
+                laid: m.laid,
+                scale: f32::from_bits(m.size[2]),
+                blur: f32::from_bits(m.size[3]),
+                part: m.part,
+            })
+            .collect();
+        texts.sort_by(|a, b| (a.scale.total_cmp(&b.scale)).then(a.blur.total_cmp(&b.blur)));
+        ShadowTexts(texts)
+    }
+
+    /// The device `ahead` was made for takes over.
+    pub fn take_over(&mut self, ahead: ShadowsAhead) {
+        *self = ahead.0;
+    }
+
     /// The text is drawn from its kept picture (`name_pictures`), shadow and all: its mask is in
     /// use as if it had been drawn.
     pub fn touch(
@@ -771,7 +874,7 @@ impl TextShadows {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_canvas::{GpuDevice, Rect, TextAlignment, TextLayout};
+    use windows_canvas::{GpuDevice, Rect, TextAlignment};
 
     fn soft() -> TextShadow {
         TextShadow {
@@ -973,6 +1076,64 @@ mod tests {
         drop(scrolled);
         shadows.trim();
         assert!(shadows.is_empty() && shadows.device.unwrap().shelves[0].is_none());
+    }
+
+    #[test]
+    fn shadows_made_ahead_on_another_thread_are_the_ones_the_next_draw_wants() {
+        let _ole = pecofence_platform::com::OleGuard::init().unwrap();
+        let gpu = GpuDevice::new_or_warp().unwrap();
+        let label = TextFormat::new("Segoe UI", 12.0)
+            .unwrap()
+            .with_alignment(TextAlignment::Center);
+        let title = TextFormat::new("Segoe UI", 14.0).unwrap();
+        let texts = [
+            ("Report", &label, 74.0),
+            ("Holiday photos of the year 2026", &label, 74.0),
+            ("季度预算", &title, 300.0),
+        ];
+        let draw = |gpu: &GpuDevice, shadows: &mut TextShadows, zoom: f32, kind: TextShadow| {
+            let target = gpu.create_render_target(480, 160).unwrap();
+            let panel = Rc::default();
+            crate::panel::numbered(&panel, true, || {
+                target.draw(|s| {
+                    s.clear(ColorF::TRANSPARENT);
+                    s.set_transform(&Matrix3x2::scale(zoom, zoom));
+                    for (i, (text, format, width)) in texts.iter().enumerate() {
+                        let layout = TextLayout::new(text, format, *width, 34.0)?;
+                        let caption = NameText {
+                            layout: &layout,
+                            text,
+                            format,
+                        };
+                        let at = Vector2::new(8.3 + 90.0 * i as f32, 6.0);
+                        shadows.draw(s, caption, at, kind);
+                    }
+                    Ok(())
+                })
+            })
+            .unwrap();
+            (panel, target.read_pixels().unwrap())
+        };
+        for (zoom, kind) in [
+            (1.0, TextShadow::windows(1.0)),
+            (1.5, TextShadow::windows(1.0)),
+            (1.25, soft()),
+        ] {
+            let mut shadows = TextShadows::default();
+            let (_panel, before) = draw(&gpu, &mut shadows, zoom, kind);
+            assert_eq!(shadows.texts().0.len(), texts.len());
+            let on_screen = shadows.texts();
+            let made = std::thread::spawn(move || {
+                crate::stack::RenderStack::make_device_ahead(true, on_screen)
+            });
+            let mut made = made.join().unwrap().unwrap();
+            shadows.take_over(made.shadows.take().unwrap());
+            assert_eq!(shadows.len(), texts.len());
+            let (_panel, after) = draw(made.gpu(), &mut shadows, zoom, kind);
+            assert_eq!(shadows.len(), texts.len(), "no other shadow was made");
+            assert!(shadows.device.unwrap().maker.is_none(), "nor any again");
+            assert!(before == after, "the same pixels");
+        }
     }
 
     #[test]

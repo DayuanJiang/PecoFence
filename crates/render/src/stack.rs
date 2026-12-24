@@ -1,5 +1,6 @@
 //! The per-thread composition stack: dispatcher queue, compositor, GPU device.
 
+use crate::text_shadow::{ShadowTexts, ShadowsAhead};
 use pecofence_platform::HWND;
 use std::cell::RefCell;
 use windows_canvas::{GpuDevice, RenderTarget};
@@ -92,6 +93,16 @@ pub struct DeviceAhead {
     is_warp: bool,
     /// How long Windows took to make it.
     pub made_ms: f32,
+    /// The shadows of the texts on screen, drawn on it already: on the UI thread they took more
+    /// than half of the rebuild (18 to 33 of 34 to 54 ms without a graphics card).
+    pub shadows: Option<ShadowsAhead>,
+}
+
+#[cfg(test)]
+impl DeviceAhead {
+    pub(crate) fn gpu(&self) -> &GpuDevice {
+        &self.device
+    }
 }
 
 // SAFETY: none of the device's objects belongs to the thread that made it. The Direct3D
@@ -115,6 +126,7 @@ fn make_device(allow_warp: bool) -> Result<DeviceAhead> {
         device,
         is_warp,
         made_ms: started.elapsed().as_secs_f32() * 1000.0,
+        shadows: None,
     })
 }
 
@@ -125,6 +137,7 @@ fn finish_gpu(compositor: &Compositor, generation: u32, made: DeviceAhead) -> Re
         device,
         is_warp,
         made_ms,
+        ..
     } = made;
     let graphics = device.create_graphics_device(compositor)?;
     tracing::debug!(
@@ -317,10 +330,14 @@ impl RenderStack {
         self.is_warp
     }
 
-    /// Makes the Direct3D / Direct2D device of a rebuild on the calling thread, which need
-    /// not be the UI thread; `recover_with` puts it in.
-    pub fn make_device_ahead(allow_warp: bool) -> Result<DeviceAhead> {
-        make_device(allow_warp)
+    /// Makes the Direct3D / Direct2D device of a rebuild, and the shadows of `texts` on it, on
+    /// the calling thread, which need not be the UI thread; `recover_with` puts it in.
+    pub fn make_device_ahead(allow_warp: bool, texts: ShadowTexts) -> Result<DeviceAhead> {
+        let mut made = make_device(allow_warp)?;
+        if let Ok(device) = windows_core::Interface::cast(made.device.d2d_device()) {
+            made.shadows = Some(texts.make(&device));
+        }
+        Ok(made)
     }
 
     /// `recover` with a device made ahead: only the composition graphics device is made
