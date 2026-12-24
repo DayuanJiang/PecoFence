@@ -1,9 +1,11 @@
 # Owner round 2026-11-12, package glass-looks: three looks found on a PC with a GPU.
 # Parts (run.sh --var Part=...):
-#   R  a name box takes the colour of the text it replaces and a field that fits it: an item's
-#      box and the fence's title box, both colour modes over a light and a dark wallpaper, both
-#      styles, 文字颜色 白色 / 黑色. In dark mode over a light wallpaper the names are dark on a
-#      light plate and the box was a dark block. The note editor is only read and logged.
+#   R  a name box goes with the colour mode, light with dark text or dark with light text: an
+#      item's box and the fence's title box, both modes over a light and a dark wallpaper, both
+#      styles, 文字颜色 白色 / 黑色. The text keeps the colour of the name where that reads on the
+#      field. (0.4.0 to 0.5.6: the field went with the colour of the name. The names in Liquid
+#      Glass are white in light mode too since, and the box was a black block there.) The note
+#      editor is only read and logged.
 #   H  Liquid Glass with dark text (a bright plate): the hover fill shows, and a selected item
 #      still looks different from a hovered one. Its white fill showed nothing on a bright plate.
 #   S  the expanded scrollbar ends before the fence's rounded corner (Liquid Glass: 16 DIPs;
@@ -148,22 +150,21 @@ if ($Part -match 'R') {
     [G]::Press(0x71)
     $q = GlOpenBox "$tag/item box" 3 6
     Crop "R-$tag-item" $w.x $w.y $w.w $w.h | Out-Null
-    $side = if ($name.DarkText) { 'dark' } else { 'light' }
-    Check "the item's name box has $side text, like the name it covers" ($q -and $q.DarkText -eq $name.DarkText) "name: $($name.Text); box: $(if ($q) { $q.Text } else { 'did not open' })"
+    $dark = $mode -eq 'light'; $side = if ($dark) { 'dark' } else { 'light' }
+    Check "the item's name box has $side text in $mode mode" ($q -and $q.DarkText -eq $dark) "name: $($name.Text); box: $(if ($q) { $q.Text } else { 'did not open' })"
     # The same colour as the name: a text colour with some transparency (Fluent's dark text) is
     # blended over the box's field there and over the plate here, hence the 32 levels of room.
-    Check "the item's name box has the name's own text colour" ($q -and (GlApart $q.Ink $name.Ink) -le 32) "name text $($name.Ink), box text $(if ($q) { $q.Ink } else { 'did not open' })"
-    Check "the item's name box has a field that $side text reads on" ($q -and (($q.BackLum -ge 128) -eq $name.DarkText) -and [math]::Abs($q.BackLum - $q.InkLum) -ge 120) "box: $(if ($q) { "$($q.Text), brightness $($q.InkLum) on $($q.BackLum)" } else { 'did not open' })"
+    if ($name.DarkText -eq $dark) { Check "the item's name box has the name's own text colour" ($q -and (GlApart $q.Ink $name.Ink) -le 32) "name text $($name.Ink), box text $(if ($q) { $q.Ink } else { 'did not open' })" }
+    Check "the item's name box has a field that $side text reads on" ($q -and (($q.BackLum -ge 128) -eq $dark) -and [math]::Abs($q.BackLum - $q.InkLum) -ge 120) "box: $(if ($q) { "$($q.Text), brightness $($q.InkLum) on $($q.BackLum)" } else { 'did not open' })"
     [G]::Press(0x1B); Start-Sleep -Milliseconds 500
     # The title's box (the fence menu's 重命名).
     [G]::RClick([int]($w.x + $w.w / 2), ($w.y + 14)); Start-Sleep -Milliseconds 700
     MenuPick '^重命名' (MenuWin 5) | Out-Null
     $q = GlOpenBox "$tag/title box" 2 2
     Crop "R-$tag-title" $w.x $w.y $w.w $w.h | Out-Null
-    $side = if ($title.DarkText) { 'dark' } else { 'light' }
-    Check "the title's name box has $side text, like the title it covers" ($q -and $q.DarkText -eq $title.DarkText) "title: $($title.Text); box: $(if ($q) { $q.Text } else { 'did not open' })"
-    Check "the title's name box has the title's own text colour" ($q -and (GlApart $q.Ink $title.Ink) -le 32) "title text $($title.Ink), box text $(if ($q) { $q.Ink } else { 'did not open' })"
-    Check "the title's name box has a field that $side text reads on" ($q -and (($q.BackLum -ge 128) -eq $title.DarkText) -and [math]::Abs($q.BackLum - $q.InkLum) -ge 120) "box: $(if ($q) { "$($q.Text), brightness $($q.InkLum) on $($q.BackLum)" } else { 'did not open' })"
+    Check "the title's name box has $side text in $mode mode" ($q -and $q.DarkText -eq $dark) "title: $($title.Text); box: $(if ($q) { $q.Text } else { 'did not open' })"
+    if ($title.DarkText -eq $dark) { Check "the title's name box has the title's own text colour" ($q -and (GlApart $q.Ink $title.Ink) -le 32) "title text $($title.Ink), box text $(if ($q) { $q.Ink } else { 'did not open' })" }
+    Check "the title's name box has a field that $side text reads on" ($q -and (($q.BackLum -ge 128) -eq $dark) -and [math]::Abs($q.BackLum - $q.InkLum) -ge 120) "box: $(if ($q) { "$($q.Text), brightness $($q.InkLum) on $($q.BackLum)" } else { 'did not open' })"
     [G]::Press(0x1B); Start-Sleep -Milliseconds 500
     if ($Note) {
       # The note editor: read only (its look belongs to another change).

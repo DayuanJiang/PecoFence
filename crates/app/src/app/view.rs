@@ -1238,7 +1238,7 @@ impl App {
             (line.value, line.placeholder),
             (lines, max, self.light_old_sizes(fence)),
             self.queue.clone(),
-            w.label_ink(self.theme_mode),
+            w.box_look(self.theme_mode),
             font_dip,
             (self.light_listens(fence, "input"), number, pick),
             w.script_box_extras(index),

@@ -261,8 +261,7 @@ fn title_box_place(r: RECT, dpi: u32, title: &TitlePlace) -> (RECT, ItemBox) {
 /// rect of the tab's row in a left tab column). `title` is the title or tab caption the box
 /// replaces, where the fence can say where its text is: the box then sits on that text, in its
 /// font (a tab's box on its own tab; it opened at the left end of the row, over the first
-/// tab; a row of the left tab column on the row's caption). `ink` is the colour the fence's
-/// text is drawn in (see [`box_colors`]).
+/// tab; a row of the left tab column on the row's caption). `look`: see [`box_text`].
 pub fn begin_inline_rename(
     fence_hwnd: HWND,
     fence: FenceId,
@@ -270,7 +269,7 @@ pub fn begin_inline_rename(
     row: Option<RECT>,
     title: Option<TitlePlace>,
     queue: CommandQueue,
-    ink: ColorF,
+    look: BoxLook,
 ) {
     let r = window::window_rect(fence_hwnd);
     let dpi = monitors::dpi_for_window(fence_hwnd).max(96);
@@ -306,7 +305,7 @@ pub fn begin_inline_rename(
                 title.weight,
             )),
             queue,
-            ink,
+            look,
             None,
         );
         return;
@@ -345,7 +344,7 @@ pub fn begin_inline_rename(
         None,
         None,
         queue,
-        ink,
+        look,
         None,
     );
 }
@@ -365,7 +364,7 @@ pub fn begin_line_input(
     (current, placeholder): (String, String),
     (lines, max, old_sizes): (usize, usize, bool),
     queue: CommandQueue,
-    ink: ColorF,
+    look: BoxLook,
     font_dip: f32,
     (live, number, pick): (bool, Option<(f64, f64, f64)>, Option<Pick>),
     (more_right, over): (i32, Vec<RECT>),
@@ -425,7 +424,7 @@ pub fn begin_line_input(
         None,
         Some((item_box, face, 400)),
         queue,
-        ink,
+        look,
         ground,
     );
     // In a borrow of its own: the calls below send the box messages whose handlers read the
@@ -510,15 +509,29 @@ pub fn begin_line_input(
     });
 }
 
-/// The colours of a name box: the text in the colour of the name the box replaces (`ink`, as
-/// the fence draws it: picked for the plate behind it, or 「文字颜色」 白色 / 黑色), on the field
-/// that colour reads on. Light text gets the dark field, dark text the light one, whatever the
-/// colour mode: in dark mode over a light wallpaper the names are dark on a light plate, and a
-/// dark box was the one dark block in the fence. Returns whether the field is the dark one and
-/// the text colour (a COLORREF, the ink's own alpha blended over the field).
-pub(crate) fn box_colors(ink: ColorF) -> (bool, u32) {
-    let dark = 0.2126 * ink.r + 0.7152 * ink.g + 0.0722 * ink.b > 0.5;
-    (dark, ink_over(ink, edit::back_color(dark)))
+/// How a box that is typed in looks (`FenceWindow::box_look`).
+#[derive(Clone, Copy, Debug)]
+pub struct BoxLook {
+    /// The colour the fence draws the text in that the box replaces.
+    pub ink: ColorF,
+    /// PecoFence is in dark mode.
+    pub dark: bool,
+    /// The corner radius of the filter box in DIPs. None: half its height.
+    pub corner: Option<f32>,
+}
+
+/// The text colour of a box (a COLORREF). The field goes with the colour mode, as the name box
+/// of Windows' desktop does: light with dark text, or dark with light text. The text keeps the
+/// colour of the name the box replaces where that reads on the field. (Up to 0.5.6 the field
+/// went with the name's colour. The names on clear glass are white in light mode too since, and
+/// every box there was a black bar on a light fence.)
+pub(crate) fn box_text(look: &BoxLook) -> u32 {
+    let light_ink = 0.2126 * look.ink.r + 0.7152 * look.ink.g + 0.0722 * look.ink.b > 0.5;
+    if light_ink == look.dark {
+        ink_over(look.ink, edit::back_color(look.dark))
+    } else {
+        edit::text_color(look.dark)
+    }
 }
 
 /// `parts` (rectangles that do not overlap) with `hole` cut out of them.
@@ -645,8 +658,7 @@ pub fn has_reserved_char(name: &str) -> bool {
 /// centred under the icon: the box is centred too, wraps the name at the label's width like
 /// the Windows desktop's and is as tall as the name's lines, growing and shrinking while the
 /// user types. `None` is a list or details row: one line over the name column, `text_scale`
-/// (`layout::row_text_scale`) taller with Windows' text size. `ink` is the colour the name is
-/// drawn in (see [`box_colors`]).
+/// (`layout::row_text_scale`) taller with Windows' text size. `look`: see [`box_text`].
 #[allow(clippy::too_many_arguments)]
 pub fn begin_item_rename(
     label_rect: RECT,
@@ -660,7 +672,7 @@ pub fn begin_item_rename(
     select_end: Option<usize>,
     wrap_inset_dip: Option<f32>,
     queue: CommandQueue,
-    ink: ColorF,
+    look: BoxLook,
 ) {
     let (r, item_box) = item_box_place(label_rect, dpi, font_dip, text_scale, wrap_inset_dip);
     begin_rename_at(
@@ -673,7 +685,7 @@ pub fn begin_item_rename(
         select_end,
         Some((item_box, font_face, 400)),
         queue,
-        ink,
+        look,
         None,
     );
 }
@@ -870,7 +882,7 @@ fn begin_rename_at(
     select_end: Option<usize>,
     item_box: Option<(ItemBox, &str, i32)>,
     queue: CommandQueue,
-    ink: ColorF,
+    look: BoxLook,
     ground: Option<(paint::ScreenCopy, u32, f32)>,
 ) {
     // An item's box edits its name in the names' own font (face, weight), a title's in the
@@ -884,15 +896,17 @@ fn begin_rename_at(
         }
     });
     let (x, y, w, h) = (r.left, r.top, r.right - r.left, r.bottom - r.top);
-    let (dark, text_color) = box_colors(ink);
     // On a plugin field's own ground the text keeps the ink it has in the fence.
-    let text_color = ground.as_ref().map_or(text_color, |g| ink_over(ink, g.1));
+    let (dark, text_color) = match &ground {
+        Some((_, color, _)) => (paint::is_dark(*color), ink_over(look.ink, *color)),
+        None => (look.dark, box_text(&look)),
+    };
     tracing::debug!(
-        ?ink,
+        ink = ?look.ink,
         dark_field = dark,
         text = format_args!("{text_color:06x}"),
         ground = ?ground.as_ref().map(|g| format!("{:06x}", g.1)),
-        "name box takes the colour of the text it replaces, a plugin's box also its field's ground"
+        "name box: its field goes with the colour mode, a plugin's box with its field's ground"
     );
     let framed = item_box.is_some();
 
@@ -1447,8 +1461,8 @@ pub fn end_active(commit: bool) {
 #[cfg(test)]
 mod tests {
     use super::{
-        ITEM_BOX_MAX_LINES, TitlePlace, box_colors, has_reserved_char, invalid_file_name,
-        item_box_place, rename_hidden_suffix, rename_select_len, title_box_place, without,
+        ITEM_BOX_MAX_LINES, TitlePlace, has_reserved_char, invalid_file_name, item_box_place,
+        rename_hidden_suffix, rename_select_len, title_box_place, without,
     };
     use pecofence_core::TitleAlign;
     use pecofence_platform::RECT;
@@ -1480,44 +1494,27 @@ mod tests {
     }
     use pecofence_render::{Image, Theme};
 
-    /// The name box follows the text it replaces: in dark mode over a light wallpaper the
-    /// names are dark on a light plate and so is the box; in light mode over a dark one both
-    /// are light on dark. Where the mode's own text is kept, so are the box's old colours.
+    /// The field of a name box goes with the colour mode. White names in light mode (clear
+    /// glass) get dark text on a light field, dark names in dark mode light text on a dark one;
+    /// a name that reads on the field keeps its colour.
     #[test]
-    fn the_name_box_takes_the_colour_of_the_text_it_replaces() {
-        // The modes' own text: the colours the box always had (COLORREFs, 0x00BBGGRR).
-        assert_eq!(box_colors(Theme::dark().text_primary), (true, 0x00FF_FFFF));
-        assert_eq!(
-            box_colors(Theme::light().text_primary),
-            (false, 0x001B_1B1B)
-        );
-        // Fluent, text picked from the plate: a plain wallpaper as the fence gets it.
-        let crop = |theme: &Theme, grey: u8| {
-            let mut image = Image::solid(32, 24, [grey; 3]);
-            let m = theme.acrylic_tint();
-            image.tint(m.color, m.luminosity_opacity, m.noise, m.chroma);
-            image
+    fn the_text_of_a_name_box_reads_on_the_field_of_the_colour_mode() {
+        let text = |theme: Theme, dark: bool| {
+            super::box_text(&super::BoxLook {
+                ink: theme.text_primary,
+                dark,
+                corner: None,
+            })
         };
-        let dark = Theme::dark();
-        let on_light = dark.over_acrylic(&crop(&dark, 238), 1.0, None, None);
-        assert_eq!(box_colors(on_light.text_primary), (false, 0x001B_1B1B));
-        let light = Theme::light();
-        let on_dark = light.over_acrylic(&crop(&light, 20), 1.0, None, None);
-        assert_eq!(box_colors(on_dark.text_primary), (true, 0x00FF_FFFF));
-        // Liquid Glass: its navy text on the light field, in both modes.
-        for mode in [Theme::dark(), Theme::light()] {
-            let glass = mode.with_liquid_glass();
-            let picked = glass.over_glass(&Image::solid(16, 16, [238; 3]));
-            assert_eq!(box_colors(picked.text_primary), (false, 0x0036_2013));
-            let picked = glass.over_glass(&Image::solid(16, 16, [20; 3]));
-            assert_eq!(box_colors(picked.text_primary), (true, 0x00FF_FFFF));
+        for (dark, own) in [(true, 0x00FF_FFFF), (false, 0x001B_1B1B)] {
+            assert_eq!(text(Theme::dark(), dark), own);
+            assert_eq!(text(Theme::light(), dark), own);
         }
-        // 「文字颜色」 白色 on a light plate, 黑色 on a dark one: the box goes with the text.
-        use pecofence_core::LabelColor;
-        let white = on_light.with_label_color(LabelColor::White);
-        assert_eq!(box_colors(white.text_primary), (true, 0x00FF_FFFF));
-        let black = on_dark.with_label_color(LabelColor::Black);
-        assert_eq!(box_colors(black.text_primary), (false, 0x001B_1B1B));
+        // Liquid Glass's navy text over a light wallpaper.
+        let glass = Theme::light().with_liquid_glass();
+        let navy = glass.over_glass(&Image::solid(16, 16, [238; 3]));
+        assert_eq!(text(navy, false), 0x0036_2013);
+        assert_eq!(text(navy, true), 0x00FF_FFFF);
     }
 
     /// An icon's name box is centred under the icon, as wide as the label's text plus its

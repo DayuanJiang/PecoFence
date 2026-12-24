@@ -41,6 +41,11 @@ pub fn back_color(dark: bool) -> u32 {
     if dark { 0x0032_3232 } else { 0x00FB_FBFB }
 }
 
+/// Its text colour (COLORREF).
+pub fn text_color(dark: bool) -> u32 {
+    if dark { 0x00FF_FFFF } else { 0x001B_1B1B }
+}
+
 /// The code a key handler gets for the menu key or Shift+F10 (a `WM_CONTEXTMENU` from the
 /// keyboard). Outside the virtual-key range; returning true keeps the control's own text menu
 /// away. A right-click always gives the text menu.
@@ -222,7 +227,7 @@ impl EditControl {
     ) -> Result<Self> {
         let class = to_wide("EDIT");
         let text_w = to_wide(text);
-        let text_color = if dark { 0x00FF_FFFF } else { 0x001B_1B1B };
+        let text_color = text_color(dark);
         let back_color = back_color(dark);
         // SAFETY: standard control creation; all buffers outlive the calls.
         unsafe {
