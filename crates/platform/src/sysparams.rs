@@ -117,6 +117,13 @@ pub fn client_area_animation() -> bool {
     read_bool(SPI_GETCLIENTAREAANIMATION, true)
 }
 
+/// `SPI_GETMENUANIMATION`: false when Windows shows menus at once (the animation effects or the
+/// UI effects are off, or this one alone).
+pub fn menu_animation() -> bool {
+    const SPI_GETMENUANIMATION: i32 = 0x1002;
+    read_bool(SPI_GETMENUANIMATION, true)
+}
+
 /// `SPI_GETCARETTIMEOUT`: after this long without a change a caret stops blinking, in ms
 /// (default 5000).
 pub fn caret_timeout_ms() -> u32 {
