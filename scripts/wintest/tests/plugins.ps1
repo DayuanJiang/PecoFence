@@ -529,7 +529,7 @@ PfStart -Lang en; Start-Sleep -Seconds 3
 $line = PfWaitLog 'plugins: taken down by the saved index' 5
 $t = ''; $f = @(PluginFences pf-test)
 if ($f.Count) { $r = $f[0].windowRect; $t = OcrText $r.x $r.y $r.w $r.h 'taken-down-offline' }
-Check 'without the feed: main.js deleted, disabled.txt holds the reason, the fence says so' ($line -and -not (Test-Path "$script:Config\plugins\pf-test\2.1.0\main.js") -and (Get-Content "$script:Config\plugins\pf-test\disabled.txt") -eq 'Saved reason' -and $t -match 'Saved reason') "ocr: $t $line"
+Check 'without the feed: main.js deleted, disabled.txt holds the reason, the fence says so' ($line -and -not (Test-Path "$script:Config\plugins\pf-test\2.1.0\main.js") -and (Get-Content "$script:Config\plugins\pf-test\disabled.txt") -eq 'Saved reason' -and ($t.Normalize('FormD') -replace '\p{M}', '') -match 'Saved reason') "ocr: $t $line"   # the OCR reads the shadow of white text as accents
 Case 'an installed plugin that needs a newer PecoFence does not start'
 # What going back to an older PecoFence leaves: a plugin a later version installed. Its code is
 # on the disk; it must not run in a PecoFence that lacks what it needs.
