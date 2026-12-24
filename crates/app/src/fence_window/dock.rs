@@ -12,6 +12,9 @@ use pecofence_render::fence_chrome::{DOCK_GAP, DOCK_STRIP_W, StripLook};
 /// How long the stand-in stays after the fence's window is the strip again: over the refreshes
 /// in which the picture and the window's place may reach the screen apart.
 const LEAVE_MS: u32 = 60;
+/// How long the picture of a closed fence stays out of sight after its window went back to the
+/// edge. The stand-in shows the strip meanwhile.
+const MOVED: Duration = Duration::from_millis(40);
 
 /// How long a fence that takes another one's place is there before that one goes: over the
 /// refreshes in which its first picture may still be on the way.
@@ -541,11 +544,14 @@ impl FrameHandle {
                 }
                 _ if !done => return Some(true),
                 // Back the same way: the window is the strip again with one frame, its picture
-                // comes into sight with the next, and then the stand-in goes.
+                // comes into sight some frames later, and then the stand-in goes. (With the next
+                // frame, Windows now and then showed the picture before it had moved the window:
+                // the strip was there twice, the second one where the fence had been.)
                 (true, 2) => {
-                    (v.at_strip, v.dock_opened) = (true, 1);
+                    (v.at_strip, v.dock_opened, v.dock_due) = (true, 4, now + MOVED);
                     v.strip_rect()
                 }
+                (true, 4) if now < v.dock_due => return Some(true),
                 (true, _) => {
                     v.at_strip = true;
                     v.slide(false, Duration::ZERO, Curve::Linear);

@@ -682,7 +682,7 @@ pub struct FenceViewState {
     pub(super) strip_theme: Option<Theme>,
     /// How far its opening has got: 0 the stand-in shows, 1 the picture is out of sight, 2 the
     /// window is at the open fence's place (`FrameHandle::dock_step`). 3: it goes at once, for
-    /// another one that takes its place.
+    /// another one that takes its place. 4: closed again, its window is back at the edge.
     pub(super) dock_opened: u8,
     /// When the wait of the pointer that opens it is over, and whether that rests at the edge
     /// of the screen, over a window that may cover the strip.
