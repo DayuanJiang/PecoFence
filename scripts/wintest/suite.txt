@@ -815,7 +815,7 @@ fileop-key-away    2   ec2    release fileop-then-key.ps1            --var Op=aw
 usage-blend        1   ec2    release usage-blend.ps1
 # 主题风格 (usage statistics, feedback #234): the four ready-made themes are cards and one click applies each; the list of theme files under 「用主题文件自己做一个」, the starter file, the old example files; 纯色 covers a busy wallpaper in light and dark mode.
 theme-cards        2   ec2    debug   theme-cards.ps1                --extra ui/themes
-# GitHub #310: 栅栏圆角 at 直角 gives every fence square corners (the corner pixels of an open fence, a
+# GitHub #310: 栅栏圆角 is 8 px by default, and a size gives every fence such corners, 0 square ones (the corner pixels of an open fence, a
 # fence with tabs and a rolled fence over a black wallpaper) in both styles and colour modes, over a
 # theme file's radius, on a zoomed fence and after a restart; 跟随主题 is the look as before. The
 # second line is the same at 150 %.

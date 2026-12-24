@@ -1298,8 +1298,8 @@
   "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Eine frühere Version hat ein Layout im temporären Ordner abgelegt. Bereiche: {0}. Zuletzt gespeichert: {1}.\n{2}\nHier weiterverwenden? Der ursprüngliche Ordner bleibt unverändert.",
   "文件操作没有完成，请检查文件。": "Der Dateivorgang wurde nicht abgeschlossen. Bitte die Dateien prüfen.",
   "栅栏圆角": "Ecken der Bereiche",
-  "直角": "Eckig",
-  "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "Mit „Eckig“ haben alle Bereiche eckige Ecken, bei jedem Design",
+  "0 px（直角）": "0 px (eckig)",
+  "所有栅栏都用这个大小；选“跟随主题”时用主题自己的圆角": "Gilt für alle Bereiche; „Wie Design“ nimmt die Ecken des Designs",
   "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.7": "Diese Ansicht verwendet Container: In plugin.json muss minPecoFence 0.5.7 stehen.",
   "这部分显示不了：{0}": "Dieser Teil kann nicht angezeigt werden: {0}",
   "共享": "Teilen"

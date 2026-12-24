@@ -1298,8 +1298,8 @@
   "早先的版本把一份布局存在了临时文件夹里：{0} 个栅栏，最后保存于 {1}。\n{2}\n要接着用吗？原来的文件夹保持原样。": "Una versión anterior guardó una distribución en la carpeta temporal. Grupos: {0}. Guardada por última vez: {1}.\n{2}\n¿Seguir usándola aquí? La carpeta original queda como está.",
   "文件操作没有完成，请检查文件。": "La operación con los archivos no terminó. Comprueba los archivos.",
   "栅栏圆角": "Esquinas de los grupos",
-  "直角": "Rectas",
-  "选“直角”后，所有栅栏的四角都是直角，换主题也不变": "Con «Rectas», todos los grupos tienen esquinas rectas, sea cual sea el tema",
+  "0 px（直角）": "0 px (rectas)",
+  "所有栅栏都用这个大小；选“跟随主题”时用主题自己的圆角": "Este tamaño se aplica a todos los grupos; «Según el tema» usa las esquinas del tema",
   "这个视图用了容器：plugin.json 的 minPecoFence 要写 0.5.7": "Esta vista usa contenedores: plugin.json debe indicar minPecoFence 0.5.7.",
   "这部分显示不了：{0}": "Esta parte no se puede mostrar: {0}",
   "共享": "Compartir"

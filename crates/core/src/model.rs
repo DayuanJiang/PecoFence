@@ -287,7 +287,9 @@ pub struct Settings {
     /// While it loads, its `base` takes the place of `themeStyle`.
     #[serde(default)]
     pub custom_theme: Option<String>,
-    /// 栅栏圆角 (GitHub #310): the theme's corners, or square ones whatever the theme says.
+    /// 栅栏圆角 (GitHub #310): a size for the corners of every fence, 8 by default, or the theme's
+    /// own. A file without it and with a theme file of the user's own has the theme's corners
+    /// (`ConfigStore::parse_file`).
     #[serde(default)]
     pub fence_corners: FenceCorners,
     /// 字体 (feedback #208): the font family of the fence titles, tabs and item names. None
@@ -710,7 +712,7 @@ impl Default for Settings {
             idle_opacity: 1.0,
             theme_style: ThemeStyle::Fluent,
             custom_theme: None,
-            fence_corners: FenceCorners::FollowTheme,
+            fence_corners: FenceCorners::default(),
             font: None,
             label_size: TitleSize::Normal,
             label_color: LabelColor::Auto,
@@ -793,17 +795,39 @@ pub enum MenuStyle {
     Windows11,
 }
 
-/// 栅栏圆角. The choice wins over the theme: a theme file's `cornerRadius` counts only with
+/// 栅栏圆角. A size wins over the theme: a theme file's `cornerRadius` counts only with
 /// `followTheme`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum FenceCorners {
     /// 跟随主题: the radius of the style or of the theme file (Fluent 8, Liquid Glass 16).
-    #[default]
     FollowTheme,
-    /// 直角: no rounding, as a theme file with `cornerRadius` 0 gives.
+    /// No rounding, as 0.
     Square,
+    /// The radius in DIPs, stored as the bare number: 0 to 28, 8 by default.
+    #[serde(untagged)]
+    Px(#[cfg_attr(feature = "schema", schemars(range(max = 28)))] u8),
+}
+
+impl Default for FenceCorners {
+    fn default() -> Self {
+        Self::Px(8)
+    }
+}
+
+impl FenceCorners {
+    /// The largest radius of the list on the settings page.
+    pub const MAX_PX: u8 = 28;
+
+    /// The radius that wins over the theme's, in DIPs; None: the theme's own.
+    pub fn radius(self) -> Option<f32> {
+        match self {
+            Self::FollowTheme => None,
+            Self::Square => Some(0.0),
+            Self::Px(px) => Some(f32::from(px.min(Self::MAX_PX))),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3967,7 +3991,7 @@ mod tests {
         json.as_object_mut().unwrap().remove("labelSize");
         let legacy: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(legacy.theme_style, ThemeStyle::Fluent);
-        assert_eq!(legacy.fence_corners, FenceCorners::FollowTheme);
+        assert_eq!(legacy.fence_corners, FenceCorners::Px(8));
         // The names keep their size to the last bit: nothing is laid out again.
         assert_eq!(legacy.label_size, TitleSize::Normal);
         assert_eq!(12.3_f32 * legacy.label_size.label_scale(), 12.3);
@@ -4002,6 +4026,36 @@ mod tests {
             assert_eq!(json["labelColor"], "white");
             assert_eq!(serde_json::from_value::<Settings>(json).unwrap(), settings);
         }
+    }
+
+    /// 栅栏圆角: 8 for everybody who did not choose, a size as the bare number, and the two words.
+    #[test]
+    fn fence_corners_are_8_unless_a_size_or_the_theme_is_chosen() {
+        assert_eq!(Settings::default().fence_corners.radius(), Some(8.0));
+        let mut json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json["fenceCorners"], 8);
+        for (stored, corners, radius) in [
+            (serde_json::json!("square"), FenceCorners::Square, Some(0.0)),
+            (serde_json::json!(0), FenceCorners::Px(0), Some(0.0)),
+            (serde_json::json!(12), FenceCorners::Px(12), Some(12.0)),
+            (serde_json::json!(200), FenceCorners::Px(200), Some(28.0)),
+            (
+                serde_json::json!("followTheme"),
+                FenceCorners::FollowTheme,
+                None,
+            ),
+        ] {
+            json["fenceCorners"] = stored.clone();
+            let read: Settings = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(
+                (read.fence_corners, read.fence_corners.radius()),
+                (corners, radius)
+            );
+            assert_eq!(serde_json::to_value(&read).unwrap()["fenceCorners"], stored);
+        }
+        // A word that is none of the two is an error, as for every setting with a list.
+        json["fenceCorners"] = "round".into();
+        assert!(serde_json::from_value::<Settings>(json).is_err());
     }
 
     /// 图标对齐 右对齐 (GitHub #222) is written as `iconAlignRight` beside an `iconAlign` that

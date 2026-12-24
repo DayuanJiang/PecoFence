@@ -1955,8 +1955,8 @@ impl App {
         let visual_changed = new.theme != old.theme
             || new.theme_style != old.theme_style
             || new.custom_theme != old.custom_theme
-            || new.fence_corners != old.fence_corners
             || new.backdrop != old.backdrop;
+        let corners_changed = new.fence_corners != old.fence_corners;
         let icons_changed = new.icons != old.icons;
         let font_changed = new.font != old.font || new.label_size != old.label_size;
         let overlap_changed = new.snapping.allow_overlap != old.snapping.allow_overlap;
@@ -2024,8 +2024,8 @@ impl App {
         if icons_changed {
             self.apply_icon_variant();
         }
-        if visual_changed {
-            self.refresh_visuals(true);
+        if visual_changed || corners_changed {
+            self.refresh_visuals(visual_changed);
         }
         if font_changed {
             self.apply_fonts();

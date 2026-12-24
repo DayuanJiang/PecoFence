@@ -257,6 +257,8 @@ if ($Part -match 'S') {
     trap { PfTrap $_; continue }
     Case "scrollbar end: $style style"
     Pf settings set themeStyle $style | Out-Null
+    # The style's own corners, 16 px in Liquid Glass (every fence has 8 px without a choice).
+    Pf settings set fenceCorners followTheme | Out-Null
     # Dark mode over a light wallpaper: the bar's dark track shows clearly on the light plate.
     Pf settings set theme dark | Out-Null
     GlWallpaper 'light'

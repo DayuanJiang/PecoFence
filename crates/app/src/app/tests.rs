@@ -581,6 +581,19 @@ mod ipc {
         stored.snapping.gap_px = 1000;
         assert!(patch_settings_path(&stored, "peek.dim", json!(false)).is_ok());
 
+        // 栅栏圆角 takes its two words or a radius.
+        let own = patch(&Settings::default(), "fenceCorners", json!(12)).unwrap();
+        assert_eq!(own.fence_corners, pecofence_core::FenceCorners::Px(12));
+        for bad in [json!(29), json!(-1), json!(1.5), json!("round")] {
+            let err = patch(&Settings::default(), "fenceCorners", bad).unwrap_err();
+            assert_eq!(err.code, ErrorCode::ValidationFailed);
+            assert!(
+                err.message.contains("followTheme, square or"),
+                "{}",
+                err.message
+            );
+        }
+
         // Enum paths: the serde error names the variants.
         let err = patch_settings_path(&Settings::default(), "theme", json!("neon")).unwrap_err();
         assert_eq!(err.code, ErrorCode::ValidationFailed);
