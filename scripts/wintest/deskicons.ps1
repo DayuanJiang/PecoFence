@@ -7,6 +7,7 @@
 #                                     Select('', 4) takes the selection from every icon
 #   [DeskIcons]::Selected()           the selected icons' names, "|" between them
 #   [DeskIcons]::Spacing()            Windows' icon grid spacing "cx,cy" (px)
+#   [DeskIcons]::SetIconSize(px)      大图标 96, 中等图标 48, 小图标 32
 #   [DeskIcons]::Flags() / SetFlags   the view's FWF_ flags (1 自动排列图标, 4 将图标与网格对齐)
 #   [DeskIcons]::Origin()             the listview's client origin on the screen "x,y"
 #   [DeskIcons]::ListSpacing()        the list view's own spacing (LVM_GETITEMSPACING) "cx,cy"
@@ -201,6 +202,8 @@ public static class DeskIcons {
     return pt.X + "," + pt.Y + " icon " + size + " mode " + mode + " autoArrange " + (v.GetAutoArrange() == 0);
   }
 
+  // The size Windows draws the icons in (小图标 32, 中等图标 48, 大图标 96).
+  public static int SetIconSize(int size) { IntPtr dv; var v = View(out dv); return v.SetViewModeAndIconSize(1, size); }
   public static uint Flags() { IntPtr dv; var v = View(out dv); uint f; v.GetCurrentFolderFlags(out f); return f; }
   public static int SetFlags(uint mask, uint flags) { IntPtr dv; var v = View(out dv); return v.SetCurrentFolderFlags(mask, flags); }
 
