@@ -6,6 +6,7 @@
 #   run.sh --var Part=wallpaper ...                          picture change, slideshow, per monitor
 #   run.sh --var Part=drop ...                               drop on the desktop, Explorer slow
 #   run.sh --var Part=quit ...                               quit while Explorer is stuck: icons back
+#   run.sh --var Part=late ...                               start while Explorer is stuck for 75 s: icons hidden then
 #   run.sh --var Part=icons ...                              Windows' icons shown / hidden, Explorer stuck
 #   run.sh --var Part=select ...                             Windows' icons shown: rectangle, double-click, Explorer stuck
 $PfAllowLogErrors = $true
@@ -233,6 +234,32 @@ if ($Part -eq 'quit') {
   }
 }
 
+if ($Part -eq 'late') {
+  # A start whose request to hide Windows' icons gets no answer for longer than PecoFence waits for one (60 s):
+  # Explorer placed 1,400 new icons for 77 to 98 s after the display scale had been changed, with no PecoFence too.
+  # PecoFence gave up after a minute, and the icons stayed beside the fences until the next start.
+  Case "late: a start while Explorer's desktop is stuck 75 s"
+  if (-not [W]::IconsVisible()) { [W]::ToggleIcons(); Start-Sleep -Seconds 2 }
+  $etid = [Th]::UiThread([G]::FindWindowW('Progman', [NullString]::Value))
+  $null = [Xw]::Freeze($etid, 75000, 0, 0)
+  $t = [Diagnostics.Stopwatch]::StartNew()
+  PfStart
+  $shown = [W]::IconsVisible(); $hid = -1
+  while ([Xw]::Frozen) { Start-Sleep -Milliseconds 200 }
+  $back = $t.ElapsedMilliseconds
+  for ($i = 0; $i -lt 75 -and $hid -lt 0; $i++) { if (-not [W]::IconsVisible()) { $hid = $t.ElapsedMilliseconds - $back } else { Start-Sleep -Milliseconds 200 } }
+  Start-Sleep -Seconds 3
+  $line = "Explorer came back after $back ms, its icons on screen before=$shown; hidden $hid ms later (-1: not in 15 s); $((XLog 'toggle answered|hidden on retry|kept failing' | ForEach-Object { $_ -replace '^\S+\s+\S+\s+', '' }) -join ' | ')"
+  Log "LATE $line"
+  Check 'late: Windows'' icons go once Explorer answers' ($shown -and $hid -ge 0 -and $hid -lt 5000) $line
+  Check 'late: PecoFence has not given up' ((XLog 'kept failing').Count -eq 0) $line
+  $askedFor = @(XLog 'hide out; Explorer has not answered').Count
+  Check 'late: the log is not filled while it waits' ($askedFor -ge 1 -and $askedFor -le 5) "$askedFor lines"
+  PfQuit
+  for ($i = 0; $i -lt 50 -and -not [W]::IconsVisible(); $i++) { Start-Sleep -Milliseconds 200 }
+  Check 'late: the quit shows them again' ([W]::IconsVisible()) ''
+}
+
 if ($Part -eq 'burst') {
   Case 'burst setup'
   XClean 'xb-'
@@ -342,9 +369,10 @@ if ($Part -eq 'start') {
     # Explorer hides its icons when it gets to PecoFence's request. It can still be busy with
     # the 1400 files here (2026-11-13, a box made the same night: no answer to anything for
     # more than 25 s in the first run, the request out and waiting all the time): the check
-    # waits for it, a minute at most, and says how long.
+    # waits for it, two minutes at most (up to 104 s on a box whose display scale was changed
+    # before, tip-clicks-150 for example, and with no PecoFence there too), and says how long.
     $late = 0
-    while ($late -lt 60000 -and [W]::IconsVisible()) { Start-Sleep -Milliseconds 250; $late += 250 }
+    while ($late -lt 120000 -and [W]::IconsVisible()) { Start-Sleep -Milliseconds 250; $late += 250 }
     $icons = [W]::IconsVisible()
     $hid = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'desktop icons (hidden|already|hide out|toggle answered|toggle not done)|not hidden yet|adopting|wallpaper read' })
     $fade = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'fade finished' }) | Select-Object -First 2
