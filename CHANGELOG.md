@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The first letter typed in Peek no longer waits for the icons of the results (0.5.7 and earlier; found on new test PCs). For a type of file that Windows has no icon of in its cache, it opens its own icon files, and the first program to do that waited 0.6 to 0.9 s on a new PC; the letter, the list and every fence stood still for that time. The list shows at once now, and such an icon comes in when Windows has it. The icons that are ready within 0.02 s, all of them as a rule, show with the list as before.
+  - The log line `search: a stage was slow` has the stage `type_icon`. For the desktop tests: a case in `peek-cold-icons.ps1` (debug builds: `PECOFENCE_TEST_SLOW_TYPE_ICON_MS`).
+
 ## 0.5.7
 
 - The right-click menu of an icon can look like Windows 11's own (GitHub #180 by @the-phuctran, #246 by @EsuRt, #345 by @suningnet, #354 by @DahaSakinOlamazdim; feedback #144, #251 and others: 「希望右键菜单能实现win11原生样式，现在右键桌面和右键pecofence整理的文件夹图标显示不一样的ui有些怪异」). Settings › 常规 › 外观 › 「菜单样式」 「Windows 11」 now counts for this menu too, and for the menu of a result in the Peek's search list. 剪切, 复制, 重命名, 共享 and 删除 are buttons side by side, each an icon over its name, at the top of the menu or, when it comes up over the icon, at its bottom, beside the pointer; under them every row of the compact menu, one list without a 「显示更多选项」: PecoFence's own rows, those of Windows and those of other programs with their own pictures. The icons are File Explorer's own, dark lines with a part in blue, in the fence menu and the tray menu too. 「紧凑」, Windows 10 and a high-contrast theme keep the menu as it was.
