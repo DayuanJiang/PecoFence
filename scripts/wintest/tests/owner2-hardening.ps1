@@ -4,7 +4,8 @@
 #      import holds the file's scripts off whatever the file's own 小工具 switch says.
 #   B  icons: a shortcut whose target is gone, or whose file is not on this disk, keeps a real
 #      icon, and every icon that comes back empty or generic says why in the log.
-#   C  the filter box of a fence (Ctrl+F) is drawn in the fence's own text colour.
+#   C  the filter box of a fence (Ctrl+F) goes with the colour mode: a light field with dark text
+#      in light mode, a dark one with light text in dark mode, over a light and a dark wallpaper.
 # Payloads are harmless: Notepad, and a .cmd that writes a marker file into C:\pf\run.
 if (-not $Part) { $Part = 'ABC' }
 function Tools() { return (PfJson settings get).tools }
@@ -253,10 +254,11 @@ public static class HdLook {
     $q = $null
     if ($box -ne [IntPtr]::Zero) { $r = Rect $box; $q = HdRead 'box' ($r.L + 34) ($r.T + 6) 100 15 }
     Crop "hd3-$mode-$wall" $w.x $w.y $w.w 64 | Out-Null
-    $side = if ($title.DarkText) { 'dark' } else { 'light' }
-    Check "the filter box has $side text, like the title it covers" ($q -and $q.DarkText -eq $title.DarkText) "title: $($title.Text); box: $(if ($q) { $q.Text } else { 'did not open' })"
-    Check "the filter box's text has the title's own colour" ($q -and (HdApart $q.Ink $title.Ink) -le 32) "title text $($title.Ink), box text $(if ($q) { $q.Ink } else { 'did not open' })"
-    Check "the filter box has a field that $side text reads on" ($q -and (($q.BackLum -ge 128) -eq $title.DarkText) -and [math]::Abs($q.BackLum - $q.InkLum) -ge 120) "box: $(if ($q) { "$($q.Text), brightness $($q.InkLum) on $($q.BackLum)" } else { 'did not open' })"
+    # The box goes with the colour mode; the title's own colour stays where it reads on the field.
+    $dark = $mode -eq 'light'; $side = if ($dark) { 'dark' } else { 'light' }
+    Check "the filter box has $side text in $mode mode" ($q -and $q.DarkText -eq $dark) "title: $($title.Text); box: $(if ($q) { $q.Text } else { 'did not open' })"
+    if ($title.DarkText -eq $dark) { Check "the filter box's text has the title's own colour" ($q -and (HdApart $q.Ink $title.Ink) -le 32) "title text $($title.Ink), box text $(if ($q) { $q.Ink } else { 'did not open' })" }
+    Check "the filter box has a field that $side text reads on" ($q -and (($q.BackLum -ge 128) -eq $dark) -and [math]::Abs($q.BackLum - $q.InkLum) -ge 120) "box: $(if ($q) { "$($q.Text), brightness $($q.InkLum) on $($q.BackLum)" } else { 'did not open' })"
     [G]::Press(0x1B); Start-Sleep -Milliseconds 500
   }
   HdFilterBox dark light
