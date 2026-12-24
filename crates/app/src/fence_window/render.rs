@@ -1114,12 +1114,14 @@ impl FenceViewState {
             }
         }
         let peek = self.peek_t.value_at(now);
+        // (The strip of a docked fence looks the same under the pointer.)
+        let strip = self.strip_shows();
         let f = &mut self.chrome_fades;
         f.set(animate, ChromeKey::Title, title_visible as u8 as f32, now);
         f.set(
-            animate,
+            animate && !strip,
             ChromeKey::Hover,
-            self.title_hover as u8 as f32,
+            (self.title_hover && !strip) as u8 as f32,
             now,
         );
         f.set(animate, ChromeKey::Up, self.up_hovered as u8 as f32, now);
@@ -1416,11 +1418,7 @@ impl FenceViewState {
                 s.redraw_next();
             }
         }
-        let style = if strip {
-            self.strip_style(false)
-        } else {
-            style
-        };
+        let style = if strip { self.strip_style() } else { style };
         let pressed_tab = match self.pressed {
             Some(PressTarget::Tab(t)) if self.press_inside => Some(t),
             _ => None,
