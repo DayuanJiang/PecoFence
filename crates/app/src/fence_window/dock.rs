@@ -478,15 +478,12 @@ impl FenceViewState {
     }
 
     /// How much of its shadow a docked fence has. It lies where the fence stands once it is
-    /// open, so it comes with the last 12 DIPs of the way: before, it was seen as the outline
-    /// of a fence that was not there yet.
+    /// open, so an opening fence gets it when it has arrived, and a closing one has none:
+    /// before, it was seen as the outline of a fence that was not there.
     pub(super) fn dock_shadow(&self, now: Instant) -> f32 {
-        let hidden = self.dock_hidden(now);
-        if hidden <= 0.0 {
-            return 1.0;
-        }
-        let r = self.dock_open_rect();
-        (1.0 - hidden * (r.right - r.left) as f32 / self.px(12.0) as f32).max(0.0)
+        let roll = self.roll_anim.as_ref().filter(|_| self.dock.is_some());
+        let arrived = self.dock_opened == 2;
+        roll.is_none_or(|a| arrived && !a.rolled_at_end && a.height.is_done(now)) as u8 as f32
     }
 }
 
