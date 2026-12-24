@@ -139,7 +139,9 @@ if ($Part -match 'B') {
   $pa = ItemAt 'Probe' 'a 正常'; $pd = ItemAt 'Probe' 'd 快捷方式离线'
   $ca = Crop 'hd2-icon-normal' ($pa[0] - 24) ($pa[1] - 24) 48 48
   $cd = Crop 'hd2-icon-offline' ($pd[0] - 24) ($pd[1] - 24) 48 48
-  $diff = [Px]::Diff($ca, $cd, 0, 47, 0, 47)
+  # Only the middle, where both pictures cover the ground: beside them the wallpaper shows
+  # through, and at the two places it is not the same (Server 2022: 5 of 255).
+  $diff = [Px]::Diff($ca, $cd, 10, 30, 18, 38)
   Check 'it shows the same picture as a shortcut to the same program without the attribute' ($diff -lt 3) ("mean brightness difference {0:n1} of 255 (the white page against the program icon is about 60)" -f $diff)
   Crop 'hd2-fence' 420 140 640 150 | Out-Null
 
