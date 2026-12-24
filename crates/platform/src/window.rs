@@ -1921,11 +1921,13 @@ pub fn thread_windows() -> Vec<HWND> {
 
 /// Destroys the calling thread's top-level windows whose class name begins with `prefix`
 /// (their child windows go with them); how many went. What Windows keeps for a window goes
-/// with it: its hotkeys, timers, raw input and notifications.
-pub fn destroy_thread_windows(prefix: &str) -> usize {
+/// with it: its hotkeys, timers, raw input and notifications. Without `cloaked`, the ones that
+/// were taken off the screen by a cloak stay.
+pub fn destroy_thread_windows(prefix: &str, cloaked: bool) -> usize {
     thread_windows()
         .into_iter()
         .filter(|&hwnd| crate::desktop::class_name(hwnd).starts_with(prefix))
+        .filter(|&hwnd| cloaked || !crate::desktop::is_cloaked(hwnd))
         // SAFETY: a window of this thread; one that went with its owner a moment ago is
         // refused by Windows.
         .filter(|&hwnd| unsafe { DestroyWindow(hwnd) }.as_bool())

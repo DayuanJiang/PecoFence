@@ -10,9 +10,6 @@
 # Pictures: shots\<old|new>-<tool>-<light|dark>.png, cut to the fence.
 # manual in suite.txt: the --extra folder comes from the plugin repository (tools/build-index.py),
 # made by hand for the version under test.
-# The job ends the session while #223's script fence still runs (a script that keeps running):
-# PecoFence gives such scripts a second to end by themselves, by design (guard.ps1, $PfAllowEndWait).
-$PfAllowEndWait = 'the session ends while #223''s script fence, a script that keeps running, is still there'
 $Rects = [ordered]@{
   notes = '40,60,300,220'; clock = '360,60,260,150'; 'pc-status' = '640,60,320,330'
   weather = '980,60,440,170'; github = '40,420,520,360'; clipboard = '980,420,380,420'; script223 = '580,420,380,420'

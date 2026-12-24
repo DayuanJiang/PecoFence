@@ -28,6 +28,8 @@ pub(super) struct ScriptRuns {
     /// not this one's) and the process.
     streams: HashMap<FenceId, (String, u64, crate::scripts::Stream)>,
     next_stream: u64,
+    /// PecoFence quits (`App::ask_scripts_to_end`): no script starts any more.
+    pub(super) ending: Option<EndingScripts>,
     /// What the header of each fence's script asked for when the script was started last, and
     /// the content size a streaming script was told last.
     wants: HashMap<FenceId, pecofence_core::script_output::Wants>,
@@ -112,12 +114,50 @@ impl Default for ScriptRuns {
             told_size: HashMap::new(),
             typed: HashMap::new(),
             next_stream: 0,
+            ending: None,
             quiet: HashMap::new(),
             rows_waiting: HashMap::new(),
             tool_shown: Default::default(),
             tx,
             rx,
         }
+    }
+}
+
+/// The scripts that kept running when the quit began, their input closed.
+pub(crate) struct EndingScripts {
+    asked: Instant,
+    streams: Vec<crate::scripts::Stream>,
+}
+
+impl EndingScripts {
+    pub(super) fn running(&self) -> usize {
+        self.streams.iter().filter(|s| s.running()).count()
+    }
+
+    /// Gives the scripts the rest of a second, counted from the begin of the quit, to end by
+    /// themselves (one that keeps files only while it runs removes them), and ends the ones
+    /// that still run then. For the end of `main`, when no window is left to stand still.
+    pub(crate) fn wait(self) {
+        const GRACE: std::time::Duration = std::time::Duration::from_millis(1000);
+        if self.streams.is_empty() {
+            return;
+        }
+        let more = || self.running() > 0 && self.asked.elapsed() < GRACE;
+        if super::items::opens_under_way() > 0 {
+            // Windows calls into this thread for an open it still has.
+            window::pump_while(more, GRACE);
+        }
+        // Else no message is taken: one for Settings would wait for a browser that is silent.
+        while more() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        tracing::info!(
+            scripts = self.streams.len(),
+            still_running = self.running(),
+            asked_ms = self.asked.elapsed().as_millis() as u64,
+            "quit: streaming scripts asked to end; the ones still running are ended now"
+        );
     }
 }
 
@@ -677,6 +717,9 @@ impl App {
     /// Runs fence `id`'s script, telling it `action` (a clicked row's `action=`). A run still
     /// going keeps the click for when it ends; a streaming script gets the action on its input.
     pub(super) fn start_script_with(&mut self, id: FenceId, action: Option<String>) {
+        if self.script_runs.ending.is_some() {
+            return;
+        }
         let Some(spec) = self.state.config.scripts.get(&id).cloned() else {
             return;
         };
@@ -948,29 +991,23 @@ impl App {
         }
     }
 
-    /// PecoFence quits: the scripts that keep running get their input closed and up to a second
-    /// to end by themselves, so one that keeps files only while it runs can remove them. What still runs after that is ended as before.
-    pub(super) fn end_streams_at_quit(&mut self) {
-        const GRACE: std::time::Duration = std::time::Duration::from_millis(1000);
-        let streams = &mut self.script_runs.streams;
-        if streams.is_empty() {
+    /// The quit begins: the scripts that keep running get their input closed, and `main` waits
+    /// for them when everything else is done ([`EndingScripts::wait`]). Asked again, it does
+    /// nothing.
+    pub(super) fn ask_scripts_to_end(&mut self) {
+        if self.script_runs.ending.is_some() {
             return;
         }
-        for (_, _, stream) in streams.values_mut() {
-            stream.close_input();
-        }
-        let asked = Instant::now();
-        while asked.elapsed() < GRACE && streams.values().any(|(_, _, s)| s.running()) {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let left = streams.values().filter(|(_, _, s)| s.running()).count();
-        tracing::info!(
-            scripts = streams.len(),
-            still_running = left,
-            waited_ms = asked.elapsed().as_millis() as u64,
-            "quit: streaming scripts asked to end; the ones still running are ended now"
-        );
-        streams.clear();
+        let streams = (self.script_runs.streams.drain())
+            .map(|(_, (_, _, mut stream))| {
+                stream.close_input();
+                stream
+            })
+            .collect();
+        self.script_runs.ending = Some(EndingScripts {
+            asked: Instant::now(),
+            streams,
+        });
     }
 
     /// Ends the streaming scripts whose fence went, lost its script or had the tool switched

@@ -7,9 +7,6 @@
 # unedited text is shown the same way and its file stays as it is, an edited copy runs as a script
 # again; and many drive rows in an old (230) and a new (300) fence.
 # --var Build=old only for a build before PR #201 (0.3.x).
-# The edited copy of the example never ends by itself (it sleeps 2 s between its screens), and the
-# steps quit PecoFence while it runs.
-$PfAllowEndWait = 'the edited copy of the 电脑状态 example runs in PowerShell and never ends by itself'
 Case 'setup'
 CloseWindows
 . C:\pf\kit\rec.ps1

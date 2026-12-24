@@ -323,8 +323,9 @@ fn install_panic_hook() {
 /// desktop menu. Fire and forget: it answers late while one of its menus is open, and this
 /// process has nothing else to do. A start that did not name the window (`asked` false) does
 /// not ask an instance that has only just started: two autostart entries (say the Store and
-/// the ZIP edition) race at logon, and the loser must not open Settings.
-fn ask_running_copy(instance: Option<&str>, what: SecondStart) {
+/// the ZIP edition) race at logon, and the loser must not open Settings. False when that instance
+/// has no pipe: it is ending, or it has only just begun.
+fn ask_running_copy(instance: Option<&str>, what: SecondStart) -> bool {
     use std::io::Write;
     use std::os::windows::fs::OpenOptionsExt;
     const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
@@ -349,19 +350,19 @@ fn ask_running_copy(instance: Option<&str>, what: SecondStart) {
     };
     let mut request = pecofence_ipc::Request::new(method);
     let Ok(name) = pecofence_platform::pipe::ipc_pipe_name(instance) else {
-        return;
+        return true;
     };
     let pipe = std::fs::OpenOptions::new()
         .write(true)
         .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(name);
     let Ok(mut pipe) = pipe else {
-        return;
+        return false;
     };
     if what == (SecondStart::Settings { asked: false })
         && pecofence_platform::process::pipe_server_age(&pipe).is_some_and(|age| age < STARTUP)
     {
-        return;
+        return true;
     }
     // For the running copy's log: which copy was started. This process writes no log.
     let running = pecofence_platform::process::pipe_server_image(&pipe);
@@ -375,6 +376,16 @@ fn ask_running_copy(instance: Option<&str>, what: SecondStart) {
     if let Ok(line) = serde_json::to_string(&request) {
         let _ = writeln!(pipe, "{line}");
     }
+    true
+}
+
+/// The name of an instance that is ending, once it gives it up: its windows have gone, and its
+/// scripts have a second to tidy up. None when it still has the name after two seconds.
+fn name_after_the_one_that_ends(name: &str) -> Option<window::SingleInstance> {
+    (0..40).find_map(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        window::SingleInstance::acquire(name)
+    })
 }
 
 /// Waits for the log's writer threads when dropped.
@@ -409,7 +420,8 @@ fn main() -> Result<()> {
         .map(str::to_string);
     let [current_name, legacy_name] =
         pecofence_core::brand::instance_mutex_names(instance_name.as_deref());
-    let Some(held) = window::SingleInstance::acquire(&current_name) else {
+    let mut held = window::SingleInstance::acquire(&current_name);
+    if held.is_none() {
         // Started again from the Start menu or a shortcut: Windows 11 hides new tray icons
         // in the overflow, so show the running copy's settings rather than exit silently.
         // `--open-settings` alone asks for the same (the Store package's second Start menu
@@ -423,8 +435,14 @@ fn main() -> Result<()> {
             args.is_empty() && pecofence_platform::store::started_by_startup_task();
         match second_start(&args, by_startup_task) {
             SecondStart::Quiet => {}
-            what => ask_running_copy(instance.as_deref(), what),
+            what => {
+                if !ask_running_copy(instance.as_deref(), what) {
+                    held = name_after_the_one_that_ends(&current_name);
+                }
+            }
         }
+    }
+    let Some(held) = held else {
         return Ok(());
     };
     // A pre-rename instance is running: exit it before starting PecoFence.
@@ -494,10 +512,13 @@ fn main() -> Result<()> {
     }
 
     let code = window::run_message_loop();
-    if let Some(app) = cell.borrow_mut().as_mut() {
-        app.shutdown();
-    }
+    let scripts = cell.borrow_mut().as_mut().and_then(app::App::shutdown);
     drop(cell);
+    // Every window has gone. The name is still held: a new version does not start the same
+    // scripts while these tidy up.
+    if let Some(scripts) = scripts {
+        scripts.wait();
+    }
     // A new version of the ZIP edition that ends as it should runs: the old one's files go.
     if !START_NEW_VERSION.load(std::sync::atomic::Ordering::Relaxed) {
         app::confirm_zip_update();
