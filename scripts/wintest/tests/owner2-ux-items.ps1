@@ -209,8 +209,11 @@ if ($Part -match 'G') {
   Check 'G the app logs both glides' ($lines.Count -eq 2 -and $lines[0] -match 'gliding=7') "$($lines.Count) lines; first: $(if ($lines.Count) { ($lines[0] -replace '^.*group by date', 'group by date') })"
   # With Windows' animations off it snaps.
   [Anim]::Set($false); Start-Sleep -Milliseconds 800
+  # The icons can have jumped before the burst's first picture: one from before the command goes in front.
+  $before = [Px]::Grab($gx, $gy, $gw, $gh)
   Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'fence', 'set', 'UiG', 'groupByDate', 'true' -WindowStyle Hidden
   [Px]::Burst($gx, $gy, $gw, $gh, 1200, 0)
+  [Px]::Frames.Insert(0, $before)
   $snap = UiMoving $gw $gh
   Check 'G with animations off the icons jump (one frame)' ($snap -ge 1 -and $snap -le 2) "frames that changed: $snap"
   [Anim]::Set($true); Start-Sleep -Milliseconds 500
