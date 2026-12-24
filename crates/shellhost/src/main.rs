@@ -20,6 +20,7 @@
 mod dialog;
 
 use pecofence_ipc::shell::{self, Entry, Line, Request, Selection, Sub};
+use pecofence_platform::menu_programs::MenuPrograms;
 use pecofence_platform::shell as winshell;
 use pecofence_platform::shell_helper::{self, HiddenOwner};
 use pecofence_platform::shell_menu::{self, LoadWatch, MenuData};
@@ -205,7 +206,9 @@ fn main() {
         let error = shell::ERROR_CRASHING.into();
         (id != u32::MAX).then(|| pipe.send(&Line::Failed { id, error }));
     }));
-    if let Some(dumps) = arg_after(&args, shell::ARG_DUMPS) {
+    // PecoFence's log folder.
+    let dumps = arg_after(&args, shell::ARG_DUMPS).map(Path::new);
+    if let Some(dumps) = dumps {
         crashlog::install(dumps.into(), "shell");
     }
     // As pecofence.exe: screen points and icon sizes are in real pixels on every monitor.
@@ -218,7 +221,7 @@ fn main() {
     tray::follow_apps_mode();
     let input = BufReader::new(input);
     if args.iter().any(|a| a == shell::ARG_MENU) {
-        menu_mode(input, &out)
+        menu_mode(input, &out, dumps)
     } else if let Some(verb) = arg_after(&args, shell::ARG_VERB) {
         verb_mode(verb, input, &out)
     } else {
@@ -350,6 +353,8 @@ struct Helper {
     dark: Option<bool>,
     /// What the menu's site was asked for at the last build whose asks were logged.
     site_asks: Vec<String>,
+    /// The programs behind the packaged entries of each kind of file.
+    programs: MenuPrograms,
 }
 
 impl Helper {
@@ -386,6 +391,9 @@ impl Helper {
                     Err(e) => tracing::warn!(id, ms, loaded, error = %e, "prewarm: no menu"),
                 }
                 self.out.send(&Line::Prewarmed { id, ms, modules });
+                if let Some(first) = paths.first() {
+                    self.programs.learn(Path::new(first));
+                }
             }
             Request::Build {
                 id,
@@ -495,6 +503,7 @@ impl Helper {
         // What an earlier request left (the menu built unseen, a submenu) is not this build's.
         let _ = shell_menu::take_site_asks();
         let files = paths_of(paths);
+        let programs = files.first().map_or(0, |f| self.programs.start(f));
         let built = MenuData::build(&files, first, last, extended, Some(window));
         let menu_ms = started.elapsed().as_secs_f32() * 1000.0;
         let built = built.map(|mut data| {
@@ -525,6 +534,7 @@ impl Helper {
                     placed,
                     menu_ms,
                     rows_ms,
+                    programs,
                     "build: answered"
                 );
                 // What Windows' menu code and the extensions asked the site for (its window,
@@ -565,6 +575,9 @@ impl Helper {
                         write_ms,
                         "build: the rows took long to send"
                     );
+                }
+                if let Some(first) = files.first() {
+                    self.programs.learn(first);
                 }
             }
             Err(e) => self.fail(
@@ -637,6 +650,7 @@ impl Helper {
         if self.menu_unused().is_some_and(|t| t >= KEEP_MENU) {
             tracing::info!("menu let go: no request named it for five minutes");
             self.menu = None;
+            self.programs.let_go();
         }
         if let Some(kept) = &mut self.menu {
             for (sub, sent) in &mut kept.sent {
@@ -708,7 +722,7 @@ impl Helper {
 
 /// Serves requests until PecoFence closes the pipe, which ends this process at once: the
 /// helper never outlives PecoFence, however PecoFence ended.
-fn menu_mode(input: BufReader<std::fs::File>, out: &Out) -> ! {
+fn menu_mode(input: BufReader<std::fs::File>, out: &Out, folder: Option<&Path>) -> ! {
     // The first line, before any extension is loaded.
     out.send(&Line::Ready {
         version: shell::VERSION,
@@ -734,6 +748,7 @@ fn menu_mode(input: BufReader<std::fs::File>, out: &Out) -> ! {
         trimmed: false,
         dark: None,
         site_asks: Vec::new(),
+        programs: MenuPrograms::new(folder.map(|f| f.join("menu-programs.txt"))),
     };
     std::thread::spawn(move || {
         for line in input.lines() {
