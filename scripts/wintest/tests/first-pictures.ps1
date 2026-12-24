@@ -2,8 +2,12 @@
 # changes. Each change is made $Times times and every picture of the screen is looked at.
 #   N  a fence gets a new name in its name box, by Enter and by a click elsewhere: after the box
 #      the new name shows, never the old one again; the same for an icon's name
-# run.sh --var Part=N --var Times=20 ...
-if (-not $Part) { $Part = 'N' }
+#   M  a menu comes up whole: the fence menu, a submenu of it and an icon's menu, with Windows'
+#      menu animation on and off; never its frame around the picture of what lies under it
+#   S  (debug build) Settings › 栅栏: a fence ticked or unticked in the list, and another one
+#      picked: the settings beside the list are never empty
+# run.sh --var Part=N --var Times=20 ...; --var Menus=compact: the menus in that look alone
+if (-not $Part) { $Part = 'NM' + $(if (IsDebugBuild) { 'S' }) }
 if (-not $Times) { $Times = 3 }
 $Times = [int]$Times
 trap { PfTrap $_; continue }
@@ -153,6 +157,91 @@ if ($Part -match 'N') {
     $now = $next
   }
   Check "N an icon's old name does not come back after the name box" ($seen -eq $Times -and $bad.Count -eq 0) "$seen of $Times names taken; the old name again in $($bad.Count): $($bad -join '; ')"
+}
+
+if ($Part -match 'M') {
+  function HeldLines() { return @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'popup menu window: held back' }).Count }
+  # One opening: the pictures from the press on, how far the frame and how far the inside of the menu have come in each.
+  function Opening($what, $i, $press, $rect) {
+    $m = 8; $x = $rect.L - $m; $y = $rect.T - $m; $w = $rect.R - $rect.L + 2 * $m; $h = $rect.B - $rect.T + 2 * $m
+    [Fp]::Start($x, $y, $w, $h); [Fp]::Now(); & $press; Start-Sleep -Milliseconds 700; [Fp]::Stop()
+    $f = [Fp]::Frames; $a = $script:Before; $z = $f[$f.Count - 1]; $o = @(); $odd = @()
+    for ($k = 0; $k -lt $f.Count; $k++) {
+      $in = [Fp]::Way($f[$k], $a, $z, $m + 6, $m + 6, $w - 2 * $m - 12, $h - 2 * $m - 12)
+      $rim = [Fp]::Way($f[$k], $a, $z, $m - 2, $m + 12, 5, $h - 2 * $m - 24)
+      if ($in -lt 0.995 -and ($rim -gt 0.02 -or $in -gt 0.02)) { $o += "$([Fp]::Times[$k])ms rim $([math]::Round($rim, 2)) in $([math]::Round($in, 2))" }
+      if ($rim -gt 0.25 -and $in -lt 0.05) { $odd += $k }
+    }
+    Log "M $what $($i): $($f.Count) pictures; on the way: $(($o | Select-Object -First 8) -join ' | ')"
+    $script:Whole += $(for ($k = 0; $k -lt $f.Count; $k++) { if ([Fp]::Way($f[$k], $a, $z, $m + 6, $m + 6, $w - 2 * $m - 12, $h - 2 * $m - 12) -gt 0.97) { [Fp]::Times[$k] - [Fp]::Mark; break } })
+    if ($odd.Count) { ShowFrames "m-$($what -replace '\W', '-')-$i" $odd }
+    return $odd.Count
+  }
+  $effects = [Fp]::Effects()
+  foreach ($look in $(if ($Menus) { $Menus } else { 'windows11', 'compact' })) { foreach ($anim in $true, $false) {
+    Pf settings set menuStyle $look | Out-Null
+    [Fp]::Menus($(if ($anim) { '1,1,1' } else { '1,0,0' })); Start-Sleep -Milliseconds 900
+    $an = "$look $(if ($anim) { 'fading in' } else { 'at once' })"
+    Case "M menus, $an"
+    Log "UI effects, menu animation, menu fade: $([Fp]::Effects())"
+    $r = (FenceGet 'Alpha').windowRect; $order = @(@(PfJson item list --fence Alpha) | ForEach-Object { $_.name }); $ic = CellPt 'Alpha' ([array]::IndexOf($order, 'beta'))
+    foreach ($what in 'fence menu', 'submenu', 'icon menu') {
+      $px = if ($what -eq 'icon menu') { $ic[0] } else { $r.x + (D 230) }; $py = if ($what -eq 'icon menu') { $ic[1] } else { $r.y + (D 14) }
+      $bad = @(); $opened = 0; $rect = $null; $script:Whole = @(); $held = HeldLines
+      for ($i = 0; $i -le $Times; $i++) {
+        [G]::MoveTo($px, $py); Start-Sleep -Milliseconds 700
+        if ($what -eq 'submenu') {
+          [G]::RClick($px, $py); $menu = MenuWin 5; Start-Sleep -Milliseconds 500; $s = MenuPoint $menu '^排序方式'
+          $script:Before = if ($rect) { [Px]::Grab($rect.L - 8, $rect.T - 8, $rect.R - $rect.L + 16, $rect.B - $rect.T + 16) }
+          $press = { [G]::MoveTo($s[0], $s[1]); Start-Sleep -Milliseconds 30; [G]::MoveTo($s[0] + 3, $s[1]) }
+        } else {
+          $script:Before = if ($rect) { [Px]::Grab($rect.L - 8, $rect.T - 8, $rect.R - $rect.L + 16, $rect.B - $rect.T + 16) }
+          $press = { [G]::RClick($px, $py) }
+        }
+        if (-not $rect) {
+          # The first time: where it opens.
+          & $press; $null = MenuWin 5; Start-Sleep -Milliseconds 1500
+          $all = @([W]::Tops('#32768') | Where-Object { [G]::IsWindowVisible($_) }); $menuNow = if ($what -eq 'submenu') { $all | Where-Object { $_ -ne $menu } | Select-Object -First 1 } else { $all | Select-Object -First 1 }
+          if ($menuNow) { $rect = Rect $menuNow; Log "M $what opens at $($rect.L),$($rect.T),$($rect.R),$($rect.B)" } else { Log "M $what did not open"; break }
+        } else {
+          if ((Opening "$an $what" $i $press $rect)) { $bad += $i }
+          if (@([W]::Tops('#32768')).Count) { $opened++ }
+        }
+        CloseMenus; Start-Sleep -Milliseconds 300
+      }
+      Check "M $($what), $($an): never its frame without what is in it" ($opened -eq $Times -and $bad.Count -eq 0) "opened $opened of $Times; the frame alone in $($bad.Count): $($bad -join ', '); whole after $(($script:Whole | Sort-Object)[[int][math]::Floor($script:Whole.Count / 2)]) ms in the middle"
+      # Seen on a PC with a graphics card; on a test box, where Windows draws no border around the menu, the log says that it waited.
+      if (-not $anim -and [Environment]::OSVersion.Version.Build -ge 22000) { $held = (HeldLines) - $held; Check "M $($what), $($an): its window waited until it was drawn" ($held -ge $Times) "$held windows for $($Times + 1) openings" }
+    }
+  } }
+  [Fp]::Menus($effects); Pf settings set menuStyle compact | Out-Null
+}
+
+if ($Part -match 'S') {
+  Case 'S the settings beside the list'
+  Pf fence create --title Third --rect "$(D 760),$(D 120),$(D 300),$(D 200)" | Out-Null; Start-Sleep -Milliseconds 800
+  $ok = PfSettings
+  Js "document.querySelector('[data-page=fences]').click()" | Out-Null; Start-Sleep -Milliseconds 900
+  $ids = @{}; foreach ($f in @(PfJson fence list)) { if ($f) { $ids[$f.title] = $f.id } }
+  function RowAt($t, $part) { return PageRect "#fenceList .fence-row[data-id=""$($ids[$t])""] $part" }
+  $b = PageRect '#fenceBody'; $sw = Rect ([G]::FindWindowW($script:PageClass, [NullString]::Value)); $x = $b.x + (D 10); $y = $sw.T + (D 150); $w = [math]::Min($b.w - (D 20), $sw.R - $b.x - (D 40)); $h = $sw.B - $y - (D 40)
+  $n = RowAt 'Alpha' '.name'; [G]::Click($n.cx, $n.cy); Start-Sleep -Milliseconds 900
+  foreach ($what in 'a fence ticked and unticked', 'another fence picked') {
+    $bad = @(); $least = 1e9
+    for ($i = 1; $i -le $Times; $i++) {
+      $p = if ($what -match 'ticked') { RowAt 'Other' '.box' } elseif ($i % 2) { RowAt 'Third' '.name' } else { RowAt 'Alpha' '.name' }
+      [G]::MoveTo($p.cx, $p.cy); Start-Sleep -Milliseconds 500
+      [Fp]::Start($x, $y, $w, $h); [Fp]::Now(); [G]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [G]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 600; [Fp]::Stop()
+      $f = [Fp]::Frames; $spread = @($f | ForEach-Object { [math]::Round([Fp]::Spread($_), 1) }); $rest = [math]::Min($spread[0], $spread[$spread.Count - 1])
+      $odd = @(for ($k = 0; $k -lt $f.Count; $k++) { if ($spread[$k] -lt $rest * 0.25) { $k } })
+      $low = ($spread | Measure-Object -Minimum).Minimum; $least = [math]::Min($least, $low / $rest)
+      Log "S $what $($i): $($f.Count) pictures, spread at rest $rest, least $low; empty at $((@($odd | ForEach-Object { $([Fp]::Times[$_]) }) -join ', ')) ms"
+      if ($i -eq 1) { ShowFrames "s-$($what -replace '\W', '-')-first" @(0, [array]::IndexOf($spread, $low)) }
+      if ($odd.Count) { $bad += $i; if ($bad.Count -le 2) { ShowFrames "s-$($what -replace '\W', '-')-$i" $odd } }
+      Start-Sleep -Milliseconds 300
+    }
+    Check "S $($what): the settings are never empty" ($ok -and $bad.Count -eq 0) "empty or nearly so in $($bad.Count) of $($Times): $($bad -join ', '); the least that showed: $([math]::Round($least * 100)) % of the rest"
+  }
 }
 
 Case 'cleanup'

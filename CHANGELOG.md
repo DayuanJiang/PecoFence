@@ -388,6 +388,8 @@
   - The log line `search: a stage was slow` has the stage `type_icon`. For the desktop tests: a case in `peek-cold-icons.ps1` (debug builds: `PECOFENCE_TEST_SLOW_TYPE_ICON_MS`).
 - A fence that was given a new name no longer shows the old one again for a moment (found in our own recordings; 0.5.6 and earlier). The box in which the name is typed went away at Enter or at a click elsewhere, and the fence was still being drawn with the new name: for a frame, or up to an eighth of a second on a PC without a graphics card, the old name stood there. The box now stays until the fence is on screen with its new name.
   - Seen in Liquid Glass. Recorded with names never drawn before: the old name came back in 30 of 30 changes on Windows 11 and in 16 of 30 on the Windows 10 kind; now in none of 180. The log says `what was drawn is on screen` with the times. For the desktop tests: the new line `first-pictures` (`first-pictures.ps1`, part N).
+- The settings of another fence no longer leave the place beside the list empty for a frame when it is picked in Settings › 栅栏 (found in our own recordings; 0.5.6 and earlier). They fade in from a picture that can be read already.
+  - For the tests: two cases in `scripts/test-settings-ui.mjs` and part S of `first-pictures.ps1`.
 
 ## 0.5.6
 

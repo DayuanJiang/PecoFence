@@ -4376,11 +4376,32 @@ async function runTests() {
     assert(doc.querySelector('[data-fence=locked]').classList.contains('on'), 'The page does not show the other fence');
     assert(!lines.some(line => line.includes('toggle')), 'Switches slide to the other fence\'s values: ' + lines.filter(line => line.includes('toggle')).slice(0, 3).join(', '));
     assert(lines.some(line => line.startsWith('#fenceBody') && line.endsWith('fence-in')), 'The body of the page does not come in again: ' + lines.join(', '));
+    const first = doc.getAnimations().find(a => a.animationName === 'fence-in').effect.getKeyframes()[0];
+    assert(Number(first.opacity) >= .3, 'The first frame of the other fence\'s settings shows next to nothing: opacity ' + first.opacity);
     assert(await motionReady(), 'Transitions stayed off after the change of fence');
     // A switch flipped by the user still slides.
     const knob = [...doc.querySelectorAll('#fenceBody .toggle')].find(el => el.offsetParent);
     knob.click();
     assert(moving().some(line => line.includes('::after') && line.endsWith('transform')), 'A switch no longer slides after a change of fence');
+    doc = await reset();
+  });
+  await test('栅栏: while fences are ticked and unticked the settings stay in place, and one that shares none comes in', async () => {
+    doc = await reset();
+    assert(await motionReady(), 'The page never allowed transitions');
+    doc.querySelector('[data-page=fences]').click();
+    const still = () => until(() => !moving().some(line => line.endsWith('page-in') || line.endsWith('fence-in')));
+    assert(await still(), 'The page never finished coming in');
+    const rows = [...doc.querySelectorAll('#fenceList .fence-row:not(.all)')].map(r => r.dataset.id);
+    const click = (id, part) => doc.querySelector('#fenceList .fence-row[data-id="' + id + '"] ' + part).click();
+    const comesIn = () => moving().some(line => line.startsWith('#fenceBody'));
+    click(rows[0], '.name'); assert(await still(), 'The first fence never finished coming in');
+    for (const [what, step] of [['ticked', () => click(rows[1], '.box')], ['unticked', () => click(rows[1], '.box')], ['all of them', () => click('all', '.name')], ['back at one', () => click('all', '.name')]]) {
+      step();
+      assert(!comesIn(), what + ': the settings go and come in again');
+      await settle();
+    }
+    click(rows[1], '.name');
+    assert(comesIn(), 'The settings of another fence do not come in');
     doc = await reset();
   });
   // Rows gliding or fading in after their list was drawn again: "row id, first keyframe".

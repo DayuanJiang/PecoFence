@@ -156,10 +156,11 @@
      later stands, as above. */
   :where(:root.opening) :is(nav, .page.on > .page-header) { animation: open-in var(--fast) linear; }
   @keyframes open-in { from { opacity: 0; } }
-  /* 栅栏: the settings of another fence come in like a page (a name of its own, so that the
-     class restarts it). */
+  /* The 栅栏 (Fences) page: the settings of another fence fade in while they move up, like a page
+     (keyframes of their own, so that setting the class again starts them again). The fade does
+     not start at 0: the first frame then showed nothing beside the list. */
   #fenceBody.swap { animation: fence-in var(--normal) var(--decelerate); }
-  @keyframes fence-in { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: none; } }
+  @keyframes fence-in { from { opacity: .4; transform: translateY(24px); } to { opacity: 1; transform: none; } }
   .page-header { margin: 4px 2px 16px; }
   h2 { font: 600 28px/36px "Segoe UI Variable Display", "Segoe UI", var(--font-cjk), sans-serif; margin: 0; }
   h3 { font-size: 14px; line-height: 20px; font-weight: 600; margin: 24px 2px 8px; }
@@ -3024,7 +3025,7 @@
   // Sets the fences to edit: `one` alone when `several` is empty, else the windows of `several`
   // ('all' or a list of ids). The settings are drawn again the way a page comes in.
   function setFenceScope(one, several) {
-    const all = (state.fences || []).map(f => f.id);
+    const all = (state.fences || []).map(f => f.id), before = fenceScopeNow().map(f => f.id);
     if (Array.isArray(several)) {
       const whole = new Set(several.flatMap(windowFences));
       several = all.filter(id => whole.has(id));
@@ -3036,12 +3037,16 @@
     fenceMulti = several || null;
     // One fence alone: a Shift range starts from it, and its row is the list's Tab stop.
     if (!fenceMulti && one) fenceListAnchor = fenceListFocus = one;
-    // The values are drawn at once (a switch that differs must not slide as if it were being
-    // changed), and the body of the page comes in again like a page does.
+    // The values are drawn at once: a switch that stands differently for the new fence must not
+    // slide as if the user had flipped it. The settings rise into place again (fence-in) only
+    // when none of the fences edited before is edited now; when one is added or taken away
+    // they stay where they are and only their values change.
     document.documentElement.classList.remove('ready');
     renderFences();
-    const body = document.getElementById('fenceBody');
-    body.classList.remove('swap'); void body.offsetWidth; body.classList.add('swap');
+    if (!fenceScopeNow().some(f => before.includes(f.id))) {
+      const body = document.getElementById('fenceBody');
+      body.classList.remove('swap'); void body.offsetWidth; body.classList.add('swap');
+    }
     drawnSoon();
   }
   // The bar's text: all fences, or the names of the edited ones in the list's order (the first
