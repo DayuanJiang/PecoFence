@@ -597,8 +597,8 @@ o2-fence-life      4   ec2    release owner2-ux-fence-life.ps1
 o2-items           4   ec2    release owner2-ux-items.ps1
 o2-popups          5   ec2    release owner2-ux-popups.ps1
 o2-tools           4   ec2    release owner2-ux-tools.ps1
-o2-settings        3   vm     debug   owner2-ux-settings.ps1
-o2-looks           5   vm     release owner2-ux-looks.ps1
+o2-settings        2   ec2    debug   owner2-ux-settings.ps1
+o2-looks           3   ec2    release owner2-ux-looks.ps1
 # Owner round 2026-11-12, third batch (UI, UX and motion leftovers): one steps file per group.
 o3-chrome          4   ec2    release owner3-ux3-chrome.ps1
 o3-chrome-scale    3   resize release free-placement.ps1             --steps owner3-ux3-chrome-scale.ps1
@@ -826,6 +826,8 @@ theme-cards        2   ec2    debug   theme-cards.ps1                --extra ui/
 # second line is the same at 150 %.
 fence-corners      2   ec2    release gh310-square-corners.ps1
 fence-corners-150  3   resize release free-placement.ps1             --part C --steps gh310-square-corners.ps1 --var Scale=150
+# The same setting on the Settings page with the real mouse: every row of the list, the slider of 自定义 dragged from 8 to 28 and back, and what the page shows after a restart with 12, 28, 8, 0 and 跟随主题.
+corner-setting     2   ec2    debug   corner-setting.ps1
 # The cards in the corner (round 2026-11-27): the what's-new card after an update, the Store
 # edition's rating card after an item was opened (PECOFENCE_RATING_PROMPT=now) and its row on
 # the 关于 page. cards-old-releases runs real older releases first: --extra <dir> with
