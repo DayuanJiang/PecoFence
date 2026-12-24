@@ -2873,7 +2873,11 @@ impl Config {
                     f.geometry = geometry.clone();
                     // Where its strip was on these monitors, if it was docked there.
                     f.dock_y = dock_y.unwrap_or(f.dock_y);
-                    f.rolled_up = *rolled_up;
+                    // Docked, or no longer docked, since: a docked fence would stand open here
+                    // because it was open as an ordinary one.
+                    if f.dock.is_some() == dock_y.is_some() {
+                        f.rolled_up = *rolled_up;
+                    }
                     f.expanded_h = *expanded_h;
                     // The edge the rect hangs from belongs to the rect: a rolled 向上展开
                     // fence stands at the bottom of the one it saved here, or at its top.
@@ -4831,6 +4835,33 @@ mod tests {
             ("A2", 40.0, true)
         );
         assert_eq!(l[1].geometry, new.geometry);
+    }
+
+    /// Docked at a side edge on one set, where it is rolled up to its strip, a fence is rolled up
+    /// on the other set too, where it was open last; no longer docked, it is open there again.
+    /// The spot is the one saved there, and what was rolled up or opened later counts.
+    #[test]
+    fn a_fence_docked_on_one_set_is_rolled_up_on_the_other() {
+        let mut c = Config::default();
+        let mut f = Fence::new("A", FenceKind::Virtual, geo());
+        c.layouts.push(saved(&[("GSM7787#A", D1), ("BOE1#L", D2)]));
+        c.layouts.push(saved(&[("BOE1#L", D1)]));
+        c.layouts[0].fences = vec![f.clone()];
+        f.geometry.x = 40.0;
+        c.layouts[1].fences = vec![f];
+        let mut go = |from: usize, dock: Option<HorizontalAnchor>, rolled: bool| {
+            let f = &mut c.layouts[from].fences[0];
+            (f.dock, f.dock_y, f.rolled_up) = (dock, 7.0, rolled);
+            c.carry_fences(from, 1 - from, &[]);
+            let f = &c.layouts[1 - from].fences[0];
+            (f.geometry.x, f.dock, f.rolled_up)
+        };
+        let (left, x) = (Some(HorizontalAnchor::Left), geo().x);
+        assert_eq!(go(0, left, true), (40.0, left, true));
+        assert_eq!(go(1, None, false), (x, None, false));
+        assert_eq!(go(0, None, true), (40.0, None, false));
+        assert_eq!(go(1, left, true), (x, left, true));
+        assert_eq!(go(0, left, false), (40.0, left, true));
     }
 
     /// Feedback #319: a notebook with an external monitor. What was arranged on the notebook's
