@@ -44,6 +44,7 @@ pub struct EnvironmentOptions {
     allow_single_sign_on_using_os_primary_account: bool,
     are_browser_extensions_enabled: bool,
     scrollbar_style: ScrollBarStyle,
+    tracking_prevention_off: bool,
     custom_schemes: Vec<(String, Vec<String>)>,
 }
 
@@ -105,6 +106,13 @@ impl EnvironmentOptions {
         self
     }
 
+    /// Switches Edge's tracking prevention off for every page of the environment, and with it the
+    /// code of the browser that reads the lists of trackers.
+    pub fn without_tracking_prevention(mut self) -> Self {
+        self.tracking_prevention_off = true;
+        self
+    }
+
     /// Adds the custom scheme `name` (`name://host/path`): its pages are secure contexts with the
     /// origin `name://host`, its requests reach only [`WebView::on_web_resource_requested`] and
     /// never the network. Requests with an `Origin` header (POST, CORS) are allowed from
@@ -151,12 +159,13 @@ pub(crate) struct OptionsObject {
     allow_single_sign_on_using_os_primary_account: BOOL,
     are_browser_extensions_enabled: BOOL,
     scrollbar_style: COREWEBVIEW2_SCROLLBAR_STYLE,
+    tracking_prevention: BOOL,
     custom_schemes: Vec<ICoreWebView2CustomSchemeRegistration>,
 }
 
 implement_decl! {
     impl OptionsObject as pub(crate) OptionsObject_Impl:
-        [ICoreWebView2EnvironmentOptions, ICoreWebView2EnvironmentOptions4, ICoreWebView2EnvironmentOptions6, ICoreWebView2EnvironmentOptions8]
+        [ICoreWebView2EnvironmentOptions, ICoreWebView2EnvironmentOptions4, ICoreWebView2EnvironmentOptions5, ICoreWebView2EnvironmentOptions6, ICoreWebView2EnvironmentOptions8]
 }
 
 /// Read-only COM registration of one custom scheme ([`EnvironmentOptions::custom_scheme`]): a
@@ -227,6 +236,7 @@ impl OptionsObject {
                 .into(),
             are_browser_extensions_enabled: options.are_browser_extensions_enabled.into(),
             scrollbar_style: options.scrollbar_style.to_raw(),
+            tracking_prevention: (!options.tracking_prevention_off).into(),
             custom_schemes: (options.custom_schemes.iter())
                 .map(|(name, allowed_origins)| {
                     SchemeObject {
@@ -271,6 +281,12 @@ impl ICoreWebView2EnvironmentOptions_Impl for OptionsObject_Impl {
 
     fn SetAllowSingleSignOnUsingOSPrimaryAccount(&self, _allow: BOOL) -> Result<()> {
         Ok(())
+    }
+}
+
+impl ICoreWebView2EnvironmentOptions5_Impl for OptionsObject_Impl {
+    fn EnableTrackingPrevention(&self) -> Result<BOOL> {
+        Ok(self.tracking_prevention)
     }
 }
 
