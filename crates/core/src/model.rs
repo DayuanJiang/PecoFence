@@ -942,24 +942,33 @@ impl HoverSpeed {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum RollSpeed {
+    /// Open or rolled up with the next picture, as with Windows' animation effects off.
+    Instant,
     /// Half the time of `normal`.
-    Fast,
-    /// Opens in 333 ms, rolls up in 167 ms.
     #[default]
+    Fast,
+    /// Opens in 333 ms, rolls up in 167 ms: the times up to 0.5.6. (`slow`, twice as long, was in
+    /// test builds of 0.5.7 only.)
+    #[serde(alias = "slow")]
     Normal,
-    /// Twice the time of `normal`.
-    Slow,
 }
 
 impl RollSpeed {
-    /// What takes `normal` at the default speed takes this long.
+    /// What takes `normal` at `Normal` takes this long.
     pub fn time(self, normal: std::time::Duration) -> std::time::Duration {
         match self {
+            Self::Instant => std::time::Duration::ZERO,
             Self::Fast => normal / 2,
             Self::Normal => normal,
-            Self::Slow => normal * 2,
         }
     }
+}
+
+/// A speed this version does not know loads as the default (as `idle_opacity_in_range`: one word
+/// must not make the whole file unreadable). The command line refuses it before it gets here.
+fn known_roll_speed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<RollSpeed, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(RollSpeed::deserialize(value).unwrap_or_default())
 }
 
 /// (Out of range the nearest value, as `idle_opacity_in_range`.)
@@ -997,7 +1006,7 @@ pub struct RollUpSettings {
     #[serde(default)]
     pub hover_speed: HoverSpeed,
     /// How long the animation of a fence that opens or rolls up takes (feedback #280).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_roll_speed")]
     pub roll_speed: RollSpeed,
     /// How long the pointer rests on the strip of a fence docked at the side of the screen
     /// before the fence slides out (ms, 0 to 2000).
@@ -1041,7 +1050,7 @@ impl Default for RollUpSettings {
             close_grace_ms: 400,
             click_to_expand: false,
             hover_speed: HoverSpeed::Normal,
-            roll_speed: RollSpeed::Normal,
+            roll_speed: RollSpeed::Fast,
             dock_wait_ms: 100,
             dock_slide_ms: 100,
             title_on_hover: false,
@@ -4039,22 +4048,38 @@ mod tests {
         assert_eq!(old.icon_align, IconAlign::Left);
     }
 
-    /// 展开动画快慢 (feedback #280): settings from before it run at `normal`, which leaves every
-    /// time as it was; the other two halve and double it.
+    /// 展开动画快慢 (feedback #280): settings from before it are fast, like new ones; `slow` of the
+    /// test builds is read as `normal`, and a word no version knows does not make the file
+    /// unreadable.
     #[test]
-    fn roll_speed_defaults_to_the_times_there_were() {
+    fn roll_speed_is_fast_unless_chosen() {
         use std::time::Duration;
-        let mut json = serde_json::to_value(Settings::default()).unwrap();
-        json["rollUp"].as_object_mut().unwrap().remove("rollSpeed");
-        let mut settings: Settings = serde_json::from_value(json).unwrap();
-        let open = Duration::from_millis(333);
-        assert_eq!(settings.roll_up.roll_speed.time(open), open);
-        settings.roll_up.roll_speed = RollSpeed::Slow;
-        let json = serde_json::to_value(&settings).unwrap();
-        assert_eq!(json["rollUp"]["rollSpeed"], "slow");
-        let back: Settings = serde_json::from_value(json).unwrap();
-        assert_eq!(back.roll_up.roll_speed.time(open), 2 * open);
-        assert_eq!(RollSpeed::Fast.time(2 * open), open);
+        let read = |value: Option<serde_json::Value>| {
+            let mut json = serde_json::to_value(Settings::default()).unwrap();
+            let roll_up = json["rollUp"].as_object_mut().unwrap();
+            assert_eq!(roll_up.remove("rollSpeed").unwrap(), "fast");
+            if let Some(value) = value {
+                roll_up.insert("rollSpeed".into(), value);
+            }
+            let settings: Settings = serde_json::from_value(json).unwrap();
+            settings.roll_up.roll_speed
+        };
+        assert_eq!(read(None), RollSpeed::Fast);
+        for (word, speed) in [
+            ("instant", RollSpeed::Instant),
+            ("fast", RollSpeed::Fast),
+            ("normal", RollSpeed::Normal),
+            ("slow", RollSpeed::Normal),
+            ("later", RollSpeed::Fast),
+        ] {
+            assert_eq!(read(Some(word.into())), speed, "{word}");
+        }
+        assert_eq!(read(Some(serde_json::Value::Null)), RollSpeed::Fast);
+        assert_eq!(serde_json::to_value(RollSpeed::Normal).unwrap(), "normal");
+        let open = Duration::from_millis(334);
+        assert_eq!(RollSpeed::Normal.time(open), open);
+        assert_eq!(RollSpeed::Fast.time(open), open / 2);
+        assert!(RollSpeed::Instant.time(open).is_zero());
     }
 
     /// The two times of docked fences: missing in a file from before them, and edited by hand.

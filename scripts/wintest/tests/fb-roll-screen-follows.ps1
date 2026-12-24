@@ -170,6 +170,8 @@ for ($i = 0; $i -lt 48; $i++) {
 }
 PfStart -Script @('sleep 3600000')
 ClearFences | Out-Null
+# 普通: the steps look at a fence on its way, and it is there for twice as long as with 快, the default.
+Pf settings set rollUp.rollSpeed normal | Out-Null
 Pf settings set themeStyle $Style | Out-Null; Start-Sleep -Seconds 2
 $WorkB = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Bottom
 $ScreenB = [Windows.Forms.Screen]::PrimaryScreen.Bounds.Bottom

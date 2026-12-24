@@ -203,9 +203,10 @@ impl Motion {
         Ok(a)
     }
 
-    /// Animates `Opacity` from its current (possibly mid-animation) value to `to`.
+    /// Animates `Opacity` from its current (possibly mid-animation) value to `to`; in no time, it
+    /// is there at once.
     pub fn fade_to(&self, v: &Visual, to: f32, dur: Duration, curve: Curve) -> Result<()> {
-        if !self.enabled.get() {
+        if !self.enabled.get() || dur.is_zero() {
             v.set_opacity(to);
             return Ok(());
         }

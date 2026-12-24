@@ -410,9 +410,9 @@ switch the next tabs of the strip follow the pointer after 50 ms; the full wait 
 the pointer has been off the rolled titles, or the tabs, for a second or a mouse button was
 pressed),
 `rollUp.rollSpeed` (the page's 「展开动画快慢」: how long the animation of a fence that opens or rolls
-up takes, on hover and on a click: `fast` 167 ms open and 83 ms closed, `normal` 333 and 167 ms,
-`slow` 667 and 333 ms; default `normal`; Windows' animation effects switched off take the
-animation away whatever it says),
+up takes, on hover and on a click: `instant` no animation, `fast` 167 ms open and 83 ms closed,
+`normal` 333 and 167 ms, the times up to 0.5.6; default `fast`; Windows' animation effects switched
+off take the animation away whatever it says),
 `rollUp.dockWaitMs` and `rollUp.dockSlideMs` (the page's 「停靠在屏幕两侧的栅栏」, for the fences
 docked at the left or right edge of the screen, in ms: how long the pointer rests on the strip
 before the fence slides out, 0 to 2000, and how long it slides out, 50 to 1000; both default to

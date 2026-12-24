@@ -362,6 +362,16 @@ pub(super) fn patch_settings_path(
         .hint("1 = fences never fade; 0.45 = a fence nobody uses fades to 45 %")
         .details(json!({ "expected": { "min": min, "max": 1 } })));
     }
+    // And the roll speed: loading takes a word it does not know as the default.
+    if let Some(speed) = root.pointer("/rollUp/rollSpeed")
+        && let Err(e) = serde_json::from_value::<pecofence_core::RollSpeed>(speed.clone())
+    {
+        return Err(IpcError::new(
+            ErrorCode::ValidationFailed,
+            format!("settings rejected: rollUp.rollSpeed: {e}"),
+        )
+        .details(json!({ "expected": e.to_string() })));
+    }
     let mut settings: Settings = serde_json::from_value(root).map_err(|e| {
         IpcError::new(
             ErrorCode::ValidationFailed,

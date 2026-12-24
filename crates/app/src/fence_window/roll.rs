@@ -1606,13 +1606,16 @@ impl FenceViewState {
         if rolled {
             // WinUI Expander: the content cross-fades out (83 ms linear) while the height
             // collapses; the surface stays at its expanded size and the shrinking HWND
-            // conceals it, so nothing is re-rasterised.
-            let _ = self.motion.fade_to(
-                &self.content_panel.visual,
-                0.0,
-                speed.time(motion::FASTER),
-                Curve::Linear,
-            );
+            // conceals it, so nothing is re-rasterised. (Without an animation it goes with the
+            // window's new size, `land`: gone now, the open fence was seen empty for a picture.)
+            if self.roll_animates() {
+                let _ = self.motion.fade_to(
+                    &self.content_panel.visual,
+                    0.0,
+                    speed.time(motion::FASTER),
+                    Curve::Linear,
+                );
+            }
         } else {
             self.rolled_up = false;
             if self.script.is_some() {
@@ -1701,7 +1704,7 @@ impl FenceViewState {
             self.arm_clock();
         }
         if self.caption_when_rolled().is_some() {
-            if self.motion.enabled() {
+            if self.roll_animates() {
                 self.chrome_fades.snap(ChromeKey::TitleSwap, 1.0, now);
                 self.chrome_fades.set(true, ChromeKey::TitleSwap, 0.0, now);
             }

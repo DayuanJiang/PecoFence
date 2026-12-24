@@ -744,8 +744,8 @@ pub(super) fn on_timer_peek_close(
             && v.peeking
             && v.roll_anim.is_some()
         {
-            // Still opening (展开动画快慢 慢 takes longer than this countdown): asked again. It
-            // stayed open until the pointer had come and gone once more.
+            // Still opening (a docked fence can take longer than this countdown): asked again.
+            // It stayed open until the pointer had come and gone once more.
             window::set_timer(hwnd, TIMER_PEEK_CLOSE, PEEK_CLOSE_MS);
         }
     }

@@ -174,6 +174,8 @@ foreach ($n in $SfFiles) { Set-Content -LiteralPath (Join-Path $PfDesk $n) 'stre
 [G]::SystemParametersInfoW(0x25, 1, [NullString]::Value, 3) | Out-Null
 PfStart -Script @('sleep 3600000')
 ClearFences | Out-Null
+# 普通: the steps look at a fence on its way, and it is there for twice as long as with 快, the default.
+Pf settings set rollUp.rollSpeed normal | Out-Null
 # --var Style=liquidGlass runs the parts under that look (default: Fluent).
 if ($Style) { Pf settings set themeStyle $Style | Out-Null; Start-Sleep -Milliseconds 2500 }
 

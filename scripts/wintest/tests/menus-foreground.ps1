@@ -41,6 +41,8 @@ Get-ChildItem $PfDesk -Filter 'fxm-*' -Force -ErrorAction SilentlyContinue | Rem
 Set-Content "$PfDesk\fxm-a.txt" 'fx menus' -Encoding ASCII
 Set-Content "$PfDesk\fxm-b.txt" 'fx menus' -Encoding ASCII
 PfStart
+# 普通: the steps look at a fence on its way, and it is there for twice as long as with 快, the default.
+Pf settings set rollUp.rollSpeed normal | Out-Null
 Pf fence create --title D --rect '200,300,300,200' | Out-Null
 Pf fence create --title E --rect '700,300,300,200' | Out-Null
 Pf fence create --title Photos --rect '200,560,300,236' | Out-Null
