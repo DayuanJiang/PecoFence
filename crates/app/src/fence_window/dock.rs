@@ -152,7 +152,9 @@ impl FenceViewState {
     /// The width (px) the title row is laid out for: the window's, or behind a strip the open
     /// fence's, so that nothing of the row is found on the strip.
     pub(super) fn row_w_px(&self) -> i32 {
-        if self.strip_shows() {
+        if let Some(w) = self.row_w_for.get() {
+            w
+        } else if self.strip_shows() {
             self.expanded_w_px
         } else {
             self.chrome_panel.size_px().0

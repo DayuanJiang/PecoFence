@@ -828,6 +828,11 @@ pub struct FenceViewState {
     /// changes nothing makes no call.
     pub(super) content_cut: Cell<Option<(i32, i32)>>,
     pub(super) root_anchor: Cell<(Option<i32>, Option<i32>)>,
+    /// The title row is laid out for this width instead of the window's (`title_x_in`).
+    pub(super) row_w_for: Cell<Option<i32>>,
+    /// The part of a change of the window's width by which the title moves in the window as the
+    /// fence opens or rolls up (`glue_title`): 0 at the left end, about 1 at the right.
+    pub(super) title_moves: Cell<f32>,
     /// How many steps of the running height animation made no picture (`holds_step`, tests).
     pub(super) steps_held: Cell<u32>,
     /// How the height animation that runs sizes its windows, decided once for the whole

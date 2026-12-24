@@ -348,16 +348,30 @@ impl FenceViewState {
         self.update_shadow();
     }
 
+    /// Where the title, or the first tab, starts (px) in a title row `w` px wide of the fence as
+    /// it is now, rolled up or open. (A left tab column stands at the left end of both.)
+    fn title_x_in(&self, w: i32) -> f32 {
+        if self.tabs_on_rail() {
+            return 0.0;
+        }
+        let scrolled = self.tab_scroll.get();
+        self.row_w_for.set(Some(w));
+        let x = if self.title_row_strip() {
+            self.tab_rects().first().map_or(0.0, |(x, _)| *x)
+        } else {
+            self.lone_title_text_span().0
+        };
+        self.row_w_for.set(None);
+        self.tab_scroll.set(scrolled);
+        x * self.scale()
+    }
+
     /// Without an animation the picture of the open fence, `w` x `h`, can show for a moment in
     /// the window of the row, which is narrower with `rollUp.compactRolled`: before the window
-    /// grows (`draw_ahead`), and after it shrank until the row is drawn. What shows is the part
-    /// with the title then, wherever 标题对齐 puts it.
+    /// grows (`draw_ahead`), and after it shrank until the row is drawn. Its title stands where
+    /// the row's does then, wherever 标题对齐 puts it.
     fn glue_title(&self, w: i32, h: i32) -> Result<()> {
-        let at = match self.behavior.title_align.get() {
-            pecofence_core::TitleAlign::Left => 0.0,
-            pecofence_core::TitleAlign::Center => 0.5,
-            pecofence_core::TitleAlign::Right => 1.0,
-        };
+        let at = self.title_moves.get();
         // Anew at the window's next size (`update_shape_clip`), where it is the same place.
         self.root_anchor.set((Some(-1), None));
         let keeps_bottom = self.row_bottom || self.anim_upward;
@@ -1610,6 +1624,11 @@ impl FenceViewState {
             .map(|t| t.id)
             .zip(self.tab_draw_xs(now))
             .collect();
+        let title_x = if self.roll_animates() {
+            0.0
+        } else {
+            self.title_x_in(self.row_w_px())
+        };
         // 向上展开: which way the fence opens is decided as it starts to expand, from the room
         // on either side of its title row, which stays where it is. A roll that takes over a
         // running height animation keeps moving the same edge.
@@ -1779,7 +1798,11 @@ impl FenceViewState {
             rolled_at_end: rolled,
             drawn_ahead: false,
         });
-        if to_w.is_some() {
+        if let Some(to_w) = to_w {
+            if to_w != cur_w && !self.roll_animates() {
+                self.title_moves
+                    .set((self.title_x_in(to_w) - title_x) / (to_w - cur_w) as f32);
+            }
             self.anchor_for_width_anim();
         }
         // A fence that gets smaller: its shadow sets out a frame before the plate does
