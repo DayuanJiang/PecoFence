@@ -260,6 +260,8 @@ const TIMER_THEMES: usize = 66;
 const TIMER_SCRIPT_DONE: usize = 67;
 /// An icon's name box is on screen (`WM_APP_NAME_BOX_SHOWN`): taken up once the App is free.
 const TIMER_NAME_BOX_SHOWN: usize = 137;
+/// An icon's new name takes long to come (`App::name_awaited`).
+const TIMER_NAME_AWAITED: usize = 188;
 /// `WM_APP_AFTER_SAVE` handled; retried while the App is borrowed.
 const TIMER_AFTER_SAVE: usize = 103;
 /// `WM_APP_SAVE_WRITTEN` handled; retried while the App is borrowed.
@@ -1038,6 +1040,9 @@ pub struct App {
     /// that moment: any later clipboard change (Explorer pasted, something else was copied)
     /// clears the dimming.
     cut_items: HashSet<ItemId>,
+    /// The icon whose name box has closed and whose file is getting its new name: the icon stays
+    /// without a name until then (`show_awaited_name`).
+    name_awaited: Option<ItemId>,
     /// The item and the name of the last Enter in a name box that was held back for a changed
     /// extension (`name_box_problem`): the same Enter again goes ahead. Forgotten when the box
     /// closes.
@@ -2167,6 +2172,7 @@ impl App {
                                 | TIMER_THEMES
                                 | TIMER_SCRIPT_DONE
                                 | TIMER_NAME_BOX_SHOWN
+                                | TIMER_NAME_AWAITED
                                 | TIMER_AFTER_SAVE
                                 | TIMER_SAVE_WRITTEN
                                 | TIMER_SCRIPT_QUIET
@@ -2213,6 +2219,7 @@ impl App {
                                             TIMER_THEMES => app.on_themes_changed(),
                                             TIMER_SCRIPT_DONE => app.drain_scripts(),
                                             TIMER_NAME_BOX_SHOWN => app.item_name_box_shown(),
+                                            TIMER_NAME_AWAITED => app.show_awaited_name(),
                                             TIMER_AFTER_SAVE => app.go_on_after_saves(false),
                                             TIMER_SAVE_WRITTEN => app.note_take_over_saved(),
                                             TIMER_SCRIPT_QUIET => app.show_long_script_runs(),
@@ -3239,6 +3246,7 @@ impl App {
             activity: Activity::default(),
             busy: busy::BusyWatch::default(),
             cut_items: HashSet::new(),
+            name_awaited: None,
             ext_change_asked: None,
             ext_change_confirmed: None,
             refused_reopened: None,
@@ -5270,6 +5278,9 @@ impl App {
                     // this box.
                     self.refused_reopened = None;
                 }
+                // The icon was drawn with its old name here, for the 3 ms until its file had the new
+                // one: that name stood on the screen for a frame after the box had gone.
+                self.name_awaited = (!unconfirmed).then_some(item);
                 self.end_item_rename_visuals();
                 // Where the icon is before it gets its new name: in a folder fence the
                 // renamed file is another item.
@@ -5278,6 +5289,7 @@ impl App {
                 // comes back with the name instead of dropping it.
                 let reopened = (restore_focus.is_none() || unconfirmed)
                     && self.reopen_refused_name(item, &rest, &name);
+                let mut asked = false;
                 if !reopened {
                     if unconfirmed {
                         tracing::info!(%item, "name box closed over a changed extension without the Enter that confirms it: the name is not taken");
@@ -5288,11 +5300,17 @@ impl App {
                             .to_string(),
                         );
                     } else if single {
-                        self.rename_item_file(item, &name);
+                        asked = self.rename_item_file(item, &name);
                     } else {
-                        self.rename_group(item, rest, &name);
+                        asked = self.rename_group(item, rest, &name);
                     }
                     self.after_item_name_box(keyboard, "item name box committed");
+                }
+                if !asked {
+                    self.show_awaited_name();
+                } else if self.name_awaited.is_some() {
+                    // A slow disk or server: the icon has a name again, the one it has so far.
+                    window::set_timer(self.control.hwnd(), TIMER_NAME_AWAITED, 250);
                 }
             }
             Command::ItemRenameCancelled {

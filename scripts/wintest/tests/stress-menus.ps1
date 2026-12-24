@@ -38,12 +38,13 @@ public static class SmFx {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
-  // Menu animation, menu fade, drop shadows: read, and set for this session. (Never SPI_SETUIEFFECTS:
-  // switched off it takes flat menus, hot tracking and every other effect of the session with it.)
+  // Menu animation, menu fade, drop shadows: read, and set for this session. (SPI_SETUIEFFECTS is
+  // only ever switched on: off, it takes flat menus, hot tracking and every other effect of the session with it.)
   static readonly uint[] GetIds = { 0x1002, 0x1012, 0x1024 };
   static readonly uint[] SetIds = { 0x1003, 0x1013, 0x1025 };
   public static int[] Effects() { var r = new int[3]; for (int i = 0; i < 3; i++) { int v = 0; SystemParametersInfoW(GetIds[i], 0, ref v, 0); r[i] = v; } return r; }
-  public static void SetEffects(int[] on) { for (int i = 0; i < 3; i++) SystemParametersInfoW(SetIds[i], 0, (IntPtr)on[i], 2); }
+  // Steps that ran before in a Remote Desktop session can leave its UI effects off ([Anim]::Set($false)), and then none of the three can be switched on.
+  public static void SetEffects(int[] on) { if (Array.IndexOf(on, 1) >= 0) SystemParametersInfoW(0x103F, 0, (IntPtr)1, 0); for (int i = 0; i < 3; i++) SystemParametersInfoW(SetIds[i], 0, (IntPtr)on[i], 2); }
   // The visible windows of a class in a process: how many, and each one's corner preference as DWM has it
   // (DWMWA_WINDOW_CORNER_PREFERENCE; 2: round corners), as "count:2,2".
   public static string Wins(int pid, string cls) {

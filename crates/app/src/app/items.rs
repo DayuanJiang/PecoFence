@@ -1046,9 +1046,9 @@ impl App {
         let (keep_item, keep_title) = match crate::rename::active_target() {
             Some(crate::rename::RenameTarget::Item(item)) => (Some(item), None),
             Some(crate::rename::RenameTarget::Fence(fence)) => {
-                (None, self.window_for(fence).map(|w| w.hwnd()))
+                (self.name_awaited, self.window_for(fence).map(|w| w.hwnd()))
             }
-            Some(crate::rename::RenameTarget::PluginLine(..)) | None => (None, None),
+            Some(crate::rename::RenameTarget::PluginLine(..)) | None => (self.name_awaited, None),
         };
         for w in self.fences.values() {
             if keep_item.is_none() || w.renaming_item() != keep_item {
@@ -1057,6 +1057,14 @@ impl App {
             if keep_title != Some(w.hwnd()) {
                 w.set_title_renaming(false);
             }
+        }
+    }
+
+    /// The file of the icon whose name box closed has its new name, or does not get it (yet):
+    /// the icon shows the name it has now.
+    pub(super) fn show_awaited_name(&mut self) {
+        if self.name_awaited.take().is_some() {
+            self.end_item_rename_visuals();
         }
     }
 
@@ -1089,20 +1097,21 @@ impl App {
     }
 
     /// Renames the file behind an item to `name` (+ the hidden extension Explorer would keep).
-    /// The inline-edit path: problems are toasted, nothing is returned.
-    pub(super) fn rename_item_file(&mut self, item: ItemId, name: &str) {
+    /// The inline-edit path: problems are toasted. False: there is nothing to rename; else
+    /// `show_awaited_name` runs when the file has its name or did not get it.
+    pub(super) fn rename_item_file(&mut self, item: ItemId, name: &str) -> bool {
         let Some(it) = self.state.item(item) else {
-            return;
+            return false;
         };
         if it.is_namespace() {
-            return;
+            return false;
         }
         let name = name.trim();
         // `old` is the file name (hidden extension included), not the displayed spelling. An
         // emptied box keeps the name, as in Explorer (else the hidden suffix alone, ".txt" or
         // ".lnk", would become the whole name).
         if name.is_empty() || name == it.display_name {
-            return;
+            return false;
         }
         let file_name = it
             .path()
@@ -1123,11 +1132,12 @@ impl App {
             // name go at the second click elsewhere ("once per name"). Coming back here as
             // well undid that: the box stayed at every click until Esc.
             let taken = matches!(result, Err(RenameError::Exists));
-            if taken && share && app.reopen_name_box(item, &typed, &Self::name_taken(), false) {
-                return;
+            if !(taken && share && app.reopen_name_box(item, &typed, &Self::name_taken(), false)) {
+                app.rename_outcome(item, old, &new_name, portal, result);
             }
-            app.rename_outcome(item, old, &new_name, portal, result);
+            app.show_awaited_name();
         });
+        true
     }
 
     /// What the name box's rename came to: the fence follows the icon and Ctrl+Z gets its

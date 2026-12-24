@@ -1612,6 +1612,18 @@ impl PopupMenu {
                 Err(_) => None,
             }
         };
+        // Before Windows 11 a menu has no border of the compositor's, and nothing to wait for.
+        let at_once = crate::desktop::os_build() >= crate::desktop::WINDOWS_11_BUILD
+            && !crate::sysparams::menu_animation();
+        // SAFETY: a hook of this thread, removed below.
+        let hold_back = at_once.then(|| unsafe {
+            SetWindowsHookExW(
+                WH_CALLWNDPROC,
+                Some(hold_back_hook),
+                None,
+                GetCurrentThreadId(),
+            )
+        });
         // SAFETY: plain FFI calls; WM_NULL nudge is the documented tray-menu workaround. The
         // timer's procedure runs on this thread inside the menu's message loop.
         let cmd = unsafe {
@@ -1676,6 +1688,13 @@ impl PopupMenu {
             cmd
         };
         drop(outside);
+        HELD_BACK.with(|h| h.borrow_mut().clear());
+        for hook in hold_back.into_iter().filter(|hook| !hook.0.is_null()) {
+            // SAFETY: the hook set above.
+            unsafe {
+                let _ = UnhookWindowsHookEx(hook);
+            }
+        }
         if let Some(hook) = hook {
             // SAFETY: the hook set above.
             unsafe {
@@ -1698,11 +1717,66 @@ thread_local! {
     static MENU_ON_SCREEN: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
+thread_local! {
+    /// The popup windows of the open menu that wait off the screen until they are drawn
+    /// ([`hold_back_hook`]), and since when.
+    static HELD_BACK: RefCell<Vec<(HWND, Instant)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `WH_CALLWNDPROC` while a popup menu is open that Windows shows at once, without its menu
+/// animation: a popup window of the menu that is being made (a submenu's too) is kept off the
+/// screen (cloaked) until the menu has drawn itself ([`menu_idle`]). Windows shows a new window
+/// a frame before what was painted in it: every menu stood there for that frame as its border
+/// and shadow around the picture of what lies under it. With the animation Windows draws the
+/// menu first and fades the whole in.
+unsafe extern "system" fn hold_back_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        // SAFETY: for WH_CALLWNDPROC, lParam points to a CWPSTRUCT for the call.
+        let cwp = unsafe { &*(lparam.0 as *const CWPSTRUCT) };
+        if cwp.message == WM_CREATE as u32
+            && crate::desktop::class_name(cwp.hwnd) == "#32768"
+            && crate::desktop::set_cloak(cwp.hwnd, true).is_ok()
+        {
+            HELD_BACK.with(|h| h.borrow_mut().push((cwp.hwnd, Instant::now())));
+        }
+    }
+    // SAFETY: passes the call on, as a hook must.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Shows the popup windows of the open menu that have been held back for `least` or longer.
+/// Windows takes a frame to put what was painted into a window's picture; shown without that
+/// wait the window came up as its border alone after all. The menu is whole as soon as it was
+/// before: that frame is the one in which it stood there empty.
+fn show_held_back(least: Duration) {
+    let due = HELD_BACK.with(|h| {
+        let mut held = h.borrow_mut();
+        let due: Vec<_> = (held.iter().copied())
+            .filter(|(_, since)| since.elapsed() >= least)
+            .collect();
+        held.retain(|window| !due.contains(window));
+        due
+    });
+    if due.is_empty() {
+        return;
+    }
+    crate::dwm::wait_for_frame();
+    for (window, since) in due {
+        let _ = crate::desktop::set_cloak(window, false);
+        tracing::debug!(
+            held_ms = since.elapsed().as_secs_f64() * 1000.0,
+            drawn = least.is_zero(),
+            "popup menu window: held back until the menu had drawn itself"
+        );
+    }
+}
+
 /// The open popup menu has nothing left to do (its owner's `WM_ENTERIDLE`, which names the
 /// menu's window). The first time: it is on screen, and what the user waited for after the
 /// click is over.
 pub(crate) fn menu_idle(menu_window: HWND) {
     crate::menu_w11::paint_outline(menu_window.0);
+    show_held_back(Duration::ZERO);
     if MENU_ON_SCREEN.with(|at| at.get()).is_none() {
         MENU_ON_SCREEN.with(|at| at.set(Some(Instant::now())));
     }
@@ -1905,6 +1979,8 @@ fn take_foreground(owner: HWND) -> Option<u32> {
 /// it is closed here once the foreground stayed elsewhere for two checks. (Measured: a
 /// foreground change after the menu opened closes it by itself.)
 unsafe extern "system" fn check_menu_foreground(_: HWND, _: u32, _: usize, _: u32) {
+    // A menu whose thread never comes to rest is not left invisible.
+    show_held_back(Duration::from_millis(u64::from(MENU_FOREGROUND_CHECK_MS)));
     if MENU_WITHOUT_FOREGROUND.with(|w| w.get()) {
         // The keys go to the program that has the foreground, so the menu never sees Esc.
         if crate::window::key_pressed_async(VK_ESCAPE as u32) {
