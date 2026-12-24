@@ -1,6 +1,7 @@
 //! Frame-clock plumbing and window lifetime around fades / GPU recovery.
 
 use super::*;
+use pecofence_platform::dwm;
 
 /// Debug-only fault injection (`--test-script device-lost <n>`): the next `n` device rebuilds
 /// fail as a driver reset in progress would make them.
@@ -757,6 +758,28 @@ impl App {
                 .chain(self.dying.iter())
                 .find(|w| w.hwnd() == hwnd)
         };
+        // How many windows must not be torn by a refresh (`dwm::clear_of_refresh`): all of them
+        // when a fence opens or rolls up in one step. In an animation the others are a step of
+        // a few pixels apart for a picture, and a frame that waits for all of them comes too
+        // late at a high refresh rate: there it is the one whose place and size change.
+        let sized = |p: &&window::WindowPos| p.size.is_some();
+        let at_once = noted.len() > 1
+            && noted
+                .iter()
+                .filter(sized)
+                .any(|p| window_of(p.hwnd).is_some_and(|w| w.rolls_at_once()));
+        let together = if at_once {
+            2 * noted.len()
+        } else {
+            usize::from(noted.iter().any(|p| {
+                p.size
+                    .is_some_and(|size| window::place_and_size_change(p.hwnd, p.x, p.y, size))
+            }))
+        };
+        // Before the shadows are drawn, so that they are on the plates' side of the refresh.
+        if together > 0 {
+            dwm::clear_of_refresh(together);
+        }
         // While the batch is still open the windows answer with their new rects: the shadow
         // of a fence that gets smaller is drawn for its new plate.
         let mut shadows = Vec::new();
@@ -785,6 +808,10 @@ impl App {
                 windows = positions.len(),
                 "frame: window positions in one batch"
             );
+            if together > 0 {
+                dwm::late_change();
+                dwm::clear_of_refresh(together);
+            }
             // No borrow held: the windows' handlers run synchronously.
             window::set_window_positions(&positions);
         }
