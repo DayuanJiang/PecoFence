@@ -608,8 +608,16 @@ function Lattice([int]$at, [int]$lo, [int]$hi) {
   $at = [math]::Min([math]::Max($at, $lo), $hi)
   for ($v = $at - 40 * [math]::Floor(($at - $lo) / 40); $v -le $hi; $v += 40) { $v }
 }
+# The screen as it is now. .NET keeps the list it read first until a message says that the display changed,
+# and the thread of the steps reads messages only now and then: after a change of the resolution in the same
+# job the old size stood there (desktop-menu-fence-150: 1600 x 900 on a screen of 2400 x 1350).
+function PfScreen() {
+  $f = [Windows.Forms.Screen].GetField('screens', [Reflection.BindingFlags]'NonPublic, Static')
+  if ($f) { $f.SetValue($null, $null) }
+  return [Windows.Forms.Screen]::PrimaryScreen
+}
 function FreeSpot([int]$NearX = -1, [int]$NearY = -1, [int]$Margin = 40) {
-  $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  $wa = (PfScreen).WorkingArea
   if ($NearX -lt 0) { $NearX = $wa.X + [int]($wa.Width / 2) }
   if ($NearY -lt 0) { $NearY = $wa.Y + [int]($wa.Height / 2) }
   $ys = @(Lattice $NearY ($wa.Top + $Margin) ($wa.Bottom - $Margin))
@@ -646,7 +654,7 @@ function DeskClick([int]$NearX = 1000, [int]$NearY = 780) {
 # Windows' desktop at every point 40 px apart in it and along its edges. Its top-left is the point
 # asked for when that has room, else the nearest point 40 px apart around it. $null when none.
 function FreeRect([int]$W, [int]$H, [int]$NearX = -1, [int]$NearY = -1) {
-  $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  $wa = (PfScreen).WorkingArea
   if ($NearX -lt 0) { $NearX = $wa.X + 40 }
   if ($NearY -lt 0) { $NearY = $wa.Y + 40 }
   $desk = @('Progman', 'WorkerW')

@@ -80,6 +80,9 @@ if ($Part -match 'A') {
     if (-not (PfAlive)) { PfStart -Lang 'zh-CN'; Start-Sleep -Seconds 4 }
     Pf settings open-ui | Out-Null
     $h = WaitWin 'PecoFence.Settings' 15; Start-Sleep -Milliseconds 2500
+    # Where a finger was used in this Windows session before, the module of Windows' touch keyboard is in
+    # the program, and such a close takes up to 2 s in 4 to 6 of 12 tries, with 0.5.6 too: known, not judged here.
+    if (@(Get-Process pecofence | ForEach-Object { $_.Modules } | Where-Object { $_.ModuleName -eq 'tiptsf.dll' }).Count) { PfStallBegin 'Settings closed during a resize after touch was used' }
     $r = Rect $h
     $th = [Rv3]::Resize($h, [G]::FindWindowW('Progman', [NullString]::Value), $r.L, $r.T, $r.R - $r.L, $r.B - $r.T, 500)
     Start-Sleep -Milliseconds $rnd.Next(40, 320)
@@ -89,6 +92,7 @@ if ($Part -match 'A') {
     if (-not (PfAlive)) { $gone++; Log "A cycle $($i): PecoFence is gone" }
     elseif ((SettingsWin) -ne [IntPtr]::Zero) { CloseMsg (SettingsWin); Start-Sleep -Milliseconds 1200 }
   }
+  PfStallEnd
   $pan = @(PfLogAll | Where-Object { $_ -cmatch 'PANIC location' -and $_ -match 'settings_host' }).Count
   Check 'A PecoFence is still there after every close, and no "already borrowed" in the settings window' ($gone -eq 0 -and $pan -eq 0) "$done closes while resizing: PecoFence gone $gone times; panic lines of settings_host: $pan"
   if (-not (PfAlive)) { PfStart -Lang 'zh-CN'; Start-Sleep -Seconds 4 }

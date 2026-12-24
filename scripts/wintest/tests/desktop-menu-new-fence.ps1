@@ -13,7 +13,7 @@ if ($Scale -ne 100) {
   Set-Content C:\pf\resize-want.txt "$(S 1600)x$(S 900)@$Scale" -Encoding ASCII
   for ($k = 0; $k -lt 150 -and (Test-Path C:\pf\resize-want.txt); $k++) { Start-Sleep -Seconds 1 }
   Start-Sleep -Seconds 5
-  Check "the session is at $Scale %" ([Windows.Forms.Screen]::PrimaryScreen.Bounds.Width -eq (S 1600)) "$([Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+  Check "the session is at $Scale %" ((PfScreen).Bounds.Width -eq (S 1600)) "$((PfScreen).Bounds)"
 }
 function ScaleBack() {
   if ($Scale -eq 100) { return }
@@ -148,7 +148,7 @@ Chord 0x11 0x5A; Start-Sleep -Seconds 1
 Check 'Ctrl+Z takes the new fence away' (-not (DmFences | Where-Object { $_.id -eq $new.id })) "$(@(DmFences | ForEach-Object { $_.title }) -join ', ')"
 $pt = DesktopNewAt $at
 Check 'a new file from the same menu lands at the right-click too' ($pt -and [Math]::Abs($pt[0] - $at[0]) -le (S 90) -and [Math]::Abs($pt[1] - $at[1]) -le (S 110)) "clicked $($at -join ','); the icon's cell is at $($pt -join ',')"
-$wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$wa = (PfScreen).WorkingArea
 $edge = FreeSpot ($wa.Right - 30) ($wa.Bottom - 30) 20
 $before = @(DmFences); DmPick $edge | Out-Null; [G]::Press(0x1B); Start-Sleep -Milliseconds 700
 $new = DmNew $before; $r = $new.windowRect; if (-not $r) { $r = $new.rect }

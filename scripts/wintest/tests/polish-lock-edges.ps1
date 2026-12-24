@@ -303,22 +303,28 @@ public static class PlLag {
     BodySizes = 0; ShadowSizes = 0; MaxLagMs = 0; MaxBehindPx = 0; Samples = 0;
     on = true; t = new Thread(Loop); t.IsBackground = true; t.Start();
   }
-  // Every millisecond: the fence's width and its shadow's. The shadow is in step when it is
-  // wider than the fence by the same margin as at the start.
+  // Every millisecond or as often as Windows lets it: the fence's width and its shadow's. The shadow is in step
+  // when it is wider than the fence by the same margin as at the start. When it has a width the fence had before,
+  // it is behind since the fence left that width. (Counted from the last look that found both in step, a run of
+  // looks that each fell between the fence's step and the shadow's made 122 ms of a shadow one step late.)
   static void Loop() {
     RECT b, s;
-    var sw = Stopwatch.StartNew(); long behindSince = -1;
+    var sw = Stopwatch.StartNew(); var had = new System.Collections.Generic.List<int[]>();
     while (on) {
       GetWindowRect(body, out b); GetWindowRect(shadow, out s); Samples++;
       int wb = b.R - b.L, ws = s.R - s.L;
-      if (wb != lastB) { BodySizes++; lastB = wb; }
+      int ms = (int)sw.ElapsedMilliseconds;
+      if (wb != lastB) BodySizes++;
+      if (wb != lastB || had.Count == 0) had.Add(new[] { ms, wb });
+      lastB = wb;
       if (ws != lastS) { ShadowSizes++; lastS = ws; }
       int behind = Math.Abs(wb + margin - ws);
       if (behind > 0) {
-        if (behindSince < 0) behindSince = sw.ElapsedMilliseconds;
-        MaxLagMs = Math.Max(MaxLagMs, (int)(sw.ElapsedMilliseconds - behindSince));
+        int w = ws - margin, k = had.Count - 2;
+        while (k >= 0 && (w < Math.Min(had[k][1], had[k + 1][1]) || w > Math.Max(had[k][1], had[k + 1][1]))) k--;
+        MaxLagMs = Math.Max(MaxLagMs, ms - had[k + 1][0]);
         MaxBehindPx = Math.Max(MaxBehindPx, behind);
-      } else behindSince = -1;
+      }
       Thread.Sleep(1);
     }
   }
