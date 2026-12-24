@@ -210,13 +210,13 @@ Check '420 wide again: the whole tag' ("$($w.raw)" -match 'tag_fit=Some\(TagFit 
 
 Case 'a tab strip names the type'
 Pf fence create --portal $PfDocs --title '文档' --rect '460,360,420,300' | Out-Null; Start-Sleep -Seconds 2
-# 下载 hosts the strip and stays the shown tab: its title carries the filter.
+# 下载 hosts the strip and stays the shown tab: its caption carries the filter (0.5.6: only the window's text did).
 Pf fence merge '文档' --into $Fold | Out-Null; Start-Sleep -Seconds 2
 # The merged tab is shown: a click on the 下载 pill shows the filtered host again.
 $wr = (FenceGet $Fold).windowRect; [G]::Click([int]$wr.x + 40, [int]$wr.y + 17); Start-Sleep -Milliseconds 900
 [G]::MoveTo(1250, 780); Start-Sleep -Seconds 1
-$w = DumpOf $Fold
-Check 'the strip: 下载 · 筛选：类型：PNG' ($w -and $w.raw -match 'title="下载 · 筛选：类型：PNG"') ([regex]::Match("$($w.raw)", 'title="[^"]*"').Value + ' ' + [regex]::Match("$($w.raw)", 'tab_fonts=\[[^\]]*\]').Value)
+$w = DumpOf '文档'
+Check 'the strip: 下载 · 筛选：类型：PNG' ($w -and $w.raw -match 'title="下载 · 筛选：类型：PNG"' -and $w.raw -match 'tab_fonts=\[\("下载 · 筛选：类型：PNG"') ([regex]::Match("$($w.raw)", 'title="[^"]*"').Value + ' ' + [regex]::Match("$($w.raw)", 'tab_fonts=\[[^\]]*\]').Value)
 FenceCrop $Fold 'f07-strip' 10 | Out-Null
 
 Case 'the Ctrl+Tab hint stays in view in long languages'

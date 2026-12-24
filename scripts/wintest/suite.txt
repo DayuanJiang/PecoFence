@@ -319,7 +319,7 @@ fence-search       1   ec2    release instant-fence-search.ps1
 typing-filter-A    2   ec2    release typing-filter.ps1              --var Part=A
 typing-filter-B    2   ec2    release typing-filter.ps1              --var Part=B
 typing-filter-ime  1   ec2    release typing-filter.ps1              --var Part=C
-# 筛选 in a fence without a title row (tabs at the left, 显示标题栏 off): the box and the tag have a row of their own, the tabs stand still, the icons start under it; another tab, rolled up, details, 自动高度, opened upward, a narrow fence, more tabs than fit.
+# 筛选 in a fence without a title row (tabs at the left, 显示标题栏 off): the box and the tag have a row of their own, the tabs stand still, the icons start under it; another tab, rolled up, details, 自动高度, opened upward, a narrow fence, more tabs than fit; the caption of a filtered tab along the top.
 left-tabs-filter   3   ec2    release left-tabs-filter.ps1           --var Part=KTGCR
 left-tabs-filter-150 4 resize release free-placement.ps1             --part KTCR --steps left-tabs-filter.ps1 --var Scale=150
 left-tabs-filter-ime 1 ec2    release left-tabs-filter.ps1           --var Part=I

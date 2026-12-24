@@ -5,7 +5,7 @@
 #   K  the tabs at the left: where the box is, what is under it, the tag, its ×, a click and a drag
 #      in the row, the tabs do not move
 #   T  another tab, rolled up to the column and open again, the details view, 自动高度, and the tabs
-#      back along the top
+#      back along the top, where the filter is in the tab's caption
 #   G  the corners of the fence (pictures), a narrow fence, more tabs than fit
 #   C  Ctrl+F in a fence rolled up to its column, and typing in one that the pointer opened
 #   R  a fence without a title row, also one that opens upward
@@ -39,7 +39,8 @@ function TabClick($n) {
 }
 function Pic($name) { $r = (FenceGet $Main).windowRect; (Crop $name ($r.x - (Px2 14)) ($r.y - (Px2 14)) ($r.w + (Px2 28)) ($r.h + (Px2 28))).Dispose() }
 
-function Dump() { return (DumpOf $Main) }
+# (A filtered tab in a strip along the top has the filter in its caption.)
+function Dump() { $w = DumpOf $Main; if (-not $w) { $w = DumpOf $Tabs[1] }; return $w }
 # Where the content starts (px from the window's corner), the tabs' places and the tag, from the dump.
 function Seen() {
   $w = Dump; $f = if ($w.raw -match ' focused=Some\("((?:[^"\\]|\\.)*)"\)') { $Matches[1] } else { '-' }
@@ -166,9 +167,15 @@ if ($Part -match 'T') {
   Case 'T the tabs along the top'
   Into; Chord 0x11 0x46; Start-Sleep -Milliseconds 600; Keys 'rep'; Key 0x0D
   Pf settings set tabBar top | Out-Null; Start-Sleep -Milliseconds 1500; $s = Seen
-  Check 'the strip is the title row: no second row' ($s.y -eq $Row -and $s.x -eq 0 -and $s.items -eq 2) (Tell $s)
+  $names = @((Dump).tabs)
+  Check 'the strip is the title row: no second row, and the tab says what it is filtered by' ($s.y -eq $Row -and $s.x -eq 0 -and $s.items -eq 2 -and $names -contains "$Main · Filter: rep") "$($names -join ' | '); $(Tell $s)"
+  Shot 'T-top'
+  Into; Chord 0x11 0x46; Start-Sleep -Milliseconds 900; Key 0x0D; $again = @((Dump).tabs)
+  Into; Key 0x1B; $plain = @((Dump).tabs)
+  Check 'Ctrl+F and Enter again: the same; Esc: the name alone' ($again -contains "$Main · Filter: rep" -and $plain -contains $Main) "$($again -join ' | ') then $($plain -join ' | ')"
+  Into; Chord 0x11 0x46; Start-Sleep -Milliseconds 600; Keys 'rep'; Key 0x0D
   Pf settings set tabBar left | Out-Null; Start-Sleep -Milliseconds 1500; $s = Seen
-  Check 'back at the left: the row with the tag' ($s.y -eq $Row -and $s.x -gt 0 -and $s.tag -match '"rep"') (Tell $s)
+  Check 'back at the left: the row with the tag, and the plain name' ($s.y -eq $Row -and $s.x -gt 0 -and $s.tag -match '"rep"' -and @((Dump).tabs) -contains $Main) "$(@((Dump).tabs) -join ' | '); $(Tell $s)"
   Into; Key 0x1B; Start-Sleep -Milliseconds 600
 }
 

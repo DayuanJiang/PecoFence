@@ -5004,7 +5004,12 @@ impl App {
             Command::FenceFilterClosed(fence) => {
                 tracing::info!(%fence, filtered = self.fence_filter(fence).is_some(), "filter box closed");
                 self.sync_filter_view(fence);
-                self.apply_portal_deco(self.state.host_of(fence));
+                let host = self.state.host_of(fence);
+                // In a tab strip the tab's caption names a filter that stays (`filter_title`).
+                if let Some(w) = self.fences.get(&host) {
+                    w.set_tabs(self.tab_views(host), self.state.active_tab_of(host));
+                }
+                self.apply_portal_deco(host);
                 self.apply_auto_height(fence);
                 self.reconcile_fence_activation();
                 self.watch_typed_filter();
