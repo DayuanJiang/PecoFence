@@ -5,7 +5,9 @@
 #        keeps the fence open (the click changed nothing on screen)
 #   c02  收起时缩到标题的宽度: rolled up by a click on its title row, the row keeps its width
 #        until the pointer leaves, so the second click at the same place opens it again
-#   c04  Ctrl+Z after a title drag: the fence travels back to its place (167 ms), it does not jump
+#   c04  Ctrl+Z after a title drag: the fence travels back to its place (167 ms), it does not jump;
+#        pressed while the fence opens under the pointer, it is one step (the opening ended on the
+#        way back, and the place there became a step of its own)
 #   c05  a column of rolled fences opened one after another by their arrows: no open fence
 #        covers the title row of the next, every arrow can be clicked
 #   c07  a fence let go right over another one's title (a merge): the fence it joined has the
@@ -36,6 +38,7 @@
 #        its shadow
 #   r01 ... recordings for the before / after clips (--var Tag=before|after), no checks
 # Default: every c part. 1600 x 900 at 100 %.
+#   --var Speed=fast  (or instant) at another 展开动画快慢: c03 and c04 have a run at each
 if (-not $Part) { $Part = 'c01 c02 c04 c05 c16 c03 c07 c08 c09 c10 c11 c12 c13 c15' }
 if (-not $Tag) { $Tag = 'after' }
 trap { PfTrap $_; continue }
@@ -175,7 +178,7 @@ foreach ($n in $SfFiles) { Set-Content -LiteralPath (Join-Path $PfDesk $n) 'stre
 PfStart -Script @('sleep 3600000')
 ClearFences | Out-Null
 # 普通: the steps look at a fence on its way, and it is there for twice as long as with 快, the default.
-Pf settings set rollUp.rollSpeed normal | Out-Null
+Pf settings set rollUp.rollSpeed $(if ($Speed) { $Speed } else { 'normal' }) | Out-Null
 # --var Style=liquidGlass runs the parts under that look (default: Fluent).
 if ($Style) { Pf settings set themeStyle $Style | Out-Null; Start-Sleep -Milliseconds 2500 }
 
@@ -313,14 +316,15 @@ if ($Part -match 'c04') {
     $moved = WinS 撤销
     $u = UndoTrip 撤销
     Check "04 Ctrl+Z ($k): the fence is back at its place" ((WinS 撤销) -eq '300,200,300,260' -and (FenceGet 撤销).rect.x -eq 300) "moved to $moved, now $(Saved 撤销)"
-    Check "04 Ctrl+Z ($k): it travels there (6 places or more in 100 to 300 ms), it does not jump" ($u.places -ge 6 -and $u.ms -ge 100 -and $u.ms -le 300) "$($u.places) places in $($u.ms) ms: $($u.path)"
+    # (Windows Server 2022 on a test box draws a picture every 31 ms: five places.)
+    Check "04 Ctrl+Z ($k): it travels there (4 places or more in 100 to 300 ms), it does not jump" ($u.places -ge 4 -and $u.ms -ge 100 -and $u.ms -le 300) "$($u.places) places in $($u.ms) ms: $($u.path)"
   }
   # a rolled fence travels back too
   Pf fence roll 撤销 | Out-Null; Start-Sleep -Milliseconds 900; Park
   $p = TitlePt 撤销; DragTo $p[0] $p[1] ($p[0] + 400) ($p[1] + 200) 16
   [G]::MoveTo(1450, 300); Start-Sleep -Milliseconds 900
   $u = UndoTrip 撤销
-  Check '04 Ctrl+Z on a rolled fence: back at its place, by a glide' ((WinS 撤销) -eq '300,200,300,36' -and $u.places -ge 6) "$(Saved 撤销); $($u.places) places in $($u.ms) ms"
+  Check '04 Ctrl+Z on a rolled fence: back at its place, by a glide' ((WinS 撤销) -eq '300,200,300,36' -and $u.places -ge 4) "$(Saved 撤销); $($u.places) places in $($u.ms) ms"
   # (review 2, S13) a rolled fence made narrower at its left edge: Ctrl+Z gives the width back
   $r = Win 撤销; DragTo ($r.L + 2) ($r.T + 18) ($r.L + 82) ($r.T + 18) 10; Start-Sleep -Milliseconds 600
   $narrow = Saved 撤销
@@ -333,6 +337,18 @@ if ($Part -match 'c04') {
   $opened = Saved 撤销
   $u = UndoTrip 撤销
   Check '04 Ctrl+Z after a rolled fence was moved and then opened: back at its place, open and saved as open' ((WinS 撤销) -eq '300,200,300,260' -and -not (FenceGet 撤销).rolledUp) "moved and opened: $opened; now $(Saved 撤销)"
+  # a rolled fence moved twice, Ctrl+Z while it opens under the pointer: the opening ends while the fence is on
+  # its way back. The next Ctrl+Z takes the first move back.
+  Pf fence move 撤销 --x 300 --y 200 | Out-Null; Pf fence roll 撤销 | Out-Null; Start-Sleep -Milliseconds 900; Park
+  $p = TitlePt 撤销; DragTo $p[0] $p[1] ($p[0] + 200) ($p[1] + 40) 16; Park; Start-Sleep -Milliseconds 1200; $first = WinS 撤销
+  $p = TitlePt 撤销; DragTo $p[0] $p[1] ($p[0] + 400) ($p[1] + 200) 16
+  # (a click on the title row begins the wait of the hover again)
+  Park; Start-Sleep -Milliseconds 900; $p = TitlePt 撤销; [G]::Click($p[0], $p[1])
+  for ($i = 0; $i -lt 200 -and (WinH 撤销) -le 36; $i++) { Start-Sleep -Milliseconds 5 }
+  if ($Speed -ne 'fast') { Start-Sleep -Milliseconds 200 }
+  $h = WinH 撤销; Chord 0x11 0x5A; Start-Sleep -Milliseconds 1200; Park; Start-Sleep -Milliseconds 900
+  $one = WinS 撤销; Chord 0x11 0x5A; Start-Sleep -Milliseconds 900; $two = WinS 撤销
+  Check '04 Ctrl+Z while a moved fence opens under the pointer, then once more: each takes one move back' ($h -gt 36 -and $one -eq $first -and $two -eq '300,200,300,36') "$h px high at Ctrl+Z; after it $one, was $first; after the next $two"
   Pf fence unroll 撤销 | Out-Null; Start-Sleep -Milliseconds 900; Park
   # a resize is put back at once (another size)
   $r = Win 撤销; DragTo ($r.L + 150) ($r.B - 2) ($r.L + 150) ($r.B + 96) 8
@@ -500,6 +516,9 @@ if ($Part -match 'c03') {
   $c = ChevronPt 丙; [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 80
   $seen = @()
   foreach ($k in 1..2) { SameSpotClick; Start-Sleep -Milliseconds 1300; $seen += "$((FenceGet 丙).rolledUp) row at $((Win 丙).T)" }
+  # the same two clicks, but the pointer goes away while the row slides back: resting on the row later, it opens the fence
+  SameSpotClick; Start-Sleep -Milliseconds 1300; SameSpotClick; Start-Sleep -Milliseconds 60; [G]::MoveTo(1450, 200); Start-Sleep -Milliseconds 1300
+  $away = WinH 丙; HoverArrow 丙; Start-Sleep -Milliseconds 1300; $back = WinH 丙; [G]::MoveTo(1450, 200); Start-Sleep -Milliseconds 1300
   # the pointer rested on the arrow until the hover expansion had opened the fence (the row stays under it), then two clicks
   Pf fence roll 向上 | Out-Null; Start-Sleep -Milliseconds 1200; Park
   $c = ChevronPt 向上; [G]::MoveTo($c[0] - 3, $c[1]); [G]::MoveTo($c[0], $c[1]); Start-Sleep -Milliseconds 700
@@ -507,6 +526,7 @@ if ($Part -match 'c03') {
   foreach ($k in 1..2) { SameSpotClick; Start-Sleep -Milliseconds 1100; $rest += "$((FenceGet 向上).rolledUp) $(WinS 向上)" }
   Check '03 向上展开, hover-expanded under the resting pointer: the first click on the arrow keeps it open, the second rolls it up' ($rest[0] -eq 'False 500,500,300,260' -and $rest[1] -eq 'True 500,724,300,36') ($rest -join ' | ')
   Park
+  Check '03 the pointer left while that row slid back: resting on it later opens the fence' ($away -eq 36 -and $back -gt 36) "$away px high with the pointer away, $back px under it"
   Check '03 a row at the bottom of the screen: the first click opens it and the row rises, the second at the same place rolls it up' ($seen[0] -match '^False' -and (($seen[0] -split ' ')[-1] -as [int]) -lt $row -and $seen[1] -eq "True row at $row") "row at $row; $($seen -join ' | ')"
   Park
 }
