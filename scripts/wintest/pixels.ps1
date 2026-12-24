@@ -137,7 +137,7 @@ public static class Px {
 }
 '@
 # The pictures Windows really showed, one after the other (desktop duplication): start, do something, stop, and they
-# are in [Px]::Frames with their times. [Px]::Burst reads the screen again and again (BitBlt), and every such read
+# are in [Shown]::Got with their times (ShownStart, ShownStop below: in [Px]::Frames). [Px]::Burst reads the screen again and again (BitBlt), and every such read
 # makes Windows take over what has changed about the windows at that moment: a change that is being made is torn far
 # more often than for somebody who only looks at the screen.
 Add-Type -ReferencedAssemblies System.Drawing @'
@@ -161,7 +161,7 @@ public static class Shown {
   static Thread worker; static volatile bool on, ready; static string error;
   public static List<Bitmap> Got = new List<Bitmap>(); public static List<long> Times = new List<long>();
   public static void Start(int x, int y, int w, int h) {
-    foreach (var f in Got) f.Dispose(); Got.Clear(); Times.Clear(); error = null; ready = false; on = true;
+    foreach (var f in Got) f.Dispose(); Got = new List<Bitmap>(); Times = new List<long>(); error = null; ready = false; on = true;
     worker = new Thread(() => { try { Run(x, y, w, h); } catch (Exception e) { error = e.Message; ready = true; } }); worker.IsBackground = true; worker.Start();
     while (!ready) Thread.Sleep(5);
     if (error != null) throw new Exception("no shown pictures: " + error);
@@ -197,6 +197,12 @@ public static class Shown {
 }
 '@
 
+# The pictures shown from here to ShownStop <ms>, in [Px]::Frames and [Px]::Times; the first is the screen as it was.
+function ShownStart($x, $y, $w, $h) { $script:ShownBefore = [Px]::Grab($x, $y, $w, $h); [Shown]::Start($x, $y, $w, $h) }
+function ShownStop([int]$ms) {
+  Start-Sleep -Milliseconds $ms; [Shown]::Stop()
+  [Shown]::Got.Insert(0, $script:ShownBefore); [Shown]::Times.Insert(0, 0); [Px]::Frames = [Shown]::Got; [Px]::Times = [Shown]::Times
+}
 function Crop($name, $x, $y, $w, $h) { $b = [Px]::Grab($x, $y, $w, $h); $b.Save("$PfShots\$name.png"); Log "crop $name"; return $b }
 
 # A plain grey wallpaper, so pixel reads see only the fences.

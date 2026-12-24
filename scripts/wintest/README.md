@@ -160,6 +160,10 @@ Check 'new-note opens the editor' ($ed -ne [IntPtr]::Zero) "editor=$ed"
   opens it and connects, `Js` / `JsWait` evaluate in the page, `PageRect`, `PageClick`,
   `PageType`, `PagePick` (a `<select>` by keyboard), `PageToast`; `$PfDebugBuild` says which build
   runs. On a release build, click by coordinates measured on the debug build.
+- Pictures of a change: `ShownStart x y w h`, the action, `ShownStop ms` give every picture Windows really
+  showed (desktop duplication) in `[Px]::Frames`. A check that judges single pictures uses these:
+  `[Px]::Burst` reads the screen again and again (BitBlt), each read makes Windows take over the change of
+  the windows that is just being made, and pictures come out that nobody at the screen sees.
 - Pixels (pixels.ps1): `[Px]::Grab/Ink/FirstInk/MaxInk/Marker/Diff/Burst/Track/Strip`, `Crop`,
   `GreyWallpaper`, `MeanRgb`, `ExplorerIconRgb` (Explorer's own icon of a file, a reference for
   thumbnails), `OcrText` / `ToastOcr` (Windows' OCR: toasts and a release build's settings page,
