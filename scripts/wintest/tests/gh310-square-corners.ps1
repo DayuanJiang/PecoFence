@@ -214,6 +214,29 @@ if ($Part -match 'C') {
   Check 'C a corner of 28 DIPs sizes the fence where it is seen' $ok ($parts -join ' | ')
   Look 'fluent' 'light'
 
+  # 像桌面一样排列 has no plate to round: a corner of 28 cut the tile of its first icon.
+  Case 'C a fence arranged like the desktop'
+  DeskFile '便条.txt' | Out-Null
+  Pf fence set inbox desktopLayout true | Out-Null; Start-Sleep -Milliseconds 2500
+  $box = FWin (@(PfJson fence list) | Where-Object { $_.kind -eq 'inbox' }).title
+  foreach ($style in 'fluent', 'liquidGlass') {
+    Look $style 'light'
+    $tiles = @(); $lit = 0
+    foreach ($n in 0, 28) {
+      SetCorners $n | Out-Null; Start-Sleep -Milliseconds 1200
+      $r = Rect $box; [G]::Click(($r.L + [int](44 * $Q)), ($r.T + [int](34 * $Q))); Start-Sleep -Milliseconds 300
+      ParkMouse ([int](1200 * $Q)) ([int](820 * $Q)); Start-Sleep -Milliseconds 900
+      $b = Crop "black-desktop-$style-$n" $r.L $r.T ([int](100 * $Q)) ([int](100 * $Q)); $side = [int](24 * $Q); $row = @()
+      for ($y = 0; $y -lt $side; $y++) { for ($x = 0; $x -lt $side; $x++) { $row += $b.GetPixel($x, $y).ToArgb() } }
+      $c = $b.GetPixel([int](14 * $Q), [int](14 * $Q)); $lit = [int]$c.R + [int]$c.G + [int]$c.B; $b.Dispose(); $tiles += , $row
+    }
+    $off = 0; for ($i = 0; $i -lt $tiles[0].Count; $i++) { if ($tiles[0][$i] -ne $tiles[1][$i]) { $off++ } }
+    Check "$($style): the tile of the first icon is whole at 28 too" ($lit -ge 24 -and $off -eq 0) "$off of $($tiles[0].Count) pixels differ from the tile at 0; the tile's own light $lit"
+  }
+  Pf fence set inbox desktopLayout false | Out-Null; Start-Sleep -Milliseconds 2500
+  $cut = CutPx $box; $want = 28 * $Q - [math]::Sqrt(28 * $Q)
+  Check 'C back as a fence with a plate it has the corners of 28' ([math]::Abs($cut - $want) -le 3 * $Q) "cut $cut px of $([math]::Round($want, 1))"
+
   Case 'C a zoomed fence'
   Pf settings set zoom.enabled true | Out-Null
   SetCorners square | Out-Null

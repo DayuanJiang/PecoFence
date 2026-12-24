@@ -1686,12 +1686,18 @@ impl FenceViewState {
         if self.strip_shows() {
             self.clip_strip(&self.root, w, h)?;
         } else {
+            // 像桌面一样排列 has no plate to round: a big corner cut the tile of the first icon.
+            let radius = if self.bare() {
+                0.0
+            } else {
+                self.theme.corner_radius * self.scale()
+            };
             self.motion.clip_rounded_at(
                 &self.root,
                 (0.0, top as f32),
                 w as f32,
                 (h - inset + up) as f32,
-                self.theme.corner_radius * self.scale(),
+                radius,
             )?;
         }
         // The content of such a fence ends where the row begins, also while a height animation
