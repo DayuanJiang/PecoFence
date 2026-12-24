@@ -798,7 +798,7 @@ fn composing(hwnd: HWND) -> bool {
 
 /// Counts the characters of a committed word on their way into the control (`WORD_ARRIVING`),
 /// before the control handles `msg`.
-fn count_word_arriving(hwnd: HWND, msg: u32) {
+fn count_word_arriving(hwnd: HWND, msg: u32, wparam: WPARAM) {
     let (control, left) = WORD_ARRIVING.get();
     let own = control == hwnd.0 as isize;
     if msg == WM_IME_CHAR {
@@ -809,8 +809,10 @@ fn count_word_arriving(hwnd: HWND, msg: u32) {
         } else {
             (0, 0)
         });
-    } else if msg == WM_KEYDOWN as u32 && own {
+    } else if msg == WM_KEYDOWN as u32 && own && wparam.0 as u32 != crate::ime::VK_PROCESSKEY {
         // A key is read after the characters that were posted before it: none is on its way.
+        // Not so the key that chose the word: the input method can be done with it before the
+        // control hears of it, and then it comes between the word and its characters.
         WORD_ARRIVING.set((0, 0));
     }
 }
@@ -1012,7 +1014,7 @@ unsafe extern "system" fn subclass_proc(
         // SAFETY: plain calls on the control's own window.
         unsafe { hint_before_composition(hwnd) };
     }
-    count_word_arriving(hwnd, msg);
+    count_word_arriving(hwnd, msg, wparam);
     // SAFETY: as `handle`'s.
     let result = unsafe { handle(hwnd, msg, wparam, lparam, refdata) };
     // SAFETY: plain calls on the control's own window.
@@ -1220,6 +1222,9 @@ mod tests {
             for unit in "你好".encode_utf16() {
                 SendMessageW(control.hwnd, WM_IME_CHAR, WPARAM(unit as usize), LPARAM(1));
             }
+            // The Space that chose the word can reach the control only now.
+            let space = WPARAM(crate::ime::VK_PROCESSKEY as usize);
+            SendMessageW(control.hwnd, WM_KEYDOWN as u32, space, LPARAM(1));
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE as u32).as_bool() {
                 let _ = TranslateMessage(&msg);
