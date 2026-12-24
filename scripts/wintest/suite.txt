@@ -297,6 +297,8 @@ plugin-local-load  4   ec2    debug   plugin-local-load.ps1
 plugin-local-light 3   ec2    debug   plugin-local-light.ps1
 # The first WebView2 environment of a run (round 2026-12-07): Settings asked for with the start and a web plugin fence there at the start; a worker thread reads and loads WebView2's library before the UI thread asks, the ask takes under 50 ms, one copy of the library is in the process. For the state "the box has just started": restart the box, then --var Plain=0 (the steps' header).
 web-library-load   2   ec2    debug   web-library-load.ps1
+# PecoFence started again while its browser of before is still there for a second: it waits for that browser's end before it asks for its own (after an update WebView2 refused one, 0x8007139F).
+browser-of-before  1   ec2    release browser-of-before.ps1
 # The page of a web plugin fence at 40 starts: within 3 s each time (in 24 of 190 it came 5.3 s late: the browser waited for Edge's lists of trackers, now off).
 web-start-wait     4   ec2    release web-start-wait.ps1
 # Web plugins that play media (pull request #302): pf.folder.url (a 6 MB file whole and by Range), pf.folder.pickFile (the dialog's title, read or read and write), streams, mediakeys, a network host written *.wikipedia.org, the User-Agent of pf.http. Needs the internet.
