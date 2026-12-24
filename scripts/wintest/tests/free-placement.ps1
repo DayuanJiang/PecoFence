@@ -57,6 +57,9 @@ function Park() { ParkMouse 1560 820 }
 Case 'seed'
 foreach ($n in $FpNames + $FpExtra) { Remove-Item -LiteralPath (Join-Path $PfDesk $n) -Force -ErrorAction SilentlyContinue }
 foreach ($n in $FpNames) { DeskFile $n | Out-Null }
+# One drag takes the icon of Microsoft Edge out of Programs. Windows Server 2022 has no such shortcut on its desktop.
+$FpEdge = if (-not (Test-Path "$env:PUBLIC\Desktop\Microsoft Edge.lnk")) { "$PfDesk\Microsoft Edge.lnk" }
+if ($FpEdge) { $s = (New-Object -ComObject WScript.Shell).CreateShortcut($FpEdge); $s.TargetPath = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"; $s.Save() }
 # A first start takes the places Windows has the icons at (#204): line them up there in name
 # order down the first column, with the Recycle Bin after them and the shortcuts (they go to
 # Programs) out of the way. Windows snaps each to its grid (76 x 102 px at 100 %, but the
@@ -401,5 +404,6 @@ if ($Part -eq 'B') {
 
 Case 'end'
 PfQuit
+if ($FpEdge) { Remove-Item -LiteralPath $FpEdge -Force -ErrorAction SilentlyContinue }
 foreach ($n in $FpNames + $FpExtra) { Remove-Item -LiteralPath (Join-Path $PfDesk $n) -Force -ErrorAction SilentlyContinue }
 Remove-Item C:\pf\resize-want.txt -Force -ErrorAction SilentlyContinue

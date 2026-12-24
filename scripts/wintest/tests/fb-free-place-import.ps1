@@ -176,6 +176,9 @@ $Layout100 = @(@('fi-a.fpi', 3, 0), @('fi-b.fpi', 3, 1), @('fi-c.fpi', 3, 3), @(
 
 if ($Part -eq 'A') {
   Case 'first start takes the Windows places'
+  # An earlier line can have started Explorer in a session at 150 % (desktop-menu-fence-150). FiSpacing would
+  # take the grid for a smaller one then, and the drags would go to other cells than the checks ask for.
+  if ([DeskIcons]::ExplorerDpi() -ne [FiScr]::Dpi()) { FiRestartExplorer }
   [DeskIcons]::SetFlags(1, 0) | Out-Null
   FiLayout $Layout100 12 7
   $win = FiWin
