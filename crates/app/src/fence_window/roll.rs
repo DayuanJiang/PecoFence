@@ -1320,13 +1320,14 @@ impl FenceViewState {
     }
 
     /// A width animation begins: what is drawn now stands on the edge the animation keeps before
-    /// its first step (`update_shape_clip`).
-    fn anchor_for_width_anim(&self) {
+    /// its first step (`update_shape_clip`), or by its title when the window takes the width in
+    /// one step (`glue_title`).
+    fn anchor_for_width_anim(&self, one_step: bool) {
         let (w, h) = self.chrome_panel.size_px();
-        let anchored = if self.roll_animates() {
-            self.update_shape_clip(w, h)
-        } else {
+        let anchored = if one_step {
             self.glue_title(w, h)
+        } else {
+            self.update_shape_clip(w, h)
         };
         if let Err(error) = anchored {
             tracing::warn!(%error, "the picture was not put on the edge its fence keeps");
@@ -1558,7 +1559,8 @@ impl FenceViewState {
             rolled_at_end: true,
             drawn_ahead: false,
         });
-        self.anchor_for_width_anim();
+        // (Animated at every 展开动画快慢: a row that takes a new width is not a roll.)
+        self.anchor_for_width_anim(false);
         tracing::debug!(
             fence = %self.fence_id,
             from_w,
@@ -1803,7 +1805,7 @@ impl FenceViewState {
                 self.title_moves
                     .set((self.title_x_in(to_w) - title_x) / (to_w - cur_w) as f32);
             }
-            self.anchor_for_width_anim();
+            self.anchor_for_width_anim(!self.roll_animates());
         }
         // A fence that gets smaller: its shadow sets out a frame before the plate does
         // (`shadow_step_rect`), so the first step finds no shadow standing below the plate.
