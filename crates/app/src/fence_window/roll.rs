@@ -110,6 +110,9 @@ pub(super) struct RollAnim {
     /// A fence with a left tab column or `rollUp.compactRolled`: its width moves too.
     pub(super) width: Option<WidthAnim>,
     pub(super) rolled_at_end: bool,
+    /// Opening without an animation: its picture at the open size is made, the window follows
+    /// (`FrameHandle::draws_ahead`).
+    pub(super) drawn_ahead: bool,
 }
 
 /// Whole-window fade (root visual opacity, plus a 0.97 scale for entrances / exits). The
@@ -343,6 +346,20 @@ impl FenceViewState {
             tracing::error!(error = %e, "height step redraw failed");
         }
         self.update_shadow();
+    }
+
+    /// The chrome's picture and the clip for window rect `r`, which the window gets in the next
+    /// frame (`FrameHandle::draws_ahead`). What lies outside the window does not show yet.
+    pub(super) fn draw_ahead(&mut self, r: RECT) {
+        self.update_backdrop_at(r);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let drawn = self
+            .update_shape_clip(w, h)
+            .and_then(|_| self.chrome_panel.resize(w, h))
+            .and_then(|_| self.draw_chrome_panel());
+        if let Err(e) = drawn {
+            tracing::error!(error = %e, "drawing ahead of the window's size failed");
+        }
     }
 
     /// One line per step of a height animation, at trace level under its own target
@@ -1438,6 +1455,7 @@ impl FenceViewState {
                 align,
             }),
             rolled_at_end: true,
+            drawn_ahead: false,
         });
         self.anchor_for_width_anim();
         tracing::debug!(
@@ -1672,6 +1690,7 @@ impl FenceViewState {
                 align: width_align,
             }),
             rolled_at_end: rolled,
+            drawn_ahead: false,
         });
         if to_w.is_some() {
             self.anchor_for_width_anim();

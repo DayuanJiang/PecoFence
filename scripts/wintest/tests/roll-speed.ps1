@@ -9,7 +9,8 @@
 #      windows' places read every 3 ms), and a roll turned round half way ends rolled up, by the command line
 #      and by the pointer that leaves a fence while it still opens.
 #   I  instant, picture by picture, in Fluent and in Liquid Glass, downward and upward: no picture of the
-#      inside of the fence but the rolled and the open one (instant-<style>-<fence>-<open|close>.png).
+#      inside of the fence and of the one it pushes but the rolled and the open one
+#      (instant-<style>-<fence>-<open|close>.png).
 #   O  Windows' animation effects off: open and rolled up at once at every speed, without a step.
 #   R  frames of the opening and the closing at each speed (rolls-<speed>-<open|close>.png), for a picture.
 #   --var Part=...    default DTNIO
@@ -180,7 +181,7 @@ if ($Part -match 'N') {
   Case 'N left while it still opens, normal'
   $p = StepPos; [G]::MoveTo($tx - 3, $ty); Start-Sleep -Milliseconds 60; [G]::MoveTo($tx, $ty)
   for ($k = 0; $k -lt 100 -and @(StepsSince $p $Fid['工作']).Count -lt 2; $k++) { Start-Sleep -Milliseconds 20 }
-  $q = Rect (Hwnd '工作'); $half = $q.B - $q.T; Away; Start-Sleep -Milliseconds 2200
+  $r = Rect (Hwnd '工作'); $half = $r.B - $r.T; Away; Start-Sleep -Milliseconds 2200
   $e = (RowOf '工作').h
   Check 'the pointer leaves while the fence still opens: it rolls up again' ($half -gt $row.h -and $half -lt $H -and $e -eq $row.h) "$half px when the pointer left, $e px 2.6 s later, its row is $($row.h)"
 }
@@ -192,11 +193,13 @@ if ($Part -match 'I') {
     foreach ($t in '工作', '底部') {
       Case "I $style $t"
       $o = Rect (Hwnd $t); $up = $t -eq '底部'; $in = S 10
-      # The open fence's inside, away from its shadow and its corners.
+      # The open fence's inside, away from its shadow and its corners, and the fence below it, which it pushes:
+      # that one is at its new place in the picture that shows the fence open.
       $x0 = $o.L + $in; $y0 = if ($up) { $o.B - $H + $in } else { $o.T + $in }
+      $tall = if ($up) { $H - 2 * $in } else { $H + (S 180) }
       foreach ($do in 'unroll', 'roll') {
         Start-Process -WindowStyle Hidden "$PfApp\pecofence-cli.exe" -ArgumentList '--instance', $PfInst, 'fence', $do, $t
-        [Px]::Burst($x0, $y0, $W - 2 * $in, $H - 2 * $in, 700, 0)
+        [Px]::Burst($x0, $y0, $W - 2 * $in, $tall, 700, 0)
         $f = [Px]::Frames; $last = $f.Count - 1; $w1 = $f[0].Width - 1; $h1 = $f[0].Height - 1
         $odd = @(for ($i = 1; $i -lt $last; $i++) {
           $a = [Px]::Diff($f[$i], $f[0], 0, $w1, 0, $h1); $b = [Px]::Diff($f[$i], $f[$last], 0, $w1, 0, $h1)
@@ -217,10 +220,9 @@ if ($Part -match 'O') {
   [Anim]::Set($false); Start-Sleep -Milliseconds 1200
   foreach ($sp in 'normal', 'fast') {
     Pf settings set rollUp.rollSpeed $sp | Out-Null
-    $p = StepPos
-    Pf fence unroll 工作 | Out-Null; $h1 = (RowOf '工作').h
-    Pf fence roll 工作 | Out-Null; $h2 = (RowOf '工作').h
-    Check "$($sp): open and rolled up at once" ($h1 -eq $H -and $h2 -eq $row.h) "$h1 px as soon as the command line answers, $h2 px rolled up"
+    $p = StepPos; Pf fence unroll 工作 | Out-Null; Start-Sleep -Milliseconds 400; $h1 = (RowOf '工作').h; $r = RollOf $p '工作'
+    $p = StepPos; Pf fence roll 工作 | Out-Null; Start-Sleep -Milliseconds 400; $h2 = (RowOf '工作').h; $shut = RollOf $p '工作'
+    Check "$($sp): open and rolled up at once" ($h1 -eq $H -and $h2 -eq $row.h -and (Fits $r 0) -and (Fits $shut 0)) "$h1 px $($r.ms) ms after it began, in $($r.n) steps; $h2 px rolled up after $($shut.ms) ms, in $($shut.n) steps"
   }
   [Anim]::Set($true); Start-Sleep -Milliseconds 800
 }

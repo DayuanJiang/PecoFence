@@ -399,6 +399,7 @@ impl FenceViewState {
             height: Tween::new(ends[0], ends[1], self.anim_dur(dur), curve, now),
             width: None,
             rolled_at_end: rolled,
+            drawn_ahead: false,
         });
         // (The arrow stands as at the end from the start: the picture is not drawn meanwhile.)
         self.roll_t = Tween::at(rolled as u8 as f32, now);
