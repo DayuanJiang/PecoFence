@@ -404,7 +404,9 @@ once can see that.
 
 `box.sh create <name>` launches a box from Amazon's newest base image (see the updates below) with `~/.config/pecofence-wintest/userdata.ps1` (OpenSSH
 for the dev box key, a standard user `pf` that signs in by itself, the `PFJob` task, WebView2,
-Chinese fonts, Windows Update off); it is ready about 20 minutes later. `box.sh up` starts a
+Chinese fonts, Windows Update off); it is ready about 20 minutes later. Begin the name with `ec2-`:
+`suite.sh --boxes` refuses any other name, because it would send that box's lines to
+`run-hyperv.sh`, which means to the maintainer's own PC. `box.sh up` starts a
 stopped box and keeps an RDP session for pf open from a virtual X server, so pf's desktop is
 1600x900 (`WINTEST_SIZE`); `box.sh down` stops both. `WINTEST_RDP_ARGS` adds options to the RDP
 client of the link that an `up` or a `fleet` starts: with `/sound:sys:fake` pf's session has an
