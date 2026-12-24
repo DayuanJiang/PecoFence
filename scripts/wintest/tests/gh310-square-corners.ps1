@@ -201,6 +201,17 @@ if ($Part -match 'C') {
   }
   $bad = "$(SetCorners 29) $(SetCorners 1.5)"
   Check 'C 29 and 1.5 are refused and nothing changes' ([regex]::Matches($bad, 'a whole number from 0 to 28').Count -eq 2 -and (CornersNow) -eq '28') "answers: $bad; fenceCorners=$(CornersNow)"
+  # The middle of a corner of 28 lies 8 DIPs inside the window, further than the resize edges are deep.
+  $parts = @(); $ok = $true
+  foreach ($c in 'bottom left', 'top right') {
+    $r0 = Rect (FWin 'Docs'); $m = [int](9 * $Q); $far = [int](50 * $Q)
+    $from = if ($c -eq 'bottom left') { @(($r0.L + $m), ($r0.B - 1 - $m)) } else { @(($r0.R - 1 - $m), ($r0.T + $m)) }
+    $by = if ($c -eq 'bottom left') { @(-$far, $far) } else { @($far, -$far) }
+    DragTo $from[0] $from[1] ($from[0] + $by[0]) ($from[1] + $by[1]) 12; Start-Sleep -Milliseconds 900
+    $r1 = Rect (FWin 'Docs'); $dw = ($r1.R - $r1.L) - ($r0.R - $r0.L); $dh = ($r1.B - $r1.T) - ($r0.B - $r0.T)
+    $ok = $ok -and $dw -gt 8 -and $dh -gt 8; $parts += "$($c): $dw px wider, $dh px taller"
+  }
+  Check 'C a corner of 28 DIPs sizes the fence where it is seen' $ok ($parts -join ' | ')
   Look 'fluent' 'light'
 
   Case 'C a zoomed fence'
