@@ -136,7 +136,8 @@ if ($Part -eq 'G') {
   $said = ($rows | ForEach-Object { "a file $($_.way): $($_.draws) draws, $($_.ms) ms each, worst $($_.worst) ms, $($_.pages) pages, $($_.made) shadows made" }) -join '; '
   # (0.5.7 before its release: all 128 in view at the first frame, 45 to 131 ms on a box.)
   Check 'G the names keep their shadows while the icons glide' ($rows[0].made -le 32 -and $rows[1].made -le 32) $said
-  Check 'G the icons glided when the first file left and when it came back' ($rows[0].draws -ge 10 -and $rows[1].draws -ge 10) $said
+  # A jump is 1 or 2 draws. 9 to 13 in 30 runs on fleet boxes, with 0.5.6 as with 0.5.7.
+  Check 'G the icons glided when the first file left and when it came back' ($rows[0].draws -ge 6 -and $rows[1].draws -ge 6) $said
   Check 'G no page of name pictures is made or given up while the icons glide' (($rows[0].pages + $rows[1].pages) -eq 0) $said
 }
 
