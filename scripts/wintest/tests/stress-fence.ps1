@@ -375,7 +375,8 @@ if ($Part -match 'c04|r04') { Pf fence delete 撤销 | Out-Null; Start-Sleep -Mi
 
 if ($Part -match 'c05|r05|c16|r16|c03') {
   # Four fences (each 300 x 260 with icons) rolled up and stacked by hand as a column of title
-  # rows 44 px apart from y = 408, on a work area that ends at 852.
+  # rows 44 px apart from y = 408, on a work area that ends at 852 (from y = 400 on Windows Server
+  # 2022, whose work area ends at 860).
   $SfCol = @('甲', '乙', '丙', '丁')
   $k = 0
   foreach ($n in $SfCol) { Pf fence create --title $n --rect "$(60 + $k * 320),40,300,260" | Out-Null; Pf item move (Join-Path $PfDesk $SfFiles[$k + 1]) (Join-Path $PfDesk $SfFiles[$k + 5]) --to $n | Out-Null; $k++ }
@@ -406,7 +407,9 @@ function ColClean() {
 }
 if ($Part -match 'c05') {
   Case '05 a column of rolled fences opened one after another'
-  Check '05 setup: the four title rows stand 44 px apart' ((ColState) -eq '甲 1000,408,300,36 | 乙 1000,452,300,36 | 丙 1000,496,300,36 | 丁 1000,540,300,36') (ColState)
+  $ColStart = ColState; $top = (Win '甲').T; $i = 0
+  $want = ($SfCol | ForEach-Object { "$_ 1000,$($top + 44 * $i++),300,36" }) -join ' | '
+  Check '05 setup: the four title rows stand 44 px apart' ($ColStart -eq $want -and $top -in 400, 408) $ColStart
   foreach ($n in $SfCol) {
     $c = ChevronPt $n; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1300
     [G]::MoveTo(1450, 200); Start-Sleep -Milliseconds 900
@@ -416,7 +419,7 @@ if ($Part -match 'c05') {
   Check '05 all four open: every one keeps its saved height of 260' ((($SfCol | ForEach-Object { (FenceGet $_).rect.h }) -join ',') -eq '260,260,260,260') (($SfCol | ForEach-Object { (FenceGet $_).rect.h }) -join ',')
   # rolled up again from the top: the rows are back where they stood
   foreach ($n in $SfCol) { $c = ChevronPt $n; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1100; [G]::MoveTo(1450, 200); Start-Sleep -Milliseconds 700 }
-  Check '05 all four rolled up again: the column is as it was' ((ColState) -eq '甲 1000,408,300,36 | 乙 1000,452,300,36 | 丙 1000,496,300,36 | 丁 1000,540,300,36') (ColState)
+  Check '05 all four rolled up again: the column is as it was' ((ColState) -eq $ColStart) (ColState)
   # one alone still opens in full
   $c = ChevronPt 乙; [G]::Click($c[0], $c[1]); Start-Sleep -Milliseconds 1300; [G]::MoveTo(1450, 200); Start-Sleep -Milliseconds 900
   Check '05 one of them opened alone has its full height' ((WinH 乙) -eq 260 -and (ColClean) -eq '') (ColState)
