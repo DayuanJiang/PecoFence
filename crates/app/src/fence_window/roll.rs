@@ -721,16 +721,22 @@ impl FenceViewState {
     /// After a chrome draw moved the plate's top edge or changed its alpha: the root clip and
     /// the shadow follow (per frame while the fold or the 全透明 fade runs).
     pub(super) fn sync_plate_shape(&mut self, inset_px: i32, alpha: f32) {
-        if inset_px != self.plate_inset_px {
-            self.plate_inset_px = inset_px;
+        let moved = inset_px != self.plate_inset_px;
+        let faded = (alpha - self.plate_alpha).abs() > f32::EPSILON;
+        // The clip has the plate's corners only while a plate shows.
+        let came_or_went = (alpha > 0.0) != (self.plate_alpha > 0.0);
+        self.plate_inset_px = inset_px;
+        self.plate_alpha = alpha;
+        if moved || came_or_went {
             let (w, h) = self.chrome_panel.size_px();
             if let Err(error) = self.update_shape_clip(w, h) {
                 tracing::warn!(%error, "plate clip update failed");
             }
+        }
+        if moved {
             self.update_shadow_now();
         }
-        if (alpha - self.plate_alpha).abs() > f32::EPSILON {
-            self.plate_alpha = alpha;
+        if faded {
             self.apply_shadow_alpha(Instant::now());
         }
         // The glide is over: the shadow's bitmaps no longer share a kept section. Its last

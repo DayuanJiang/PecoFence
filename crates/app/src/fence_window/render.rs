@@ -1686,11 +1686,12 @@ impl FenceViewState {
         if self.strip_shows() {
             self.clip_strip(&self.root, w, h)?;
         } else {
-            // 像桌面一样排列 has no plate to round: a big corner cut the tile of the first icon.
-            let radius = if self.bare() {
-                0.0
-            } else {
+            // While no plate shows (像桌面一样排列, 全透明 at rest) there is nothing to round: a big
+            // corner cut the highlight of the first icon or row.
+            let radius = if self.plate_alpha > 0.0 {
                 self.theme.corner_radius * self.scale()
+            } else {
+                0.0
             };
             self.motion.clip_rounded_at(
                 &self.root,
