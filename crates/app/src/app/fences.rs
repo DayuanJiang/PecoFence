@@ -1439,7 +1439,7 @@ impl App {
                 w.rail_row_screen_rect(fence),
                 w.title_text_place(fence),
                 self.queue.clone(),
-                w.label_ink(self.theme_mode),
+                w.box_look(self.theme_mode),
             );
         }
     }

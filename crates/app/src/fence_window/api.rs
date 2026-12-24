@@ -3862,6 +3862,33 @@ impl FenceWindow {
         picked.unwrap_or(Theme::for_mode(mode).text_primary)
     }
 
+    /// How the boxes of this fence look that are typed in. The filter box has round ends in
+    /// Liquid Glass. Else its corners go with the fence's (栅栏圆角): square, those of Windows'
+    /// text boxes at 8, and rounder in a rounder fence, whose corners it would stick out of.
+    pub fn box_look(&self, mode: pecofence_render::ThemeMode) -> crate::rename::BoxLook {
+        let view = self.view.borrow();
+        let theme = view.as_ref().map(|v| v.theme);
+        crate::rename::BoxLook {
+            ink: self.label_ink(mode),
+            dark: mode == pecofence_render::ThemeMode::Dark,
+            corner: match theme.map(|t| (t.corner_radius, t.liquid_glass)) {
+                Some((r, true)) if r > 0.0 => None,
+                Some((r, _)) => Some(r.min(4.0).max(r - 4.0)),
+                None => Some(4.0),
+            },
+        }
+    }
+
+    /// The title row on the screen.
+    pub fn title_row_rect(&self) -> RECT {
+        let mut r = self.window.window_rect();
+        if let Some(v) = self.view.borrow().as_ref() {
+            r.top += v.row_top_px();
+            r.bottom = r.top + v.title_h_px();
+        }
+        r
+    }
+
     /// Whether the content is drawn in light text now (on a dark plate or a dark wallpaper):
     /// the `pf.theme` of a plugin in this fence is `dark` then.
     pub fn draws_light_text(&self, mode: pecofence_render::ThemeMode) -> bool {

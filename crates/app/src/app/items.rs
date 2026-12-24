@@ -987,7 +987,7 @@ impl App {
         // As wide as the name is drawn: a name fitted to the wider box keeps it in the box.
         let inset = w.item_label_inset(item);
         tracing::info!(?rect, centered, inset, "item rename box opened");
-        let ink = w.label_ink(self.theme_mode);
+        let look = w.box_look(self.theme_mode);
         let label_size = self.ctx.chrome.label_size();
         crate::rename::begin_item_rename(
             rect,
@@ -1001,7 +1001,7 @@ impl App {
             select_end,
             centered.then_some(inset),
             self.queue.clone(),
-            ink,
+            look,
         );
         if let Some(units) = max_len {
             crate::rename::limit_active(units);

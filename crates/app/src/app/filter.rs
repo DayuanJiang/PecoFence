@@ -236,15 +236,18 @@ impl App {
         let current = self.fence_filters.get(&fence).cloned().unwrap_or_default();
         filter_box::open(
             w.hwnd(),
-            w.title_row_top_px(),
+            w.title_row_rect(),
             fence,
             &current,
             &cue,
             self.queue.clone(),
-            w.label_ink(self.theme_mode),
+            w.box_look(self.theme_mode),
         );
         filter_box::set_quick(self.typed_filter == Some(fence));
         self.sync_filter_view(fence);
+        if !typed {
+            filter_box::reveal();
+        }
     }
 
     /// Text typed in fence `fence` without Ctrl+F (see `Command::TypeFenceFilter`). The box
@@ -262,6 +265,7 @@ impl App {
             self.open_fence_filter(fence, "typing", true);
         }
         filter_box::insert(fence, &text);
+        filter_box::reveal();
     }
 
     /// A key of the filter box that is for the icons (`Command::FilterKeyToFence`). With no

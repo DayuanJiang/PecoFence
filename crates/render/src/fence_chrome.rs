@@ -3348,7 +3348,7 @@ impl FenceChrome {
         &self,
         session: &DrawingSession<'_>,
         theme: &Theme,
-        foreground: &Theme,
+        scale: f32,
         width: f32,
         title_h: f32,
         tag: (&str, &str, &str),
@@ -3362,19 +3362,28 @@ impl FenceChrome {
         let count = if fit.count { tag.2 } else { "" };
         let text = &fit.text;
         let r = fit.rect;
-        // The accent in the shade that goes with the title's colour: the dark mode's light one
-        // could not be read on a light plate.
-        let ink = foreground.link_ink();
-        let accent_edge = text_edge(foreground, ink, alpha, false);
-        let tint = session.create_solid_brush(with_alpha(theme.accent, 0.14 * alpha))?;
-        session.fill_rounded_rect(&RoundedRect::uniform(r, TAG_H * 0.5), &tint);
-        let accent = session.create_solid_brush(with_alpha(ink, alpha))?;
-        let dim = session.create_solid_brush(with_alpha(foreground.text_secondary, alpha))?;
+        // The filter box, as small as its text: a field in the colour of the mode with the
+        // text of a text box. (Accent text on a wash of the accent did not read on glass.)
+        let [field, ink, grey] = match theme.mode {
+            crate::theme::ThemeMode::Dark => [0x32, 0xFF, 0xC5],
+            crate::theme::ThemeMode::Light => [0xFB, 0x1B, 0x5F],
+        }
+        .map(|v| ColorF::from_rgba8(v, v, v, 0xFF));
+        let brush = |c: ColorF, a: f32| session.create_solid_brush(with_alpha(c, a * alpha));
+        let shape = RoundedRect::uniform(r, TAG_H * 0.5);
+        session.fill_rounded_rect(&shape, &brush(field, 0.82)?);
+        let px = Px::new(scale);
+        session.draw_rounded_rect(&px.ring(r, TAG_H * 0.5), &brush(ink, 0.12)?, px.hair());
+        let (ink, grey) = (brush(ink, 1.0)?, brush(grey, 1.0)?);
+        let plain = NameEdge {
+            halo: None,
+            shadow: None,
+        };
         session.draw_text(
             "\u{E721}",
             &self.glyph_format,
             &Rect::from_xywh(r.left + 4.0, r.top, 18.0, TAG_H),
-            &accent,
+            &grey,
         );
         // The type in a chip of its own, a step stronger than the tag's wash.
         let kind_w = self.tag_kind_w(kind);
@@ -3382,14 +3391,7 @@ impl FenceChrome {
             let chip = Rect::from_xywh(r.left + 22.0, r.top + 3.0, kind_w - 6.0, TAG_H - 6.0);
             let strong = session.create_solid_brush(with_alpha(theme.accent, 0.22 * alpha))?;
             session.fill_rounded_rect(&RoundedRect::uniform(chip, (TAG_H - 6.0) * 0.5), &strong);
-            self.draw_caption(
-                session,
-                kind,
-                &self.badge_format,
-                &chip,
-                &accent,
-                accent_edge,
-            );
+            self.draw_caption(session, kind, &self.badge_format, &chip, &ink, plain);
         }
         let text_x = r.left + 22.0 + kind_w;
         let text_w = crate::text::measure_width(text, &self.tag_format);
@@ -3398,8 +3400,8 @@ impl FenceChrome {
             text,
             &self.tag_format,
             &Rect::from_xywh(text_x, r.top, text_w + 2.0, TAG_H),
-            &accent,
-            accent_edge,
+            &ink,
+            plain,
         );
         if !count.is_empty() {
             let cw = crate::text::measure_width(count, &self.count_format);
@@ -3409,8 +3411,8 @@ impl FenceChrome {
                 count,
                 &self.count_format,
                 &Rect::from_xywh(text_x + text_w + gap, r.top, cw + 2.0, TAG_H),
-                &dim,
-                text_edge(foreground, foreground.text_secondary, alpha, false),
+                &grey,
+                plain,
             );
         }
         // Cancel (E711): a click clears the filter.
@@ -3418,7 +3420,7 @@ impl FenceChrome {
             "\u{E711}",
             &self.sort_glyph_format,
             &Rect::from_xywh(r.right - TAG_CLEAR_W, r.top, TAG_CLEAR_W - 4.0, TAG_H),
-            &accent,
+            &grey,
         );
         Ok(())
     }
@@ -4346,7 +4348,7 @@ impl FenceChrome {
                 self.draw_filter_tag(
                     session,
                     theme,
-                    &foreground,
+                    scale,
                     width - end_w,
                     title_h,
                     tag,

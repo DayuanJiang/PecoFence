@@ -265,8 +265,14 @@ impl ScreenCopy {
     /// The mean colour (COLORREF) of the pixels `inset` px inside the left and the right
     /// edge: a field's ground between its frame and its text. None for a copy too small.
     pub fn ground(&self, inset: i32) -> Option<u32> {
+        self.mean(&[inset, self.w - 1 - inset], inset)
+    }
+
+    /// The mean colour (COLORREF) of the columns `xs`, less `inset` px at the top and the
+    /// bottom.
+    pub fn mean(&self, xs: &[i32], inset: i32) -> Option<u32> {
         let (mut sum, mut n) = ([0u32; 3], 0u32);
-        for x in [inset, self.w - 1 - inset] {
+        for &x in xs {
             for y in (inset..self.h - inset).step_by(2) {
                 // SAFETY: a read of our memory DC.
                 let c = unsafe { GetPixel(self.dc, x, y) };
@@ -283,6 +289,95 @@ impl ScreenCopy {
         }
         let mean = |s: u32| (s / n.max(1)) as u8;
         (n > 0).then(|| u32::from_le_bytes([mean(sum[0]), mean(sum[1]), mean(sum[2]), 0]))
+    }
+}
+
+/// `over` laid over `under` with the share `a` (0 ..= 1; COLORREF 0x00BBGGRR).
+pub fn mix(under: u32, over: u32, a: f32) -> u32 {
+    let (u, o) = (under.to_le_bytes(), over.to_le_bytes());
+    let c = |i: usize| (f32::from(u[i]) + (f32::from(o[i]) - f32::from(u[i])) * a).round() as u8;
+    u32::from_le_bytes([c(0), c(1), c(2), 0])
+}
+
+/// Whether `color` is a dark ground (COLORREF).
+pub fn is_dark(color: u32) -> bool {
+    let [r, g, b, _] = color.to_le_bytes().map(f32::from);
+    0.2126 * r + 0.7152 * g + 0.0722 * b < 128.0
+}
+
+windows_core::link!("gdi32.dll" "system" fn SetPixelV(hdc: HDC, x: i32, y: i32, color: u32) -> windows_core::BOOL);
+
+impl ScreenCopy {
+    /// Draws a box over the whole copy: `fill`, a border of one pixel in `border` and corners
+    /// with the radius `radius` (px), their edges smooth: outside them the screen shows. `line`:
+    /// that many rows at the bottom in another colour. Returns the rows of the box, for its
+    /// window's region (`window::set_window_region`).
+    pub fn draw_box(
+        &self,
+        radius: i32,
+        fill: u32,
+        border: u32,
+        line: Option<(i32, u32)>,
+    ) -> Vec<RECT> {
+        let (w, h) = (self.w, self.h);
+        let r = radius.clamp(0, w.min(h) / 2);
+        let part = |left: i32, top: i32, right: i32, bottom: i32| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let paint = |r: RECT, color: u32| {
+            if r.right > r.left && r.bottom > r.top {
+                // SAFETY: plain GDI calls on our memory DC; the brush is deleted after use.
+                unsafe {
+                    let brush = CreateSolidBrush(COLORREF(color));
+                    FillRect(self.dc, &r, brush);
+                    let _ = DeleteObject(HGDIOBJ(brush.0));
+                }
+            }
+        };
+        let line_top = h - line.map_or(0, |l| l.0);
+        let line_color = line.map_or(fill, |l| l.1);
+        paint(part(r, 0, w - r, h), border);
+        paint(part(0, r, w, h - r), border);
+        paint(part(r, 1, w - r, h - 1), fill);
+        paint(part(1, r, w - 1, h - r), fill);
+        paint(part(r, line_top, w - r, h), line_color);
+        let mut rows = vec![part(0, r, w, h - r)];
+        for y in 0..r {
+            let mut first = r;
+            for x in 0..r {
+                // How far the pixel's middle is inside the round corner's edge.
+                let (dx, dy) = (r as f32 - x as f32 - 0.5, r as f32 - y as f32 - 0.5);
+                let inside = r as f32 - dx.hypot(dy) + 0.5;
+                if inside <= 0.0 {
+                    continue;
+                }
+                first = first.min(x);
+                for (px, py) in [
+                    (x, y),
+                    (w - 1 - x, y),
+                    (x, h - 1 - y),
+                    (w - 1 - x, h - 1 - y),
+                ] {
+                    let (edge, ground) = match py >= line_top {
+                        true => (line_color, line_color),
+                        false => (border, fill),
+                    };
+                    // SAFETY: plain reads and writes of pixels of our memory DC.
+                    unsafe {
+                        let under = GetPixel(self.dc, px, py);
+                        let color = mix(under, edge, inside.clamp(0.0, 1.0));
+                        let color = mix(color, ground, (inside - 1.0).clamp(0.0, 1.0));
+                        let _ = SetPixelV(self.dc, px, py, color);
+                    }
+                }
+            }
+            rows.push(part(first, y, w - first, y + 1));
+            rows.push(part(first, h - 1 - y, w - first, h - y));
+        }
+        rows
     }
 }
 
