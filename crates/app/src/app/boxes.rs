@@ -21,7 +21,22 @@ impl App {
         // A fence's own name is in sight also while it is rolled up, and on every tab.
         let title = matches!(rename::active_target(), Some(RenameTarget::Fence(_)));
         let window = self.window_for(fence);
-        if let Some(why) = place_gone(window, fence, !title) {
+        let popup = name_box.map_or_else(note_edit::popup, |_| rename::popup());
+        // None on its way: asked again when it has landed (`FenceBoundsChanged`, `GlideEnded`).
+        let now = window
+            .filter(|w| !w.rolling() && !w.move_pending())
+            .map(|w| Seat::of(w, fence, title));
+        let went = match (&self.box_over, &now, popup) {
+            (Some(was), Some(now), Some(popup)) if was.fence == fence => {
+                was.went_to(now, title, &window::window_rect(popup))
+            }
+            _ => Some((0, 0)),
+        };
+        let gone = place_gone(window, fence, !title).or_else(|| {
+            went.is_none()
+                .then_some("the fence has another window or size")
+        });
+        if let Some(why) = gone {
             tracing::info!(%fence, why, name_box = name_box.is_some(), "the box typed in: its place is gone, it ends");
             if name_box.is_some() {
                 rename::end_active(true);
@@ -33,24 +48,13 @@ impl App {
             self.box_over = None;
             return;
         }
-        // On its way: asked again when it has landed (`FenceBoundsChanged`, `GlideEnded`).
-        let Some(now) = window
-            .filter(|w| !w.rolling() && !w.move_pending())
-            .map(|w| w.rect())
-        else {
-            return;
-        };
-        let was = self.box_over.replace((fence, now));
-        if let Some((dx, dy)) = was
-            .filter(|(f, _)| *f == fence)
-            .and_then(|(_, was)| moved_whole(&was, &now))
-        {
+        if now.is_some() {
+            self.box_over = now;
+        }
+        if let (Some((dx, dy)), Some(popup)) = (went.filter(|by| *by != (0, 0)), popup) {
             tracing::debug!(%fence, dx, dy, "the box typed in goes with its fence");
-            if name_box.is_some() {
-                rename::move_by(dx, dy);
-            } else {
-                note_edit::move_by(dx, dy);
-            }
+            let r = window::window_rect(popup);
+            let _ = window::move_window_to(popup, r.left + dx, r.top + dy);
         }
     }
 
@@ -90,29 +94,79 @@ fn place_gone(window: Option<&FenceWindow>, fence: FenceId, inside: bool) -> Opt
     }
 }
 
-/// How far a fence went from `was` to `now`; None when it stayed or has another size.
-fn moved_whole(was: &RECT, now: &RECT) -> Option<(i32, i32)> {
-    let size = |r: &RECT| (r.right - r.left, r.bottom - r.top);
-    let by = (now.left - was.left, now.top - was.top);
-    (size(was) == size(now) && by != (0, 0)).then_some(by)
+/// What the box typed in stands on: the window of its fence, and the point in it that the box
+/// goes with.
+#[derive(Clone, Copy)]
+pub(super) struct Seat {
+    fence: FenceId,
+    hwnd: HWND,
+    rect: RECT,
+    /// The top left corner of the content, or where the text of the title starts.
+    at: (i32, i32),
+}
+
+impl Seat {
+    fn of(w: &FenceWindow, fence: FenceId, title: bool) -> Self {
+        let rect = w.rect();
+        let row = w.rail_row_screen_rect(fence).unwrap_or(rect);
+        let text = title.then(|| w.title_text_place(fence)).flatten();
+        Self {
+            fence,
+            hwnd: w.hwnd(),
+            rect,
+            at: text.map_or((rect.left, rect.top), |t| {
+                (row.left + t.x, row.top + t.row_top)
+            }),
+        }
+    }
+
+    /// How far the box at `at` goes; None: its place is gone. In another
+    /// window or another width the icons and the lines of a note stand elsewhere (a title does
+    /// not), and a smaller fence may end above the box or left of its right edge.
+    fn went_to(&self, now: &Self, title: bool, at: &RECT) -> Option<(i32, i32)> {
+        let size = |r: &RECT| (r.right - r.left, r.bottom - r.top);
+        let ((was_w, was_h), (w, h)) = (size(&self.rect), size(&now.rect));
+        let by = (now.at.0 - self.at.0, now.at.1 - self.at.1);
+        (self.hwnd == now.hwnd
+            && (w == was_w || title && (w > was_w || at.right + by.0 <= now.rect.right))
+            && (h >= was_h || at.top + by.1 < now.rect.bottom))
+            .then_some(by)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{RECT, moved_whole};
+    use super::{FenceId, HWND, RECT, Seat};
 
     #[test]
-    fn a_box_goes_along_only_with_a_fence_that_moved_whole() {
-        let r = |left, top, right, bottom| RECT {
-            left,
-            top,
-            right,
-            bottom,
+    fn a_box_goes_along_until_its_place_is_gone() {
+        let fence = FenceId::new_v4();
+        let seat = |window: usize, (left, top, right, bottom)| Seat {
+            fence,
+            hwnd: HWND(window as *mut _),
+            rect: RECT {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            at: (left, top),
         };
-        let was = r(160, 120, 560, 380);
-        assert_eq!(moved_whole(&was, &r(400, 300, 800, 560)), Some((240, 180)));
-        assert_eq!(moved_whole(&was, &was), None);
-        // Taller by its own top edge (自动高度 of a fence that opens upward): the box stays.
-        assert_eq!(moved_whole(&was, &r(160, 20, 560, 380)), None);
+        let was = seat(1, (160, 120, 560, 380));
+        let at = seat(1, (172, 222, 516, 243)).rect;
+        let went = |now, title| was.went_to(&now, title, &at);
+        assert_eq!(went(was, false), Some((0, 0)));
+        assert_eq!(went(seat(1, (400, 300, 800, 560)), false), Some((240, 180)));
+        // Taller by its top edge (自动高度 of a fence that opens upward): the icons go up with it.
+        assert_eq!(went(seat(1, (160, 20, 560, 380)), false), Some((0, -100)));
+        // Lower: until the box would stand under it.
+        assert_eq!(went(seat(1, (160, 120, 560, 230)), false), Some((0, 0)));
+        assert_eq!(went(seat(1, (160, 120, 560, 200)), false), None);
+        // Another width: the icons stand elsewhere, the title does not. Its box needs its room.
+        assert_eq!(went(seat(1, (700, 400, 1200, 620)), false), None);
+        assert_eq!(went(seat(1, (700, 400, 1200, 620)), true), Some((540, 280)));
+        assert_eq!(went(seat(1, (700, 400, 1000, 620)), true), None);
+        // A tab of another fence now, or a fence of its own.
+        assert_eq!(went(seat(2, (160, 120, 560, 380)), true), None);
     }
 }
