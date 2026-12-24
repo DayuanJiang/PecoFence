@@ -273,21 +273,6 @@ struct HostState {
     /// WebView2 was asked for the controller and has not answered yet (`load`): a close
     /// meanwhile hides the window, and it goes when the page is in it (`Closing::Loading`).
     creating: bool,
-    /// The page gets the keyboard when it comes into the window (`reveal`): the pointer was
-    /// on the title bar when the browser had the page (`pointer_on_frame`).
-    focus_put_off: bool,
-}
-
-/// The pointer is on the window's title bar or frame. The keyboard handed to a page that
-/// still loads, and a press on a title bar button within the next 60 ms, lost the press's
-/// release: Windows' own loop for the pressed button held the mouse and was not woken until
-/// the mouse moved again, so the window stayed and no fence answered (the close box, a click
-/// of 40 ms with a pointer that keeps still: 18 of 1,298; held 120 ms or more, or with the
-/// page loaded: 0). A pointer that rests there is the only one that can press so soon.
-fn pointer_on_frame(hwnd: HWND) -> bool {
-    const HTCLIENT: isize = 1;
-    let at = window::cursor_pos();
-    window::send_message(hwnd, msg::WM_NCHITTEST, 0, msg::make_lparam(at.x, at.y)) > HTCLIENT
 }
 
 // `WM_NCHITTEST` answers for the three title bar buttons.
@@ -509,7 +494,6 @@ impl SettingsHost {
             closing: Closing::No,
             setting_up: false,
             creating: false,
-            focus_put_off: false,
         }));
 
         let mons = monitors::enumerate();
@@ -630,15 +614,9 @@ impl SettingsHost {
                                 hangwatch::join_again(hwnd, hwnd);
                             }
                             // Keyboard focus belongs to the page, not the host window. A page
-                            // that still loads gets it at `reveal`: WebView2 shows its window on
-                            // this thread meanwhile, and waited 2 s for the browser when that was
-                            // busy with the keyboard it had just been given (a window closed and
-                            // opened again at once, once a finger was used in the session: 5 of 28).
-                            if state.try_borrow().is_ok_and(|s| s.parked) {
-                                if let Ok(mut s) = state.try_borrow_mut() {
-                                    s.focus_put_off = true;
-                                }
-                            } else if let Some(c) = state.borrow().controller.as_ref() {
+                            // that still loads gets it at `reveal`.
+                            let s = state.borrow();
+                            if let Some(c) = s.controller.as_ref().filter(|_| !s.parked) {
                                 let _ =
                                     c.move_focus(windows_webview::MoveFocusReason::Programmatic);
                             }
@@ -1230,22 +1208,13 @@ impl SettingsHost {
         let ms = self.opened.elapsed().as_millis() as u64;
         tracing::debug!(ms, "settings: page navigation submitted");
 
-        // The browser's window stays invisible until told. These two calls let in messages
-        // that other programs send: a WM_CLOSE among them destroys the window, and WM_DESTROY
+        // The browser's window stays invisible until told. The call lets in messages that
+        // other programs send: a WM_CLOSE among them destroys the window, and WM_DESTROY
         // takes the state. Made with the state borrowed, they ended PecoFence with "RefCell
         // already borrowed" (2 of 33 closes about 0.3 s after the window showed), so the
         // state gets the browser after them.
         let _ = controller.set_visible(true);
         laps.lap("visible");
-        // The window took the keyboard when its frame was shown, before there was a page to
-        // hand it to (`WM_SETFOCUS`). The page gets it now, so that keys typed right after the
-        // window opened land in it; with the pointer on the title bar it gets it at `reveal`.
-        let put_off = pointer_on_frame(hwnd);
-        self.state.borrow_mut().focus_put_off = put_off;
-        if desktop::foreground_window() == hwnd && !put_off {
-            let _ = controller.move_focus(windows_webview::MoveFocusReason::Programmatic);
-        }
-        laps.lap("focus");
         drop(setting_up);
         if !desktop::is_window(hwnd) {
             tracing::info!(?kind, "settings: window closed while its page was shown");
@@ -1505,17 +1474,22 @@ fn reveal(hwnd: HWND, state: &Rc<RefCell<HostState>>, open: &Cell<bool>) {
     if let Some(c) = state.borrow().controller.as_ref() {
         let _ = c.set_bounds(0, 0, w, h);
     }
-    // The keyboard goes to the page now when `load` put that off (`pointer_on_frame`): the
-    // page is loaded, and the hand-over is safe then (0 of 354 clicks on the close box right
-    // after it). A close that arrives inside the call waits for it (`setting_up`).
-    if std::mem::take(&mut state.borrow_mut().focus_put_off) && desktop::foreground_window() == hwnd
-    {
+    // The keyboard goes to the page now that it is loaded. Handed over while it loaded:
+    //  - a press on a title bar button within the next 60 ms lost its release. Windows' own loop
+    //    for the pressed button held the mouse until the mouse moved again, so the window stayed
+    //    and no fence answered (the close box, a click of 40 ms with a pointer that keeps still:
+    //    18 of 1,298; after the load 0 of 354);
+    //  - WebView2 shows its window on this thread some 30 ms later and waited 2 s for the
+    //    browser, when Windows' touch keyboard kept that busy with the keyboard it had just been
+    //    given (opened right after a close, on Windows Server 2022: 6 of 112).
+    // A close that arrives inside the call waits for it (`setting_up`).
+    if desktop::foreground_window() == hwnd {
         state.borrow_mut().setting_up = true;
-        let put_off = SettingUp(state.clone());
+        let handing = SettingUp(state.clone());
         if let Some(c) = state.borrow().controller.as_ref() {
             let _ = c.move_focus(windows_webview::MoveFocusReason::Programmatic);
         }
-        drop(put_off);
+        drop(handing);
     }
 }
 

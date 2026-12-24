@@ -610,9 +610,11 @@ function PartH() {
   }
   Check 'H opened again right behind the close, five times: a settings window is open each time, PecoFence goes on' ($shown -eq 5 -and (PfAlive)) "open and shown $shown of 5; the hidden window itself was shown again $again times"
   Check 'H the hidden window that is opened again stays, with its page' ($again -ge 1) "$again of 5 opens came while the window waited hidden"
-  # Now and then the browser takes the keyboard by itself, when the close came within some 20 ms after the page was handed to it (1 round of 10).
-  $early = @($keys | Where-Object { [int](($_ -split ' ')[0]) -gt 10 }).Count; $lost = @($keys -match 'False').Count
-  Check 'H opened again while its page loads, the page gets the keyboard once it is in the window' ($keys.Count -ge 1 -and $early * 2 -lt $keys.Count -and $lost -eq 0) "looks with the keyboard in the page before that, and whether the page has it at the end: $($keys -join ', ')"
+  # An ordinary open: the same.
+  Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
+  $h = [IntPtr]::Zero; for ($k = 0; $k -lt 400 -and $h -eq [IntPtr]::Zero; $k++) { $h = SettingsWin; Start-Sleep -Milliseconds 5 }
+  [Mq]::Keyboard($h, 2500); $keys += "$([Mq]::Early) $([Mq]::AtEnd)"; CloseSettings
+  Check 'H the page gets the keyboard once it is in the window, opened again while it loads and at an ordinary open' ($keys.Count -ge 2 -and @($keys | Where-Object { $_ -ne '0 True' }).Count -eq 0) "looks with the keyboard in the page before that, and whether the page has it at the end: $($keys -join ', ')"
 }
 if ($Part -match 'H') { PartH }
 
