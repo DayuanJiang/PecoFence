@@ -7,6 +7,9 @@ $PfAllowLogErrors = $true
 
 Case 'S15: 300 rolls and expands of a fence, then an idle minute, keep no memory (CLI, as in the review)'
 PfStart
+# 普通: the memory goes up with every frame of an animation. At 快, the default, 300 rounds have half as many
+# and stay under the 8 MB at which the stack is rebuilt (5.8 MB, 2026-12-24).
+Pf settings set rollUp.rollSpeed normal | Out-Null
 Pf fence create --title C --rect '800,200,220,150' | Out-Null
 function Q15 { & "$PfApp\pecofence-cli.exe" @args 2>&1 | Out-Null }
 function Priv15 { $p = Get-Process pecofence | Where-Object { $_.Path -like "$PfApp\*" } | Select-Object -First 1; $p.Refresh(); return [math]::Round($p.PrivateMemorySize64 / 1KB) }
