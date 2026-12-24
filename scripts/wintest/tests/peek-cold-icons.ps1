@@ -9,7 +9,7 @@
 # (warm). EC2's disks answer in a millisecond or two, so a debug build then stands in for a slow
 # or sleeping drive: PECOFENCE_TEST_SLOW_READ_MS makes each own icon take 400 ms, and the box
 # must still answer at once and swap the icons in later; the same for shortcut targets under
-# the Programs tab. English UI, debug build.
+# the Programs tab, and for the icon of a type (PECOFENCE_TEST_SLOW_TYPE_ICON_MS). English UI, debug build.
 $Cold = "C:\pf-cold-$(Get-Date -Format 'MMddHHmmss')"
 Add-Type @"
 using System; using System.Collections.Generic; using System.Diagnostics; using System.Threading; using System.Runtime.InteropServices;
@@ -120,6 +120,27 @@ $n1 = @(PfLogAll | Where-Object { $_ -match "rows' own icons swapped in taken=[1
 Log "a slow drive, longest UI wait per keystroke q / j: $($slowKeys -join ' / ') ms; slow icons logged: $($late.Count)"
 Check 'with 400 ms per icon the box still answers each key at once' (($slowKeys | Measure-Object -Maximum).Maximum -lt 100) "q / j: $($slowKeys -join ' / ') ms"
 Check 'the slow icons are logged with the time and the drive only, and swapped in later' ($late.Count -ge 3 -and $n1 -gt $n0) "slow=$($late.Count) swapped $n0 -> $n1; $(($late | Select-Object -Last 1) -replace '^.*search: ', '')"
+for ($i = 0; $i -lt 3; $i++) { [G]::Press(0x1B); Start-Sleep -Milliseconds 400 }
+
+Case 'Windows is slow with the icon of a type: each takes 700 ms'
+# Windows opens its own icon files at a type it has no icon of in its cache: 0.6 to 0.9 s on a new box.
+PfQuit
+$Kinds = Join-Path $Cold 'kinds'; New-Item -ItemType Directory -Force $Kinds | Out-Null
+foreach ($n in 'pfkind one.txt', 'pfkind two.pdf', 'pfkind three.zip') { Set-Content (Join-Path $Kinds $n) 'k' }
+$env:PECOFENCE_TEST_SLOW_TYPE_ICON_MS = '700'
+PfStart -Lang en
+Remove-Item Env:\PECOFENCE_TEST_SLOW_TYPE_ICON_MS
+Pf fence create --portal $Kinds --title 'Kinds' --rect '24,40,420,300' | Out-Null
+Start-Sleep -Seconds 3
+$ctl = [G]::FindWindowW('PecoFence.Control', [NullString]::Value)
+DeskClick 1500 820 | Out-Null
+PeekKey; Start-Sleep -Milliseconds 800
+$typeWait = Waited $ctl { [G]::Type('pfk') }
+Shot 'c06-slow-types-late'
+$asked = @(PfLogAll | Where-Object { $_ -match 'a stage was slow stage="type_icon"' }).Count
+$lateTypes = @(PfLogAll | Where-Object { $_ -match "rows' own icons swapped in taken=\d+ late=[1-9]" }).Count
+Check 'the list shows and the keys are answered while Windows is slow with the types'' icons' ($typeWait -ge 0 -and $typeWait -lt 100) "longest UI wait $typeWait ms"
+Check 'the types'' icons come in later' ($asked -ge 3 -and $lateTypes -ge 1) "slow type icons $asked, repaints for them $lateTypes"
 for ($i = 0; $i -lt 3; $i++) { [G]::Press(0x1B); Start-Sleep -Milliseconds 400 }
 
 Case 'the 程序 tab with slow shortcut reads'

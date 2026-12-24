@@ -30,7 +30,8 @@
 //! search glyph, the match count and the list itself (GDI). Everything's answers come to this
 //! window as `WM_COPYDATA`. A row shows its type's icon at once; its own icon (a program's, a
 //! shortcut target's) is read on a worker thread and swapped in, since reading a cold file
-//! (another drive, a sleeping disk) took from a tenth of a second to seconds.
+//! (another drive, a sleeping disk) took from a tenth of a second to seconds. The type's icon
+//! comes from a thread too, and the list is drawn without it when Windows is slow to give it.
 
 use crate::commands::{Command, CommandQueue};
 use pecofence_core::rules::TypeCategory;
@@ -50,8 +51,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 pub const SEARCH_CLASS: &str = "PecoFence.PeekSearch";
 /// A row's own icon is ready: the worker posts it to the box.
@@ -217,12 +218,57 @@ thread_local! {
     static CHANGED_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
+/// How long a paint of the list waits in all for icons of types it asks for the first time. They
+/// take a few ms as a rule, so the list shows with them. For a type that is not in its icon
+/// cache Windows opens its own icon files, and the first program to open shell32.dll.mun waited
+/// 0.6 to 0.9 s there on a new PC (the open itself, most likely the virus scanner's look).
+const TYPE_ICON_WAIT: Duration = Duration::from_millis(20);
+
+/// A type's icon: as Windows gave it, or still on its way from the thread that asked.
+enum TypeIcon {
+    Known(Option<FileIcon>),
+    Asked(mpsc::Receiver<Option<FileIcon>>),
+}
+
+type TypeRequest = (PathBuf, bool, isize, mpsc::Sender<Option<FileIcon>>);
+
+/// The icon of `path`'s type out of `known`, asked for on its first use. None while it is on
+/// its way: the thread posts `WM_ROW_ICON`, and the paint that follows has it.
+fn type_icon<'a>(
+    known: &'a mut HashMap<String, TypeIcon>,
+    path: &Path,
+    is_folder: bool,
+    hwnd: HWND,
+    wait: Duration,
+) -> Option<&'a FileIcon> {
+    let mut wait_now = Duration::ZERO;
+    let icon = known.entry(type_key(path, is_folder)).or_insert_with(|| {
+        wait_now = wait;
+        let (tx, rx) = mpsc::channel();
+        ICON_WORKER.with(|w| w.ask_type((path.to_path_buf(), is_folder, hwnd.0 as isize, tx)));
+        TypeIcon::Asked(rx)
+    });
+    if let TypeIcon::Asked(rx) = icon {
+        match rx.recv_timeout(wait_now) {
+            Ok(got) => *icon = TypeIcon::Known(got),
+            Err(mpsc::RecvTimeoutError::Timeout) => return None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => *icon = TypeIcon::Known(None),
+        }
+    }
+    match icon {
+        TypeIcon::Known(got) => got.as_ref(),
+        TypeIcon::Asked(_) => None,
+    }
+}
+
 /// Reads rows' own icons off the UI thread, one thread per drive (its own STA, as Explorer reads
 /// icons): a drive spinning up for seconds holds only its own rows, which keep their type's icon
 /// meanwhile. Each icon read is posted to the box.
 struct IconWorker {
     /// The thread of each drive ("C:", "network", "other").
     threads: RefCell<HashMap<String, StaSender<(PathBuf, bool, isize)>>>,
+    /// The thread that asks Windows for types' icons.
+    types: RefCell<Option<StaSender<TypeRequest>>>,
     /// The paths the rows show now: a request for a row gone meanwhile is skipped.
     wanted: Arc<Mutex<HashSet<PathBuf>>>,
     /// Icons read, waiting for the box to take them.
@@ -233,8 +279,46 @@ impl IconWorker {
     fn new() -> Self {
         Self {
             threads: RefCell::new(HashMap::new()),
+            types: RefCell::new(None),
             wanted: Arc::default(),
             done: Arc::default(),
+        }
+    }
+
+    /// Asks the thread for types' icons (made on first use). Without the thread the request goes
+    /// away here, and the type has no icon.
+    fn ask_type(&self, request: TypeRequest) {
+        let mut types = self.types.borrow_mut();
+        if types.is_none() {
+            let (tx, rx) = sta_channel::<TypeRequest>();
+            let spawned = std::thread::Builder::new()
+                .name("pecofence-peek-types".into())
+                .spawn(move || {
+                    let _sta = StaGuard::init();
+                    loop {
+                        let (path, is_folder, hwnd, reply) = rx.recv();
+                        let started = Instant::now();
+                        test_slow("PECOFENCE_TEST_SLOW_TYPE_ICON_MS");
+                        let icon = fileinfo::small_icon(&path, is_folder, false);
+                        slow_stage("type_icon", started);
+                        let _ = reply.send(icon);
+                        window::post_message(
+                            HWND(hwnd as *mut core::ffi::c_void),
+                            WM_ROW_ICON,
+                            0,
+                            0,
+                        );
+                    }
+                });
+            match spawned {
+                Ok(_) => *types = Some(tx),
+                Err(e) => {
+                    tracing::warn!(error = %e, "search: no thread for types' icons; rows show without");
+                }
+            }
+        }
+        if let Some(tx) = types.as_ref() {
+            tx.send(request);
         }
     }
 
@@ -299,11 +383,13 @@ impl IconWorker {
 /// icon, a shortcut's target) take that long, standing in for a slow or sleeping drive (the
 /// kit's peek-cold-icons and peek-chinese-input).
 pub(crate) fn test_slow_read() {
+    test_slow("PECOFENCE_TEST_SLOW_READ_MS");
+}
+
+/// Debug builds: waits the milliseconds the environment variable `name` holds.
+fn test_slow(#[cfg_attr(not(debug_assertions), allow(unused))] name: &str) {
     #[cfg(debug_assertions)]
-    if let Some(ms) = std::env::var("PECOFENCE_TEST_SLOW_READ_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-    {
+    if let Some(ms) = std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok()) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
 }
@@ -368,7 +454,14 @@ fn take_row_icons(hwnd: HWND) {
                 );
             }
         }
-        tracing::debug!(taken, "search: rows' own icons swapped in");
+        // A type's icon that was too slow for the paint that asked for it.
+        let late = (s.type_icons.values())
+            .filter(|t| matches!(t, TypeIcon::Asked(_)))
+            .count();
+        if late > 0 {
+            paint::invalidate(hwnd);
+        }
+        tracing::debug!(taken, late, "search: rows' own icons swapped in");
     });
 }
 
@@ -420,8 +513,8 @@ struct Session {
     /// Rows' own icons, read by the worker; `asked` are on their way.
     icons: HashMap<PathBuf, Option<FileIcon>>,
     asked: HashSet<PathBuf>,
-    /// Types' icons by extension (or folder), which read no file.
-    type_icons: HashMap<String, Option<FileIcon>>,
+    /// Types' icons by extension (or folder), which read no file of the user's.
+    type_icons: HashMap<String, TypeIcon>,
     /// The row or tab under the pointer and how far its fill has faded in (0.0 to 1.0); the
     /// one the pointer left and how much of its fill is still there; when the fades last moved.
     hover: Option<Hover>,
@@ -1553,7 +1646,7 @@ fn paint_box(hwnd: HWND) {
             if let Some(path) = row.icon_path.clone() {
                 let is_folder = row.is_folder;
                 // Its own icon reads the file (local drives; a namespace item asks its folder):
-                // the worker does that, and the type's icon, which reads nothing, stands in.
+                // the worker does that, and the type's icon, which does not read it, stands in.
                 let namespace = pecofence_platform::shell::is_namespace_path(&path);
                 let icon_started = Instant::now();
                 if (row.exact_icon || namespace)
@@ -1565,11 +1658,13 @@ fn paint_box(hwnd: HWND) {
                 let ico = match s.icons.get(&path) {
                     Some(i) => i.as_ref(),
                     None if namespace => None,
-                    None => s
-                        .type_icons
-                        .entry(type_key(&path, is_folder))
-                        .or_insert_with(|| fileinfo::small_icon(&path, is_folder, false))
-                        .as_ref(),
+                    None => type_icon(
+                        &mut s.type_icons,
+                        &path,
+                        is_folder,
+                        hwnd,
+                        TYPE_ICON_WAIT.saturating_sub(icons_time),
+                    ),
                 };
                 if let Some(ico) = ico {
                     p.icon(pad, mid - icon / 2, icon, ico);
