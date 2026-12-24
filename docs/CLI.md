@@ -384,7 +384,7 @@ or tab with a `titleColor` of its own keeps it; default auto),
 without `.json`; while it loads, its base style takes the place of `themeStyle`; `null` = the
 built-in style; see [THEMES.md](THEMES.md)),
 `fenceCorners` (「栅栏圆角」: a whole number from 0 to 28: the corners of every fence have that radius
-in DIPs, whatever the theme says; the settings page lists the even ones; default 8; `square` = 0;
+in DIPs, whatever the theme says; the settings page has names for 0, 4, 8 and 16 and a slider for the even ones; default 8; `square` = 0;
 `followTheme` = as the style or the theme file gives them: Fluent 8, Liquid Glass 16, a theme
 file's `cornerRadius`),
 `font` (「字体」 on the settings page: the family of the fence titles, tabs and item names, such as

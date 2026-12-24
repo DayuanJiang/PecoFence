@@ -886,8 +886,10 @@
             <div class="s" id="customThemeHelp"></div>
             <div class="s error" id="customThemeError" aria-live="polite" hidden></div>
           </div></details></div>
-      <div class="card"><div class="l"><span class="ic">&#xE739;</span><div><div class="t">栅栏圆角</div><div class="s">所有栅栏都用这个大小；选“跟随主题”时用主题自己的圆角</div></div></div>
-        <select data-bind="fenceCorners"><option value="followTheme">跟随主题</option><option value="0">0 px（直角）</option><option value="2">2 px</option><option value="4">4 px</option><option value="6">6 px</option><option value="8">8 px</option><option value="10">10 px</option><option value="12">12 px</option><option value="14">14 px</option><option value="16">16 px</option><option value="18">18 px</option><option value="20">20 px</option><option value="22">22 px</option><option value="24">24 px</option><option value="26">26 px</option><option value="28">28 px</option></select></div>
+      <div class="group"><div class="card"><div class="l"><span class="ic">&#xE739;</span><div><div class="t">栅栏圆角</div><div class="s">所有栅栏都用这个大小；选“跟随主题”时用主题自己的圆角</div></div></div>
+        <select data-bind="fenceCorners"><option value="followTheme">跟随主题</option><option value="0">直角</option><option value="4">小</option><option value="8">中</option><option value="16">大</option><option value="custom">自定义</option></select></div>
+        <div class="card child" id="cornerSizeCard" hidden><div class="l"><div><div class="t">圆角大小</div><div class="s keep" id="cornerSizeNow"></div></div></div>
+          <div class="slider"><input type="range" id="cornerSize"></div></div></div>
       <div class="card" id="liveRealtimeCard"><div class="l"><span class="ic" data-alt="&#xE7C4;">&#xE7C4;</span><div><div class="t">动态壁纸实时渲染</div><div class="s">Liquid Glass 栅栏里显示正在播放的壁纸；关闭后显示壁纸的静止截图或半透明玻璃</div></div></div><div class="toggle" role="switch" tabindex="0" data-bind="liveWallpaper.realtime"></div></div>
       <div class="card" id="liveFpsCard"><div class="l"><span class="ic">&#xE9D9;</span><div><div class="t">实时帧率</div><div class="s">每秒从动态壁纸取多少帧</div></div></div>
         <select data-bind="liveWallpaper.fps"><option value="15">15 fps</option><option value="30">30 fps</option><option value="60">60 fps</option></select></div>
@@ -1425,6 +1427,14 @@
     value: v => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v),
     name: v => ({ [-12]: t("图标间距\x04紧凑"), 0: t("图标间距\x04标准"), 16: t("图标间距\x04宽松") })[v],
   });
+  // 栅栏圆角: four named sizes in the list, and any even number up to 28 behind 「自定义」, whose
+  // slider changes the fences while it is dragged.
+  const cornerNames = () => ({ 0: t("直角"), 4: t("圆角\x04小"), 8: t("圆角\x04中"), 16: t("圆角\x04大") });
+  const cornerSize = slider(document.getElementById('cornerSize'), {
+    min: 0, max: 28, step: 2, ticks: [0, 4, 8, 16, 28], liveMs: 100, name: v => cornerNames()[v], tick: String,
+  });
+  // 「自定义」 was picked in this window: it stays while the slider passes the size of a named one.
+  let ownCorners = false;
   const fenceSliders = new Map([fenceIconSize, fenceSpacing].map(s => [s.input, s]));
   // Preview icon edge (px) for an icon size: the four menu sizes map to 21 / 26 / 31 / 36, and
   // other sizes interpolate between their neighbours.
@@ -2169,8 +2179,6 @@
         } else {
           // 「0.5 px」 is stored as gapPx 1 together with onePixelGap true.
           if (path === 'snapping.gapPx' && root.snapping.onePixelGap) cur = 0.5;
-          // `fenceCorners: "square"` (from the command line) shows as 「0 px（直角）」.
-          if (path === 'fenceCorners' && cur === 'square') cur = 0;
           const value = String(cur);
           const times = path.startsWith('rollUp.dock');
           if (times) {
@@ -2180,14 +2188,13 @@
           }
           if (path === 'snapping.gapPx') {
             el.closest('.card').querySelector('.s').textContent = cur === 0.5 ? t("栅栏之间、栅栏与屏幕边缘只留一个屏幕像素；缩放低于 150% 的屏幕上和 1 px 一样") : t("移动和调整大小时，栅栏之间以及与屏幕边缘保持的距离");
+            ensureOption(el, value, tf("{0} px", cur));
           }
-          const sizes = path === 'snapping.gapPx' || path === 'fenceCorners';
-          if (sizes) ensureOption(el, value, tf("{0} px", cur));
-          if (times || sizes) {
+          if (times || path === 'snapping.gapPx') {
             // A value that is no preset stands among the presets by its size: 5 px after 4 px,
-            // and 64 px before 「自定义…」, which stays last. 跟随主题 stays first.
+            // and 64 px before 「自定义…」, which stays last.
             const custom = el.querySelector('[data-custom]');
-            if (custom) el.insertBefore(custom, [...el.options].find(o => o.value !== 'followTheme' && !(Number(o.value) <= cur)) || null);
+            if (custom) el.insertBefore(custom, [...el.options].find(o => !(Number(o.value) <= cur)) || null);
           }
           el.value = value;
         }
@@ -2197,6 +2204,7 @@
           el.onchange = () => pick(Number(el.value));
           gapCustom(el, cur, pick);
         }
+        if (path === 'fenceCorners') bindCorners(el, cur);
       } else if (el === defaultIconSize.input) {
         defaultIconSize.set(cur);
         defaultIconSize.onInput = v => { set(root, p, v); renderAppearance(); };
@@ -2926,6 +2934,26 @@
       else if (e.key === 'Escape') { e.stopPropagation(); close(null, true); }
     };
     box.onblur = () => close(box.value);
+  }
+  function bindCorners(sel, cur) {
+    const names = cornerNames(), px = cur === 'square' ? 0 : cur, sized = Number.isFinite(px);
+    for (const o of sel.options) if (o.value in names) o.textContent = names[o.value];
+    if (!sized) ownCorners = false;
+    const custom = ownCorners || (sized && !(px in names));
+    sel.value = custom ? 'custom' : sized ? String(px) : cur;
+    reveal(document.getElementById('cornerSizeCard'), custom);
+    const now = v => { document.getElementById('cornerSizeNow').textContent = tf("{0} px", v); };
+    const apply = v => { state.settings.fenceCorners = v; now(v); commit('fenceCorners'); };
+    if (sized) { cornerSize.set(px); now(cornerSize.value); }
+    cornerSize.onInput = cornerSize.onChange = v => { if (v !== state.settings.fenceCorners) apply(v); };
+    sel.onchange = () => {
+      ownCorners = sel.value === 'custom';
+      // 「自定义」 starts at the size the fences have; with 跟随主题 that is the corner of the
+      // chosen style's picture, and with a theme file 8.
+      const picture = document.querySelector('.tile:has(input:checked) .mini-fence');
+      apply(!ownCorners ? (names[sel.value] ? Number(sel.value) : sel.value) : sized ? px : picture ? parseInt(getComputedStyle(picture).borderTopLeftRadius) : 8);
+      bindCorners(sel, state.settings.fenceCorners);
+    };
   }
   function commit(path) {
     renderAppearance();

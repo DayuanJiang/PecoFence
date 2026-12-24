@@ -1489,33 +1489,6 @@ async function runTests() {
     current().menuStyleForced = null; frame.contentWindow.testRefresh(); await settle();
     assert(!sel.disabled && !card.classList.contains('disabled') && !note.offsetHeight && mark.offsetWidth && note.textContent === info, 'Not on again: ' + note.textContent);
   });
-  await test('栅栏圆角 lists 跟随主题 and 0 to 28 px right under 主题风格, 8 px chosen, posts the number, and the pictures of the styles follow it (GitHub #310)', async () => {
-    doc = await reset();
-    const win = frame.contentWindow, sel = doc.querySelector('[data-bind=fenceCorners]'), card = sel.closest('.card');
-    const list = () => [...sel.options].map(o => o.value + '=' + o.textContent).join();
-    const radii = () => [...new Set([...doc.querySelectorAll('.tile .mini-fence')].map(f => win.getComputedStyle(f).borderTopLeftRadius))].join();
-    const posted = () => win.testMessages.filter(m => m.type === 'patchSettings').at(-1)?.settings.fenceCorners;
-    const pick = async v => { sel.value = v; sel.dispatchEvent(new win.Event('change', { bubbles: true })); await settle(); };
-    const store = async v => { current().settings.fenceCorners = v; win.testRefresh(); await settle(); };
-    const plain = 'followTheme=跟随主题,0=0 px（直角）' + Array.from({ length: 14 }, (_, i) => ',' + (i + 1) * 2 + '=' + (i + 1) * 2 + ' px').join('');
-    assert(list() === plain, 'Options: ' + list());
-    assert(sel.value === '8' && radii() === '8px', 'By default: ' + sel.value + ', pictures ' + radii());
-    assert(card.querySelector('.t').textContent === '栅栏圆角' && card.previousElementSibling.querySelector('#themeStyleTitle'), 'Not right under 主题风格');
-    await pick('16');
-    assert(posted() === 16 && radii() === '16px', 'Picked 16: posted ' + posted() + ', pictures ' + radii());
-    await pick('0');
-    assert(posted() === 0 && radii() === '0px', 'Picked 0: posted ' + posted() + ', pictures ' + radii());
-    await pick('followTheme');
-    assert(posted() === 'followTheme' && radii() === '8px,16px,6px,22px,12px,14px', 'Back at the themes: posted ' + posted() + ', pictures ' + radii());
-    await store('square');
-    assert(sel.value === '0' && list() === plain && radii() === '0px', 'The word square shows as ' + sel.value + ', pictures ' + radii());
-    // A number from the command line that is not in the list has an entry at its place.
-    await store(5);
-    assert(sel.value === '5' && sel.selectedOptions[0].textContent === '5 px' && list() === plain.replace(',6=', ',5=5 px,6=') && radii() === '5px', '5 shows as ' + list());
-    await store(8);
-    assert(sel.value === '8' && list() === plain, 'The entry stayed: ' + list());
-    doc = await reset();
-  });
   await test('图标名称字号 has the four steps of 标题字号 right under 字体, posts the choice, and 字号 finds it (feedback #239, #391)', async () => {
     doc = await reset();
     const sel = doc.querySelector('[data-bind=labelSize]'), card = sel.closest('.card');
@@ -1643,6 +1616,49 @@ async function runTests() {
   const ticks = id => [...track(id).querySelectorAll('.slider-ticks > span')];
   const tickAt = id => ticks(id).map(s => parseFloat(s.style.left).toFixed(1)).join();
   const onTick = id => ticks(id).filter(s => s.classList.contains('on')).map(s => s.textContent).join();
+  await test('栅栏圆角 has four sizes and 自定义 with a slider right under 主题风格, 中 (8 px) chosen, and the pictures of the styles follow it (GitHub #310)', async () => {
+    doc = await reset();
+    const win = frame.contentWindow, sel = doc.querySelector('[data-bind=fenceCorners]'), card = sel.closest('.card');
+    const list = () => [...sel.options].map(o => o.value + '=' + o.textContent).join();
+    const radii = () => [...new Set([...doc.querySelectorAll('.tile .mini-fence')].map(f => win.getComputedStyle(f).borderTopLeftRadius))].join();
+    const posted = () => win.testMessages.filter(m => m.type === 'patchSettings').at(-1)?.settings.fenceCorners;
+    const pick = async v => { sel.value = v; sel.dispatchEvent(new win.Event('change', { bubbles: true })); await settle(); };
+    const store = async v => { current().settings.fenceCorners = v; win.testRefresh(); await settle(); };
+    const own = doc.getElementById('cornerSizeCard'), now = () => doc.getElementById('cornerSizeNow').textContent;
+    assert(list() === 'followTheme=跟随主题,0=直角,4=小,8=中,16=大,custom=自定义', 'Options: ' + list());
+    assert(own.hidden, 'The slider shows without 自定义');
+    assert(sel.value === '8' && radii() === '8px', 'By default: ' + sel.value + ', pictures ' + radii());
+    assert(card.querySelector('.t').textContent === '栅栏圆角' && card.parentElement.previousElementSibling.querySelector('#themeStyleTitle'), 'Not right under 主题风格');
+    await pick('16');
+    assert(posted() === 16 && radii() === '16px', 'Picked 16: posted ' + posted() + ', pictures ' + radii());
+    await pick('0');
+    assert(posted() === 0 && radii() === '0px', 'Picked 0: posted ' + posted() + ', pictures ' + radii());
+    await pick('followTheme');
+    assert(posted() === 'followTheme' && radii() === '8px,16px,6px,22px,12px,14px', 'Back at the themes: posted ' + posted() + ', pictures ' + radii());
+    // 自定义 starts at the corner of the chosen style (Fluent), and its slider sends while it is dragged.
+    await pick('custom');
+    assert(!own.hidden && posted() === 8 && now() === '8 px' && sel.value === 'custom', '自定义 out of 跟随主题: posted ' + posted() + ', ' + now() + ', list ' + sel.value);
+    assert(ticks('cornerSize').map(s => s.textContent).join() === '0,4,8,16,28' && bubble('cornerSize').textContent === '8 px中', 'Ticks ' + ticks('cornerSize').map(s => s.textContent) + ', bubble ' + bubble('cornerSize').textContent);
+    slide('cornerSize', '21.4'); await settle();
+    assert(posted() === 22 && now() === '22 px' && radii() === '22px', 'While dragged to 21.4: posted ' + posted() + ', ' + now() + ', pictures ' + radii());
+    move('cornerSize', '16.3'); release('cornerSize'); await settle();
+    assert(posted() === 16 && sel.value === 'custom' && !own.hidden, 'Let go at 16: posted ' + posted() + ', list ' + sel.value);
+    // The host answers with its state: 自定义 stays although 16 is 大 in the list.
+    await store(16);
+    assert(sel.value === 'custom' && !own.hidden, 'After the answer the list says ' + sel.value);
+    tap('cornerSize', 'ArrowRight'); await settle();
+    assert(posted() === 18 && now() === '18 px', 'One key further: posted ' + posted());
+    await pick('4');
+    assert(posted() === 4 && own.hidden, '小 after 自定义: posted ' + posted());
+    await store('square');
+    assert(sel.value === '0' && radii() === '0px', 'The word square shows as ' + sel.value + ', pictures ' + radii());
+    // A number from the command line that has no name shows as 自定义.
+    await store(5);
+    assert(sel.value === 'custom' && !own.hidden && now() === '5 px' && radii() === '5px', '5 shows as ' + sel.value + ', ' + now());
+    await store(8);
+    assert(sel.value === '8' && own.hidden, '8 shows as ' + sel.value);
+    doc = await reset();
+  });
   await test('Icon size sliders cover 24 to 128 px, snap to the menu sizes and label them', async () => {
     doc.querySelector('[data-page=general]').click();
     const input = doc.getElementById('iconSize'), preview = doc.getElementById('desktopPreview');
