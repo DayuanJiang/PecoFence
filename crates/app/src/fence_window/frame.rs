@@ -125,6 +125,11 @@ impl FenceWindow {
         }
     }
 
+    /// The fence opens or rolls up now, without an animation.
+    pub fn rolls_at_once(&self) -> bool {
+        (self.view.borrow().as_ref()).is_some_and(|v| v.roll_anim.is_some() && !v.roll_animates())
+    }
+
     pub fn frame_handle(&self) -> FrameHandle {
         FrameHandle {
             id: self.id,
@@ -408,15 +413,14 @@ impl FrameHandle {
     /// window's size, once. True in that frame. In the next one the window grows in the frame's
     /// batch, with the fences it pushes. A picture reaches the screen later than window moves of
     /// the same frame: the pushed fences stood at their new places for a picture with nothing
-    /// above them. (A row that gets wider keeps its order: the open fence's title would show in
-    /// the narrow row.)
+    /// above them.
     fn draws_ahead(&self, from: &RECT, to: RECT) -> bool {
         let mut guard = self.view.borrow_mut();
         let Some(v) = guard.as_mut() else {
             return false;
         };
         let grows = to.bottom - to.top > from.bottom - from.top
-            && to.right - to.left == from.right - from.left;
+            && to.right - to.left >= from.right - from.left;
         let animates = v.roll_animates();
         let Some(roll) = v.roll_anim.as_mut() else {
             return false;

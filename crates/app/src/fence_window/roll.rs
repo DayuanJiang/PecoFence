@@ -348,6 +348,26 @@ impl FenceViewState {
         self.update_shadow();
     }
 
+    /// Without an animation the picture of the open fence, `w` x `h`, can show for a moment in
+    /// the window of the row, which is narrower with `rollUp.compactRolled`: before the window
+    /// grows (`draw_ahead`), and after it shrank until the row is drawn. What shows is the part
+    /// with the title then, wherever 标题对齐 puts it.
+    fn glue_title(&self, w: i32, h: i32) -> Result<()> {
+        let at = match self.behavior.title_align.get() {
+            pecofence_core::TitleAlign::Left => 0.0,
+            pecofence_core::TitleAlign::Center => 0.5,
+            pecofence_core::TitleAlign::Right => 1.0,
+        };
+        // Anew at the window's next size (`update_shape_clip`), where it is the same place.
+        self.root_anchor.set((Some(-1), None));
+        let keeps_bottom = self.row_bottom || self.anim_upward;
+        self.motion.anchor_at(
+            &self.root,
+            Some((at, w as f32)),
+            keeps_bottom.then_some(h as f32),
+        )
+    }
+
     /// The chrome's picture and the clip for window rect `r`, which the window gets in the next
     /// frame (`FrameHandle::draws_ahead`). What lies outside the window does not show yet.
     pub(super) fn draw_ahead(&mut self, r: RECT) {
@@ -355,6 +375,13 @@ impl FenceViewState {
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let drawn = self
             .update_shape_clip(w, h)
+            .and_then(|_| {
+                if window::window_rect_size(self.hwnd).0 < w {
+                    self.glue_title(w, h)
+                } else {
+                    Ok(())
+                }
+            })
             .and_then(|_| self.chrome_panel.resize(w, h))
             .and_then(|_| self.draw_chrome_panel());
         if let Err(e) = drawn {
@@ -1282,7 +1309,12 @@ impl FenceViewState {
     /// its first step (`update_shape_clip`).
     fn anchor_for_width_anim(&self) {
         let (w, h) = self.chrome_panel.size_px();
-        if let Err(error) = self.update_shape_clip(w, h) {
+        let anchored = if self.roll_animates() {
+            self.update_shape_clip(w, h)
+        } else {
+            self.glue_title(w, h)
+        };
+        if let Err(error) = anchored {
             tracing::warn!(%error, "the picture was not put on the edge its fence keeps");
         }
     }

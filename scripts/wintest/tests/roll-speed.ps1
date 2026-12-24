@@ -198,8 +198,9 @@ if ($Part -match 'I') {
       $x0 = $o.L + $in; $y0 = if ($up) { $o.B - $H + $in } else { $o.T + $in }
       $tall = if ($up) { $H - 2 * $in } else { $H + (S 180) }
       foreach ($do in 'unroll', 'roll') {
+        ShownStart $x0 $y0 ($W - 2 * $in) $tall
         Start-Process -WindowStyle Hidden "$PfApp\pecofence-cli.exe" -ArgumentList '--instance', $PfInst, 'fence', $do, $t
-        [Px]::Burst($x0, $y0, $W - 2 * $in, $tall, 700, 0)
+        ShownStop 900
         $f = [Px]::Frames; $last = $f.Count - 1; $w1 = $f[0].Width - 1; $h1 = $f[0].Height - 1
         $odd = @(for ($i = 1; $i -lt $last; $i++) {
           $a = [Px]::Diff($f[$i], $f[0], 0, $w1, 0, $h1); $b = [Px]::Diff($f[$i], $f[$last], 0, $w1, 0, $h1)

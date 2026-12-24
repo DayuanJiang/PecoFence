@@ -296,8 +296,8 @@ if ($Part -match 'D') {
       $o = Win 'Row'; $line = if ($style -eq 'fluent') { S 3 } else { S 17 }; $all = 0; $moving = 0; $off = 0; $bad = @()
       foreach ($n in 1..3) {
         foreach ($act in 'roll', 'unroll') {
-          Pf fence $act 'Row' | Out-Null
-          [Px]::Burst($x0 - (S 40), $o.T + $line, $W + (S 80), 4, 450, 0)
+          ShownStart ($x0 - (S 40)) ($o.T + $line) ($W + (S 80)) 4
+          Pf fence $act 'Row' | Out-Null; ShownStop 450
           for ($i = 0; $i -lt [Px]::Frames.Count; $i++) {
             $e = [Ends344]::Of([Px]::Frames[$i], 1, 24); $l = $e[0] - (S 40); $r = $e[1] - (S 40) - $W + 1
             $all++; if ($l -gt 2 -and [math]::Abs($l - ($W - (S 188))) -gt 4) { $moving++ }

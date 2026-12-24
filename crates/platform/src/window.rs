@@ -1542,8 +1542,20 @@ pub fn window_rect(hwnd: HWND) -> RECT {
     rect
 }
 
-/// Moves/resizes any window without activating it or changing its z-order.
+/// The window gets another place and another size: Windows takes the two over one after the other.
+pub fn place_and_size_change(hwnd: HWND, x: i32, y: i32, size: (i32, i32)) -> bool {
+    let r = window_rect(hwnd);
+    (x, y) != (r.left, r.top) && size != (r.right - r.left, r.bottom - r.top)
+}
+
+/// Moves/resizes any window without activating it or changing its z-order. A new place with a
+/// new size keeps clear of the next refresh (`dwm::clear_of_refresh`): both are on screen in
+/// one picture.
 pub fn set_window_bounds(hwnd: HWND, x: i32, y: i32, width: i32, height: i32) -> Result<()> {
+    if place_and_size_change(hwnd, x, y, (width, height)) {
+        crate::dwm::late_change();
+        crate::dwm::clear_of_refresh(1);
+    }
     // SAFETY: plain FFI call on a caller-supplied HWND.
     unsafe {
         SetWindowPos(
@@ -1569,9 +1581,10 @@ pub struct WindowPos {
 }
 
 /// Moves/resizes several top-level windows of this thread in one step (`DeferWindowPos`):
-/// Windows applies every position before any of the windows hears of its own, so no composed
-/// frame shows one of them at its new place beside another at its old one. Activation and
-/// z-order stay. One `SetWindowPos` per window when the batch cannot be built.
+/// Windows applies every position before any of the windows hears of its own. No composed frame
+/// shows one of them at its new place beside another at its old one when the caller keeps clear
+/// of the next refresh (`dwm::clear_of_refresh`). Activation and z-order stay. One
+/// `SetWindowPos` per window when the batch cannot be built.
 pub fn set_window_positions(positions: &[WindowPos]) {
     let flags = |p: &WindowPos| {
         let keep = swp::NOACTIVATE | swp::NOZORDER | swp::NOOWNERZORDER;

@@ -76,7 +76,7 @@ function Ink2($d) {
   return @($top, $bot)
 }
 function InkTxt($i) { return "ink in the first lines $($i[0]), in the last lines $($i[1])" }
-# The frames of the last burst over the rect the open fence takes: how many, the fewest rows of text the
+# The pictures shown over the rect the open fence takes: how many, the fewest rows of text the
 # title's columns show in the row at the bottom, and the most they show anywhere above that row (rows that
 # follow one another, [TbPx]::InkRows: the title's letters are 7 rows and more, the line of light along the
 # plate's top edge is 1).
@@ -90,7 +90,7 @@ function Track() {
   }
   return [pscustomobject]@{ n = [Px]::Frames.Count; low = $low; high = $high }
 }
-function TrackOk($k) { return ($k.n -ge 12 -and $k.low -ge (S 5) -and $k.high -le 3) }
+function TrackOk($k) { return ($k.n -ge 5 -and $k.low -ge (S 5) -and $k.high -le 3) }
 function TrackTxt($k) { return "$($k.n) frames; rows of text in the row at the bottom, at least $($k.low); rows of text above it, at most $($k.high)" }
 # A fence with 向上展开, made open, rolled, and placed while rolled: its title row rests with its bottom
 # edge at $rowBottom.
@@ -106,8 +106,9 @@ function MakeUp([string]$t, [int]$x, [int]$rowBottom) {
 # over the rect the fence opens into.
 function OpenByPointer($d) {
   $y = [int](($d.t + $d.b) / 2)
+  ShownStart $d.l ($d.b - $H) $W $H
   [G]::MoveTo($d.l + (S 250), $y); Start-Sleep -Milliseconds 120; [G]::MoveTo($d.l + (S 252), $y)
-  [Px]::Burst($d.l, $d.b - $H, $W, $H, 1600, 0)
+  ShownStop 1600
 }
 Away
 $r0 = MakeUp 'Shelf' $X $wa.Bottom
@@ -120,7 +121,7 @@ Check 'a rolled fence with 向上展开 rests on the taskbar: its title row is a
 Case 'opened by the pointer, and rolled back when it leaves'
 OpenByPointer $r0
 $k = Track
-[Px]::Strip("$PfShots\tb-opening-frames.png", 3)
+[Px]::Strip("$PfShots\tb-opening-frames.png", 1)
 $o = DumpOf 'Shelf'
 Check 'it opens upward in full and keeps its bottom edge on the taskbar' (-not $o.rolled -and $o.b -eq $wa.Bottom -and (Near ($o.b - $o.t) $H 2)) (Txt $o)
 Check '(new) open, its title row is at its bottom edge' ((Below $o) -and (RowTop $o) -eq ($o.b - $o.t - $Th)) (Txt $o)
@@ -132,10 +133,11 @@ Check '(new) the row at the bottom is the title (it moves the fence), the first 
 $he = NcHit $o.hwnd ($o.l + (S 180)) ($o.t + 1); $hl = NcHit $o.hwnd ($o.l + (S 180)) ($o.b - 1)
 Check 'the top and bottom edges size the fence' ($he -eq 12 -and $hl -eq 15) "top edge $he (12), bottom edge $hl (15)"
 Shot 'tb-open'
+ShownStart $r0.l ($r0.b - $H) $W $H
 [G]::MoveTo($wa.Left + (S 1300), $wa.Top + (S 120))
-[Px]::Burst($r0.l, $r0.b - $H, $W, $H, 1600, 0)
+ShownStop 1600
 $k = Track
-[Px]::Strip("$PfShots\tb-rollback-frames.png", 3)
+[Px]::Strip("$PfShots\tb-rollback-frames.png", 1)
 Check 'the pointer gone, it is rolled up where it rested' (Same (DumpOf 'Shelf') $r0) (Txt (DumpOf 'Shelf'))
 Check '(new) in every frame of the roll-up the title is in its row on the taskbar and nowhere above it' (TrackOk $k) (TrackTxt $k)
 
