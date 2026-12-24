@@ -820,12 +820,25 @@ impl FenceViewState {
 
     /// Height above the content now: `open_head_px`, and the title row of a fence without
     /// one while that row is out over the open fence (its title is being renamed, a fence is
-    /// dragged over it to merge): the content stands under it for that time.
+    /// dragged over it to merge, 筛选): the content stands under it for that time.
     pub(super) fn head_px(&self) -> i32 {
-        if self.rowless() && !self.roll_target() && self.title_visible_target() {
+        if self.roll_target() {
+            self.open_head_px()
+        } else if self.rowless() && self.title_visible_target() {
             self.title_h_px()
         } else {
-            self.open_head_px()
+            self.open_head_px() + self.filter_head_px()
+        }
+    }
+
+    /// Height of the row that 筛选 takes above the content of the open fence where there is no
+    /// title row for its box and its tag: beside a left tab column and with 「不显示」. Without
+    /// one of its own the box lay over the first tab and the first icons.
+    pub(super) fn filter_head_px(&self) -> i32 {
+        if self.filter_row() && (self.tabs_on_rail() || self.rowless()) {
+            self.title_h_px()
+        } else {
+            0
         }
     }
 
@@ -912,6 +925,7 @@ impl FenceViewState {
             rowless = self.rowless(),
             renaming = self.title_renaming,
             merge_hint = self.merge_hint,
+            filter = self.filter_row(),
             "content moves: the title row above it came or went"
         );
         if let Err(e) = self.layout_panels(w, h).and_then(|_| self.redraw()) {

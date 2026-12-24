@@ -534,6 +534,8 @@ pub struct FenceViewState {
     /// 筛选: the tag of a filtered single title once its box closed: the type (「类型：PDF」, or
     /// empty), the text and the count (empty when the count capsule shows it).
     pub(super) filter_tag: Option<(String, String, String)>,
+    /// 筛选: the filter box of the fence shown is open.
+    pub(super) filter_box: bool,
     /// 智能栅栏: the fence shows a search, so nothing is dropped into it.
     pub(super) refuses_drops: bool,
     /// A plugin fence whose plugin takes drops: what it takes.

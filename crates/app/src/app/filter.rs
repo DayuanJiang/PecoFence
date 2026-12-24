@@ -234,9 +234,18 @@ impl App {
             .unwrap_or_default();
         let cue = pecofence_core::i18n::format("筛选“{0}”", &[title]);
         let current = self.fence_filters.get(&fence).cloned().unwrap_or_default();
+        let new_row = w.set_filter_row(true, None);
+        // Rolled up to its tab column a fence has no place for the box and shows no icons: it
+        // opens, as with a click on a tab.
+        if w.rests_rolled() && w.tab_rail_dip() > 0.0 {
+            self.set_roll(fence, false);
+        }
+        let Some(w) = self.window_for(fence) else {
+            return;
+        };
         filter_box::open(
             w.hwnd(),
-            w.title_row_rect(),
+            (w.title_row_rect(), new_row),
             fence,
             &current,
             &cue,
@@ -486,17 +495,19 @@ impl App {
     }
 
     /// 筛选: the count in the open box ("4 / 31", all of them while the text is empty), and the
-    /// tag of a filtered single title once its box is closed (its text, and its count unless
-    /// the smart fence's count capsule shows it already). Returns how many items the fence
+    /// tag of the filtered fence once its box is closed (its text, and its count unless the
+    /// count capsule of a smart fence alone shows it already). Returns how many items the fence
     /// shows when it had to count them.
     pub(super) fn sync_filter_view(&self, fence: FenceId) -> Option<usize> {
         let f = self.state.fence(fence)?;
         let text = self.fence_filters.get(&fence).map_or("", |t| t.trim());
         let open = filter_box::active_fence() == Some(fence);
         let host = self.state.host_of(fence);
+        // (The row is that of the tab shown.)
+        let shows = self.state.active_tab_of(host) == fence;
         if !open && text.is_empty() {
-            if let Some(w) = self.fences.get(&host) {
-                w.set_filter_tag(None);
+            if let Some(w) = self.fences.get(&host).filter(|_| shows) {
+                w.set_filter_row(false, None);
             }
             return None;
         }
@@ -511,9 +522,9 @@ impl App {
                 .is_some_and(|w| w.active_fence() == fence && !w.selected_items().is_empty());
             filter_box::set_count(&count, picked);
         }
-        let single = host == fence && self.state.tabs_of(host).len() <= 1;
-        let tag = (single && !open && !text.is_empty()).then(|| {
-            let count = if f.smart.is_some() {
+        let tag = (!open && !text.is_empty() && self.filter_has_tag(fence)).then(|| {
+            let single = self.state.tabs_of(host).len() <= 1;
+            let count = if single && f.smart.is_some() {
                 String::new()
             } else {
                 format!("{shown} / {total}")
@@ -527,8 +538,8 @@ impl App {
                 .join(" ");
             (kind, typed, count)
         });
-        if let Some(w) = self.fences.get(&host) {
-            w.set_filter_tag(tag);
+        if let Some(w) = self.fences.get(&host).filter(|_| shows) {
+            w.set_filter_row(open, tag);
         }
         Some(shown)
     }
@@ -600,11 +611,17 @@ impl App {
         self.sync_filter_view(fence);
     }
 
-    /// The title of a filtered fence in a tab strip: `<title> · 筛选：<text>`. A single title
-    /// keeps its name (its tag shows the filter), as it does while its box shows the text.
+    /// The filter of fence `id` has a tag in its window: in the title row of a single title, or
+    /// in the row beside a left tab column. A tab strip has no room for one (`filter_title`).
+    fn filter_has_tag(&self, id: FenceId) -> bool {
+        self.ctx.behavior.tab_bar.get() == pecofence_core::TabBar::Left
+            || self.state.tabs_of(self.state.host_of(id)).len() <= 1
+    }
+
+    /// The title of a filtered fence in a tab strip: `<title> · 筛选：<text>`. Where a tag shows
+    /// the filter the title is the name alone, as it is while the box shows the text.
     pub(super) fn filter_title(&self, id: FenceId, title: String) -> String {
-        let single = self.state.host_of(id) == id && self.state.tabs_of(id).len() <= 1;
-        if filter_box::active_fence() == Some(id) || single {
+        if filter_box::active_fence() == Some(id) || self.filter_has_tag(id) {
             return title;
         }
         match self.fence_filters.get(&id).map(|t| t.trim()) {

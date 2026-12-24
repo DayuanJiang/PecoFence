@@ -1155,13 +1155,19 @@ impl FenceViewState {
 
     /// The window has no title row now: a `rowless` fence, except where its row is out
     /// (`title_visible_target`: rolled up, its title being renamed, a fence dragged over it
-    /// to merge).
+    /// to merge, 筛选).
     pub(super) fn row_gone(&self) -> bool {
         self.rowless() && !self.title_visible_target()
     }
 
+    /// 筛选 has something in the title row: its box, or the tag of a filter that stays.
+    pub(super) fn filter_row(&self) -> bool {
+        self.filter_box || self.filter_tag.is_some()
+    }
+
     /// Whether the title row is shown right now (title-on-hover rule): also while another
-    /// fence is dragged over it to merge and while the title is being renamed. With 「不显示」
+    /// fence is dragged over it to merge, while the title is being renamed and while it holds
+    /// the filter box or its tag. With 「不显示」
     /// the pointer brings it only in a fence whose tabs run along the top: the row holds
     /// them, and tabs nobody sees would still take presses meant to move the fence. Every
     /// other fence with 「不显示」 has no row for the pointer to bring (`rowless`), in a hover
@@ -1173,6 +1179,7 @@ impl FenceViewState {
             || self.roll_target()
             || self.merge_hint
             || self.title_renaming
+            || self.filter_row()
     }
 
     /// 外观 → 全透明: no plate (glass, tint, rim, shadow) at rest.

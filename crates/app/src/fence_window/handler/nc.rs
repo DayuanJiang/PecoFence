@@ -120,9 +120,14 @@ pub(super) fn on_nchittest(
 pub(super) fn hit_code(v: &FenceViewState, rect: &RECT, x: i32, y: i32, locked: bool) -> isize {
     let scale = v.scale();
     let border = (RESIZE_BORDER_DIP * scale).round() as i32;
-    // Beside a left tab column there is no title row: the column is the title bar. A fence
-    // with 「不显示」 has none while it is open (`row_gone`).
-    let title_h = if v.tabs_on_rail() { 0 } else { v.row_h_px() };
+    // Beside a left tab column there is no title row: the column is the title bar. The row that
+    // 筛选 takes above the content there is one (`filter_head_px`). A fence with 「不显示」 has
+    // none while it is open (`row_gone`).
+    let title_h = if v.tabs_on_rail() {
+        v.content_y
+    } else {
+        v.row_h_px()
+    };
     let left = x - rect.left;
     let top = y - rect.top;
     let right = rect.right - x;

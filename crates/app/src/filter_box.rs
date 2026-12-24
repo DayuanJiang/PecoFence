@@ -142,10 +142,11 @@ fn type_change() {
 
 /// Opens (or moves) the filter box over the title row `row` (on the screen) of `fence_hwnd`
 /// with `current` in it; `cue` is the grey hint while it is empty. It has the keyboard, and
-/// shows with `reveal`.
+/// shows with `reveal`. `new_row`: the fence makes room for that row just now, and the screen
+/// still shows icons there.
 pub fn open(
     fence_hwnd: HWND,
-    row: RECT,
+    (row, new_row): (RECT, bool),
     fence: FenceId,
     current: &str,
     cue: &str,
@@ -162,12 +163,17 @@ pub fn open(
     let h = px(BOX_H);
     let top = row.top + (row.bottom - row.top - h) / 2;
     let w = right - left;
-    let frame = paint::ScreenCopy::take(RECT {
+    let place = RECT {
         left,
         top,
         right,
         bottom: top + h,
-    });
+    };
+    let frame = if new_row {
+        paint::ScreenCopy::take_beside(place, px(1.0))
+    } else {
+        paint::ScreenCopy::take(place)
+    };
     // The field: the colour of a text box, with a little of what lies under it.
     let field = edit::back_color(dark);
     let columns: Vec<i32> = (1..16).map(|i| w * i / 16).collect();

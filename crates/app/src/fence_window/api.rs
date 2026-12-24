@@ -273,6 +273,7 @@ impl FenceWindow {
             filter_active: false,
             filter_typed: false,
             filter_tag: None,
+            filter_box: false,
             refuses_drops: false,
             plugin_drop: None,
             label_w: 0.0,
@@ -2123,14 +2124,22 @@ impl FenceWindow {
         self.with_view(|v| (v.filter_active, v.filter_typed) = (active, typed));
     }
 
-    /// 筛选: the tag in the title row (`tag`: the type, the text and the count; None: no tag).
-    pub fn set_filter_tag(&self, tag: Option<(String, String, String)>) {
+    /// 筛选: what stands in the title row for the fence shown: its box (`open`), or once that is
+    /// closed the tag of a filter that stays (`tag`: the type, the text and the count). A fence
+    /// without a title row gets one for them (`FenceViewState::filter_row`). Returns whether
+    /// its content moved for that.
+    pub fn set_filter_row(&self, open: bool, tag: Option<(String, String, String)>) -> bool {
+        let mut moved = false;
         self.with_view(|v| {
-            if v.filter_tag != tag {
-                v.filter_tag = tag;
+            if (v.filter_box, &v.filter_tag) != (open, &tag) {
+                (v.filter_box, v.filter_tag) = (open, tag);
+                let from = v.content_y;
+                v.sync_head();
+                moved = v.content_y != from;
                 let _ = v.redraw_chrome_only();
             }
         });
+        moved
     }
 
     /// 智能栅栏: the fence shown takes no drops (it shows a search).
@@ -3880,12 +3889,24 @@ impl FenceWindow {
         }
     }
 
-    /// The title row on the screen.
+    /// The title row on the screen, where the filter box opens; with the tabs in a left column
+    /// the row beside it, at the top of the content. In a fence that is opening: where that row
+    /// is once it is open.
     pub fn title_row_rect(&self) -> RECT {
         let mut r = self.window.window_rect();
         if let Some(v) = self.view.borrow().as_ref() {
             r.top += v.row_top_px();
             r.bottom = r.top + v.title_h_px();
+            if let Some((w, align)) = v.width_target_px().filter(|_| !v.roll_target()) {
+                if align == HorizontalAnchor::Right {
+                    r.left = r.right - w;
+                } else {
+                    r.right = r.left + w;
+                }
+            }
+            if v.tabs_on_rail() && !v.roll_target() {
+                r.left += v.content_x;
+            }
         }
         r
     }

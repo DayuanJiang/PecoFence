@@ -226,6 +226,7 @@ impl Paint {
 windows_core::link!("user32.dll" "system" fn GetDC(hwnd: *mut core::ffi::c_void) -> HDC);
 windows_core::link!("user32.dll" "system" fn ReleaseDC(hwnd: *mut core::ffi::c_void, hdc: HDC) -> i32);
 windows_core::link!("gdi32.dll" "system" fn GetPixel(hdc: HDC, x: i32, y: i32) -> u32);
+windows_core::link!("gdi32.dll" "system" fn StretchBlt(to: HDC, x: i32, y: i32, w: i32, h: i32, from: HDC, from_x: i32, from_y: i32, from_w: i32, from_h: i32, rop: u32) -> windows_core::BOOL);
 
 /// A copy of a part of the screen as it shows now: the field of a plugin's text box, which
 /// its editor opens over and takes its ground from.
@@ -260,6 +261,27 @@ impl ScreenCopy {
             ReleaseDC(core::ptr::null_mut(), screen);
             made.then_some(Self { dc, bitmap, w, h })
         }
+    }
+
+    /// `take` for a place whose icons are about to move away: what shows `gap` px beside `r`
+    /// now stands for it, the left side's pixels in its left half, the right side's in the other.
+    pub fn take_beside(r: RECT, gap: i32) -> Option<Self> {
+        let copy = Self::take(r)?;
+        let half = copy.w / 2;
+        // SAFETY: plain GDI calls on our memory DC and the screen's, which is released here.
+        unsafe {
+            let screen = GetDC(core::ptr::null_mut());
+            for (to, w, from) in [
+                (0, half, r.left - gap),
+                (half, copy.w - half, r.right + gap - 1),
+            ] {
+                let _ = StretchBlt(
+                    copy.dc, to, 0, w, copy.h, screen, from, r.top, 1, copy.h, SRCCOPY,
+                );
+            }
+            ReleaseDC(core::ptr::null_mut(), screen);
+        }
+        Some(copy)
     }
 
     /// The mean colour (COLORREF) of the pixels `inset` px inside the left and the right

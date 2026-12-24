@@ -485,11 +485,12 @@ impl FenceViewState {
         Some(TitleDeco::rail_up_box(row))
     }
 
-    /// Is the client-pixel point in the title row (the left tab column beside one)? Its
-    /// caption and its controls (tabs, the chevron box) are one row for the hover.
+    /// Is the client-pixel point in the title row (the left tab column beside one, and the row
+    /// 筛选 takes there)? Its caption and its controls (tabs, the chevron box) are one row for
+    /// the hover.
     pub(super) fn title_row_at(&self, x_px: i32, y_px: i32) -> bool {
         if self.tabs_on_rail() {
-            x_px >= 0 && x_px < self.content_x
+            x_px >= 0 && (x_px < self.content_x || (0..self.content_y).contains(&y_px))
         } else {
             // The row's own y: it can stand at the bottom (`title_below`).
             let y = self.row_y(y_px);
@@ -497,19 +498,23 @@ impl FenceViewState {
         }
     }
 
-    /// The filter tag of a single title (筛选), as drawn.
+    /// The filter tag (筛选) of the fence shown, as drawn.
     fn filter_tag_ref(&self) -> Option<(&str, &str, &str)> {
         self.filter_tag
             .as_ref()
             .map(|(k, t, c)| (k.as_str(), t.as_str(), c.as_str()))
     }
 
-    /// What of the filter tag a single title shows, as drawn (None: no tag, or not even its
-    /// magnifier and × fit).
+    /// What of the filter tag a single title shows, or the row beside a left tab column, as
+    /// drawn (None: no tag, or not even its magnifier and × fit).
     pub(super) fn filter_tag_fit(&self) -> Option<pecofence_render::fence_chrome::TagFit> {
         let tag = self.filter_tag_ref()?;
-        if self.title_row_strip() || self.tabs_on_rail() || self.bare() {
+        if self.title_row_strip() || self.bare() || self.column_collapsed {
             return None;
+        }
+        if self.tabs_on_rail() {
+            let width = self.chrome_panel.size_px().0 as f32 / self.scale();
+            return (self.chrome).rail_tag_fit(width, self.rail_w(), self.theme.title_height, tag);
         }
         // As drawn: before the view button's place and a locked fence's lock glyph's slot.
         let width = self.row_w_px() as f32 / self.scale() - self.laid_deco().end_w();
@@ -521,7 +526,7 @@ impl FenceViewState {
         )
     }
 
-    /// The filter tag's box (DIPs) when a single title shows one.
+    /// The filter tag's box (DIPs) when one shows.
     fn filter_tag_box(&self) -> Option<Rect> {
         self.filter_tag_fit().map(|f| f.rect)
     }
@@ -552,7 +557,7 @@ impl FenceViewState {
         }
     }
 
-    /// Is the client-pixel point on the × of the filter tag (筛选, a single title)?
+    /// Is the client-pixel point on the × of the filter tag (筛选)?
     pub(super) fn filter_tag_clear_at(&self, x_px: i32, y_px: i32) -> bool {
         if self.row_gone() {
             return false;
@@ -1057,7 +1062,10 @@ impl FenceViewState {
             + layout
                 .content_height()
                 .max(layout.top_pad() * 2.0 + layout.row_step());
-        self.open_head_px() + (content * self.scale()).ceil() as i32 + FIT_SLACK_PX
+        self.open_head_px()
+            + self.filter_head_px()
+            + (content * self.scale()).ceil() as i32
+            + FIT_SLACK_PX
     }
 
     /// Window height (device px) that shows every row of the left tab column, the free strip

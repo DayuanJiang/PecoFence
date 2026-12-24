@@ -1945,6 +1945,8 @@ impl App {
                 if let Some(w) = self.fences.get(&host) {
                     w.sync_tab_bar();
                 }
+                // The column has a row for the tag of a filter, the strip has none.
+                self.sync_filter_view(self.state.active_tab_of(host));
                 self.apply_auto_height(host);
             }
         }
