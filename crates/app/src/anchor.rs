@@ -97,7 +97,9 @@ const WALLPAPER_LAYER_SETTLE: Duration = Duration::from_millis(150);
 /// How long Explorer has to show the layer after it was asked, before the log says it did not.
 const WALLPAPER_LAYER_ANSWER: Duration = Duration::from_secs(3);
 /// Retries of a failed "hide desktop icons" request (logon: Explorer's desktop not ready yet),
-/// one per TIMER_ANCHOR_CHECK tick (~30 s at the 2 s cadence) before giving up.
+/// one per TIMER_ANCHOR_CHECK tick (~30 s at the 2 s cadence) before giving up. Ticks on which
+/// Explorer has yet to answer a toggle are no retries: it was busy for over a minute with
+/// 1,400 new files, and the icons stayed beside the fences until the next start.
 const HIDE_ICONS_MAX_ATTEMPTS: u32 = 15;
 /// How long startup and the retries wait for Explorer to hide or show the icons. It needs
 /// about 0.3 s for 1400 icons when idle, 20 s right after sign-in: the toggle goes on without
@@ -2653,7 +2655,10 @@ impl DesktopAnchor {
         }
         // A hide that failed at startup (desktop not ready) is retried on every tick, not only
         // when the z-order is off, so the setting converges with reality without a toggle.
-        if self.icons.pending && self.icons.pending_attempts < HIDE_ICONS_MAX_ATTEMPTS {
+        if self.icons.pending
+            && self.icons.pending_attempts < HIDE_ICONS_MAX_ATTEMPTS
+            && shell_icons::toggle_out().is_none()
+        {
             self.icons.pending_attempts += 1;
             if self.hide_desktop_icons() {
                 tracing::info!(

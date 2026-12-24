@@ -147,6 +147,7 @@ foreign-dialog     2   manual release fb379-foreign-dialog.ps1
 store-admin        2   manual release fb380-store-admin.ps1           --extra packaging/msix --devmode --var Pack=1
 store-admin-portable 2 manual release fb380-store-admin.ps1
 explorer-quit      2   ec2    release explorer-busy.ps1              --var Part=quit
+explorer-late      2   ec2    release explorer-busy.ps1              --var Part=late
 explorer-icons     3   ec2    release explorer-busy.ps1              --var Part=icons
 # Round 2026-12-08: Windows' icons shown: a press on the desktop, a rectangle's release and a double-click each asked Explorer on the UI thread (up to 200 ms each while its desktop thread was busy); with Explorer at rest, slow and stopped the UI thread's longest message stays under 60 ms, the buttons come and the fences hide when Explorer answers (5 of 19 checks fail on the program before).
 explorer-select    2   ec2    release explorer-busy.ps1              --var Part=select
