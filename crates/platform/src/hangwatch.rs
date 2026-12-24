@@ -227,9 +227,20 @@ thread_local! {
 /// long (17 of 68 closes after touch input).
 pub fn part_at_press(host: HWND) {
     press_hook_off();
-    PARTED.set((host, false));
+    // (Still apart when another window of the browser was closed before this one.)
+    PARTED.set((host, PARTED.get().1));
     // SAFETY: a low-level hook needs no module handle.
     PRESS_HOOK.set(unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(part_proc), None, 0) });
+}
+
+/// The same before this thread takes the keyboard for a window of its own without a press (Peek
+/// from the command line). Nothing while the browser answers.
+pub fn part_now() {
+    let (host, parted) = PARTED.get();
+    if !parted && !PRESS_HOOK.get().0.is_null() {
+        PARTED.set((host, true));
+        join_input(host, false);
+    }
 }
 
 pub fn press_hook_off() {
@@ -249,10 +260,8 @@ unsafe extern "system" fn part_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         WM_MBUTTONDOWN,
         WM_XBUTTONDOWN,
     ];
-    let (host, parted) = PARTED.get();
-    if code >= 0 && !parted && down.contains(&(wparam.0 as _)) {
-        PARTED.set((host, true));
-        join_input(host, false);
+    if code >= 0 && down.contains(&(wparam.0 as _)) {
+        part_now();
     }
     // SAFETY: passes the event on unchanged.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -260,10 +269,11 @@ unsafe extern "system" fn part_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
 
 /// Joins the input again that a press took apart for `host`: keys do not reach the page without.
 /// `by` is the window it is joined with: `host` itself, or, when that one is gone, another one
-/// of the same browser.
+/// of the same browser. A window that is used again joins it whichever of the two was closed last.
 pub fn join_again(host: HWND, by: HWND) {
     press_hook_off();
-    if PARTED.get() == (host, true) {
+    let (last, parted) = PARTED.get();
+    if parted && (last == host || host == by) {
         PARTED.set((HWND(std::ptr::null_mut()), false));
         join_input(by, true);
     }

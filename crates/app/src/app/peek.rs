@@ -449,6 +449,7 @@ impl App {
             return;
         }
         self.note_search_dialog();
+        pecofence_platform::hangwatch::part_now();
         // The desktop or a fence has the keyboard now: it gets it back when the user closes
         // the Peek (`end_peek`).
         let front = desktop::foreground_window();
