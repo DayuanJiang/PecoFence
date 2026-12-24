@@ -75,6 +75,7 @@ pub mod dpapi;
 pub mod dragdrop;
 pub mod dwm;
 pub mod edit;
+pub mod event;
 pub mod everything;
 pub mod filedialog;
 pub mod fileinfo;

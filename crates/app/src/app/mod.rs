@@ -4,11 +4,11 @@ use crate::anchor::{self, AnchorCell, DesktopAnchor, ShowDesktopBehavior, ZMode}
 use crate::commands::{
     Command, CommandQueue, TransferMode, WM_APP_AFTER_SAVE, WM_APP_COMMAND, WM_APP_DEVICE_AHEAD,
     WM_APP_DIALOG_OFFER, WM_APP_EVERYTHING_SETUP, WM_APP_FRAME, WM_APP_FS_CHANGED,
-    WM_APP_ICONS_SELECTED, WM_APP_LIVE_WALLPAPER, WM_APP_NAME_BOX_SHOWN, WM_APP_NAMES_LISTED,
-    WM_APP_PEEK_FOCUSED, WM_APP_PREWARM_DONE, WM_APP_SAVE_FAILED, WM_APP_SAVE_WRITTEN,
-    WM_APP_SCRIPT_DONE, WM_APP_SHELL_CHANGED, WM_APP_SHELL_HOST, WM_APP_SMART_FS,
-    WM_APP_SMART_READ, WM_APP_STARTUP_BACKDROPS, WM_APP_STARTUP_TASK, WM_APP_THEMES_CHANGED,
-    WM_APP_TRAY, WM_APP_WALLPAPER, WM_APP_WALLPAPER_READ,
+    WM_APP_ICONS_SELECTED, WM_APP_LIVE_WALLPAPER, WM_APP_NAME_BOX_SHOWN, WM_APP_NAME_DRAWN,
+    WM_APP_NAMES_LISTED, WM_APP_PEEK_FOCUSED, WM_APP_PREWARM_DONE, WM_APP_SAVE_FAILED,
+    WM_APP_SAVE_WRITTEN, WM_APP_SCRIPT_DONE, WM_APP_SHELL_CHANGED, WM_APP_SHELL_HOST,
+    WM_APP_SMART_FS, WM_APP_SMART_READ, WM_APP_STARTUP_BACKDROPS, WM_APP_STARTUP_TASK,
+    WM_APP_THEMES_CHANGED, WM_APP_TRAY, WM_APP_WALLPAPER, WM_APP_WALLPAPER_READ,
 };
 use crate::fence_window::{
     BackdropMode, BackdropSets, Behavior, FenceContext, FenceWindow, ItemView, SearchMarks, TabView,
@@ -1754,6 +1754,10 @@ impl App {
                         }
                         WM_APP_NAME_BOX_SHOWN => {
                             window::set_timer(hwnd, TIMER_NAME_BOX_SHOWN, 1);
+                            Some(0)
+                        }
+                        WM_APP_NAME_DRAWN => {
+                            crate::rename::close_leaving();
                             Some(0)
                         }
                         WM_APP_AFTER_SAVE => {
@@ -4974,6 +4978,7 @@ impl App {
                 if let Some(w) = self.window_for(fence) {
                     w.redraw();
                 }
+                crate::rename::close_when_drawn(&self.ctx.stack, self.control.hwnd());
                 self.roll_tip_after_name_box();
             }
             Command::FocusFence(fence) => {

@@ -125,6 +125,9 @@ pub const WM_APP_ICONS_SELECTED: u32 = msg::WM_APP + 51;
 pub const WM_APP_SCRIPT_PICTURE: u32 = msg::WM_APP + 50;
 /// To a docked fence that a hover opened: the pointer has gone on to another strip of its edge.
 pub const WM_APP_DOCK_HAND_OVER: u32 = msg::WM_APP + 53;
+/// A fence is on screen with the new name its name box gave it: the box can go
+/// (`rename::close_when_drawn`).
+pub const WM_APP_NAME_DRAWN: u32 = msg::WM_APP + 54;
 
 /// What a file drop does with the dropped paths (Explorer's Move / Copy / Create shortcut, the
 /// effect the drop target reported).

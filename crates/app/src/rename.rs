@@ -21,6 +21,44 @@ const PICKER_LEFT: u32 = msg::WM_APP + 1;
 thread_local! {
     static ACTIVE: RefCell<Option<RenameSession>> = const { RefCell::new(None) };
     static CLASS: RefCell<Option<WindowClass>> = const { RefCell::new(None) };
+    /// A fence's name box whose name was taken: it stays over the title until the fence is on
+    /// screen with the new name ([`close_when_drawn`]). Taken off when it closed, it uncovered
+    /// the old name for a frame: Windows takes a window off the screen sooner than it shows
+    /// what the fence draws at the same moment.
+    static LEAVING: RefCell<Option<(edit::EditControl, Window)>> = const { RefCell::new(None) };
+}
+
+/// The name box that has given its fence a new name goes once its fence, just drawn with that
+/// name, is on screen.
+pub fn close_when_drawn(stack: &pecofence_render::RenderStack, control: HWND) {
+    if LEAVING.with(|l| l.borrow().is_none()) {
+        return;
+    }
+    let control = control.0 as isize;
+    let waits = stack.when_on_screen(move || {
+        window::post_message(
+            HWND(control as *mut core::ffi::c_void),
+            crate::commands::WM_APP_NAME_DRAWN,
+            0,
+            0,
+        );
+    });
+    if !waits {
+        close_leaving();
+    }
+}
+
+/// `hwnd` is the name box that waits for its fence to show the new name: nothing that keeps
+/// the keyboard from the fence under it.
+pub fn is_leaving(hwnd: HWND) -> bool {
+    LEAVING.with(|l| (l.borrow().as_ref()).is_some_and(|(_, window)| window.hwnd() == hwnd))
+}
+
+/// Takes the name box that waits in [`LEAVING`] off the screen.
+pub fn close_leaving() {
+    // Out of the cell first: the window's end sends messages.
+    let left = LEAVING.try_with(|l| l.borrow_mut().take()).ok().flatten();
+    drop(left);
 }
 
 /// What the popup renames.
@@ -996,9 +1034,13 @@ fn begin_rename_at(
                     tell_typed();
                     Some(0)
                 }
-                edit::WM_CTLCOLOREDIT_MSG => {
-                    ACTIVE.with(|a| a.borrow().as_ref().map(|s| s.edit.ctl_color(wparam)))
-                }
+                edit::WM_CTLCOLOREDIT_MSG => ACTIVE
+                    .with(|a| a.borrow().as_ref().map(|s| s.edit.ctl_color(wparam)))
+                    .or_else(|| {
+                        LEAVING.with(|l| {
+                            (l.try_borrow().ok()?.as_ref()).map(|(e, _)| e.ctl_color(wparam))
+                        })
+                    }),
                 msg::WM_ERASEBKGND if framed => Some(1),
                 msg::WM_PAINT if framed => {
                     paint_item_box(hwnd, dark, dpi);
@@ -1452,6 +1494,11 @@ pub fn end_active(commit: bool) {
                     "item name box closed"
                 );
             }
+        }
+        if commit && matches!(s.target, RenameTarget::Fence(_)) {
+            close_leaving();
+            let _ = LEAVING.try_with(|l| *l.borrow_mut() = Some((s.edit, s.window)));
+            return;
         }
         drop(s.edit);
         drop(s.window);

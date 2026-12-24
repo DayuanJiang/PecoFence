@@ -1166,6 +1166,7 @@ impl App {
         if !hidden && crate::rename::active_target().is_some() {
             tracing::debug!(reason, "the fences hide: the open name box ends first");
             crate::rename::end_active(true);
+            crate::rename::close_leaving();
         }
     }
 
@@ -1635,7 +1636,7 @@ impl App {
         // back went to Windows' desktop.
         let over = window_over_title(w);
         let leaving = self.dying.iter().any(|d| d.hwnd() == over);
-        if over != w.hwnd() && !leaving {
+        if over != w.hwnd() && !leaving && !crate::rename::is_leaving(over) {
             tracing::debug!(%fence, why, "keyboard stays: another window covers the fence");
             return;
         }

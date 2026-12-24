@@ -379,6 +379,8 @@ polish-undo-E      1   ec2    release polish-undo.ps1                --var Part=
 # Delete and Ctrl+Z on the desktop and in a fence after 新建 in the desktop's own menu, once the desktop icons were shown again (Explorer lost track of the new file's name edit; fails on 0.5.6). Explorer is started again at every case.
 undo-after-new     7   ec2    release undo-after-new.ps1
 polish-rename      1   ec2    release polish-rename.ps1
+# What stands on the screen for a single frame while something changes: a fence's old name after its name box, a menu as its frame alone, the settings of 栅栏 empty beside the list. Every picture of the screen is looked at.
+first-pictures     5   ec2    debug   first-pictures.ps1
 # 「新建栅栏」 in the desktop's own right-click menu (feedback #359): a portable copy without a test instance's name.
 desktop-menu-fence 1   ec2    release desktop-menu-new-fence.ps1
 desktop-menu-fence-150 3 resize release free-placement.ps1           --part A --steps desktop-menu-new-fence.ps1 --var Scale=150
