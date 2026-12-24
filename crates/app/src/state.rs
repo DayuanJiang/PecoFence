@@ -1917,7 +1917,7 @@ impl AppState {
     /// file reports no time at all.
     fn idle_days(mtime: i64, last_opened: Option<i64>, now: i64) -> Option<u32> {
         let last = mtime.max(last_opened.unwrap_or(0));
-        (last > 0).then(|| ((now - last).max(0) / 86_400) as u32)
+        (last > 0).then_some(((now - last).max(0) / 86_400) as u32)
     }
 
     fn facts_at(

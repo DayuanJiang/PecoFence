@@ -2119,6 +2119,29 @@ pub(super) fn rolled_caption_of(
     }
 }
 
+/// What a fence keeps of its redraws that failed with an error that is no device loss: how
+/// many, and which kinds the log already has. A kind is the part (the content, else the
+/// chrome) with the error's code: a draw that fails once fails at every frame, so each kind
+/// is written once per fence.
+#[derive(Default)]
+pub(super) struct RedrawFailures {
+    pub(super) failed: u32,
+    said: Vec<(bool, i32)>,
+}
+
+impl RedrawFailures {
+    /// A redraw of the content (else of the chrome) failed with `code`. The failed redraws
+    /// so far when this kind is the first of its kind here and a log line is due.
+    pub(super) fn note(&mut self, content: bool, code: i32) -> Option<u32> {
+        self.failed = self.failed.saturating_add(1);
+        if self.said.contains(&(content, code)) {
+            return None;
+        }
+        self.said.push((content, code));
+        Some(self.failed)
+    }
+}
+
 #[cfg(test)]
 mod gap_tests {
     use super::*;
@@ -2157,28 +2180,5 @@ mod gap_tests {
         );
         assert_eq!(nth_not_in(&[0, 1], 0), 2);
         assert_eq!(nth_not_in(&[3], 5), 6);
-    }
-}
-
-/// What a fence keeps of its redraws that failed with an error that is no device loss: how
-/// many, and which kinds the log already has. A kind is the part (the content, else the
-/// chrome) with the error's code: a draw that fails once fails at every frame, so each kind
-/// is written once per fence.
-#[derive(Default)]
-pub(super) struct RedrawFailures {
-    pub(super) failed: u32,
-    said: Vec<(bool, i32)>,
-}
-
-impl RedrawFailures {
-    /// A redraw of the content (else of the chrome) failed with `code`. The failed redraws
-    /// so far when this kind is the first of its kind here and a log line is due.
-    pub(super) fn note(&mut self, content: bool, code: i32) -> Option<u32> {
-        self.failed = self.failed.saturating_add(1);
-        if self.said.contains(&(content, code)) {
-            return None;
-        }
-        self.said.push((content, code));
-        Some(self.failed)
     }
 }
