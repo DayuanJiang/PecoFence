@@ -2,7 +2,7 @@
 # Its disk is filled from the image as it is read, about 65 MB/s, so the first start of every
 # program is slow there and timing checks fail. This reads the programs' files ahead, 8 files at
 # a time: about 16 GB in 4 minutes.
-$dirs = 'C:\Program Files', 'C:\Program Files (x86)', 'C:\Windows\System32', 'C:\Windows\SysWOW64', 'C:\Windows\SystemApps',
+$dirs = 'C:\Program Files', 'C:\Program Files (x86)', 'C:\Windows\System32', 'C:\Windows\SysWOW64', 'C:\Windows\SystemResources', 'C:\Windows\SystemApps',
   'C:\Windows\Microsoft.NET', 'C:\Windows\assembly', 'C:\Windows\Fonts', 'C:\Users\pf', 'C:\pf'
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $files = @($dirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File -Force -ErrorAction SilentlyContinue } | Where-Object { $_.Length -gt 0 })
