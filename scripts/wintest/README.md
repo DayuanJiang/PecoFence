@@ -490,6 +490,12 @@ check, the UI thread's answer within 300 ms (two lines of 502 in the whole suite
   that was current once and stood, up or stopped, over an update day is refused from the fourth day
   after it until `box.sh patch <name>` ran ("its Windows has the updates of ..., before Microsoft's
   update day of ...").
+- What fails on a new Server 2022 box (`box.sh create` with its image) without a fault of the program:
+  for an hour after pf's first sign-in Windows accepts no notifications (`SHQueryUserNotificationState`
+  answers 6, quiet time), so no rating or update card comes (`cards-rating`, `card-ink`). The what's-new
+  card offers the Windows 11 menus and never shows there (`cards-whats-new`, the part W of `card-ink`,
+  three checks of `cards-rating`). `owner-notices` needs Everything installed and Windows 11's registry
+  entry for the notices.
 
 Private settings live outside the repo in `~/.config/pecofence-wintest/`: `config.sh` (pf's
 password on the boxes `WINTEST_PF_PASSWORD` and in the Hyper-V guests `WINTEST_HV_PASSWORD`, AMI,
