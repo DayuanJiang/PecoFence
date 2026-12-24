@@ -75,6 +75,8 @@ function PushPair() {
   # Nothing but the four values may leave this function: what a step prints would join them.
   PfFresh | Out-Null
   ClearFences | Out-Null
+  # 普通: the steps look at a fence on its way, and it is there for twice as long as with 快, the default.
+  Pf settings set rollUp.rollSpeed normal | Out-Null
   Pf fence create --title '会卷起来的栅栏' --rect '520,80,440,320' | Out-Null
   Start-Sleep -Milliseconds 1500
   Pf fence roll '会卷起来的栅栏' | Out-Null

@@ -69,6 +69,8 @@ function Fresh() {
   PfFresh | Out-Null
   ClearFences | Out-Null
   Pf settings set rollUp.compactRolled true | Out-Null
+  # 普通: the steps look at a fence on its way, and it is there for twice as long as with 快, the default.
+  Pf settings set rollUp.rollSpeed normal | Out-Null
   Start-Sleep -Milliseconds 400
 }
 

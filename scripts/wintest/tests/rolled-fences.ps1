@@ -210,6 +210,8 @@ if ($Part -match 'C') {
 
 if ($Part -match 'D') {
   # ---- U21 / C13b / C3: clicks and saves while a roll is in flight.
+  # 普通: the steps look at a fence on its way, and it is there for twice as long as with 快, the default.
+  Pf settings set rollUp.rollSpeed normal | Out-Null
   Pf fence create --title Anim --rect '400,200,300,250' | Out-Null
   Pf item move "$PfDesk\rg-5.txt" "$PfDesk\rg-6.txt" --to Anim | Out-Null
   Start-Sleep -Seconds 1

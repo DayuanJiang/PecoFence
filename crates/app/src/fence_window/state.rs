@@ -903,8 +903,8 @@ pub struct FenceViewState {
     /// Roll progress 0 (expanded) ..= 1 (rolled), phase-locked with the roll's height tween
     /// (same duration and curve): the chevron rotates with it instead of flipping at the end.
     pub(super) roll_t: Tween,
-    /// 1 while the fence is open only by a hover expansion, back to 0 over 167 ms when a click
-    /// keeps it open: the chevron keeps the rolled glyph meanwhile (`TitleState::peek`).
+    /// 1 while the fence is open only by a hover expansion, back to 0 in the time of a roll-up
+    /// when a click keeps it open: the chevron keeps the rolled glyph meanwhile (`TitleState::peek`).
     pub(super) peek_t: Tween,
     /// Auto-height settle (250 ms point-to-point): the bottom edge glides to the fitting
     /// height. Separate from `roll_anim` so it never blocks hover-peek or the chevron.
@@ -1280,6 +1280,13 @@ impl FenceViewState {
         } else {
             Duration::ZERO
         }
+    }
+
+    /// A roll is seen on its way: not with 展开动画快慢 at 瞬间, which switches Windows' animations
+    /// off for the roll alone.
+    pub(super) fn roll_animates(&self) -> bool {
+        self.motion.enabled()
+            && self.behavior.roll_speed.get() != pecofence_core::RollSpeed::Instant
     }
 
     /// 像桌面一样排列: drawn like the Windows desktop (no title row, plate, rim or edges).
