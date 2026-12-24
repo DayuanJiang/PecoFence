@@ -595,6 +595,18 @@ impl EditControl {
         }
     }
 
+    /// The control and the window around it stay on the screen, and the mouse goes through both:
+    /// the window at the point is the one under them. (Switched off with `EnableWindow` they
+    /// would still be found there, and a click would be lost.)
+    pub fn let_through(&self) {
+        // SAFETY: plain FFI calls on our control and its parent; the subclass goes with them.
+        unsafe {
+            for hwnd in [self.hwnd, GetParent(self.hwnd)] {
+                let _ = SetWindowSubclass(hwnd, Some(through_proc), 0, 0);
+            }
+        }
+    }
+
     /// Handles `WM_CTLCOLOREDIT` for the parent: sets colours and returns the brush.
     pub fn ctl_color(&self, hdc_wparam: usize) -> isize {
         // SAFETY: wParam is the control's HDC for this message.
@@ -815,6 +827,22 @@ fn count_word_arriving(hwnd: HWND, msg: u32, wparam: WPARAM) {
         // control hears of it, and then it comes between the word and its characters.
         WORD_ARRIVING.set((0, 0));
     }
+}
+
+/// [`EditControl::let_through`].
+unsafe extern "system" fn through_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _refdata: usize,
+) -> LRESULT {
+    if msg == crate::msg::WM_NCHITTEST {
+        return LRESULT(crate::msg::HTTRANSPARENT);
+    }
+    // SAFETY: the next handler in the subclass chain gets the message unchanged.
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
 /// [`EditControl::notify_changes`]: after a message that can change what the control holds

@@ -48,12 +48,6 @@ pub fn close_when_drawn(stack: &pecofence_render::RenderStack, control: HWND) {
     }
 }
 
-/// `hwnd` is the name box that waits for its fence to show the new name: nothing that keeps
-/// the keyboard from the fence under it.
-pub fn is_leaving(hwnd: HWND) -> bool {
-    LEAVING.with(|l| (l.borrow().as_ref()).is_some_and(|(_, window)| window.hwnd() == hwnd))
-}
-
 /// Takes the name box that waits in [`LEAVING`] off the screen.
 pub fn close_leaving() {
     // Out of the cell first: the window's end sends messages.
@@ -1502,6 +1496,9 @@ pub fn end_active(commit: bool) {
         }
         if commit && matches!(s.target, RenameTarget::Fence(_)) {
             close_leaving();
+            // A click goes to what lies under it: the fence, or a program over the fence, which
+            // then keeps the keyboard (`App::give_keyboard`).
+            s.edit.let_through();
             let _ = LEAVING.try_with(|l| *l.borrow_mut() = Some((s.edit, s.window)));
             return;
         }

@@ -1639,7 +1639,7 @@ impl App {
         // back went to Windows' desktop.
         let over = window_over_title(w);
         let leaving = self.dying.iter().any(|d| d.hwnd() == over);
-        if over != w.hwnd() && !leaving && !crate::rename::is_leaving(over) {
+        if over != w.hwnd() && !leaving {
             tracing::debug!(%fence, why, "keyboard stays: another window covers the fence");
             return;
         }
