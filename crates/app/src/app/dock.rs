@@ -43,9 +43,14 @@ impl App {
             if strip || w.rolling() {
                 self.set_roll(id, false);
                 self.docking.insert(id);
-                // The layout has it at once where it lands.
+                // The layout has it at once where it comes to rest: beside the edge, or where it
+                // finds room from there (`dock_arrived`).
+                let spot = self.free_spot(id);
                 if let Some(w) = self.fences.get(&id) {
-                    let (r, h) = (w.resting_rect(), w.expanded_height_px());
+                    let (r, h) = (
+                        spot.unwrap_or_else(|| w.resting_rect()),
+                        w.expanded_height_px(),
+                    );
                     self.state.set_fence_bounds(id, r, false, h, false, false);
                 }
                 return;
@@ -108,6 +113,8 @@ impl App {
             tracing::info!(%id, dock = ?f.dock, "docking ends at once: the next change of the fence is here");
             self.put_dock(id, f.dock);
             self.place_from_state(&f);
+            // (Nothing at the edge waits for the pointer any more when it is no longer docked.)
+            self.arrange_strips();
         }
     }
 
