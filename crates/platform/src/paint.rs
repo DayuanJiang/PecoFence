@@ -341,8 +341,9 @@ impl ScreenCopy {
         let line_color = line.map_or(fill, |l| l.1);
         paint(part(r, 0, w - r, h), border);
         paint(part(0, r, w, h - r), border);
-        paint(part(r, 1, w - r, h - 1), fill);
-        paint(part(1, r, w - 1, h - r), fill);
+        let inner = r.max(1);
+        paint(part(inner, 1, w - inner, h - 1), fill);
+        paint(part(1, inner, w - 1, h - inner), fill);
         paint(part(r, line_top, w - r, h), line_color);
         let mut rows = vec![part(0, r, w, h - r)];
         for y in 0..r {
