@@ -2696,6 +2696,7 @@ impl App {
         if a == host || self.state.host_of(a) == host {
             return Ok(mutation(false, None, extra(self)?));
         }
+        self.end_docking(host);
         let Some(w) = self.fences.get(&host) else {
             return Err(IpcError::internal("the target fence has no window"));
         };

@@ -282,12 +282,19 @@ impl App {
             return;
         }
         let r = w.resting_rect();
+        if let Some(spot) = self.free_spot(id) {
+            self.relocate(id, r, spot, true);
+        }
+    }
+
+    /// The free spot [`Self::move_out_of_overlap`] moves host `id` to; None: it stays.
+    pub(super) fn free_spot(&self, id: FenceId) -> Option<RECT> {
+        let w = self.fences.get(&id)?;
+        let r = w.resting_rect();
         let hang = w.open_hang_px();
         let gap = self.gap_px(w.hwnd());
         let others = self.resting_fence_rects(id);
-        let Some(wa) = self.work_area_at((r.left + r.right) / 2, (r.top + r.bottom) / 2) else {
-            return;
-        };
+        let wa = self.work_area_at((r.left + r.right) / 2, (r.top + r.bottom) / 2)?;
         let work = RECT {
             left: wa.left,
             top: wa.top,
@@ -316,10 +323,10 @@ impl App {
             if off_screen {
                 tracing::info!(%id, rect = ?(r.left, r.top, r.right, r.bottom), ?hang, "dropped fence off the screen stays: no spot");
             }
-            return;
+            return None;
         };
         tracing::info!(%id, off_screen, ?hang, from = ?(r.left, r.top), to = ?(spot.left, spot.top), "fence moved out of an overlap");
-        self.relocate(id, r, spot, true);
+        Some(spot)
     }
 
     /// Pulls overlapping fences apart ([`clearance::pull_apart`]): any fence with `all` (at
