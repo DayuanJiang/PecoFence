@@ -243,6 +243,16 @@ pub(super) fn live_menu_changes() {
     });
 }
 
+/// `items` with `lead` first and the others in their order: Windows builds its part of a menu for
+/// the first file it is given.
+fn lead_first(items: &[ItemId], lead: Option<ItemId>) -> Vec<ItemId> {
+    let mut ordered = items.to_vec();
+    if let Some(at) = lead.and_then(|l| ordered.iter().position(|id| *id == l)) {
+        ordered[..=at].rotate_right(1);
+    }
+    ordered
+}
+
 /// Says how long an icon's menu took from its command to the screen (`built`: the part
 /// until it was built). Times only: 0.5.4 also named the modules the wait was in, from a
 /// thread that looked at this thread's call stack every 4 ms. Those looks read the function
@@ -821,6 +831,16 @@ impl App {
         }
     }
 
+    /// The right button went down on `items` (`lead`: the one under the pointer) at the screen
+    /// point `at`: the helper builds Windows' part of their menu while the button is held.
+    pub(super) fn item_menu_pressed(&self, items: &[ItemId], lead: ItemId, at: (i32, i32)) {
+        let paths = self.shell_paths_of(&lead_first(items, Some(lead)));
+        let extended = window::key_down(msg::VK_SHIFT);
+        let range = (CMD_SHELL_FIRST, CMD_SHELL_LAST);
+        let mut host = self.shell_host.borrow_mut();
+        host.ask_early(&paths, extended, range, at);
+    }
+
     pub(super) fn show_item_menu(
         &mut self,
         fence: FenceId,
@@ -1165,14 +1185,11 @@ impl App {
         // menu first: Windows and the menu extensions work out where their entries go from
         // the top of the menu, and filled in below ours some landed in another group (编辑
         // under 发送到, 还原以前的版本 first). Ours go in above it afterwards.
-        let mut ordered = items.to_vec();
-        if let Some(at) = lead.and_then(|l| ordered.iter().position(|id| *id == l))
-            && at > 0
-        {
-            ordered[..=at].rotate_right(1);
+        let ordered = lead_first(items, lead);
+        if ordered[..] != *items {
             tracing::info!(
                 items = items.len(),
-                was_at = at,
+                was_at = items.iter().position(|id| *id == ordered[0]),
                 "item menu: Windows' part is built for the item under the pointer"
             );
         }

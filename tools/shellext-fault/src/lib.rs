@@ -72,7 +72,9 @@
 //! (dllhost.exe). Its row is `PF command test`; every question for its state is a line
 //! `CommandState` in calls.log, a click on the row a line `CommandInvoke`. Only a packaged
 //! command is asked without leave to be slow: one under a `shell\<verb>` key with
-//! `ExplorerCommandHandler` is asked with leave whatever the menu's flags.
+//! `ExplorerCommandHandler` is asked with leave whatever the menu's flags. The class answers
+//! to every other first group ({xxxxxxxx-51B6-4E0C-9C55-70F5C0F3A167}), so that the steps can
+//! register several such programs, each with a process of its own.
 
 #![allow(non_snake_case, clippy::missing_safety_doc)]
 
@@ -1197,7 +1199,8 @@ pub unsafe extern "system" fn DllGetClassObject(
 ) -> Hresult {
     // SAFETY: COM hands valid pointers.
     unsafe {
-        if *clsid == CLSID_COMMAND {
+        let command = Guid(CLSID_COMMAND.0, (*clsid).1, (*clsid).2, (*clsid).3);
+        if *clsid != CLSID_FAULT && command == CLSID_COMMAND {
             log("DllGetClassObject", "the menu command");
             return command_factory_query(std::ptr::null_mut(), iid, out);
         }

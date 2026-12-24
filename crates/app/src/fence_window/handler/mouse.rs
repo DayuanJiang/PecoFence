@@ -1263,9 +1263,28 @@ pub(super) fn on_rbuttondown(
     }
     if window::get_capture() != hwnd {
         if let Some(v) = view.borrow_mut().as_mut() {
-            v.rbutton_press = Some((msg::lo_i16(lparam), msg::hi_i16(lparam)));
+            let (x, y) = (msg::lo_i16(lparam), msg::hi_i16(lparam));
+            v.rbutton_press = Some((x, y));
             v.tab_hover_quick = false;
             h.behavior.roll_quick.set(false);
+            // An icon: the helper builds its menu while the button is held. For the icons the
+            // release will show it for (`on_rbuttonup`): the selection, or this one.
+            let no_icon = v.header_band_hit(x, y) || v.tab_at(x, y).is_some();
+            if let Some(i) = v.hit_item(x, y).filter(|_| !no_icon) {
+                let lead = v.items[i].id;
+                let selected = v.selected.contains(&i);
+                let pt = window::cursor_pos();
+                queue.push(Command::ItemMenuPressed {
+                    items: if selected {
+                        v.selected_ids()
+                    } else {
+                        vec![lead]
+                    },
+                    lead,
+                    x: pt.x,
+                    y: pt.y,
+                });
+            }
         }
         // 允许栅栏重叠: the fence whose menu is asked for is the one in front, as after a
         // left press (its menu's 展开 would open it under another fence).

@@ -1296,6 +1296,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::EndNoteEdit
             | Command::EndPluginBox
             | Command::PluginBoxMenu { .. }
+            | Command::ItemMenuPressed { .. }
             | Command::CardKeysBack
             | Command::ClearFenceSelection
             | Command::PeekDragStarted
@@ -4951,6 +4952,9 @@ impl App {
             } => self.plugin_drag_ended(fence, row, dropped),
             Command::FenceMenu { fence, x, y } => self.show_fence_menu(fence, x, y),
             Command::HeaderMenu { fence, x, y } => self.show_header_menu(fence, x, y),
+            Command::ItemMenuPressed { items, lead, x, y } => {
+                self.item_menu_pressed(&items, lead, (x, y))
+            }
             Command::ItemMenu {
                 fence,
                 items,

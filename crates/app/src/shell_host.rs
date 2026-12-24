@@ -63,6 +63,11 @@ const DEATHS_WITHIN: Duration = Duration::from_secs(600);
 /// does not wait for that: this long after `done` the helper knows whether what the command
 /// started holds it (a copy, a window), and is asked. It builds, warm, or says that it is busy.
 const AFTER_DONE: Duration = Duration::from_millis(150);
+/// A menu asked for at the press of the right button is shown at the release this long after it
+/// at the most: a button held longer asks again, what the menu says may have changed.
+const EARLY_FOR: Duration = Duration::from_secs(3);
+/// A helper that has not answered it this long after the press hangs, or is close to it.
+const EARLY_HANGS: Duration = Duration::from_secs(1);
 /// The longest single wait of the UI thread on the answer; an answer ends it at once.
 const WAIT_STEP: Duration = Duration::from_millis(100);
 /// The log target of the lines a helper sends for the log. They are written by the helper's
@@ -245,6 +250,11 @@ impl Helper {
         }
     }
 
+    /// It has nothing to answer and nothing to run, and will not end.
+    fn free(&self) -> bool {
+        self.pending == 0 && self.command.is_none() && !self.retired && !self.killed
+    }
+
     /// Nothing was asked of it yet: the prewarm is for a helper like that.
     fn unasked(&self) -> bool {
         self.asked == "none" && !self.retired
@@ -276,6 +286,17 @@ impl Helper {
     }
 }
 
+/// A menu that was asked for at the press of the right button ([`ShellHost::ask_early`]), and
+/// its answer once it is there. The release shows it when it asks for the same menu.
+struct Early {
+    helper: u32,
+    id: u32,
+    paths: Vec<String>,
+    extended: bool,
+    asked: Instant,
+    answer: Option<Result<Line, Without>>,
+}
+
 /// What the threads of this module and the UI thread share.
 #[derive(Default)]
 pub(crate) struct State {
@@ -286,6 +307,8 @@ pub(crate) struct State {
     /// The request the UI thread waits for and its helper, and the answer once it is there.
     waiting: Option<(u32, u32)>,
     answer: Option<Result<Line, Without>>,
+    /// The menu asked for when the right button went down.
+    early: Option<Early>,
     /// The menu on screen, and its rows that changed since they were sent (submenu, rows).
     live: Option<MenuId>,
     changes: Vec<(u32, Vec<Entry>)>,
@@ -309,6 +332,47 @@ impl State {
 
     fn helper(&mut self, key: u32) -> Option<&mut Helper> {
         self.helpers.iter_mut().find(|h| h.key == key)
+    }
+
+    /// The menu asked for at the press, when it is the one the release asks for.
+    fn take_early(&mut self, paths: &[String], extended: bool) -> Option<Early> {
+        let early = self.early.take_if(|e| {
+            e.paths == paths && e.extended == extended && e.asked.elapsed() < EARLY_FOR
+        });
+        if early.is_none() {
+            self.drop_early();
+        }
+        early
+    }
+
+    /// No release takes the menu asked for at the press any more (the icon was dragged, the
+    /// button came up elsewhere): nothing of it is kept.
+    fn expire_early(&mut self) {
+        if (self.early.as_ref()).is_some_and(|e| e.asked.elapsed() >= EARLY_FOR) {
+            self.drop_early();
+        }
+    }
+
+    /// No release took the menu asked for at the press: its answer is dropped. A helper that is
+    /// still at it after [`EARLY_HANGS`] is as one that missed its deadline; before that the
+    /// next menu waits for it, since a new helper would load every extension again.
+    fn drop_early(&mut self) {
+        let Some(early) = self.early.take() else {
+            return;
+        };
+        let (helper, build) = (early.helper, early.id);
+        tracing::info!(
+            id = build,
+            answered = early.answer.is_some(),
+            "shell helper: a menu asked for when the button went down is not shown"
+        );
+        self.live.take_if(|m| *m == MenuId { helper, build });
+        if early.answer.is_none()
+            && early.asked.elapsed() >= EARLY_HANGS
+            && let Some(h) = self.helper(helper)
+        {
+            h.late = true;
+        }
     }
 
     /// The helper the next menu is asked from; a busy one is retired on the way.
@@ -477,7 +541,11 @@ impl State {
         };
         h.answered();
         let crashing = h.killed;
-        if waiting != Some(id) {
+        let early = self
+            .early
+            .as_mut()
+            .filter(|e| (e.helper, e.id) == (key, id));
+        if waiting != Some(id) && early.is_none() {
             let pid = h.pid;
             // A submenu's rows that missed the short wait, the menu still open: a change.
             if let Line::Expanded { entries, .. } = &line
@@ -509,11 +577,15 @@ impl State {
             });
             self.changes.clear();
         }
-        self.answer = Some(if crashing {
+        let answer = Some(if crashing {
             Err(Without::Ended)
         } else {
             Ok(line)
         });
+        match early {
+            Some(early) => early.answer = answer,
+            None => self.answer = answer,
+        }
         false
     }
 
@@ -557,6 +629,9 @@ impl State {
         }
         if self.waiting.is_some_and(|(_, k)| k == key) {
             self.answer = Some(Err(Without::Ended));
+        }
+        if let Some(early) = self.early.as_mut().filter(|e| e.helper == key) {
+            early.answer = Some(Err(Without::Ended));
         }
         if self.live.is_some_and(|m| m.helper == key) {
             self.live = None;
@@ -858,6 +933,7 @@ impl Shared {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     let mut state = self.lock();
+                    state.expire_early();
                     let Some(h) = state.helper(key) else { break };
                     let stuck = h.stuck(Instant::now());
                     if stuck || (h.pending > 0 && h.since.elapsed() >= BUSY_LIMIT && !h.killed) {
@@ -1046,7 +1122,6 @@ impl ShellHost {
         deadline: Instant,
         wait: Wait,
     ) -> Result<(u32, Line), Without> {
-        let asked = Instant::now();
         let id = state.id();
         let h = state.helper(key).ok_or(Without::Ended)?;
         h.asked(what);
@@ -1055,6 +1130,18 @@ impl ShellHost {
         }
         state.waiting = Some((id, key));
         state.answer = None;
+        self.wait_for(state, (id, key), deadline, wait)
+    }
+
+    /// Waits for the answer to request `id` of helper `key` until `deadline`.
+    fn wait_for<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, State>,
+        (id, key): (u32, u32),
+        deadline: Instant,
+        wait: Wait,
+    ) -> Result<(u32, Line), Without> {
+        let asked = Instant::now();
         loop {
             if let Some(answer) = state.answer.take() {
                 state.waiting = None;
@@ -1098,6 +1185,51 @@ impl ShellHost {
                 return Err(Without::Cancelled(by));
             }
         }
+    }
+
+    /// The right button went down on `paths`: the helper builds their menu while the button is
+    /// held, and [`ShellHost::build`] at the release takes it when it asks for the same one. The
+    /// first menu of a kind has the programs behind its entries to start (照片 and 画图 for a
+    /// picture, 0.2 s), and a click holds the button for about 0.1 s. Asked of a helper that is
+    /// free: none is started or given up for a press that may never be released here.
+    pub fn ask_early(
+        &mut self,
+        paths: &[PathBuf],
+        extended: bool,
+        (first, last): (u32, u32),
+        at: (i32, i32),
+    ) {
+        let mut state = self.shared.lock();
+        state.drop_early();
+        let on_screen = state.live.is_some() || state.waiting.is_some();
+        if state.off || state.mismatch || on_screen || paths.is_empty() {
+            return;
+        }
+        let (id, paths) = (state.id(), strings(paths));
+        let Some(h) = state.helpers.last_mut().filter(|h| h.free()) else {
+            return;
+        };
+        h.by = "ItemMenu";
+        h.asked("build");
+        let sent = h.send(&Request::Build {
+            id,
+            paths: paths.clone(),
+            extended,
+            first,
+            last,
+            at: Some(at),
+            dark: pecofence_platform::tray::dark_menus(),
+        });
+        let helper = h.key;
+        tracing::debug!(id, sent, "shell helper: a menu is asked for");
+        state.early = Some(Early {
+            helper,
+            id,
+            paths,
+            extended,
+            asked: Instant::now(),
+            answer: None,
+        });
     }
 
     /// Windows' entries for `paths` (the first is the item under the pointer) with command ids
@@ -1162,11 +1294,38 @@ impl ShellHost {
         deadline: Instant,
         wait: Wait,
     ) -> Built {
+        let mut state = self.shared.lock();
+        state.expanding = None;
+        if let Some(early) = state.take_early(&paths, extended) {
+            let (key, id, answered) = (early.helper, early.id, early.answer.is_some());
+            let held_ms = crate::share_log::millis(early.asked.elapsed());
+            let helper_ms = match &early.answer {
+                Some(Ok(Line::Built { ms, .. })) => Some(*ms),
+                _ => None,
+            };
+            tracing::info!(
+                id,
+                held_ms,
+                answered,
+                helper_ms,
+                "shell helper: the menu was asked for when the button went down"
+            );
+            let answer = match early.answer {
+                Some(answer) => {
+                    drop(state);
+                    answer.map(|line| (id, line))
+                }
+                None => {
+                    (state.waiting, state.answer) = (Some((id, key)), None);
+                    self.wait_for(state, (id, key), deadline, wait)
+                }
+            };
+            return self.menu_of(key, answer);
+        }
         // From here to the helper's line "build: begun" (or to the start of another helper) is
         // what a menu waits before its build begins (the suite's line shellhost-busy reads both).
         tracing::debug!("shell helper: a menu is asked for");
-        let mut state = self.shared.lock();
-        (state.live, state.expanding) = (None, None);
+        state.live = None;
         if state.off || state.mismatch {
             return Built::Without(if state.off {
                 Without::Off
@@ -1209,19 +1368,30 @@ impl ShellHost {
         if after_done.is_some() {
             tracing::info!(busy, "shell helper: asked again right after its command");
         }
+        // What its command started holds it: it is left to that, and a new helper builds
+        // this menu inside the same deadline.
+        if busy {
+            if let Some(h) = self.shared.lock().helper(key) {
+                h.retire("busy with what its command started");
+            }
+            return self.built(again, extended, (first, last), by, at, deadline, wait);
+        }
+        self.menu_of(key, answer)
+    }
+
+    /// What helper `key` answered to a build.
+    fn menu_of(&self, key: u32, answer: Result<(u32, Line), Without>) -> Built {
         match answer {
-            Ok((build, Line::Built { entries, ms, .. })) => Built::Menu {
-                menu: MenuId { helper: key, build },
-                entries,
-                ms,
-            },
-            // What its command started holds it: it is left to that, and a new helper builds
-            // this menu inside the same deadline.
-            Ok(_) if busy => {
-                if let Some(h) = self.shared.lock().helper(key) {
-                    h.retire("busy with what its command started");
+            Ok((build, Line::Built { entries, ms, .. })) => {
+                // Rows of the menu itself that changed since it was built (a packaged command
+                // answered while the button was held).
+                let changes = std::mem::take(&mut self.shared.lock().changes);
+                let newer = changes.into_iter().rfind(|(sub, _)| *sub == 0);
+                Built::Menu {
+                    menu: MenuId { helper: key, build },
+                    entries: newer.map_or(entries, |(_, rows)| rows),
+                    ms,
                 }
-                self.built(again, extended, (first, last), by, at, deadline, wait)
             }
             Ok(_) => Built::Without(Without::Failed),
             Err(without) => Built::Without(without),
@@ -1539,6 +1709,79 @@ mod tests {
         state.helpers[0].command = Some((7, 4100, 10));
         assert_eq!(state.free_helper(), None);
         assert!(state.helpers[0].retired);
+    }
+
+    /// The menu asked for at the press of the right button (request 7 of helper 1).
+    fn asked_early(state: &mut State) {
+        state.helpers[0].asked("build");
+        state.early = Some(Early {
+            helper: 1,
+            id: 7,
+            paths: vec!["a.png".into()],
+            extended: false,
+            asked: Instant::now(),
+            answer: None,
+        });
+    }
+
+    #[test]
+    fn a_menu_asked_for_at_the_press_is_there_at_the_release() {
+        let built =
+            r#"{"line":"built","id":7,"entries":[{"id":4100,"text":"a"}],"ms":300,"modules":[]}"#;
+        let changed = r#"{"line":"changed","menu":7,"sub":0,"entries":[]}"#;
+        let menu = MenuId {
+            helper: 1,
+            build: 7,
+        };
+        let png = ["a.png".to_string()];
+        // Built while the button is held, and a row of it answered late: both are kept.
+        let (mut state, _written) = with_helper();
+        asked_early(&mut state);
+        assert!(!state.on_line(1, built));
+        assert!(state.on_line(1, changed));
+        assert_eq!((state.live, state.changes.len()), (Some(menu), 1));
+        assert!(state.answer.is_none(), "nobody waits for it yet");
+        let early = state.take_early(&png, false).expect("the same menu");
+        assert!(matches!(early.answer, Some(Ok(Line::Built { id: 7, .. }))));
+        assert_eq!(state.live, Some(menu), "its rows may go on changing");
+        // Released on something else, or with Shift: that menu is asked for as ever.
+        asked_early(&mut state);
+        state.on_line(1, built);
+        assert!(state.take_early(&["b.txt".to_string()], false).is_none());
+        assert!(state.early.is_none() && state.live.is_none());
+        assert_eq!(state.free_helper(), Some(1), "it has answered: it is free");
+        // Still at it: the next menu waits for it, and after a second it is as a helper that
+        // missed its deadline.
+        asked_early(&mut state);
+        assert!(state.take_early(&png, true).is_none());
+        assert_eq!(state.free_helper(), Some(1));
+        asked_early(&mut state);
+        let ago = |s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
+        state.early.as_mut().unwrap().asked = ago(2);
+        assert!(state.take_early(&png, true).is_none());
+        assert_eq!(state.free_helper(), None);
+        // Dragged, or the button came up elsewhere: nothing of it is kept for long.
+        let (mut state, _written) = with_helper();
+        asked_early(&mut state);
+        state.on_line(1, built);
+        state.expire_early();
+        assert!(state.early.is_some());
+        state.early.as_mut().unwrap().asked = ago(4);
+        state.expire_early();
+        assert!(state.early.is_none() && state.live.is_none());
+        assert_eq!(state.free_helper(), Some(1));
+        // It dies while the button is held: the menu comes without Windows' part, and the
+        // press and the release are one death.
+        let (mut state, _written) = with_helper();
+        assert!(state.helpers[0].free());
+        asked_early(&mut state);
+        assert!(!state.helpers[0].free(), "one request is out");
+        assert!(!state.on_line(1, r#"{"line":"failed","id":7,"error":"crashing"}"#));
+        assert!(!state.helpers[0].free(), "a press asks nothing more of it");
+        assert!(state.on_end(1, Some(-1073741819), Instant::now()));
+        let early = state.take_early(&png, false).expect("its answer");
+        assert_eq!(early.answer, Some(Err(Without::Ended)));
+        assert_eq!(state.deaths.len(), 1);
     }
 
     #[test]
