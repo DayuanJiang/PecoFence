@@ -171,6 +171,7 @@ impl App {
             .map(|(id, _)| *id)
             .collect();
         for id in gone {
+            self.docking.remove(&id);
             if let Some(w) = self.fences.remove(&id) {
                 self.retire_window(w);
             }
@@ -1027,6 +1028,7 @@ impl App {
         // A different monitor set may select a different layout: sync windows first. Their
         // auto height waits for their new places (see `apply_auto_height`).
         self.placing_layout = true;
+        self.docking.clear();
         self.sync_fence_windows();
         self.placing_layout = false;
         // 允许栅栏重叠: this layout's own stack.
@@ -1209,7 +1211,7 @@ impl App {
     /// state and height at once, ending a roll or hover expansion still running toward the other
     /// state: one finishing later would roll the fence back up and record that, as after a
     /// `fence roll` just before a snapshot restore (feedback #76).
-    fn place_from_state(&self, fence: &pecofence_core::Fence) {
+    pub(super) fn place_from_state(&self, fence: &pecofence_core::Fence) {
         let Some(w) = self.fences.get(&fence.id) else {
             return;
         };
@@ -1272,6 +1274,7 @@ impl App {
         // The windows still stand where the layout before had them: auto height waits until
         // each is placed below (see `apply_auto_height`).
         self.placing_layout = true;
+        self.docking.clear();
         self.resync_windows();
         self.placing_layout = false;
         for fence in self.state.host_fences() {
@@ -2227,6 +2230,7 @@ impl App {
     /// undo each other while the 167 ms roll animation is still running.
     pub(super) fn set_roll(&mut self, fence: FenceId, rolled: bool) {
         let fence = self.state.host_of(fence);
+        self.end_docking(fence);
         // 像桌面一样排列 has no title row to roll up to.
         if self
             .fences

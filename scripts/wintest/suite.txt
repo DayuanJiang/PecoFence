@@ -615,6 +615,8 @@ hover-front-any-150 3  resize release free-placement.ps1             --part ABCF
 hover-front-any-admin 1 manual release hover-front-any.ps1           --var Part=E
 # 停靠到屏幕两侧 (feedback #192, #98, #297, GitHub #353): the strip with the name at the edge, hover, click, drags along and off the edge with Ctrl+Z, files, tabs, several at one edge and from one strip to the next, a maximised window over the edge, 自动高度, 速览, restarts, a snapshot, 收起时缩到标题的宽度, show desktop, virtual desktops, a hiding taskbar, the two times of docked fences at the default (0.1 s each) and at other values, and that a pointer that passes over the strips (in sight or under a window) opens nothing; the icons of a docked fence at its first opening after a start. 0.5.6 has none of it. The manual line: a console box with two virtual monitors.
 side-dock          13  ec2    debug   side-dock.ps1
+# Two commands about a docked fence one right after the other (a script; a layout restored within a tenth of a second) give what they give with a pause between them.
+dock-at-once       4   ec2    release dock-at-once.ps1
 side-dock-150      13  resize debug   free-placement.ps1             --part ABCDEFGIJKLPR --steps side-dock.ps1 --var Scale=150
 side-dock-screens  3   resize debug   free-placement.ps1             --part H --steps side-dock.ps1
 side-dock-monitors 2   manual debug   side-dock-monitors.ps1

@@ -2890,6 +2890,7 @@ impl App {
             ));
         }
         let host = self.state.host_of(id);
+        self.end_docking(host);
         let Some(w) = self.fences.get(&host) else {
             return Err(unsupported(format!(
                 "{:?} has no window to measure (its monitor is disconnected)",
