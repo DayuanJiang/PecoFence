@@ -960,6 +960,8 @@ impl SettingsHost {
     /// no answer): the window stays, and `load` asks a new browser for the page as at the
     /// window's opening. What was typed into a field of the page and not yet taken is lost.
     pub fn browser_gone(&mut self) {
+        // (Its input is joined with the next browser's when that has a window in here.)
+        hangwatch::join_again(self.window.hwnd(), self.window.hwnd());
         {
             let mut s = self.state.borrow_mut();
             // Dropped, not closed: there is no browser left to close them in.
