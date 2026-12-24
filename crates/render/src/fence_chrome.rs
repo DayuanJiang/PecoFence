@@ -498,8 +498,6 @@ pub const DOCK_GAP: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StripLook {
-    /// The fence is open beside its strip.
-    pub open: bool,
     /// The strip lies at the right edge of the screen; its corners there are square.
     pub right: bool,
 }
@@ -3783,19 +3781,10 @@ impl FenceChrome {
                 state.edge_top && outer.top <= 0.0,
             )?;
         }
-        if let Some(strip) = style.strip {
+        if style.strip.is_some() {
             let area = (width, height);
             return self.draw_strip(
-                session,
-                &backdrop,
-                theme,
-                scale,
-                area,
-                title,
-                opacity,
-                style,
-                strip,
-                state.hover,
+                session, &backdrop, theme, scale, area, title, opacity, style,
             );
         }
         // From here on the title row is drawn, as it stands at the top. One at the bottom is
@@ -4462,8 +4451,8 @@ impl FenceChrome {
     }
 
     /// The strip of a docked fence over its plate: the name from top to bottom, cut with an
-    /// ellipsis where it does not fit, or a grip line for a fence without one. The strip of
-    /// the open fence is filled as the tab on show is, one under the pointer as a title row.
+    /// ellipsis where it does not fit, or a grip line for a fence without one. It looks the same
+    /// at rest, under the pointer and while its fence is open beside it.
     #[allow(clippy::too_many_arguments)]
     fn draw_strip(
         &self,
@@ -4475,26 +4464,13 @@ impl FenceChrome {
         name: &str,
         opacity: f32,
         style: FenceStyle,
-        strip: StripLook,
-        hover: f32,
     ) -> Result<()> {
-        let fill = if strip.open {
-            theme.tab_active_fill
-        } else {
-            with_alpha(theme.subtle_hover, hover.clamp(0.0, 1.0))
-        };
         if theme.liquid_glass && style.tint.is_none() {
             // Clear glass this narrow has nothing to show but its rim: a light wash is its body.
             let wash = with_alpha(theme.tab_active_fill, STRIP_WASH * opacity);
             let body = session.create_solid_brush(wash)?;
             session.fill_rect(&Rect::from_xywh(0.0, 0.0, width, height), &body);
         }
-        let pill = Rect::from_xywh(2.0, 2.0, width - 4.0, (height - 4.0).max(0.0));
-        let brush = session.create_solid_brush(fill)?;
-        session.fill_rounded_rect(
-            &RoundedRect::uniform(pill, theme.strip_radius * 0.5),
-            &brush,
-        );
         let area = Rect::from_xywh(0.0, DOCK_STRIP_PAD, width, height - 2.0 * DOCK_STRIP_PAD);
         let foreground = header_foreground(backdrop, theme, 11, area, scale, opacity, style.tint);
         let ink = style

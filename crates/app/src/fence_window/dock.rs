@@ -209,7 +209,7 @@ impl FenceViewState {
     }
 
     /// How a strip is drawn: the fence's look, its tab colour (or its tint) over all of it.
-    pub(super) fn strip_style(&self, open: bool) -> FenceStyle {
+    pub(super) fn strip_style(&self) -> FenceStyle {
         let shown = self.tabs.iter().find(|t| t.id == self.active);
         let color = shown.and_then(|t| t.color);
         FenceStyle {
@@ -219,7 +219,6 @@ impl FenceViewState {
             title_below: false,
             dock: self.dock,
             strip: Some(StripLook {
-                open,
                 right: self.docked_right(),
             }),
             ..self.style
@@ -240,7 +239,7 @@ impl FenceViewState {
         let Some(mut s) = self.stand_in.take() else {
             return Ok(());
         };
-        let (at, style) = (self.strip_rect(), self.strip_style(true));
+        let (at, style) = (self.strip_rect(), self.strip_style());
         let theme = self.strip_theme.unwrap_or_else(|| {
             (self.material_foreground()).with_label_color(self.behavior.label_color.get())
         });
