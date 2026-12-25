@@ -223,7 +223,8 @@ def main():
 
         start_line = f"would start {installed / 'pecofence.exe'}"
         assert "would start" not in log_of("upgrade"), "a plain silent upgrade started the app"
-        exiting = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3)"],
+        # (Its 6 s run while setup still starts, which can take seconds on a busy CI machine.)
+        exiting = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(6)"],
                                    startupinfo=HIDDEN)
         setup(new, "update", f"/UPDATE={exiting.pid}")
         assert exiting.poll() is not None, "setup did not wait for the app"
