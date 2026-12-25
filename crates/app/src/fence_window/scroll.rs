@@ -301,6 +301,8 @@ pub(super) struct ScriptScrollState {
     pub(super) band_top: f32,
     pub(super) band_h: f32,
     pub(super) content_h: f32,
+    /// The lowest edge of the last row, were nothing scrolled (DIPs under the content's top).
+    pub(super) rows_end: f32,
     /// A wheel notch scrolls this many lines' worth: one line (DIPs).
     pub(super) row_step: f32,
     /// The `pane=` key of the rows last drawn: another key brings the band back to its top.
@@ -485,7 +487,7 @@ impl FenceViewState {
     /// while rolled up the remembered expanded height below the title (see `scroll_extent`).
     pub(super) fn viewport_h_px(&self) -> i32 {
         if self.rolled_up && self.roll_anim.is_none() {
-            let head = self.open_head_px();
+            let head = self.open_head_px() + self.filter_head_px();
             self.expanded_h_px.max(head + 40) - head
         } else {
             self.content_size_px().1
@@ -705,7 +707,7 @@ impl FenceViewState {
         scroll_y: f32,
     ) -> Option<(ScrollHit, ScrollbarGeom)> {
         let title_h = self.content_y;
-        if y_px < title_h {
+        if y_px < title_h || self.in_row_below(y_px) {
             return None;
         }
         let g = self.scrollbar_geometry_for(scroll_y)?;

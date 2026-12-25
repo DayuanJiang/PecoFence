@@ -98,7 +98,8 @@ from a few central places of the program:
   taken). Version 0.4.0 records only Ctrl+G, as `hotkey`.
 - **`notice`**, when a card in the corner was clicked or went away, with the card and how:
   `undo`, `tip`, `whats_new`, `dialog_jump_offer`, `dialog_jump_on`, `roll_tip`, `folder_tip`,
-  `rule_tip`, `rule_added`, `live_wallpaper`, `icons_twice` (from 0.5.2: the card that says a
+  `rule_tip`, `rule_added`, `hide_tip` (from 0.5.7: the card that says how fences hidden by a
+  double-click come back), `live_wallpaper`, `icons_twice` (from 0.5.2: the card that says a
   fence's files also have an icon on the Windows desktop), `found_layout` (from 0.5.6: the card
   of a first start that offers the layout of an earlier copy, and the Store edition's one
   question about the layout it kept in its package folder), `update`, `update_failed` (the card after the
@@ -112,32 +113,35 @@ from a few central places of the program:
   `search_row` or `right_drag`.
 - **`settings.page`** with `general`, `layout`, `fences`, `rules`, `peek`, `tools` or `about`.
 - **`settings.set`**, when the settings window changed a setting, with the setting's name
-  (never its value): `rules` for the rules, or one of `language`, `theme`, `menu_color`, `menu_style`, `theme_style`,
-  `custom_theme`, `label_color`, `title_align`, `tab_bar`, `icon_size`, `quick_hide.enabled`,
-  `roll_up.hover_peek`, `roll_up.click_to_expand`, `roll_up.hover_speed`,
+  (never its value): `rules` for the rules, or one of `language`, `theme`, `menu_color`, `menu_style`, `theme_style`, `fence_corners`, `label_size`,
+  `custom_theme`, `label_color`, `title_align`, `tab_bar`, `icon_size`, `new_fences`, `quick_hide.enabled`,
+  `roll_up.hover_peek`, `roll_up.click_to_expand`, `roll_up.hover_speed`, `roll_up.roll_speed`, `roll_up.dock_wait_ms`, `roll_up.dock_slide_ms`,
   `roll_up.title_on_hover`, `roll_up.hide_inactive_scrollbar`, `roll_up.push_neighbors`,
   `roll_up.switch_tab_on_hover`, `roll_up.hide_count_and_chevron`, `roll_up.compact_rolled`,
   `zoom.enabled`, `show_desktop`,
-  `hide_real_icons`, `keep_icons_hidden`, `hide_inbox_when_icons_shown`, `offer_new_fence`,
+  `hide_real_icons`, `keep_icons_hidden`, `hide_inbox_when_icons_shown`, `offer_new_fence`, `desktop_menu_new_fence`, `keep_in_desktop_peek`,
   `per_desktop_fences`, `feature_tips`, `undo_notices`, `idle_opacity`, `auto_check_updates`,
   `show_tray_icon`,
-  `snapping.enabled`, `snapping.gap_px`, `snapping.size_to_cells`, `snapping.guide_lines`,
-  `zorder`, `autostart`, `peek.enabled`, `peek.dim`, `peek.double_ctrl`, `peek.custom_hotkey`,
+  `snapping.enabled`, `snapping.gap_px`, `snapping.one_pixel_gap`, `snapping.size_to_cells`, `snapping.guide_lines`, `snapping.allow_overlap`,
+  `zorder`, `autostart`, `peek.enabled`, `peek.dim`, `peek.double_ctrl`, `peek.show_search`, `peek.custom_hotkey`,
   `windows_desktop_hotkey`, `icons.tint_rgb`, `icons.tint_strength`, `icons.chameleon`,
   `icons.shortcut_arrows`, `tools.enabled`, `tools.clock_seconds`, `tools.dialog_jump`,
   `tools.allow_system`,
   `tools.everything`.
 - **`settings.fence`**, when the settings window changed an option of a fence, with the
   option's name (never its value): `title`, `icon_size`, `spacing`, `spacing_px`, `icon_align`,
-  `auto_height`, `locked`, `expand_upward`, `exclude_from_quick_hide`, `opacity`, `tint`,
+  `auto_height`, `locked`, `expand_upward`, `dock`, `exclude_from_quick_hide`, `opacity`, `tint`,
   `tint_title_only`, `tab_color`, `title_color`, `title_size`, `text_size`, `title_on_hover`,
-  `transparent_on_hover`, `layout`, `sort`, `reverse`, `group_by_date`, `folders_first`,
+  `transparent_on_hover`, `layout`, `sort`, `sort_order` (`reverse` up to 0.5.6), `group_by_date`, `folders_first`, `blend_icons`,
   `label_lines`, `open_folders_inside`, `portal_navigate`, `portal_title_icon`,
   `hide_when_empty`, `desktop_layout`, `free_placement`, `note_text`, `script_path`,
   `script_interval`, `smart_folder`, `smart_match`, `smart_subfolders`, `smart_within_days`,
   `smart_conditions`, `smart_name`, `smart_everything`, `smart_limit`, `virtual_desktops`,
-  `dock_top`, and `apply_to_all` or `apply_to_all_undo` when 「应用到所有栅栏」 or its 撤销 set
-  options of several fences.
+  `dock_top`, `new_fences` or `new_fences_default` when 「用于新栅栏」 or its 恢复默认 was pressed,
+  `apply_to_all` or `apply_to_all_undo` when 「应用到所有栅栏」 or its 撤销 set
+  options of several fences, and `batch` or `batch_undo` when one option was changed for
+  several fences that are edited together, or that change was undone (a `batch` also counts
+  the option's name, as a change of one fence does).
 - **`plugin_install`**, for an install or an update of a plugin that was asked for on
   Settings › 小工具, with the plugin and how far it got: `<plugin>.started` (安装 or 更新插件
   was clicked and the warning opened), then `<plugin>.done`, or `<plugin>.failed.` and why:
@@ -165,7 +169,8 @@ from a few central places of the program:
   `rules.apply`, `snapshots.save`, `snapshots.restore`, `snapshots.delete`, `config.import`,
   `backups.restore`.
 - **A command of the program**, one name for each thing a click, a key or a drop asks it to do:
-  `fence_dropped` (a fence was moved), `toggle_roll_up`, `fit_to_content`, `commit_expanded`,
+  `fence_dropped` (a fence was moved), `toggle_roll_up`, `toggle_view` (the view button of a
+  title row), `fit_to_content`, `commit_expanded`,
   `launch_item`, `run_as_admin`, `move_items`, `reorder_items`, `drop_into_folder`, `drag_out_finished`,
   `portal_enter`, `portal_up`, `portal_forward`, `open_portal_folder`, `focus_next_fence`,
   `merge_fence`, `set_column_widths`, `switch_tab`, `detach_tab`, `cancel_detach`,
@@ -173,7 +178,8 @@ from a few central places of the program:
   `header_menu`, `fence_menu`, `item_menu` (a menu was opened), `clipboard_verb`, `paste`,
   `new_folder`, `step_icon_size`, `item_properties`, `refresh_fence`, `rename_fence`,
   `edit_fence_name`, `rename_item`, `rename_item_commit`, `rename_item_invalid`,
-  `delete_items`, `delete_fence`, `new_fence`, `new_note`, `new_clock`, `new_script`,
+  `delete_items`, `delete_fence`, `new_fence`, `new_fence_from_desktop_menu` (chosen in the menu
+  of a right-click on Windows' desktop, in the Microsoft Store edition), `new_note`, `new_clock`,
   `open_smart_editor`, `open_fence_filter`, `fence_filter_closed`,
   `clear_fence_filter`, `edit_note`, `note_edited`, `toggle_note_line`, `move_note_line`,
   `open_note_link`, `note_edit_menu`, `script_row_clicked`, `empty_action_clicked`,

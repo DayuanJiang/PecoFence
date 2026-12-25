@@ -1,4 +1,22 @@
 windows_core::link!("d3d11.dll" "system" fn CreateDirect3D11DeviceFromDXGIDevice(dxgidevice : *mut core::ffi::c_void, graphicsdevice : *mut *mut core::ffi::c_void) -> windows_core::HRESULT);
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AppCapabilityAccessStatus(pub i32);
+impl AppCapabilityAccessStatus {
+    pub const DeniedBySystem: Self = Self(0);
+    pub const NotDeclaredByApp: Self = Self(1);
+    pub const DeniedByUser: Self = Self(2);
+    pub const UserPromptRequired: Self = Self(3);
+    pub const Allowed: Self = Self(4);
+}
+impl windows_core::imp::TypeKind for AppCapabilityAccessStatus {
+    type TypeKind = windows_core::imp::CopyType;
+}
+impl windows_core::RuntimeType for AppCapabilityAccessStatus {
+    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"enum(Windows.Security.Authorization.AppCapabilityAccess.AppCapabilityAccessStatus;i4)",
+    );
+}
 pub const D3D11_BIND_CONSTANT_BUFFER: D3D11_BIND_FLAG = 4;
 pub const D3D11_BIND_DECODER: D3D11_BIND_FLAG = 512;
 pub const D3D11_BIND_DEPTH_STENCIL: D3D11_BIND_FLAG = 64;
@@ -1021,6 +1039,52 @@ impl windows_core::imp::TypeKind for DirectXPixelFormat {
 impl windows_core::RuntimeType for DirectXPixelFormat {
     const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
         b"enum(Windows.Graphics.DirectX.DirectXPixelFormat;i4)",
+    );
+}
+pub struct GraphicsCaptureAccess;
+impl GraphicsCaptureAccess {
+    pub(crate) fn RequestAccessAsync(
+        request: GraphicsCaptureAccessKind,
+    ) -> windows_core::Result<windows_future::IAsyncOperation<AppCapabilityAccessStatus>> {
+        Self::IGraphicsCaptureAccessStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).RequestAccessAsync)(
+                windows_core::Interface::as_raw(this),
+                request,
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        })
+    }
+    fn IGraphicsCaptureAccessStatics<
+        R,
+        F: FnOnce(&IGraphicsCaptureAccessStatics) -> windows_core::Result<R>,
+    >(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<
+            GraphicsCaptureAccess,
+            IGraphicsCaptureAccessStatics,
+        > = windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeName for GraphicsCaptureAccess {
+    const NAME: &'static str = "Windows.Graphics.Capture.GraphicsCaptureAccess";
+}
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct GraphicsCaptureAccessKind(pub i32);
+impl GraphicsCaptureAccessKind {
+    pub const Borderless: Self = Self(0);
+    pub const Programmatic: Self = Self(1);
+}
+impl windows_core::imp::TypeKind for GraphicsCaptureAccessKind {
+    type TypeKind = windows_core::imp::CopyType;
+}
+impl windows_core::RuntimeType for GraphicsCaptureAccessKind {
+    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"enum(Windows.Graphics.Capture.GraphicsCaptureAccessKind;i4)",
     );
 }
 #[repr(transparent)]
@@ -6211,6 +6275,24 @@ pub struct IDirect3DSurface_Vtbl {
     pub Description: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut Direct3DSurfaceDescription,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_interface!(
+    IGraphicsCaptureAccessStatics,
+    IGraphicsCaptureAccessStatics_Vtbl,
+    0x743ed370_06ec_5040_a58a_901f0f757095
+);
+impl windows_core::RuntimeType for IGraphicsCaptureAccessStatics {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_interface::<Self>();
+}
+#[repr(C)]
+pub struct IGraphicsCaptureAccessStatics_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub RequestAccessAsync: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        GraphicsCaptureAccessKind,
+        *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_interface!(

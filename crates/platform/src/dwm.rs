@@ -1,6 +1,7 @@
 //! Desktop Window Manager attributes.
 
 use crate::bindings::*;
+use std::time::{Duration, Instant};
 use windows_core::Result;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +49,76 @@ pub fn next_refresh_ms() -> Option<(f32, f32)> {
     let since = (now - info.qpcVBlank.0 as i64).rem_euclid(period);
     let ms = |ticks: i64| ticks as f32 * 1000.0 / freq as f32;
     Some((ms(period - since), ms(period)))
+}
+
+/// Waits, when a refresh is so near that Windows would take over a change of `windows` windows
+/// half done, until it has passed.
+///
+/// At every refresh Windows takes over what has changed about the windows by then. Of a change
+/// that is not done one part is on screen a picture before the rest: a window at its new place
+/// with its old size, one window of a batch without the other. Measured with the pictures that
+/// were really shown, two plain windows whose change takes 0.5 ms:
+/// - a PC with an RTX 4070, 160 Hz: torn when begun 0.25 to 0.65 ms before the refresh (49 of
+///   360 tries, 8 of 11 at the worst moment), at no other moment;
+/// - Windows Server 2025 without a graphics card, 32 Hz: 0.15 to 0.9 ms before it;
+/// - Windows Server 2022, the same: around the refresh, until 0.5 ms after it.
+pub fn clear_of_refresh(windows: usize) {
+    let Some((next, period)) = next_refresh_ms() else {
+        return;
+    };
+    let wait = refresh_wait_ms(next, period, windows);
+    if wait > 0.0 {
+        // Not a sleep, which may take 15 ms.
+        let until = Instant::now() + Duration::from_secs_f32(wait / 1000.0);
+        while Instant::now() < until {
+            std::thread::yield_now();
+        }
+    }
+}
+
+/// How long to wait (ms) before changing `windows` windows when the next refresh is due in
+/// `next` ms and one comes every `period` ms: never longer than half a refresh and a little.
+fn refresh_wait_ms(next: f32, period: f32, windows: usize) -> f32 {
+    /// Windows is done with the windows so long after a refresh.
+    const TAKEN: f32 = 0.8;
+    let change = (0.7 + 0.3 * windows as f32).min(period / 2.0);
+    let since = period - next;
+    if next < change {
+        next + TAKEN
+    } else if since < TAKEN {
+        TAKEN - since
+    } else {
+        0.0
+    }
+}
+
+/// For the desktop tests (`one-picture.ps1`): with PECOFENCE_LATE_CHANGES=<ms> in the
+/// environment a change of windows that must not be torn begins no earlier than so long before a
+/// refresh, the moment at which it was torn, unless `clear_of_refresh` lets the refresh pass.
+pub fn late_change() {
+    static LATE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    let late = *LATE.get_or_init(|| {
+        let late = pecofence_core::brand::var_os("PECOFENCE_LATE_CHANGES")
+            .and_then(|v| v.to_str()?.parse().ok());
+        if let Some(ms) = late {
+            tracing::info!(
+                ms,
+                "PECOFENCE_LATE_CHANGES: windows are changed right before a refresh"
+            );
+        }
+        late
+    });
+    let Some(late) = late else {
+        return;
+    };
+    let mut last = f32::MAX;
+    while let Some((next, _)) = next_refresh_ms() {
+        if next <= late || next > last {
+            return;
+        }
+        last = next;
+        std::thread::yield_now();
+    }
 }
 
 fn set_attribute<T>(hwnd: HWND, attribute: i32, value: &T) -> Result<()> {
@@ -111,8 +182,8 @@ pub fn set_caption_color(hwnd: HWND, colorref: u32) -> Result<()> {
     set_attribute(hwnd, DWMWA_CAPTION_COLOR, &colorref)
 }
 
-/// The first build that knows the dark title bar attribute under its number of today (20), and
-/// that repaints a title bar as soon as the attribute changes: Windows 10 2004's.
+/// The first build that knows the dark title bar attribute under its number of today (20):
+/// Windows 10 2004's.
 const DARK_TITLE_BAR_BUILD: u32 = 18985;
 
 /// A dark title bar and frame. The builds before Windows 10 2004 (1809 to 1909) know the
@@ -129,12 +200,12 @@ pub fn set_immersive_dark_mode(hwnd: HWND, dark: bool) -> Result<()> {
     set_attribute(hwnd, attribute, &value)
 }
 
-/// For a window on screen whose mode just changed ([`set_immersive_dark_mode`]): the builds
-/// before Windows 10 2004 paint the title bar in its new colour only when the window is
-/// activated or deactivated next (measured on build 17763: a frame change or a frame redraw
-/// does not do it). The frame is told both, ending with its real state.
+/// For a window on screen whose mode just changed ([`set_immersive_dark_mode`]): Windows 10
+/// paints the title bar in its new colour only when the window is activated or deactivated
+/// next (measured on the builds 17763, 19045 and 20348; on 17763 a frame change or a frame
+/// redraw does not do it). The frame is told both, ending with its real state.
 pub fn repaint_title_bar(hwnd: HWND) {
-    if crate::desktop::os_build() >= DARK_TITLE_BAR_BUILD {
+    if crate::desktop::os_build() >= crate::desktop::WINDOWS_11_BUILD {
         return;
     }
     let active = crate::desktop::foreground_window() == hwnd;
@@ -151,8 +222,40 @@ pub fn wait_for_frame() {
     }
 }
 
+/// The window stays on screen while Windows' desktop peek hides the others.
+pub fn set_excluded_from_peek(hwnd: HWND, excluded: bool) -> Result<()> {
+    let value: i32 = excluded as i32;
+    set_attribute(hwnd, DWMWA_EXCLUDED_FROM_PEEK, &value)
+}
+
 /// Disables DWM's minimize/restore transition animations for this window.
 pub fn set_transitions_disabled(hwnd: HWND, disabled: bool) -> Result<()> {
     let value: i32 = disabled as i32;
     set_attribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refresh_wait_ms;
+
+    /// 160 Hz, two windows: a change of up to 1.3 ms.
+    #[test]
+    fn a_change_near_a_refresh_begins_after_it() {
+        for next in [0.0, 0.3, 0.65, 1.25] {
+            assert_eq!(refresh_wait_ms(next, 6.25, 2), next + 0.8);
+        }
+        // Begun right after one: until Windows is done with the windows.
+        assert!((refresh_wait_ms(6.0, 6.25, 2) - 0.55).abs() < 0.01);
+        for next in [1.3, 3.0, 5.4] {
+            assert_eq!(refresh_wait_ms(next, 6.25, 2), 0.0);
+        }
+    }
+
+    #[test]
+    fn many_windows_wait_earlier_but_not_from_more_than_half_a_refresh_before() {
+        assert_eq!(refresh_wait_ms(1.1, 6.25, 1), 0.0);
+        assert!(refresh_wait_ms(1.1, 6.25, 4) > 1.1);
+        assert_eq!(refresh_wait_ms(3.2, 6.25, 40), 0.0);
+        assert!(refresh_wait_ms(3.1, 6.25, 40) > 3.1);
+    }
 }

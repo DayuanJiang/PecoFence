@@ -9,7 +9,9 @@
 #   F  marquee-14  「新建栅栏」 changes colour under the pointer and when pressed
 #   G  marquee-07  a 1000 Hz mouse: CPU of a 3.2 s drag
 #   H  marquee-16  the settings window closed by a sent message while it loads: no crash; it
-#                  hides at once and goes when its page is in; opened again meanwhile it stays
+#                  hides at once and goes when its page is in; opened again meanwhile it stays,
+#                  and the page gets the keyboard once it is in the window (given to it before,
+#                  5 of 28 held PecoFence 2 s, once a finger was used in the session)
 #   I  marquee-18  a fence name typed in Settings and the window closed: the name is kept
 #   J  marquee-20  after a click on 「新建栅栏」 the rectangle fades with the buttons
 #   K  marquee-09  the buttons come beside the corner where the mouse was released
@@ -47,6 +49,23 @@ public static class Mq {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] static extern uint GetGuiResources(IntPtr hProcess, uint flags);
+  [StructLayout(LayoutKind.Sequential)] struct RC { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] struct GTI { public int size, flags; public IntPtr active, focus, capture, menu, move, caret; public RC rc; }
+  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint tid, ref GTI g);
+  [DllImport("user32.dll")] static extern bool IsChild(IntPtr h, IntPtr c);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RC r);
+  // Watches the settings window for ms: how many looks found the keyboard in the browser's window while
+  // that still stood beside the client area (the page loads), and whether it is there at the end.
+  public static int Early; public static bool AtEnd;
+  public static void Keyboard(IntPtr h, int ms) {
+    Early = 0; var sw = Stopwatch.StartNew();
+    while (sw.ElapsedMilliseconds < ms) {
+      var g = new GTI(); g.size = Marshal.SizeOf(g); GetGUIThreadInfo(0, ref g); AtEnd = IsChild(h, g.focus);
+      IntPtr b = FindWindowExW(h, IntPtr.Zero, "Chrome_WidgetWin_0", null); RC w, c;
+      if (AtEnd && IsWindowVisible(h) && b != IntPtr.Zero && GetWindowRect(h, out w) && GetWindowRect(b, out c) && c.L >= w.R - 20) Early++;
+      Thread.Sleep(2);
+    }
+  }
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   public static void MoveTo(int x, int y) {
     int w = GetSystemMetrics(0), h = GetSystemMetrics(1);
@@ -266,8 +285,6 @@ Start-Sleep -Seconds 1
 # in the next column: part D then framed other icons than it meant).
 foreach ($n in @('a1.pf3', 'a2.pf3', 'a3.pf3', 'a4.pf3', 'a5.pf3', 'a6.pf3')) { $made += (DeskFile $n) }
 Start-Sleep -Seconds 3
-foreach ($n in @('说明.txt', '预算表.txt')) { $made += (DeskFile $n) }
-Start-Sleep -Seconds 3
 $fq = FreeRect 520 400 700 300
 Check 'setup: a free 520 x 400 piece of desktop' ($null -ne $fq) "rect=$fq"
 $X0 = $fq[0] + 40; $Y0 = $fq[1] + 40
@@ -322,7 +339,10 @@ function PartB() {
   trap { PfTrap $_; continue }
   Case 'B marquee-11: a rectangle over a locked fence'
   Pf fence create --title '已锁定' --rect "$($X0 + 70),$($Y0 + 60),240,150" | Out-Null
-  Start-Sleep -Seconds 2
+  # Files of its own, gone with the fence: left on the desktop they stand where Windows has them,
+  # beside the icons the parts D and Q draw around (feedback #357).
+  $two = @('说明.txt', '预算表.txt' | ForEach-Object { DeskFile $_ }); $script:made += $two
+  Start-Sleep -Seconds 3
   Pf item move '说明.txt' '预算表.txt' --to '已锁定' | Out-Null
   Pf fence set '已锁定' locked true | Out-Null
   Start-Sleep -Seconds 1
@@ -346,6 +366,7 @@ function PartB() {
   $new = @(PfJson fence list) | Where-Object { $_ -and $_.title -eq '新栅栏' } | Select-Object -First 1
   if ($new) { Pf fence delete $new.id | Out-Null }
   Pf fence set '已锁定' locked false | Out-Null
+  Remove-Item -LiteralPath $two -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 1500
   Pf fence delete '已锁定' | Out-Null
   Start-Sleep -Milliseconds 800
 }
@@ -570,7 +591,7 @@ function PartH() {
   Case 'H the settings window opened again while it waits hidden'
   # The close 0.3 s after the window showed, the command line's open right behind it: it
   # arrives while the hidden window waits for its page, or just after it went.
-  $again = 0; $shown = 0
+  $again = 0; $shown = 0; $keys = @()
   foreach ($i in 1..5) {
     $before = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'goes now unless it was opened again' -and $_ -match 'reopened=true' }).Count
     Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
@@ -580,20 +601,27 @@ function PartH() {
     $res = [IntPtr]::Zero
     [G]::SendMessageTimeoutW($h, 0x10, [IntPtr]0, [IntPtr]0, 2, 5000, [ref]$res) | Out-Null
     Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
-    Start-Sleep -Milliseconds 2500
+    [Mq]::Keyboard($h, 2500)
     $w = SettingsWin
     if ($w -ne [IntPtr]::Zero -and [G]::IsWindowVisible($w)) { $shown++ }
+    if ($w -eq $h) { $keys += "$([Mq]::Early) $([Mq]::AtEnd)" }
     $again += @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'goes now unless it was opened again' -and $_ -match 'reopened=true' }).Count - $before
     CloseSettings; Start-Sleep -Milliseconds 600
   }
   Check 'H opened again right behind the close, five times: a settings window is open each time, PecoFence goes on' ($shown -eq 5 -and (PfAlive)) "open and shown $shown of 5; the hidden window itself was shown again $again times"
   Check 'H the hidden window that is opened again stays, with its page' ($again -ge 1) "$again of 5 opens came while the window waited hidden"
+  # An ordinary open: the same.
+  Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'settings', 'open-ui' -WindowStyle Hidden | Out-Null
+  $h = [IntPtr]::Zero; for ($k = 0; $k -lt 400 -and $h -eq [IntPtr]::Zero; $k++) { $h = SettingsWin; Start-Sleep -Milliseconds 5 }
+  [Mq]::Keyboard($h, 2500); $keys += "$([Mq]::Early) $([Mq]::AtEnd)"; CloseSettings
+  Check 'H the page gets the keyboard once it is in the window, opened again while it loads and at an ordinary open' ($keys.Count -ge 2 -and @($keys | Where-Object { $_ -ne '0 True' }).Count -eq 0) "looks with the keyboard in the page before that, and whether the page has it at the end: $($keys -join ', ')"
 }
 if ($Part -match 'H') { PartH }
 
 function PartI() {
   trap { PfTrap $_; continue }
   Case 'I marquee-18: a fence name typed in Settings, then the window closed'
+  # The clicks: 栅栏 in the navigation, the first fence of the list beside the settings (0.5.7), its name box.
   DeskClick $X0 $Y0 | Out-Null
   Pf settings open-ui | Out-Null
   $h = WaitWin 'PecoFence.Settings' 15; Start-Sleep -Seconds 4
@@ -601,7 +629,7 @@ function PartI() {
   [G]::Click($sr.L + 75, $sr.T + 244); Start-Sleep -Milliseconds 1200
   RecOn 'I' 320 0 1280 760 15
   RecStep '在设置的「栅栏」页把「程序」改名为「常用程序」'
-  [G]::Click($sr.L + 796, $sr.T + 182); Start-Sleep -Milliseconds 400
+  [G]::Click($sr.L + 345, $sr.T + 178); Start-Sleep -Milliseconds 700; [G]::Click($sr.L + 796, $sr.T + 146); Start-Sleep -Milliseconds 400
   Chord 0x11 0x41; Start-Sleep -Milliseconds 100
   [G]::Type('常用程序'); Start-Sleep -Milliseconds 1500
   RecStep '不按 Enter，直接点窗口的关闭按钮'
@@ -616,7 +644,7 @@ function PartI() {
   $h = WaitWin 'PecoFence.Settings' 15; Start-Sleep -Seconds 3
   $sr = Rect $h
   [G]::Click($sr.L + 75, $sr.T + 244); Start-Sleep -Milliseconds 1200
-  [G]::Click($sr.L + 796, $sr.T + 182); Start-Sleep -Milliseconds 400
+  [G]::Click($sr.L + 345, $sr.T + 178); Start-Sleep -Milliseconds 700; [G]::Click($sr.L + 796, $sr.T + 146); Start-Sleep -Milliseconds 400
   Chord 0x11 0x41; Start-Sleep -Milliseconds 100
   [G]::Type('我的程序'); Start-Sleep -Milliseconds 600
   Chord 0x12 0x73; Start-Sleep -Milliseconds 2000
@@ -877,6 +905,7 @@ function PartN() {
   # a fence with a text file, left of where the picker will stand
   $fo = FreeRect 240 200 80 420
   Pf fence create --title '开' --rect "$($fo[0]),$($fo[1]),240,200" | Out-Null
+  $note = DeskFile '说明.txt'; $script:made += $note; Start-Sleep -Seconds 3
   Pf item move '说明.txt' --to '开' | Out-Null
   Start-Sleep -Seconds 2
   $ip = ItemPt '开' '说明'
@@ -951,6 +980,7 @@ function PartN() {
   Check 'N the folder picked from the tray menu shows in a fence' ($closed -and [bool]$ff) "picker closed=$closed; fences [$(Titles)]"
   if ($ff) { Pf fence delete 'pfmq-folder' | Out-Null; Start-Sleep -Milliseconds 1200; [G]::Press(0x1B) }
   CloseMenus
+  Remove-Item -LiteralPath $note -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 1500
   Pf fence delete '开' | Out-Null; Start-Sleep -Milliseconds 1200; [G]::Press(0x1B)
   Remove-Item -LiteralPath "$pd\in.txt" -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $pd -Force -ErrorAction SilentlyContinue
 }

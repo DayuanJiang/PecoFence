@@ -41,7 +41,10 @@ pf.on("start", () => {
   check("sys", async () => {
     const [cpu, memory, drives, ip, network, battery] = await Promise.all(
       ["cpu", "memory", "drives", "ip", "network", "battery"].map((n) => pf.sys[n]()));
-    return { cpu: typeof cpu, memory: typeof memory, drives: drives.length, c: drives.some((d) => d.letter === "C" && d.size > 0), ip: typeof ip, network: network.length, battery };
+    // New in 0.5.7: the adapter that is up and has a gateway counts its bytes.
+    const online = network.find((a) => a.up && a.gateway) || {};
+    const bytes = [typeof online.bytesReceived, typeof online.bytesSent, online.bytesReceived > 0 && online.bytesSent > 0].join(" ");
+    return { cpu: typeof cpu, memory: typeof memory, drives: drives.length, c: drives.some((d) => d.letter === "C" && d.size > 0), ip: typeof ip, network: network.length, bytes, battery };
   });
   // New in 0.5.2: an older PecoFence has no pf.sys.gpu.
   check("gpu", async () => (pf.sys.gpu ? pf.sys.gpu() : "no pf.sys.gpu"));

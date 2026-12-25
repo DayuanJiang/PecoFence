@@ -110,6 +110,46 @@ impl StartupState {
     }
 }
 
+/// Windows' own two values for the startup task of a packaged desktop program, in
+/// `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`. They are what makes
+/// Windows answer a policy state, also on a PC that has no group policy (forum linux.do
+/// 3135080 #37: 「已被管理员或组策略关闭」, and Task Manager's switch going back by itself).
+/// Their names stand in Windows.ApplicationModel.dll, where `StartupTask` lives; what each
+/// does was measured on Windows Server 2025 with a stand-in package (2026-12-20):
+/// - `EnableFullTrustStartupTasks`: 0 gives `DisabledByPolicy`, 1 `EnabledByPolicy`; 2, as
+///   Windows has it, and no value leave the switch to the user.
+/// - `SupportFullTrustStartupTasks`: 0 and no value give `DisabledByPolicy`; 1 is Windows' own.
+///
+/// `None`: the value is not there. Reads only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartupPolicy {
+    pub enable: Option<u32>,
+    pub support: Option<u32>,
+}
+
+impl StartupPolicy {
+    /// For a problem report, whose facts are short: "enable 0, support 1", "none" for a
+    /// value that is missing (enable: EnableFullTrustStartupTasks, support:
+    /// SupportFullTrustStartupTasks).
+    pub fn words(self) -> String {
+        let word = |value: Option<u32>| value.map_or("none".to_string(), |v| v.to_string());
+        format!(
+            "enable {}, support {}",
+            word(self.enable),
+            word(self.support)
+        )
+    }
+}
+
+pub fn startup_policy() -> StartupPolicy {
+    const KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
+    let read = |name| crate::shell::reg_dword(crate::bindings::HKEY_LOCAL_MACHINE, KEY, name);
+    StartupPolicy {
+        enable: read("EnableFullTrustStartupTasks"),
+        support: read("SupportFullTrustStartupTasks"),
+    }
+}
+
 /// The activation factories are cached for the process. Keeps the MTA they live in alive, or the
 /// worker leaving it tears it down and the next call crashes in combase.
 fn keep_mta() {

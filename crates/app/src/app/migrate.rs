@@ -94,7 +94,8 @@ impl App {
         let mut running: Vec<(FenceId, String)> = (light.into_iter())
             .filter_map(|fence| Some((fence, self.light_manifest(fence)?.id.clone())))
             .collect();
-        let pages = self.fences.values().filter_map(|w| w.web());
+        // Every page, those kept for hidden tabs too.
+        let pages = self.fences.values().flat_map(|w| w.webs());
         running.extend(pages.map(|web| (web.fence, web.plugin.id.clone())));
         running.sort();
         running.dedup();

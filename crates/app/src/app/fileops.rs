@@ -72,8 +72,9 @@ pub(super) enum FileOpThen {
     /// the shell reported each one it made: what Ctrl+Z takes back.
     Duplicate { made: MadePaths },
     /// A rename the filesystem refused, retried through the shell for its permission prompt.
-    /// The folder watcher pairs the rename, so the item keeps its fence.
-    Rename,
+    /// The folder watcher pairs the rename, so the item keeps its fence. `recorded`: it is in
+    /// Windows' undo list (not one of several files, whose step PecoFence has itself).
+    Rename { recorded: bool },
     /// The shell's own delete of `paths`; the folder watchers take the items away.
     /// `recycled`: set by the worker when an item went into the Recycle Bin, so the delete can
     /// be undone (a USB stick, a network folder and 「不将文件移到回收站」 delete for good).
@@ -159,11 +160,16 @@ impl App {
         self.deleting.contains(path) || self.transferring.iter().any(moved)
     }
 
-    /// Renames `path` to `new_name` through the shell on a worker thread (see
-    /// [`FileOpThen::Rename`]).
-    pub(super) fn start_shell_rename(&mut self, path: PathBuf, new_name: String, owner: HWND) {
-        self.run_fileop(Some(owner), FileOpThen::Rename, move |owner| {
-            shell::rename_with_prompt(&path, &new_name, owner)
+    /// Renames each file to its new path (same folder) through the shell on a worker thread
+    /// (see [`FileOpThen::Rename`]).
+    pub(super) fn start_shell_rename(
+        &mut self,
+        files: Vec<(PathBuf, PathBuf)>,
+        owner: HWND,
+        recorded: bool,
+    ) {
+        self.run_fileop(Some(owner), FileOpThen::Rename { recorded }, move |owner| {
+            shell::rename_with_prompt(&files, recorded, owner)
         });
     }
 
@@ -465,7 +471,10 @@ impl App {
                 // Not in Windows' list (`start_fileop`): the copies are noted below, once the
                 // last of them is claimed.
                 FileOpThen::Duplicate { .. } => {}
-                FileOpThen::Rename => self.note_fileop_for_undo("rename through the shell", true),
+                FileOpThen::Rename { recorded: true } => {
+                    self.note_fileop_for_undo("rename through the shell", true)
+                }
+                FileOpThen::Rename { recorded: false } => {}
                 // Shift+Delete, and a delete that put nothing into the Recycle Bin (a drive
                 // without one, the bin switched off, a delete inside the bin), leave nothing
                 // to undo.
@@ -499,7 +508,9 @@ impl App {
                 self.settle_held(serial, |p| p.parent() == Some(dest.as_path()), &written);
                 match &result {
                     Ok(true) => {
-                        tracing::info!(count = sources.len(), copy, dest = %dest.display(), "placed into folder")
+                        // `written`: the files the shell reported as made in the folder; fewer
+                        // than `count` when the user skipped some in Windows' question.
+                        tracing::info!(count = sources.len(), written = written.len(), copy, place = shell::path_place(&dest), dest = %dest.display(), "placed into folder")
                     }
                     Ok(false) => tracing::info!("move into folder cancelled by user"),
                     Err(e) => {
@@ -660,12 +671,32 @@ impl App {
                 }
                 let count = paths.len();
                 let ms = crate::share_log::millis(started.elapsed());
+                // Where the files were (the first one's place): a delete on the Public Desktop
+                // needs an administrator's yes (feedback #345). `gone`: the files went; false
+                // when the person declined in Windows' question or nothing was removed.
+                let place = paths.first().map(|path| shell::path_place(path));
+                let place = place.as_deref().unwrap_or("none");
                 match &result {
                     Ok(_) => {
                         let recycled = recycled.load(std::sync::atomic::Ordering::Relaxed);
-                        tracing::info!(count, permanent, recycled, ms, "shell delete finished")
+                        tracing::info!(
+                            count,
+                            gone,
+                            permanent,
+                            recycled,
+                            place,
+                            ms,
+                            "shell delete finished"
+                        )
                     }
-                    Err(e) => tracing::warn!(error = %e, count, ms, "shell delete failed"),
+                    Err(e) => {
+                        tracing::warn!(error = %e, count, place, ms, "shell delete failed");
+                        // Said as a failed rename is: until 0.5.6 the icons just stayed.
+                        self.toast(pecofence_core::i18n::format(
+                            "删除失败：{0}",
+                            std::slice::from_ref(e),
+                        ));
+                    }
                 }
                 // Folder changes held back while the delete ran (`holds_for_own_delete`) are
                 // shown by the call above when files went; a delete that failed part way may
@@ -697,7 +728,7 @@ impl App {
                 shell::recycle_bin_changed_by_us();
                 window::post_message(self.control.hwnd(), WM_APP_FS_CHANGED, 1, 0);
             }
-            FileOpThen::Rename => match &result {
+            FileOpThen::Rename { .. } => match &result {
                 Ok(true) => tracing::info!("item renamed through the shell"),
                 Ok(false) => tracing::info!("rename cancelled by user"),
                 Err(e) => {

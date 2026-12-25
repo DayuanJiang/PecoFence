@@ -223,7 +223,8 @@ def main():
 
         start_line = f"would start {installed / 'pecofence.exe'}"
         assert "would start" not in log_of("upgrade"), "a plain silent upgrade started the app"
-        exiting = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3)"],
+        # (Its 6 s run while setup still starts, which can take seconds on a busy CI machine.)
+        exiting = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(6)"],
                                    startupinfo=HIDDEN)
         setup(new, "update", f"/UPDATE={exiting.pid}")
         assert exiting.poll() is not None, "setup did not wait for the app"
@@ -234,6 +235,37 @@ def main():
         assert log_of("update-refused").count("would start") == 1
         assert start_line in log_of("update-refused")
         passed.append("an update waits for the app, then restarts it once; a failed one restarts the old copy")
+
+        # The app crashed as it quit for the update, and its watchdog started it again (0.5.6):
+        # setup ends both, known by their paths. ping.exe stands in for them, never PecoFence.
+        elsewhere = stage / "zip copy"
+        elsewhere.mkdir()
+        stand_ins = [installed / "pecofence-watchdog.exe", installed / "pecofence.exe", elsewhere / "pecofence.exe"]
+        for exe in stand_ins:
+            # (Windows Defender can still hold a file that setup has just written.)
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/PING.EXE", exe)
+                    break
+                except PermissionError:
+                    if time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.2)
+        running = [subprocess.Popen([exe, "-n", "60", "127.0.0.1"], startupinfo=HIDDEN, stdout=subprocess.DEVNULL)
+                   for exe in stand_ins]
+        try:
+            crashed = subprocess.Popen([sys.executable, "-c", ""], startupinfo=HIDDEN)
+            crashed.wait()
+            setup(new, "update-restarted", f"/UPDATE={crashed.pid},{running[0].pid}")
+            assert "is running again" in log_of("update-restarted")
+            assert running[0].poll() is not None and running[1].poll() is not None, "setup left the old app running"
+            assert running[2].poll() is None, "setup ended a copy that is not the installed one"
+            assert (installed / "pecofence.exe").read_bytes() == (payload / "pecofence.exe").read_bytes()
+        finally:
+            for process in running:
+                process.kill()
+        passed.append("an app that its watchdog started again is ended for the update; another copy goes on")
 
         other_command = f'"{stage / "another copy/pecofence.exe"}"'
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:

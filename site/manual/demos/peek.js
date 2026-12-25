@@ -1,5 +1,6 @@
 // 3.3 速览: a browser window covers the desktop and its fences; Ctrl+Alt+空格 floats every fence
-// above the windows over a 30 % black dimmer (peek.rs). The fences here are completely under
+// and the empty search box (打开速览时显示搜索框, search.js draws it) above the windows over a 30 %
+// black dimmer (peek.rs). The fences here are completely under
 // the window, so they fade in with the dimmer and fade out with it at the end (a fence on
 // visible desktop would stay as it is). A click on empty space ends the Peek; peeking again
 // and opening a file brings that app to the front, which ends it by itself (anchor.rs
@@ -11,14 +12,14 @@
 
     const D = 9.8;
     const FENCES = [
-        { x: 88, y: 52, w: 246, h: 124, title: '程序', items: [['url', '项目主页'], ['exe', '截图工具'], ['url', '在线文档']] },
-        { x: 88, y: 196, w: 246, h: 124, title: '文件夹', items: [['folder', '工作资料'], ['folder', '照片'], ['folder', '2026 报销']] },
-        { x: 466, y: 52, w: 246, h: 204, title: '文件与文档', items: [['pdf', '合同.pdf'], ['docx', '周报.docx'],
+        { x: 16, y: 24, w: 168, h: 124, title: '程序', items: [['url', '项目主页'], ['exe', '截图工具']] },
+        { x: 16, y: 160, w: 168, h: 204, title: '文件夹', items: [['folder', '工作资料'], ['folder', '照片'], ['folder', '2026 报销']] },
+        { x: 616, y: 24, w: 168, h: 284, title: '文档', items: [['pdf', '合同.pdf'], ['docx', '周报.docx'],
             ['xlsx', '预算.xlsx'], ['txt', '待办.txt'], ['pdf', '发票.pdf'], ['docx', '方案.docx']] },
     ];
-    const WIN = { x: 40, y: 16, w: 720, h: 386 };
+    const WIN = { x: 8, y: 14, w: 784, h: 390 };
     const DOC = { x: 196, y: 46, w: 470, h: 328 };
-    const DOC_ICON = slot(FENCES[2], 1, 3);                 // 周报.docx
+    const DOC_ICON = slot(FENCES[2], 1, 2);                 // 周报.docx
     const DOC_PT = { x: DOC_ICON.x + 39, y: DOC_ICON.y + 25 };
 
     const WIN_OPEN = 1.12;
@@ -113,7 +114,7 @@
             glass(f);
             f.icons = spec.items.map(([k, l], i) => {
                 const n = icon(f.body, k, l);
-                const s = PM.local(i, 3);
+                const s = PM.local(i, 2);
                 put(n, s.x, s.y);
                 return n;
             });
@@ -122,6 +123,7 @@
         r.browser = browser(S);
         r.doc = documentWindow(S);
         r.dim = el('div', 'pk-dim', S);
+        Object.assign(r, PM.searchBox.emptyBox(S, '搜索栅栏里的文件，可以用拼音'));
         r.keys = el('div', 'keys', S);
         r.ptr = pointer(S);
         taskbar(root);
@@ -146,9 +148,20 @@
         }
         if (show(r.dim, dim > 0)) r.dim.style.opacity = (.302 * dim).toFixed(3);
         r.fences.forEach(f => {
+            f.still = !floating && t >= WIN_OPEN;       // under the windows
             f.n.style.zIndex = floating ? 3 : 1;
             f.n.style.opacity = floating ? dim.toFixed(3) : 1;
         });
+        // The box comes and goes with them.
+        if (show(r.box, dim > 0)) {
+            if (!r.fitted && r.tabKeys.offsetWidth) {
+                PM.searchBox.fitTabs(r);
+                r.fitted = true;
+            }
+            put(r.box, PM.searchBox.BOX.x, PM.searchBox.BOX.y, dim);
+            show(r.caret, Math.floor(t / .5) % 2 === 0);
+            r.caret.style.left = '37px';
+        }
 
         // 周报.docx: selected by the double-click, grey once its app is the active window.
         const docIcon = r.fences[2].icons[1];

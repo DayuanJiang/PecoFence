@@ -5,7 +5,7 @@
 (() => {
     'use strict';
     const { E, ramp, lerp, inside, pathAt, firstWhen, el, put, size, show, local, icon, fence, menu, drawMenu,
-        rowY, pointer, drawPointer, drawKeys, taskbar, loopFade, T, PAD, TITLE_H } = PM;
+        rowY, pointer, drawPointer, drawKeys, taskbar, loopFade, T, PAD, TITLE_H, VIEW_LIST, VIEW_ICONS } = PM;
 
     const D = 11.6;
     const F0 = { x: 40, y: 40, w: 480, h: 204, title: '文件与文档' };
@@ -151,8 +151,8 @@
 
         r.m1 = menuX(S, FENCE_MENU, 196, { off: ['粘贴'] });
         r.m2 = menuX(S, FENCE_MENU, 196, { off: ['粘贴'] });
-        r.sortMenu = menuX(S, ['手动', '按名称', '按类型', '按修改日期', '按大小', '按打开次数', '-', '倒序', '文件夹优先', '-', '按时间分组'],
-            150, { checks: ['手动'] });
+        r.sortMenu = menuX(S, ['手动', '按名称', '按类型', '按修改日期', '按大小', '按打开次数', '-', '升序', '降序', '-', '文件夹优先', '-', '按时间分组'],
+            150, { checks: ['手动', '升序'] });
         r.viewMenu = menuX(S, ['图标', '列表', '详细信息', '-', '小图标', '中等图标', '较大图标', '大图标'], 140,
             { checks: ['图标', '较大图标'] });
         r.keys = el('div', 'keys', S);
@@ -195,6 +195,9 @@
         const dq = ramp(t, VIEW_AT, VIEW_AT + .083, E.lin);
         if (show(r.grid, dq < 1)) r.grid.style.opacity = 1 - dq;
         if (show(r.det, dq > 0)) r.det.style.opacity = dq;
+        // the view button shows the view a click switches to: the list, in 详细信息 the icons
+        const glyph = t >= VIEW_AT ? VIEW_ICONS : VIEW_LIST;
+        if (r.glyph !== glyph) r.F.view.innerHTML = r.glyph = glyph;
         r.icons.forEach((n, i) => {
             n.classList.toggle('icons-s64', big);
             const a = cell(m, MANUAL.indexOf(i)), b = cell(m, BY_TYPE.indexOf(i));

@@ -68,6 +68,8 @@ Check 'a backslash and a user name before github.com: pf.open refused' ((Rows)['
 Case 'pf.sys, pf.time, pf.open, pf.openSystem, pf.folder, pf.notify'
 $v = (Rows)['sys']
 Check 'cpu, memory, drives (C:), ip, network are there; no battery on the box' ($v -match '"cpu":"number"' -and $v -match '"memory":"number"' -and $v -match '"c":true' -and $v -match '"ip":"string"' -and $v -match '"network":[1-9]' -and $v -match '"battery":null') $v
+# New in 0.5.7 (feedback #383): two reads of them a while apart give the network speed.
+Check 'the connected adapter of pf.sys.network() has bytesReceived and bytesSent, numbers above 0' ($v -match '"bytes":"number number true"') $v
 # The boxes have no graphics card (the basic display adapter and Windows' software renderer are
 # none): an empty list, at once, and the log line that says which adapters Windows listed.
 $v = (Rows)['gpu']

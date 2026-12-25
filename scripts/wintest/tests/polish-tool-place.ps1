@@ -59,7 +59,7 @@ function CardName($name) {
 }
 # The centre of the button $label of the plugin card named $title on the Tools page: the plugins
 # are cards, three in a row, each with its button across its foot. With -Row: of the row titled
-# $title (用自己的脚本 is a row, its button at the right). The cards go below the page's fold:
+# $title (用自己的脚本 is a row under all cards, its button at the right). The cards go below the page's fold:
 # the page is scrolled to its top first, then down a little at a time until the name and its
 # button are in sight.
 function RowButton($title, $label, [switch]$Row) {
@@ -75,7 +75,7 @@ function RowButton($title, $label, [switch]$Row) {
     }
     return $null
   }
-  for ($k = 0; $k -lt 10; $k++) {
+  for ($k = 0; $k -lt 26; $k++) {
     $b = & $find
     if ($b) {
       # The page may still be moving (a scroll, a card that came in above): the button counts

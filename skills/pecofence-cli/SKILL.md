@@ -1,6 +1,6 @@
 ---
 name: pecofence-cli
-description: "Configure PecoFence (Windows desktop fences) from the terminal: list/create/move fences, move and rename desktop icons using file metadata, per-fence options, global settings, auto-sorting rules, layout snapshots, smart fences (a live search, e.g. recent downloads), note, clock and script fences. Use when the user asks to organise their desktop icons, change PecoFence settings or write a script for a script fence."
+description: "Configure PecoFence (Windows desktop fences) from the terminal: list/create/move fences, move and rename desktop icons using file metadata, per-fence options, global settings, auto-sorting rules, layout snapshots, smart fences (a live search, e.g. recent downloads), notes, clocks, plugins and scripts in fences. Use when the user asks to organise their desktop icons, change PecoFence settings, or write a tool (a plugin, or a script) that shows in a fence."
 ---
 
 # pecofence-cli
@@ -124,7 +124,7 @@ pecofence-cli config export "C:\Users\me\Desktop\pecofence-backup.json"   # sett
   deleting those moves or deletes real files. `smartConditions` takes rule conditions as JSON (not
   `origin`). `smart.match` is `all` or `any` (one condition is enough; the folders always apply),
   `smart.folders` the folders searched together (none: every drive).
-- Tool fences (`fence list` shows `tool`: note, clock, script) hold no items and join no tabs. One
+- Tool fences (`fence list` shows `tool`: note, clock, script) hold no items; since 0.5.7 they merge into tabs like any fence (`fence merge`, `fence detach`). One
   switch, `tools.enabled` (on by default), covers them all; `fence create --tool` turns it on. The
   desktop has one clock at most (a second one fails with `limitReached`). A script fence runs the user's script every `scriptInterval` minutes, at most 10 s, and shows
   what it prints; write such scripts for the user on request (see Script fences below).
@@ -133,8 +133,36 @@ pecofence-cli config export "C:\Users\me\Desktop\pecofence-backup.json"   # sett
   search box also lists Everything's whole-computer results; Everything must be installed and
   running). `peek.doubleCtrl` (default off): `true` makes Peek open by pressing Ctrl twice, with
   its search box, instead of the shortcut; setting `peek.hotkey` or `peek.customHotkey` turns it off.
+- `peek.showSearch` (default on): every Peek opens with its empty search box; `false`: the box comes
+  with the first letter typed.
 
-## Script fences
+## Plugins that can be asked to do something
+
+Some plugins offer methods (`plugin list` shows `hasMethods`), for example a to-do plugin that adds a
+task. `plugin describe <pluginId>` lists them with `inputSchema`, `outputSchema` and `mutates` (it can
+change something). Find a fence that runs the plugin: `script.path` is `plugin:<pluginId>` in
+`fence list --fields 'id,title,script.path'`.
+
+```powershell
+'{"text":"Pay the rent"}' | pecofence-cli plugin call todo add --fence Work --stdin
+```
+
+Use `--stdin`: Windows PowerShell 5.1 takes the quotes out of `--json '{"a":1}'`. A method without
+arguments needs neither. The plugin's result is on stdout as it is. `plugin_error` is the plugin's own refusal
+(`details.pluginCode`). After a `timeout` with `details.outcome` `unknown`, read the plugin's state
+before you repeat a call that changes something.
+
+## A tool of the user's own: write a plugin first
+
+Script fences are deprecated since 0.5.7: the scripts a user has keep running, but nothing new is added
+to them. When the user wants a new tool on the desktop, write a light plugin: a folder with
+`plugin.json`, `main.js` and `README.md`. The rules and the API are in `AGENTS.md` of
+https://github.com/DayuanJiang/PecoFence-plugins: read it first. Then ask the user to load the folder with
+Settings › Tools (小工具) › Load a local plugin… (加载本地插件…); the CLI cannot do that. After that a saved
+`main.js` runs at once, and what it logs is in `<config folder>\local-plugin-logs\<id>.log`. Write a script
+only to change a script fence the user has, or when the user asks for a script.
+
+## Script fences (deprecated)
 
 Each printed line is a row (at most 40 lines, 300 characters each); keep them short.
 - `text | key=value key="with spaces"` (SwiftBar's format; the parameters start at the first `|`
@@ -145,6 +173,9 @@ Each printed line is a row (at most 40 lines, 300 characters each); keep them sh
   red|green|orange|yellow|blue|purple|gray|#rrggbb, `icon=` (an emoji before the text), `tooltip=`.
   `---` is a separator; `[ ]` / `[x]` at the start makes a to-do (with `action=` its box ticks at
   once, then the script's output decides). Lines without parameters are plain text.
+- `input=<value>` with `action=<name>` makes the row, or a cell of a `::` row, a one-line text box: a
+  new text reaches the script as `name:"text"` (a JSON string) in `PECOFENCE_ACTION`. Percent-encode
+  the value (`[uri]::EscapeDataString`), give each box its own action, and print the new value back.
 - Rows start programs only when the script has `<pecofence.allow>run</pecofence.allow>` in a comment
   in its first 8 KB. Without it `run=` / `bash=` do nothing, `href=` opens http(s) addresses only and
   `open=` opens folders, documents (no programs, scripts, shortcuts or network places) and http(s)
@@ -157,12 +188,16 @@ Each printed line is a row (at most 40 lines, 300 characters each); keep them sh
   and build links from trusted parts (`href=https://github.com/$repo/issues/$([int]$i.number)`).
   Never print such text in a script that has the allow line unless it is cleaned.
 - Every run gets `PECOFENCE=1`, `PECOFENCE_ACTION` (empty on a timed run), `PECOFENCE_DATA` (a folder
-  of this fence's own: keep state there), `PECOFENCE_THEME` (light|dark), `PECOFENCE_FENCE` (its id).
+  of this fence's own: keep state there), `PECOFENCE_THEME` (light|dark), `PECOFENCE_FENCE` (its id),
+  `PECOFENCE_WIDTH` and `PECOFENCE_HEIGHT` (its content, in DIPs). `<pecofence.footer>hidden</pecofence.footer>`
+  in the header leaves out the line at the bottom.
 - Streaming: a comment `<pecofence.type>streamable</pecofence.type>` in the first 8 KB keeps the script
   running with no time limit until its fence is deleted or gets another script, `tools.enabled` goes
   off or PecoFence exits; a script that ends by itself starts again after `scriptInterval` minutes.
   Lines show as they are printed; a `~~~` line makes the next line start a new screen, so print `~~~`
-  before each refresh of the block. `action=` clicks arrive as lines on standard input. In Windows
+  before each refresh of the block. `action=` clicks arrive as lines on standard input, and with
+  `<pecofence.theme>notify</pecofence.theme>` or `<pecofence.size>notify</pecofence.size>` in the header also
+  `{"type":"theme","value":"dark"}` and `{"type":"size","width":320,"height":180}`. In Windows
   PowerShell read them without blocking:
   `$in = New-Object IO.StreamReader([Console]::OpenStandardInput()); $pending = $in.ReadLineAsync()`,
   then in the loop `if ($pending.IsCompleted) { $a = $pending.Result; $pending = $in.ReadLineAsync() }`

@@ -64,6 +64,8 @@ pub const LOG: &str = "";
 pub const PREVIOUS_LOG: &str = ".prev";
 pub const SHARE_LOG: &str = ".share";
 pub const PREVIOUS_SHARE_LOG: &str = ".share.prev";
+/// The watchdog's own log (`pecofence-watchdog`): what it saw and decided, across runs.
+pub const WATCHDOG_LOG: &str = ".watchdog";
 
 /// Log file in `%LOCALAPPDATA%\PecoFence`: `pecofence[.name]<suffix>.log`, one set per instance.
 pub fn log_file_name(instance: Option<&str>, suffix: &str) -> String {

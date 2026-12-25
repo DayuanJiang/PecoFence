@@ -120,10 +120,12 @@ pub(super) enum PressTarget {
     Header(DetailColumn),
     Up,
     Chevron,
+    /// The view button of the title row (icons or a list).
+    View,
     NoteBox(usize),
     NoteLink(usize, usize),
-    /// A script fence's row, and its cell when the row is a row of cells (else 0).
-    ScriptRow(usize, usize),
+    /// A script fence's row or cell: the press follows it when the view changes under it.
+    ScriptRow(super::ScriptTarget),
 }
 
 /// How a keyboard navigation key moves the cursor (Explorer): plain = select the target,
@@ -269,8 +271,12 @@ impl FenceViewState {
             }
         };
         // Rows step to the nearest column of the row above / below, across "按时间分组"
-        // headers; no wrap between rows.
-        let next = layout.neighbour(cur, dx, dy, n).unwrap_or(cur);
+        // headers; no wrap between rows. In a filtered fence, where the matches often stand in
+        // one row, Up and Down go on to the match before / after when there is no such row.
+        let next = layout.neighbour(cur, dx, dy, n).unwrap_or_else(|| {
+            let step = if self.filter_active { dy as isize } else { 0 };
+            cur.saturating_add_signed(step).min(n - 1)
+        });
         self.cursor_to(next, mode);
     }
 
@@ -568,7 +574,7 @@ impl FenceViewState {
                     let _ = self.redraw_content();
                 }
             }
-            PressTarget::Tab(_) | PressTarget::Up | PressTarget::Chevron => {
+            PressTarget::Tab(_) | PressTarget::Up | PressTarget::Chevron | PressTarget::View => {
                 let _ = self.redraw_chrome_only();
             }
         }
@@ -582,6 +588,8 @@ impl FenceViewState {
             PressTarget::Up
         } else if self.chevron_at(x_px, y_px) {
             PressTarget::Chevron
+        } else if self.view_button_at(x_px, y_px) {
+            PressTarget::View
         } else if self.divider_hit(x_px, y_px).is_none()
             && let Some(col) = self.header_hit(x_px, y_px)
         {
@@ -613,11 +621,14 @@ impl FenceViewState {
             PressTarget::NoteLink(line, start)
         } else {
             // The second press on a button of a row of cells is another click (rapid clicks on
-            // Next all count); a plain row acts once per double-click.
-            let (row, cell) = self
-                .script_row_at(x_px, y_px)
-                .filter(|&(row, _)| !second || self.script_row_has_cells(row))?;
-            PressTarget::ScriptRow(row, cell)
+            // Next all count), and so is any second press on a row of a plugin that has no
+            // handler for `dblclick`; another plain row acts once per double-click.
+            let (row, cell) = self.script_row_at(x_px, y_px).filter(|&(row, _)| {
+                !second || self.script_row_has_cells(row) || self.second_press_is_a_press(row)
+            })?;
+            let rows = self.script.as_ref().map(|s| &s.rows[..]);
+            self.pressed_script_id = super::target_id(rows.unwrap_or_default(), row, cell);
+            PressTarget::ScriptRow(self.script_target(row, cell))
         };
         tracing::debug!(fence = %self.active, target = ?p, second, "tool control pressed");
         self.pressed = Some(p);
@@ -638,6 +649,9 @@ impl FenceViewState {
     /// Clears a pressed control (capture loss, Esc), repainting it at rest.
     pub(super) fn clear_pressed(&mut self) -> Option<(PressTarget, bool)> {
         let r = self.take_pressed()?;
+        // A row dragged among its siblings was the pressed row: its drag ends with the press.
+        // (At a release the press is taken before the capture goes: the drag is still there.)
+        self.reorder = None;
         self.redraw_for_press(r.0);
         Some(r)
     }
@@ -730,6 +744,9 @@ impl FenceViewState {
         if !self.mouse_inside && self.peeking && self.pointer_peek {
             self.queue.push(Command::ResumeHoverFront(self.hwnd));
         }
+        if !self.mouse_inside {
+            self.pointer_on();
+        }
         self.set_mouse_inside(true);
     }
 
@@ -743,13 +760,32 @@ impl FenceViewState {
         if !inside {
             self.queue.push(Command::PointerLeftFence(self.active));
         }
+        // Feedback #327 (a fence set to fully transparent "looks like the default"): what a
+        // fully transparent fence does under the pointer, said once a run.
+        if inside && self.opacity <= 0.0 && !self.bare() {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::info!(
+                    plate_shows = self.pointer_reveals(),
+                    keeps_clear = self.stays_clear(),
+                    peeking = self.peeking,
+                    floating = self.behavior.floating.get(),
+                    "a fully transparent fence has the pointer over it, the first time in this run: its plate shows under the pointer unless the fence keeps clear there or a Peek floats it"
+                );
+            }
+        }
         self.sync_idle_fade(Instant::now());
-        // A locked fence shows its lock glyph while the pointer is over it.
-        if self.title_on_hover() || self.is_clear() || self.locked {
+        // A locked fence shows its lock glyph while the pointer is over it, an icon fence its
+        // view button.
+        if self.title_on_hover()
+            || self.is_clear()
+            || self.locked
+            || self.view_button_box().is_some()
+        {
             let _ = self.redraw_chrome_only();
         }
         // 图标融入背景: the icons of the fence the pointer is in show as they are.
-        if !self.items.is_empty() && self.icons.borrow().calm() {
+        if !self.items.is_empty() && self.blend_icons && self.icons.borrow().calm() {
             tracing::debug!(fence = %self.fence_id, inside, "calm icons follow the pointer");
             let _ = self.redraw_content();
         }
@@ -764,9 +800,10 @@ impl FenceViewState {
         }
     }
 
-    /// 图标融入背景 shows on this fence now: the switch is on and the pointer is elsewhere.
+    /// 图标融入背景 shows on this fence now: the switch is on, also for this fence, and the
+    /// pointer is elsewhere.
     pub(super) fn calm_icons(&self) -> bool {
-        !self.mouse_inside && self.icons.borrow().calm()
+        self.blend_icons && !self.mouse_inside && self.icons.borrow().calm()
     }
 
     /// Marquee rectangle in content-local DIPs (visual coordinates, already scrolled).

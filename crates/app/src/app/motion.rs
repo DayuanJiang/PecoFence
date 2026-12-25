@@ -1,6 +1,7 @@
 //! Frame-clock plumbing and window lifetime around fades / GPU recovery.
 
 use super::*;
+use pecofence_platform::dwm;
 
 /// Debug-only fault injection (`--test-script device-lost <n>`): the next `n` device rebuilds
 /// fail as a driver reset in progress would make them.
@@ -218,8 +219,13 @@ impl App {
         // Windows that lost their device draw at once, with WARP while the driver still
         // resets. A rebuild nothing waits for (back to the GPU, handing back GPU memory) keeps
         // the current device unless the hardware one can be created.
-        if let Some(made) = made {
-            return self.ctx.stack.recover_with(made);
+        if let Some(mut made) = made {
+            let shadows = made.shadows.take();
+            self.ctx.stack.recover_with(made)?;
+            if let Some(shadows) = shadows {
+                self.ctx.chrome.take_over_shadows(shadows);
+            }
+            return Ok(());
         }
         let lost = self.fences.values().any(|w| w.device_lost());
         self.ctx.stack.recover(lost)
@@ -236,8 +242,15 @@ impl App {
             arm_gpu_trim(self.control.hwnd(), GPU_TRIM_IDLE_MS);
             return;
         }
+        // The lens of a button the pointer has left (Liquid Glass), which a fence at rest kept
+        // until its next frames.
+        let lenses: usize = self.fences.values().map(|w| w.drop_idle_glass()).sum();
+        if lenses > 0 {
+            tracing::debug!(lenses, "glass lenses of controls no longer drawn dropped");
+        }
         // Before the trim, which then frees the GPU memory of the bitmaps dropped here.
         self.prune_icons();
+        self.read_docked_icons();
         self.ctx.bitmaps.borrow_mut().prune_wallpapers();
         // Diagnostic: keep every GPU cache (compare glitches with and without the trim).
         if pecofence_core::brand::var_os("PECOFENCE_NO_GPU_TRIM").is_none() {
@@ -350,9 +363,9 @@ impl App {
     /// watched instead, with `SOFTWARE_REBUILD_GROWTH`.
     ///
     /// The new device is made on a thread of its own, since Windows opens files inside
-    /// `D3D11CreateDevice`; its arrival arms the idle timer again, and the idle point that
-    /// finds it there swaps it in (`finish_idle_rebuild`). The fences draw with the old device
-    /// until then.
+    /// `D3D11CreateDevice`, and the shadows of the texts on screen are drawn on it there; its
+    /// arrival arms the idle timer again, and the idle point that finds it there swaps it in
+    /// (`finish_idle_rebuild`). The fences draw with the old device until then.
     fn hand_back_gpu_memory(&mut self) {
         if let Some(pending) = self.device_ahead.take() {
             self.finish_idle_rebuild(pending);
@@ -393,11 +406,12 @@ impl App {
         let allow_warp = self.ctx.stack.starts_on_warp();
         let (tx, made) = std::sync::mpsc::channel();
         let control = self.control.hwnd().0 as isize;
+        let texts = self.ctx.chrome.shadow_texts();
         let spawned = std::thread::Builder::new()
             .name("pecofence-device".into())
             .spawn(move || {
                 let _ = tx.send(pecofence_render::stack::RenderStack::make_device_ahead(
-                    allow_warp,
+                    allow_warp, texts,
                 ));
                 window::post_message(
                     pecofence_platform::HWND(control as *mut core::ffi::c_void),
@@ -560,6 +574,16 @@ impl App {
             // back when the first is due.
             let ms = d.as_millis().clamp(50, 600_000) as u32;
             window::set_timer(self.control.hwnd(), TIMER_ICONS, ms);
+        }
+        self.read_docked_icons();
+    }
+
+    /// The icons of docked fences are read before they open, or a fence slid out in 0.1 s
+    /// without them the first time: a few at a time, one fence after the other, while no other
+    /// icon is asked for. It goes on with each batch that has come in.
+    fn read_docked_icons(&self) {
+        if !self.ctx.icons.borrow().reading() {
+            let _ = self.fences.values().any(|w| w.read_icons_ahead());
         }
     }
 
@@ -734,6 +758,28 @@ impl App {
                 .chain(self.dying.iter())
                 .find(|w| w.hwnd() == hwnd)
         };
+        // How many windows must not be torn by a refresh (`dwm::clear_of_refresh`): all of them
+        // when a fence opens or rolls up in one step. In an animation the others are a step of
+        // a few pixels apart for a picture, and a frame that waits for all of them comes too
+        // late at a high refresh rate: there it is the one whose place and size change.
+        let sized = |p: &&window::WindowPos| p.size.is_some();
+        let at_once = noted.len() > 1
+            && noted
+                .iter()
+                .filter(sized)
+                .any(|p| window_of(p.hwnd).is_some_and(|w| w.rolls_at_once()));
+        let together = if at_once {
+            2 * noted.len()
+        } else {
+            usize::from(noted.iter().any(|p| {
+                p.size
+                    .is_some_and(|size| window::place_and_size_change(p.hwnd, p.x, p.y, size))
+            }))
+        };
+        // Before the shadows are drawn, so that they are on the plates' side of the refresh.
+        if together > 0 {
+            dwm::clear_of_refresh(together);
+        }
         // While the batch is still open the windows answer with their new rects: the shadow
         // of a fence that gets smaller is drawn for its new plate.
         let mut shadows = Vec::new();
@@ -762,6 +808,10 @@ impl App {
                 windows = positions.len(),
                 "frame: window positions in one batch"
             );
+            if together > 0 {
+                dwm::late_change();
+                dwm::clear_of_refresh(together);
+            }
             // No borrow held: the windows' handlers run synchronously.
             window::set_window_positions(&positions);
         }

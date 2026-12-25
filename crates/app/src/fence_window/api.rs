@@ -15,6 +15,10 @@ impl Drop for FenceWindow {
         // RevokeDragDrop needs a live HWND; otherwise OLE keeps its AddRef'd IDropTarget (and
         // with it the view state and the shadow window) forever.
         self._drop_target.take();
+        // (Its drop target holds the view, as this one's does.)
+        let stand_in = (self.view.try_borrow_mut().ok())
+            .and_then(|mut v| v.as_mut().and_then(|v| v.stand_in.take()));
+        drop(stand_in);
         // The uploaded wallpaper crop is keyed by HWND, which Windows may hand to the next
         // window: drop it so a new fence never starts with this one's backdrop.
         if let Ok(guard) = self.view.try_borrow()
@@ -77,9 +81,9 @@ impl FenceWindow {
         let hwnd = window.hwnd();
         apply_window_shape(hwnd);
         let _ = dwm::set_border_color_none(hwnd);
-        // Not DWMWA_EXCLUDED_FROM_PEEK: DWM hides such windows for the whole virtual-desktop
-        // switch animation while their shadows slide, leaving empty panes. Plain windows slide
-        // out and in with the desktop.
+        // Without the setting the window is not marked: DWM leaves marked windows out of the
+        // slide between virtual desktops, plain ones slide with the desktop.
+        crate::desktop_peek::window_made(hwnd);
         let _ = dwm::set_transitions_disabled(hwnd, true);
         apply_system_backdrop(
             hwnd,
@@ -103,8 +107,15 @@ impl FenceWindow {
         root.children().insert_at_top(&idle_layer);
         let chrome_panel = Panel::new(&ctx.stack)?;
         let content_panel = Panel::new(&ctx.stack)?;
+        // The content panels (the one shown, and the ones a tab switch slides out) lie in a
+        // layer of their own over the chrome: where the title row is at the bottom that layer
+        // is cut above the row (`update_shape_clip`).
+        let content_layer = ctx.stack.compositor.create_container_visual();
         idle_layer.children().insert_at_top(&chrome_panel.visual);
-        idle_layer.children().insert_at_top(&content_panel.visual);
+        idle_layer.children().insert_at_top(&content_layer);
+        content_layer
+            .children()
+            .insert_at_top(&content_panel.visual);
 
         let dpi = window.dpi().max(96);
         // Re-derive the rolled height with the window's real DPI.
@@ -155,7 +166,11 @@ impl FenceWindow {
             deco: TitleDeco::default(),
             up_hovered: false,
             chevron_hovered: false,
+            view_hovered: false,
+            view_click: None,
+            view_rest_at: None,
             pressed: None,
+            pressed_script_id: None,
             press_inside: false,
             press_origin: (0, 0),
             focus_visible: false,
@@ -206,7 +221,10 @@ impl FenceWindow {
             is_portal: false,
             note: None,
             web: None,
+            web_parked: Vec::new(),
             note_edit: None,
+            box_edit: None,
+            box_swallow: false,
             note_drag: false,
             todo_drag: None,
             note_slide: Vec::new(),
@@ -223,9 +241,17 @@ impl FenceWindow {
             tool_line_step: 0.0,
             text_size: 1,
             script: None,
-            script_rows: Vec::new(),
+            script_painted: pecofence_render::Records::default(),
             script_hover: None,
+            script_node: None,
+            line_opened: None,
             slider_drag: None,
+            key_to_plugin: false,
+            region_scroll: Vec::new(),
+            script_regions: Vec::new(),
+            box_drawn: (None, None),
+            region_drag: None,
+            reorder: None,
             script_scroll: ScriptScrollState::default(),
             quiet_glide: false,
             script_images: Vec::new(),
@@ -245,7 +271,9 @@ impl FenceWindow {
             title_count: None,
             count_tip: None,
             filter_active: false,
+            filter_typed: false,
             filter_tag: None,
+            filter_box: false,
             refuses_drops: false,
             plugin_drop: None,
             label_w: 0.0,
@@ -266,7 +294,14 @@ impl FenceWindow {
             dpi,
             theme,
             glass_dark_text: Cell::new(None),
-            plate_halo: Cell::new(false),
+            backing_logged: Cell::new(0.0),
+            crop_serial: 0,
+            plate_kept: RefCell::new(None),
+            backing_fade: Cell::new(None),
+            fit_first_rows: false,
+            grow_to_rows: None,
+            script_controls: false,
+            backing_drawn: Cell::new(ColorF::TRANSPARENT),
             bare_dark_text: Cell::new(None),
             light_text: Cell::new(None),
             content_look: Cell::new(None),
@@ -288,9 +323,25 @@ impl FenceWindow {
             expanded_w_px: bounds.right - bounds.left,
             column_collapsed: false,
             compact_collapsed: false,
+            compact_align: HorizontalAnchor::Left,
+            dock: None,
+            at_strip: false,
+            dock_top: 0,
+            dock_work: RECT::default(),
+            stand_in: None,
+            strip_pressed: None,
+            strip_theme: None,
+            dock_opened: 2,
+            dock_due: Instant::now(),
+            dock_from_edge: false,
+            dock_asked: Instant::now(),
+            dock_slid: Instant::now(),
+            dock_hands_over: false,
+            dock_takes: None,
             _target: target,
             root,
             idle_layer,
+            content_layer,
             idle_fade: Tween::at(1.0, Instant::now()),
             idle_opacity_applied: 1.0,
             menu_open: false,
@@ -355,6 +406,11 @@ impl FenceWindow {
             expand_upward,
             row_bottom,
             anim_upward: row_bottom,
+            content_cut: std::cell::Cell::new(None),
+            root_anchor: std::cell::Cell::new((None, None)),
+            row_w_for: std::cell::Cell::new(None),
+            title_moves: std::cell::Cell::new(0.0),
+            steps_held: std::cell::Cell::new(0),
             once: std::cell::Cell::new(None),
             backdrop_override: None,
             opacity: 1.0,
@@ -375,9 +431,11 @@ impl FenceWindow {
             style: FenceStyle::default(),
             spacing: 0,
             icon_align: IconAlign::Left,
+            blend_icons: true,
             anchor_index: None,
             range_anchor: None,
             device_lost: false,
+            redraw_failures: RedrawFailures::default(),
             drop_hover: false,
             roll_anim: None,
             roll_t: Tween::at(rolled_up as u8 as f32, Instant::now()),
@@ -420,6 +478,8 @@ impl FenceWindow {
             pointer_peek: false,
             hover_raised: false,
             peek_blocked: false,
+            left_sliding: false,
+            moved_at: None,
             peek_arrow_at: None,
             arrow_click_at: None,
             capped_h_px: None,
@@ -446,36 +506,41 @@ impl FenceWindow {
         let shadow_hwnd = state.shadow.hwnd();
         *view.borrow_mut() = Some(state);
 
-        let drop_target = DropTargetRegistration::register(
-            hwnd,
-            Box::new(FenceDropHandler {
-                queue: ctx.queue.clone(),
-                view: view.clone(),
-                kind: DropKind::None,
-                behavior: ctx.behavior.clone(),
-                helper: dragdrop::DropTargetHelper::new(),
-                data: None,
-                last_description: None,
-                right_button: false,
-                over_stats: Default::default(),
-                source_volume: None,
-                desktop: None,
-                path_drag: false,
-                shortcut_hover: None,
-            }),
-        )
-        .map_err(|e| tracing::warn!(error = %e, "RegisterDragDrop failed"))
-        .ok();
-
         if let Some(a) = ctx.anchor.borrow_mut().as_mut() {
             a.register_fence(hwnd, Some(shadow_hwnd));
         }
-        Ok(Self {
+        let mut made = Self {
             id: fence_id,
             window,
             view,
             anchor: ctx.anchor.clone(),
-            _drop_target: drop_target,
+            _drop_target: None,
+        };
+        made._drop_target = DropTargetRegistration::register(hwnd, made.drop_handler(ctx))
+            .map_err(|e| tracing::warn!(error = %e, "RegisterDragDrop failed"))
+            .ok();
+        Ok(made)
+    }
+
+    /// Takes what is dragged over the fence: for its window, and for the windows that stand for
+    /// it at an edge of the screen.
+    pub fn drop_handler(&self, ctx: &FenceContext) -> Box<dyn DropHandler> {
+        Box::new(FenceDropHandler {
+            queue: ctx.queue.clone(),
+            view: self.view.clone(),
+            kind: DropKind::None,
+            behavior: ctx.behavior.clone(),
+            helper: dragdrop::DropTargetHelper::new(),
+            data: None,
+            last_description: None,
+            right_button: false,
+            over_stats: Default::default(),
+            source_volume: None,
+            desktop: None,
+            path_drag: false,
+            preferred: None,
+            drive: false,
+            shortcut_hover: None,
         })
     }
 
@@ -548,6 +613,7 @@ impl FenceWindow {
         let hwnd = self.hwnd();
         if let Some(v) = self.view.borrow_mut().as_mut() {
             v.retired = true;
+            v.keeps_no_place();
             // A dying window is not ticked any more: freeze motion in flight and stop the
             // hover-peek timers instead of leaving them to fire into a fading window.
             v.height_step_dropped();
@@ -653,8 +719,8 @@ impl FenceWindow {
                 y: r.top,
             },
         );
-        format!(
-            "title={:?} idle_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?} empty_text_visible={}",
+        let state = format!(
+            "title={:?} idle_opacity={:.2} title_count={:?} filtered={} opacity={:.2} scale={:.3} fade={fade} retired={} rolled={} rolling={} peeking={} items={} tabs={} selected={} focused={:?} focus_ring={} shadow_visible={} shadow_alpha={} layout={:?} locked={} auto_height={} active={} scroll={:.1} client={:?} client_offset=({},{}) chrome={:?} glass={:?} wallpaper_uploads={} title_size={} tab_fonts={:?} tab_rects={:?} content_x={} content={:?} capture={} tab_drag={} window_drag={} detach_pending={} plate_inset={} plate_alpha={:.2} mouse_inside={} content_y={} text_size={} clock_text={}/{} note_boxes={} note_links={} script_rows={} script_cells={} off_desktop={} desktop_tip={:?} filter_tag={:?} badge={} rolled_count={} tag_fit={:?} peek_faded={} clock_date={} clock_time={} rolled_caption={:?} empty_text_visible={} script_rows_end={:.1} title_below={} row_top={}",
             v.title,
             v.idle_layer.opacity(),
             v.title_count,
@@ -713,13 +779,13 @@ impl FenceWindow {
             ),
             // By row (as before rows of cells), and by row * 100 + cell.
             dump_rects(
-                &v.script_rows
+                &v.script_areas()
                     .iter()
                     .map(|&(row, _, r)| (row, r))
                     .collect::<Vec<_>>()
             ),
             dump_rects(
-                &v.script_rows
+                &v.script_areas()
                     .iter()
                     .map(|&(row, cell, r)| (row * 100 + cell, r))
                     .collect::<Vec<_>>()
@@ -744,6 +810,40 @@ impl FenceWindow {
                 && !v.shows_tool()
                 && v.empty_text_draw(Instant::now())
                     .is_some_and(|(text, _)| !text.is_empty()),
+            // The lowest edge of the last row of a script or plugin fence (content DIPs).
+            v.script_scroll.rows_end,
+            // The title row along the bottom edge (向上展开, opened upward) and its top edge in
+            // the window (px).
+            v.title_below(),
+            v.row_top_px(),
+        );
+        // What the window shows in place of icons, the web pages it keeps (the shown one and
+        // those of hidden tabs), and the start of the first row of a script or plugin.
+        let shows = if v.web.is_some() {
+            "web"
+        } else if v.note.is_some() {
+            "note"
+        } else if v.clock.is_some() {
+            "clock"
+        } else if v.script.is_some() {
+            "rows"
+        } else {
+            "icons"
+        };
+        let pages = usize::from(v.web.is_some()) + v.web_parked.len();
+        // The row's spaces are written as underscores: a row that says "box=3" must not read
+        // as a field of this line to the steps that look for " box=".
+        let row0: String = v
+            .script
+            .as_ref()
+            .and_then(|s| s.rows.first())
+            .map(|r| r.text.chars().take(60).collect::<String>())
+            .unwrap_or_default()
+            .replace(char::is_whitespace, "_");
+        // A box that is typed in on the fence: its row, text, selection, composition, caret.
+        format!(
+            "{state}{} shows={shows} web_pages={pages} row0={row0:?}",
+            v.box_dump(self.hwnd())
         )
     }
 
@@ -794,6 +894,8 @@ impl FenceWindow {
             source_volume: None,
             desktop: None,
             path_drag: false,
+            preferred: None,
+            drive: false,
             shortcut_hover: None,
         };
         let entered = handler.drag_enter(data, key_state, pt, allowed);
@@ -944,11 +1046,18 @@ impl FenceWindow {
         // `rect` is in the pixels of the monitor it lies on: the view takes that monitor's
         // scale first, so the title row and the sizes below are measured for it (a move onto a
         // monitor with another scale then changes nothing more).
+        // (That of a docked fence begins at its strip and may end below the screen.)
+        let docked = self.dock().is_some();
         let monitor = monitors::monitor_from_point(
             (rect.left + rect.right) / 2,
-            (rect.top + rect.bottom) / 2,
+            if docked {
+                rect.top + 1
+            } else {
+                (rect.top + rect.bottom) / 2
+            },
         );
-        let target_dpi = monitors::query(monitor).map(|m| m.dpi);
+        let monitor = monitors::query(monitor);
+        let target_dpi = monitor.as_ref().map(|m| m.dpi);
         let hwnd = self.hwnd();
         self.with_view(|v| {
             if let Some(dpi) = target_dpi {
@@ -968,16 +1077,28 @@ impl FenceWindow {
             v.expanded_h_px = expanded_h;
             v.capped_h_px = None;
             v.expanded_w_px = rect.right - rect.left;
-            v.column_collapsed = rolled && v.tabs_on_rail();
+            (v.at_strip, v.dock_opened) = (rolled && docked, 2);
+            v.dock_top = rect.top;
+            v.dock_work = monitor.as_ref().map_or(v.dock_work, |m| m.work_area);
+            v.column_collapsed = rolled && v.tabs_on_rail() && !docked;
             v.compact_collapsed = rolled && v.compacts();
             v.rail_dip = v.measure_rail_w();
             v.roll_t = Tween::at(rolled as u8 as f32, Instant::now());
             v.arm_clock();
+            if docked {
+                v.slide(false, Duration::ZERO, Curve::Linear);
+            }
             let _ = v.motion.stop(&v.content_panel.visual, Prop::Opacity);
             v.content_panel.visual.set_opacity(1.0);
             v.content_panel.visual.set_visible(!rolled);
             v.web_shown(desktop::is_visible(v.hwnd));
-            if rolled {
+            if docked {
+                rect = if rolled {
+                    v.strip_rect()
+                } else {
+                    v.dock_open_rect()
+                };
+            } else if rolled {
                 // `rect` is the expanded rect: the title row sits at its top, or at its bottom
                 // for a fence that last opened upward.
                 let rolled_h = v.rolled_h_px();
@@ -986,8 +1107,12 @@ impl FenceWindow {
                 } else {
                     rect.bottom = rect.top + rolled_h;
                 }
-                if v.narrowed() {
+                if v.column_collapsed {
                     rect.right = rect.left + v.rolled_w_px();
+                } else if v.compact_collapsed {
+                    let rw = v.rolled_w_px();
+                    rect.left = left_for_width(v.compact_align, &rect, rw);
+                    rect.right = rect.left + rw;
                 }
             } else {
                 rect.bottom = rect.top + expanded_h;
@@ -1000,6 +1125,7 @@ impl FenceWindow {
                 .and_then(|_| v.redraw());
             v.update_shadow_now();
         });
+        dock::sync_stand_in(&self.view, hwnd);
     }
 
     pub(super) fn with_view(&self, f: impl FnOnce(&mut FenceViewState)) {
@@ -1111,8 +1237,15 @@ impl FenceWindow {
     /// The filter box changed this window's filter: if the `set_items` that follows replaces
     /// most of the list (the first letter typed, the filter cleared), the old page fades out
     /// under the new one instead of being cut. A change that keeps most items glides as usual.
-    pub fn fade_next_refill(&self) {
-        self.with_view(|v| v.fade_next_refill = true);
+    /// `from_top`: the matches show from the first one, wherever the fence was scrolled to.
+    pub fn fade_next_refill(&self, from_top: bool) {
+        self.with_view(|v| {
+            v.fade_next_refill = true;
+            if from_top {
+                v.scroll_anim = None;
+                v.scroll_y = 0.0;
+            }
+        });
     }
 
     /// Portal navigation, before the new folder's items arrive: the page swaps like a tab
@@ -1450,8 +1583,14 @@ impl FenceWindow {
                     && let Some(index) = v.items.iter().position(|it| it.id == item)
                 {
                     // New items enter rename without a preceding click. Keep keyboard
-                    // actions on the edited item after the popup closes.
-                    v.select_only(index);
+                    // actions on the edited item after the popup closes. An item among
+                    // several selected ones gets the focus and leaves the others selected:
+                    // the box names all of them.
+                    if v.selected.len() > 1 && v.selected.contains(&index) {
+                        v.anchor_index = Some(index);
+                    } else {
+                        v.select_only(index);
+                    }
                 }
                 if !v.rolled_up {
                     let _ = v.redraw_content();
@@ -1490,10 +1629,11 @@ impl FenceWindow {
     /// would get the topmost box on top of itself).
     pub fn title_on_screen(&self) -> bool {
         let hwnd = self.hwnd();
-        let (resting, scale) = match self.view.borrow().as_ref() {
+        let (resting, scale, row_top) = match self.view.borrow().as_ref() {
             Some(v) => (
                 !v.retired && !v.off_desktop && !matches!(v.vis_fade, Some(VisFade::Hiding { .. })),
                 v.scale(),
+                v.row_top_px(),
             ),
             None => return false,
         };
@@ -1504,9 +1644,50 @@ impl FenceWindow {
         // Inside the title row, where the name starts.
         let (x, y) = (
             r.left + (24.0 * scale) as i32,
-            r.top + (16.0 * scale) as i32,
+            r.top + row_top + (16.0 * scale) as i32,
         );
         desktop::window_from_point(x, y) == hwnd
+    }
+
+    /// A rolled-up fence opens for a box that is typed in, as it does under the pointer: it
+    /// rolls up again once nothing is typed into it and the pointer is not on it. Returns
+    /// whether it opens for that.
+    pub fn open_while_typed(&self) -> bool {
+        let mut opens = false;
+        self.with_view(|v| {
+            if !v.roll_target() || v.peeking || v.retired {
+                return;
+            }
+            tracing::info!(fence = %v.fence_id, "rolled-up fence opens for the box typed in");
+            v.peeking = true;
+            v.pointer_peek = false;
+            if v.expanded_h_px <= v.title_h_px() {
+                v.expanded_h_px = v.title_h_px() + (200.0 * v.scale()) as i32;
+            }
+            v.start_roll_anim(false);
+            v.hover_opens();
+            v.resume_peek_close();
+            opens = true;
+        });
+        opens
+    }
+
+    /// Two points on the screen where the fence shows its bare plate, and whether the
+    /// keyboard's focus mark stands in its title row now. They are 3 DIPs in from the window's
+    /// edge on the title row's side, above that mark and above the first icon's, and far enough
+    /// from the corners for the largest (28 DIPs).
+    pub fn plate_beside_row(&self) -> Option<([(i32, i32); 2], bool)> {
+        let r = self.window.window_rect();
+        let view = self.view.borrow();
+        let v = view.as_ref()?;
+        let px = |dip: f32| (dip * v.scale()).round() as i32;
+        let y = if v.title_below() {
+            r.bottom - 1 - px(3.0)
+        } else {
+            r.top + px(3.0)
+        };
+        let points = [(r.left + px(18.0), y), (r.right - 1 - px(18.0), y)];
+        Some((points, v.title_focus()))
     }
 
     /// The fence-title rename popup opened / closed. While it is open a hover peek stays
@@ -1560,9 +1741,22 @@ impl FenceWindow {
         self.arrange_desktop(false);
     }
 
-    /// Replaces the tab strip. `active` is the fence whose items the window shows.
+    /// Replaces the tab strip. `active` is the fence whose items the window shows. When that
+    /// fence changes, what the pointer held on the outgoing fence's tool ends here, and a web
+    /// page it showed is kept aside for its tab (`web_parked`); the app then sets the note,
+    /// clock, rows or page of the new one. The pages of fences that are no longer tabs of
+    /// this window are closed.
     pub fn set_tabs(&self, mut tabs: Vec<TabView>, active: FenceId) {
+        // The pages that close, and whether a page left the content: both are acted on when
+        // the view is no longer borrowed (closing a browser may let messages in, and the
+        // keyboard's way back sends this window messages).
+        let mut closed = Vec::new();
+        let mut page_left = false;
         self.with_view(|v| {
+            if v.active != active {
+                v.end_tool_inputs();
+            }
+            (closed, page_left) = v.park_web(&tabs, active);
             // A tab drag in progress shows its own provisional order: a refresh with the same set
             // of tabs (the SwitchTab pushed on button-down) keeps that order, updating titles only.
             if v.tab_drag.is_some()
@@ -1753,6 +1947,10 @@ impl FenceWindow {
                 v.sync_head();
             }
         });
+        if page_left {
+            self.keyboard_back_from_page();
+        }
+        drop(closed);
     }
 
     /// 标签栏位置 changed: the tabs move between the title row and the left column.
@@ -1898,6 +2096,7 @@ impl FenceWindow {
                 search_glyph,
                 desktop_icon: v.deco.desktop_icon,
                 locked: v.deco.locked,
+                view: false,
             };
             let changed = v.deco != deco || v.navigate_folders != navigate_folders;
             let portal_changed = v.is_portal != is_portal || v.portal_missing != folder_missing;
@@ -1962,19 +2161,28 @@ impl FenceWindow {
         });
     }
 
-    /// 筛选: whether the fence is filtered (Esc in it then clears the filter).
-    pub fn set_filtered(&self, active: bool) {
-        self.with_view(|v| v.filter_active = active);
+    /// 筛选: whether the fence is filtered (Esc in it then clears the filter), and whether the
+    /// filter was typed without Ctrl+F (Backspace then goes on in its box).
+    pub fn set_filtered(&self, active: bool, typed: bool) {
+        self.with_view(|v| (v.filter_active, v.filter_typed) = (active, typed));
     }
 
-    /// 筛选: the tag in the title row (`tag`: the type, the text and the count; None: no tag).
-    pub fn set_filter_tag(&self, tag: Option<(String, String, String)>) {
+    /// 筛选: what stands in the title row for the fence shown: its box (`open`), or once that is
+    /// closed the tag of a filter that stays (`tag`: the type, the text and the count). A fence
+    /// without a title row gets one for them (`FenceViewState::filter_row`). Returns whether
+    /// its content moved for that.
+    pub fn set_filter_row(&self, open: bool, tag: Option<(String, String, String)>) -> bool {
+        let mut moved = false;
         self.with_view(|v| {
-            if v.filter_tag != tag {
-                v.filter_tag = tag;
+            if (v.filter_box, &v.filter_tag) != (open, &tag) {
+                (v.filter_box, v.filter_tag) = (open, tag);
+                let from = v.content_y;
+                v.sync_head();
+                moved = v.content_y != from;
                 let _ = v.redraw_chrome_only();
             }
         });
+        moved
     }
 
     /// 智能栅栏: the fence shown takes no drops (it shows a search).
@@ -2015,6 +2223,12 @@ impl FenceWindow {
     /// items; None = it shows items.
     pub fn set_note(&self, text: Option<String>) {
         self.with_view(|v| {
+            if text.is_some() {
+                // The offset a tab switch keeps for the items that follow it (`set_items`): a
+                // tool's tab gets no grid that takes it, and a later, empty item list put a
+                // note the user had scrolled back to where it stood at the switch.
+                v.scroll_restore = None;
+            }
             if v.note != text {
                 // Another text than the one shown: a to-do dragged in the old one, and its
                 // lines' glides, end. The text of an editor that closes is the one shown: a
@@ -2115,16 +2329,18 @@ impl FenceWindow {
         self.show_script_row_tip((index, cell), &text, secs * 1000);
     }
 
+    /// The id of the plugin's row, cell, piece or drawn shape pressed last in this window, as
+    /// its view had it at the press.
+    pub fn pressed_script_id(&self) -> Option<String> {
+        self.view.borrow().as_ref()?.pressed_script_id.clone()
+    }
+
     /// Where row `row` (cell `cell`) of the script fence shown is drawn now, on screen (px): a
     /// plugin's one-line box opens over it. None when it is not in view.
     pub fn script_row_screen_rect(&self, row: usize, cell: usize) -> Option<RECT> {
         let guard = self.view.borrow();
         let v = guard.as_ref()?;
-        let r = v
-            .script_rows
-            .iter()
-            .find(|(r, c, _)| *r == row && *c == cell)?
-            .2;
+        let r = v.script_area(row, cell)?;
         let win = window::window_rect(v.hwnd);
         let (x, y, scale) = (win.left + v.content_x, win.top + v.content_y, v.scale());
         let px = |dip: f32| (dip * scale).round() as i32;
@@ -2136,12 +2352,180 @@ impl FenceWindow {
         })
     }
 
-    /// The script row and cell under screen point (x, y), if any (a right-click's row).
+    /// For the text box of row `row`: how far its style keeps its text from its frame's right
+    /// edge (`paddingRight` in px of the screen, 0: no more than a box's own), and the areas
+    /// of the other parts that are painted over the box (screen px): a button in its
+    /// corner, which the box's editor leaves free.
+    pub fn script_box_extras(&self, row: usize) -> (i32, Vec<RECT>) {
+        let guard = self.view.borrow();
+        let Some(v) = guard.as_ref() else {
+            return (0, Vec::new());
+        };
+        let scale = v.scale();
+        let px = |dip: f32| (dip * scale).round() as i32;
+        let style = (v.script.as_ref())
+            .and_then(|s| s.rows.get(row))
+            .and_then(|r| r.style.as_ref());
+        let pad = match style.map(|s| s.padding[1]) {
+            Some(host_view::Len::Px(dip)) => px(dip),
+            _ => 0,
+        };
+        let records = &v.script_painted;
+        let Some(own) = (records.items.iter()).position(|p| v.script_pair(p) == (row, 0)) else {
+            return (pad, Vec::new());
+        };
+        let Some(frame) = records.shown(own) else {
+            return (pad, Vec::new());
+        };
+        let win = window::window_rect(v.hwnd);
+        let (x, y) = (win.left + v.content_x, win.top + v.content_y);
+        // What is painted after the box and lies on it.
+        let over = (own + 1..records.items.len())
+            .filter(|i| v.script_pair(&records.items[*i]).0 != row)
+            .filter_map(|i| records.shown(i))
+            .filter(|r| {
+                r.left < frame.right
+                    && r.right > frame.left
+                    && r.top < frame.bottom
+                    && r.bottom > frame.top
+            })
+            .map(|r| RECT {
+                left: x + px(r.left),
+                top: y + px(r.top),
+                right: x + px(r.right),
+                bottom: y + px(r.bottom),
+            })
+            .collect();
+        (pad, over)
+    }
+
+    /// What a flyout of this fence is drawn with: its render stack and chrome, its text
+    /// colours (as a drop-down's list takes them) and its scale.
+    pub fn flyout_look(&self) -> Option<crate::app::FlyoutLook> {
+        let guard = self.view.borrow();
+        let v = guard.as_ref()?;
+        let theme = v
+            .material_foreground()
+            .with_label_color(v.behavior.label_color.get());
+        Some((v.stack.clone(), v.chrome.clone(), theme, v.scale()))
+    }
+
+    /// The pictures of the list of a drop-down whose field stands at `field` (screen px), and
+    /// where the list opens: its window's ground, and every row at rest and under the pointer,
+    /// drawn with this fence's text (its face, its size `text_size`, its ink) and its accent.
+    /// `options`: each row's text and whether it can be chosen; `chosen`: the row that is.
+    pub fn list_pictures(
+        &self,
+        text_size: u8,
+        options: &[(String, bool)],
+        chosen: Option<usize>,
+        field: RECT,
+    ) -> Option<((i32, i32), pecofence_platform::listpopup::ListPictures)> {
+        use pecofence_platform::listpopup::{self, ListPictures};
+        let guard = self.view.borrow();
+        let v = guard.as_ref()?;
+        let scale = v.scale();
+        let theme = v
+            .material_foreground()
+            .with_label_color(v.behavior.label_color.get());
+        let row_dip = v.chrome.list_row_height(text_size);
+        let (row_h, pad) = (
+            (row_dip * scale).round() as i32,
+            (v.chrome.list_pad() * scale).round() as i32,
+        );
+        let width = field.right - field.left;
+        if width <= 0 || options.is_empty() {
+            return None;
+        }
+        let (at, visible) = listpopup::place(field, row_h, pad, options.len());
+        let height = visible as i32 * row_h + 2 * pad;
+        // A row is a whole number of pixels tall: the rows' pictures are cut into rows.
+        let scaled = |down: f32| pecofence_render::Matrix3x2 {
+            m11: scale,
+            m12: 0.0,
+            m21: 0.0,
+            m22: down,
+            m31: 0.0,
+            m32: 0.0,
+        };
+        let rows: Vec<(&str, bool)> = options.iter().map(|o| (o.0.as_str(), o.1)).collect();
+        let (w_dip, h_dip) = (width as f32 / scale, height as f32 / scale);
+        // Room round the list for its shadow.
+        let margin = (v.chrome.list_shadow_room() * scale).round() as i32;
+        let frame = v
+            .stack
+            .create_render_target((width + 2 * margin) as u32, (height + 2 * margin) as u32)
+            .ok()?;
+        (frame.draw(|s| {
+            s.set_transform(&scaled(scale));
+            let size = (w_dip, h_dip);
+            (v.chrome).draw_list_frame(s, &theme, scale, size, margin as f32 / scale)
+        }))
+        .ok()?;
+        let all = rows.len() as u32 * row_h as u32;
+        let strip = |state: (bool, bool)| {
+            let target = v.stack.create_render_target(width as u32, all).ok()?;
+            (target.draw(|s| {
+                s.set_transform(&scaled(row_h as f32 / row_dip));
+                (v.chrome).draw_list_rows(s, &theme, scale, text_size, w_dip, &rows, chosen, state)
+            }))
+            .ok()?;
+            target.read_pixels().ok()
+        };
+        Some((
+            at,
+            ListPictures {
+                width,
+                row_h,
+                pad,
+                margin,
+                visible,
+                frame: frame.read_pixels().ok()?,
+                rows: strip((false, false))?,
+                rows_hover: strip((true, false))?,
+                rows_keys: strip((true, true))?,
+            },
+        ))
+    }
+
+    /// The script row and cell whose own area holds screen point (x, y), if any (a
+    /// right-click's row; in a container the innermost one there).
     pub fn script_row_at_screen(&self, x: i32, y: i32) -> Option<(usize, usize)> {
         let guard = self.view.borrow();
         let v = guard.as_ref()?;
         let c = window::screen_to_client(v.hwnd, pecofence_platform::POINT { x, y });
-        v.script_row_at(c.x, c.y)
+        v.script_node_at(c.x, c.y)
+    }
+
+    /// The fence's move ended: a script or plugin fence is drawn once more (its backing is
+    /// kept while it is dragged).
+    pub fn redraw_after_move(&self) {
+        self.with_view(|v| v.redraw_after_move());
+    }
+
+    /// A plugin fence made just now: it takes the height of its first rows once they are
+    /// drawn.
+    pub fn fit_first_rows(&self) {
+        self.with_view(|v| v.fit_first_rows = true);
+    }
+
+    /// The fence shows a message of PecoFence's own in place of its plugin's rows (`on`):
+    /// where it is too short for the message it asks for the height that shows it.
+    pub fn grow_to_rows(&self, on: bool) {
+        self.with_view(|v| match on {
+            true => v.grow_to_rows = v.grow_to_rows.or(Some(0)),
+            false => v.grow_to_rows = None,
+        });
+    }
+
+    /// A plugin's text box of row `row`, which stands inside a container, has its editor open
+    /// from now: the editor is closed when the content's width or the scale changes (the box
+    /// may stand elsewhere then).
+    pub fn note_line_opened(&self, row: usize) {
+        self.with_view(|v| {
+            let scale = v.scale();
+            v.line_opened = Some((row, v.content_size_px().0 as f32 / scale, scale));
+        });
     }
 
     /// `text` in a non-activating tip beside the pointer for `ms`, as the result of a click
@@ -2149,7 +2533,7 @@ impl FenceWindow {
     fn show_script_row_tip(&self, at: (usize, usize), text: &str, ms: u32) {
         self.with_view(|v| {
             v.hide_tip();
-            v.tip_target = Some(TipTarget::ScriptRow(at.0, at.1));
+            v.tip_target = Some(TipTarget::ScriptRow(v.script_target(at.0, at.1)));
             let (x, y, above) = pointer_tip_place(v.scale());
             v.show_tip_text_at(text, x, y, above);
             window::set_timer(v.hwnd, TIMER_TIP_HIDE, ms);
@@ -2160,6 +2544,10 @@ impl FenceWindow {
     /// items and redrawn each minute or second; None = it shows items.
     pub fn set_clock(&self, clock: Option<bool>) {
         self.with_view(|v| {
+            if clock.is_some() {
+                // As `set_note`: no offset of a tab switch waits behind a tool.
+                v.scroll_restore = None;
+            }
             if v.clock != clock {
                 v.clock = clock;
                 v.arm_clock();
@@ -2193,13 +2581,27 @@ impl FenceWindow {
 
     /// 脚本栅栏: the fence being shown is a script fence showing `script`; None = it shows items.
     pub fn set_script(&self, script: Option<ScriptView>) {
+        // The input method's switch, made when the view is no longer borrowed (an input
+        // method may run the program's own messages inside the call).
+        let mut ime_to = None;
         self.with_view(|v| {
+            if script.is_some() {
+                // As `set_note`: no offset of a tab switch waits behind a tool.
+                v.scroll_restore = None;
+            }
             if v.script != script {
                 if script.is_none() {
-                    v.script_rows.clear();
-                    v.script_hover = None;
+                    v.script_painted = pecofence_render::Records::default();
+                    (v.script_hover, v.script_node) = (None, None);
                     v.slider_drag = None;
                     v.script_scroll = ScriptScrollState::default();
+                    // The rows that follow may be another fence's (the next tab's plugin): a
+                    // region of theirs with the same id or place starts at its top, no row of
+                    // theirs is taken for the one that was dragged, and no press lands in a
+                    // region drawn for the rows that went.
+                    v.region_scroll.clear();
+                    v.script_regions.clear();
+                    v.reorder = None;
                 }
                 // The first result takes the place of 「正在运行…」 with the content's
                 // cross-fade (83 ms, as a change of view), not in one frame.
@@ -2208,9 +2610,32 @@ impl FenceWindow {
                 // New rows of a fence that shows rows already: only the content is drawn
                 // again, as a clock's tick (a plugin clock's rows change every second).
                 let rows_only = v.script.is_some() && script.is_some();
+                let controls = (script.as_ref()).is_some_and(|s| s.controls_after(v.script_controls));
                 let caption_changed = v.script.as_ref().and_then(|s| s.caption.as_deref())
                     != script.as_ref().and_then(|s| s.caption.as_deref());
+                // A plugin that hears the keys: its fence's window has no input method, as a web
+                // page has none outside a text field (an editor's popup has its own).
+                let keys = |s: &Option<ScriptView>| s.as_ref().is_some_and(|s| s.keys);
+                if keys(&v.script) != keys(&script) {
+                    tracing::info!(fence = %v.active, keys = keys(&script), "plugin fence: its plugin hears the keys, or no more");
+                    // (A box that is typed in on the fence keeps the input method on.)
+                    ime_to = Some((v.hwnd, v.box_ime(keys(&script))));
+                }
                 v.script = script;
+                // The backing is drawn with the plate: where the view gained or lost its
+                // controls and its backing with them, the plate is drawn too. Only then: a
+                // plate drawn again is a draw more, and without a graphics card its sheen
+                // can come out a level apart along one line (two pictures of one view differ).
+                let flipped = std::mem::replace(&mut v.script_controls, controls) != controls;
+                let rows_only = rows_only && !(flipped && v.backing_stale());
+                if flipped {
+                    tracing::debug!(fence = %v.active, controls, plate_drawn = !rows_only, "script fence: its view gained or lost its controls");
+                }
+                // A row is being dragged among its siblings: its gap is found again in the new
+                // rows once they are drawn (below).
+                if let Some(drag) = v.reorder.as_mut() {
+                    drag.0 = None;
+                }
                 if first_result && v.content_swap_shows() {
                     tracing::debug!(fence = %v.active, "script fence: the first result fades in");
                     v.begin_content_swap(0);
@@ -2223,6 +2648,15 @@ impl FenceWindow {
                     // Rolled up, the caption is the title row (feedback #175).
                     let _ = v.redraw_chrome_only();
                 }
+                // A row that is being dragged among its siblings: its gap in the new rows, where
+                // the pointer is now (the pointer may rest while the plugin shows new views).
+                if v.reorder.is_some()
+                    && let Some(PressTarget::ScriptRow(t)) = v.pressed
+                    && let Some((row, _)) = v.script_resolve(&t)
+                {
+                    let at = window::screen_to_client(v.hwnd, window::cursor_pos());
+                    v.reorder_moved(row, at.x, at.y);
+                }
                 if caption_changed
                     && v.compact_collapsed
                     && v.roll_anim.is_none()
@@ -2234,6 +2668,16 @@ impl FenceWindow {
                 }
             }
         });
+        if let Some((hwnd, on)) = ime_to {
+            pecofence_platform::ime::set_enabled(hwnd, on);
+        }
+        // The box that is typed in has no row in the new view: it closes with its text.
+        let gone = (self.view.try_borrow().ok()).is_some_and(|g| {
+            (g.as_ref()).is_some_and(|v| v.box_edit.is_some() && v.box_row().is_none())
+        });
+        if gone {
+            self.box_close("its row is gone from the view");
+        }
     }
 
     /// 脚本栅栏: before new rows of fence `fence` are shown, their bigger pictures go to a
@@ -2257,12 +2701,16 @@ impl FenceWindow {
         });
     }
 
-    /// Screen rect of the content below the title row (the note editor opens over it).
+    /// Screen rect of the content beside the title row: below it, or above a row at the bottom
+    /// (the note editor opens over it).
     pub fn content_screen_rect(&self) -> RECT {
         let mut r = self.rect();
         if let Some(v) = self.view.borrow().as_ref() {
             r.left += v.content_x;
             r.top += v.content_y;
+            if v.title_below() {
+                r.bottom -= v.head_px();
+            }
         }
         r
     }
@@ -2361,11 +2809,14 @@ impl FenceWindow {
     }
 
     /// Rolled up, the title row shows the plugin's `view.caption` (feedback #175): the plugin
-    /// still counts as shown, so a clock's caption keeps the time.
+    /// still counts as shown, so a clock's caption keeps the time. Only in a window with one
+    /// tab: a strip shows the fences' names, and no plugin is kept running for a caption.
     pub fn shows_rolled_caption(&self) -> bool {
         self.view.borrow().as_ref().is_some_and(|v| {
             v.rolled_up
                 && !v.retired
+                && v.tabs.len() <= 1
+                && !v.strip_shows()
                 && v.script.as_ref().is_some_and(|s| s.caption.is_some())
                 && pecofence_platform::desktop::is_visible(v.hwnd)
         })
@@ -2402,6 +2853,35 @@ impl FenceWindow {
         }
     }
 
+    /// Docked and closed: asks for some icons that the open fence shows and that are not there
+    /// yet (`App::read_docked_icons`). Only for files on Windows' drive: another one may sleep
+    /// or be gone, and its icons are read when the fence opens. True when some were asked for.
+    pub fn read_icons_ahead(&self) -> bool {
+        const AT_ONCE: usize = 8;
+        let guard = self.view.borrow();
+        let Some(v) = guard.as_ref().filter(|v| v.strip_shows() && !v.retired) else {
+            return false;
+        };
+        let windows = std::env::var("SystemDrive").unwrap_or("C:".into());
+        let scale = v.scale();
+        let layout = v.layout(v.expanded_w_px as f32 / scale);
+        let bottom = v.scroll_y + v.expanded_h_px as f32 / scale;
+        let px = (v.icon_fetch_dip() * scale).round() as u32;
+        let rows = v.layout != ViewLayout::Icons;
+        let mut icons = v.icons.borrow_mut();
+        let mut asked = 0;
+        for item in &v.items[band_range(&layout, v.items.len(), v.scroll_y, bottom)] {
+            let near = item.path.starts_with(&windows)
+                || pecofence_platform::shell::is_namespace_path(&item.path);
+            if asked < AT_ONCE && near && item.wants_icon(px) {
+                let icon_only = item.icon_only || (rows && item.is_folder);
+                let found = icons.get(&item.icon_key, &item.path, px, v.dpi, icon_only);
+                asked += matches!(found, Lookup::Pending) as usize;
+            }
+        }
+        icons.reading()
+    }
+
     /// Rolled up and at rest or rolling up: not open by a hover expansion.
     pub fn rests_rolled(&self) -> bool {
         self.view
@@ -2415,20 +2895,28 @@ impl FenceWindow {
         self.view.borrow().as_ref().is_some_and(|v| v.peeking)
     }
 
-    pub fn hover_expanded_at_top(&self) -> bool {
+    /// Open by the pointer's hover over its rolled title row (not by a file dragged onto it).
+    pub fn hover_expanded_by_pointer(&self) -> bool {
         self.view
             .borrow()
             .as_ref()
-            .is_some_and(|v| v.peeking && v.pointer_peek && v.at_edge_top())
+            .is_some_and(|v| v.peeking && v.pointer_peek)
     }
 
     /// Ends a peek without rolling back (the fence stays expanded).
     pub fn commit_expanded(&self) {
         self.with_view(|v| {
+            v.keeps_no_place();
             v.peeking = false;
             v.rolled_up = false;
+            // 允许栅栏重叠: kept open, it is an open fence like any other: the fences it lies
+            // on are no longer faded away for as long as it stays open (`opened_on_top`).
+            if v.behavior.allow_overlap.get() {
+                v.hover_raised = false;
+            }
             v.queue.push(Command::EndHoverFront(v.hwnd));
             tracing::info!(fence = %v.fence_id, "hover expansion kept open: the chevron turns");
+            v.hold_view_button("a hover expansion is kept open");
             // The chevron turns from the rolled glyph to the open one: the click's answer.
             let _ = v.redraw_chrome_only();
         });
@@ -2441,6 +2929,7 @@ impl FenceWindow {
             if v.peeking && !rolled {
                 v.queue.push(Command::EndHoverFront(v.hwnd));
             }
+            v.keeps_no_place();
             v.peeking = false;
             if v.rolled_up == rolled && v.roll_anim.is_none() {
                 return;
@@ -2453,6 +2942,7 @@ impl FenceWindow {
             // resting pointer as a move on it. That must not start a hover peek.
             if rolled {
                 v.peek_blocked = v.pointer_in_rect();
+                v.left_sliding = false;
                 // 收起时缩到标题的宽度, rolled up by a press on the title row (the arrow, a
                 // double-click): the row keeps its width until the pointer leaves it. Narrowed
                 // at once, the arrow went from under the pointer, and the click that should
@@ -2465,7 +2955,10 @@ impl FenceWindow {
                     r.top
                 };
                 let on_row = pt.y >= row_top && pt.y < row_top + v.title_h_px();
-                v.compact_hold = v.peek_blocked && on_row && v.compacts();
+                let cw = v.compact_w_px();
+                let cleft = left_for_width(v.compact_align, &r, cw);
+                let leaves_pointer = pt.x < cleft || pt.x >= cleft + cw;
+                v.compact_hold = v.peek_blocked && on_row && v.compacts() && leaves_pointer;
                 tracing::debug!(
                     fence = %v.fence_id,
                     blocked = v.peek_blocked,
@@ -2507,6 +3000,16 @@ impl FenceWindow {
             r.top = top_for_height(upward, &r, h);
             r.bottom = r.top + h;
         }
+        // A docked fence rests as its strip, or open beside it.
+        if let Some(v) = self.view.borrow().as_ref()
+            && v.dock.is_some()
+        {
+            r = if v.roll_target() || v.peeking {
+                v.strip_rect()
+            } else {
+                v.dock_open_rect()
+            };
+        }
         r
     }
 
@@ -2532,16 +3035,17 @@ impl FenceWindow {
         v.height_target_px().map(|h| (h, v.anim_upward))
     }
 
-    /// How far the fence reaches beyond `resting_rect` once it opens, to the right and below:
+    /// How far the fence reaches beyond `resting_rect` once it opens, to the left, right and below:
     /// a rolled-up fence whose title row is its top edge (no 向上展开) opens downward to its
-    /// expanded height, and one collapsed to its left tab column also to its expanded width.
-    /// Placement keeps that whole room inside the work area (`clearance::landing_spot`).
-    pub fn open_hang_px(&self) -> (i32, i32) {
+    /// expanded height, and one narrowed to its left tab column or compact title row opens to its
+    /// expanded width on its anchored side. Placement keeps that whole room inside the work area
+    /// (`clearance::landing_spot`).
+    pub fn open_hang_px(&self) -> crate::layout::clearance::OpenHang {
         let rest = self.resting_rect();
         self.view
             .borrow()
             .as_ref()
-            .map_or((0, 0), |v| v.open_hang_px(&rest))
+            .map_or_else(Default::default, |v| v.open_hang_px(&rest))
     }
 
     /// Title-row height and the height the window settles at: the title row while it is rolled
@@ -2583,11 +3087,16 @@ impl FenceWindow {
         })
     }
 
-    /// Window rect, as wide as the fence expands to while it is collapsed to its left tab column:
-    /// the room automatic placement keeps clear.
+    /// Window rect, as wide as the fence expands to while it is collapsed to its left tab column
+    /// or a compact title row: the room automatic placement keeps clear.
     pub fn footprint_rect(&self) -> RECT {
+        // A docked fence keeps no more clear than its strip.
+        if self.dock().is_some() {
+            return self.resting_rect();
+        }
         let mut r = self.rect();
-        if let Some(ew) = self.collapsed_expanded_width_px() {
+        if let Some((ew, align)) = self.collapsed_expanded_span_px() {
+            r.left = left_for_width(align, &r, ew);
             r.right = r.left + ew;
         }
         r
@@ -2603,12 +3112,41 @@ impl FenceWindow {
         });
     }
 
-    /// Width the window expands to while it is collapsed to its left tab column or rolled to
-    /// a compact title row (None otherwise: the window has its expanded width).
-    pub fn collapsed_expanded_width_px(&self) -> Option<i32> {
+    /// Width the window expands to and the side edge it keeps while it is narrower: collapsed to
+    /// its left tab column (`Left`), rolled to a compact title row (`compact_align`), to the strip
+    /// of a docked fence, or on its
+    /// way back from one of them (the edge that opening keeps).
+    pub fn collapsed_expanded_span_px(&self) -> Option<(i32, HorizontalAnchor)> {
         let guard = self.view.try_borrow().ok()?;
         let v = guard.as_ref()?;
-        v.narrowed().then_some(v.expanded_w_px)
+        if v.column_collapsed {
+            Some((v.expanded_w_px, HorizontalAnchor::Left))
+        } else if v.compact_collapsed {
+            Some((v.expanded_w_px, v.compact_align))
+        } else if v.strip_shows() {
+            Some((v.expanded_w_px, v.dock.unwrap_or_default()))
+        } else {
+            let opening = v.roll_anim.as_ref().and_then(|a| a.width);
+            opening.map(|a| (v.expanded_w_px, a.align))
+        }
+    }
+
+    /// Width the window expands to while it is narrower (None otherwise: it has that width).
+    pub fn collapsed_expanded_width_px(&self) -> Option<i32> {
+        self.collapsed_expanded_span_px().map(|(ew, _)| ew)
+    }
+
+    /// Rolled to its title row's natural width (`rollUp.compactRolled`), not a left tab column.
+    pub fn is_compact_collapsed(&self) -> bool {
+        self.view
+            .try_borrow()
+            .ok()
+            .is_some_and(|g| g.as_ref().is_some_and(|v| v.compact_collapsed))
+    }
+
+    /// The side edge the row keeps with `rollUp.compactRolled`, as saved (`AppState::fence_side`).
+    pub fn set_compact_align(&self, align: HorizontalAnchor) {
+        self.with_view(|v| v.compact_align = align);
     }
 
     /// A rolled fence whose tabs changed (added, removed, renamed, or 标签栏位置 switched), or
@@ -2616,13 +3154,23 @@ impl FenceWindow {
     /// left tab column it is collapsed to, its title row as wide as it needs, or its title row
     /// at the expanded width. Returns the new window rect when it changed.
     pub fn settle_rolled_size(&self) -> Option<RECT> {
-        let (w, h, upward) = {
+        if self.dock().is_some() {
+            return self.settle_strip();
+        }
+        let (w, h, upward, prev_span, now_column, now_compact, align) = {
             let mut guard = self.view.borrow_mut();
             let v = guard.as_mut()?;
             if !v.rolled_up || v.peeking || v.roll_anim.is_some() || v.retired {
                 return None;
             }
             let (cur_w, _) = window::window_rect_size(v.hwnd);
+            let prev_span = if v.column_collapsed {
+                Some((v.expanded_w_px, HorizontalAnchor::Left, true))
+            } else if v.compact_collapsed {
+                Some((v.expanded_w_px, v.compact_align, false))
+            } else {
+                None
+            };
             let w = if v.tabs_on_rail() {
                 v.rail_dip = v.measure_rail_w();
                 v.rail_px()
@@ -2633,32 +3181,65 @@ impl FenceWindow {
             } else {
                 cur_w
             };
-            v.column_collapsed = v.tabs_on_rail();
-            v.compact_collapsed = v.compacts();
-            (w, v.rolled_h_px(), v.row_bottom)
+            let now_column = v.tabs_on_rail();
+            let now_compact = v.compacts();
+            v.column_collapsed = now_column;
+            v.compact_collapsed = now_compact;
+            (
+                w,
+                v.rolled_h_px(),
+                v.row_bottom,
+                prev_span,
+                now_column,
+                now_compact,
+                v.compact_align,
+            )
         };
         let r = self.rect();
-        if (r.right - r.left, r.bottom - r.top) == (w, h) {
+        // Its open rect, and the new row in it.
+        let mut open = r;
+        if let Some((ew, prev_align, _)) = prev_span {
+            open.left = left_for_width(prev_align, &r, ew);
+            open.right = open.left + ew;
+        }
+        let left = if now_compact && !now_column {
+            left_for_width(align, &open, w)
+        } else {
+            open.left
+        };
+        let top = top_for_height(upward, &r, h);
+        if (r.left, r.top, r.right - r.left, r.bottom - r.top) == (left, top, w, h) {
             return None;
         }
-        let top = top_for_height(upward, &r, h);
+        let was_column = prev_span.is_some_and(|(_, _, col)| col);
+        let anim_align = if now_column {
+            HorizontalAnchor::Left
+        } else {
+            align
+        };
         // Only the width changes (the row narrows to its title once the pointer has left it, a
         // name got longer): the row travels there as it does when the fence rolls up, where
         // it took its new width in one frame. The rect it is on its way to is the one to keep.
-        if r.bottom - r.top == h {
+        // Switching between a left tab column and a non-left compact row jumps across the
+        // expanded span, so snap directly instead of tweening against one edge.
+        if r.bottom - r.top == h
+            && (was_column == now_column || anim_align == HorizontalAnchor::Left)
+        {
             let mut travels = false;
-            self.with_view(|v| travels = v.start_rolled_width_anim(r.right - r.left, w));
+            self.with_view(|v| {
+                travels = v.start_rolled_width_anim(r.right - r.left, w, anim_align);
+            });
             if travels {
                 return Some(RECT {
-                    left: r.left,
+                    left,
                     top,
-                    right: r.left + w,
+                    right: left + w,
                     bottom: top + h,
                 });
             }
         }
         // No borrow held: WM_SIZE lays the panels out at the new size.
-        let _ = self.window.set_bounds(r.left, top, w, h);
+        let _ = self.window.set_bounds(left, top, w, h);
         self.with_view(|v| v.update_shadow_now());
         Some(window::window_rect(self.hwnd()))
     }
@@ -2687,7 +3268,8 @@ impl FenceWindow {
     /// Moves the window to `to` with a glide from where it is now (167 ms, decelerate): a
     /// fence let go a little over another one arrives at its free spot instead of jumping
     /// there. False when the caller should place it at once: animations off, a hidden window,
-    /// another size, or 2 px or less to go.
+    /// another size, 2 px or less to go, or a roll that moves its left or top edge at every step
+    /// (`roll_moves_place`): both would set where the window is.
     pub fn glide_to(&self, to: RECT) -> bool {
         self.end_zoom();
         self.start_glide(to, motion::FAST, Curve::Decelerate, true)
@@ -2701,13 +3283,19 @@ impl FenceWindow {
             r.right - r.left == to.right - to.left && r.bottom - r.top == to.bottom - to.top;
         let far = (to.left - r.left).abs() > 2 || (to.top - r.top).abs() > 2;
         self.view.borrow_mut().as_mut().is_some_and(|v| {
-            let glide =
-                same_size && far && v.motion.enabled() && !v.retired && desktop::is_visible(hwnd);
+            let roll_moves = v.roll_moves_place();
+            let glide = same_size
+                && far
+                && !roll_moves
+                && v.motion.enabled()
+                && !v.retired
+                && desktop::is_visible(hwnd);
             tracing::debug!(
                 fence = %v.fence_id,
                 from = ?(r.left, r.top),
                 to = ?(to.left, to.top),
                 same_size,
+                roll_moves,
                 glide,
                 by_user = notify,
                 "fence goes to its landing place"
@@ -2767,10 +3355,11 @@ impl FenceWindow {
         });
     }
 
-    /// 向上展开 on or off. Nothing moves: the next expansion picks its side by the new setting.
+    /// 向上展开 on or off, the flag alone: the next expansion picks its side by the new setting.
     /// Returns true when the fence is rolled up at rest, so the caller records its expanded
     /// rect again around the title row (switched off, below it). An open fence or one in a roll
-    /// keeps the edge it has until it is rolled up.
+    /// keeps the edge it has until it is rolled up (the user's own switch moves the row of an
+    /// open fence at once: `switch_expand_upward`).
     pub fn set_expand_upward(&self, on: bool) -> bool {
         let mut guard = self.view.borrow_mut();
         let Some(v) = guard.as_mut() else {
@@ -2779,15 +3368,64 @@ impl FenceWindow {
         if v.expand_upward == on {
             return false;
         }
+        let below = v.title_below();
         v.expand_upward = on;
         let at_rest = v.rolled_at_rest();
         if at_rest && !on {
-            v.row_bottom = false;
+            v.set_row_bottom(false, "向上展开 off, rolled up at rest");
+        }
+        // The row stands at the bottom only with the switch on (`title_below`).
+        if v.title_below() != below {
+            v.row_place_changed();
         }
         at_rest
     }
 
-    /// The title row is at the bottom: the window keeps its bottom edge as its height changes.
+    /// 向上展开 switched by the user (fence menu, settings page, command line). Beyond the flag
+    /// (`set_expand_upward`): a fence that is open and still takes the edge the setting names
+    /// at once, with its rect unchanged: switched on, its title row goes to the bottom and the
+    /// content above it; switched off, back to the top. Not one in a hover peek or in a height
+    /// animation (it keeps its edge until it is rolled up), not one that is open only as far
+    /// as the fences below leave room (its full height hangs from its top edge), and not one
+    /// with a left tab column (it has no title row; its chevron's place follows the edge at
+    /// the next expansion). Returns how the caller records the bounds again: Some(true) rolled
+    /// up at rest, Some(false) open with a new edge, None not at all.
+    pub fn switch_expand_upward(&self, on: bool) -> Option<bool> {
+        if self.set_expand_upward(on) {
+            return Some(true);
+        }
+        let mut guard = self.view.borrow_mut();
+        let v = guard.as_mut()?;
+        let still = !v.rolled_up && !v.peeking && !v.height_animating() && !v.retired;
+        let takes = still
+            && v.capped_h_px.is_none()
+            && !v.tabs_on_rail()
+            && !v.bare()
+            && v.row_bottom != on;
+        tracing::debug!(
+            fence = %v.fence_id,
+            on,
+            still,
+            capped = v.capped_h_px.is_some(),
+            row_bottom = v.row_bottom,
+            takes,
+            "向上展开 switched: an open fence at rest takes its new edge at once"
+        );
+        if !takes {
+            return None;
+        }
+        v.set_row_bottom(on, "向上展开 switched on an open fence");
+        Some(false)
+    }
+
+    /// From the window's top edge to its title row's (px): 0, or the row at the bottom of a
+    /// 向上展开 fence that opened upward (`FenceViewState::title_below`).
+    pub fn title_row_top_px(&self) -> i32 {
+        (self.view.borrow().as_ref()).map_or(0, |v| v.row_top_px())
+    }
+
+    /// The window keeps its bottom edge as its height changes (a 向上展开 fence that opened
+    /// upward: its title row is at the bottom).
     pub fn row_at_bottom(&self) -> bool {
         self.view.borrow().as_ref().is_some_and(|v| v.row_bottom)
     }
@@ -2795,7 +3433,8 @@ impl FenceWindow {
     /// Which end of the saved rect a rolled title row sits at (`AppState::set_fence_bounds`
     /// chooses it).
     pub fn set_row_at_bottom(&self, on: bool) {
-        self.with_view(|v| v.row_bottom = on);
+        // (Never for a docked one: a place saved before it was docked may ask for it.)
+        self.with_view(|v| v.set_row_bottom(on && v.dock.is_none(), "the app placed the fence"));
     }
 
     /// Rolled up and still: no hover peek, no roll or height animation in flight.
@@ -3165,6 +3804,12 @@ impl FenceWindow {
         let mut r = self.window.window_rect();
         r.top = top_for_height(upward, &r, height_px);
         r.bottom = r.top + height_px;
+        // (A docked fence stands higher where it would reach below the screen.)
+        if let Some(v) = self.view.borrow().as_ref()
+            && v.dock.is_some()
+        {
+            r = v.dock_open_rect();
+        }
         if !animated {
             self.set_bounds(r);
         }
@@ -3185,7 +3830,8 @@ impl FenceWindow {
     /// that gets shorter (never under its title row plus 40 px; the content scrolls), and one
     /// held short this way gets taller again as the room grows, up to its full height. The
     /// height it is saved with stays. Rolled, animating and auto-height fences are left alone
-    /// (auto height fits the room by itself), and so is a hover peek, which opens in full
+    /// (auto height fits the room by itself; while a tool shows it fits nothing and the window
+    /// counts as one of a set height), and so is a hover peek, which opens in full
     /// above the fences it cannot push. True when the window was resized without an
     /// animation. The borrow is released before SetWindowPos because WM_SIZE re-enters the
     /// handler.
@@ -3199,7 +3845,7 @@ impl FenceWindow {
                 return false;
             };
             if v.retired
-                || v.auto_height
+                || v.follows_grid()
                 || v.rolled_up
                 || v.peeking
                 || v.row_bottom
@@ -3269,6 +3915,46 @@ impl FenceWindow {
         picked.unwrap_or(Theme::for_mode(mode).text_primary)
     }
 
+    /// How the boxes of this fence look that are typed in. The filter box has round ends in
+    /// Liquid Glass. Else its corners go with the fence's (栅栏圆角): square, those of Windows'
+    /// text boxes at 8, and rounder in a rounder fence, whose corners it would stick out of.
+    pub fn box_look(&self, mode: pecofence_render::ThemeMode) -> crate::rename::BoxLook {
+        let view = self.view.borrow();
+        let theme = view.as_ref().map(|v| v.theme);
+        crate::rename::BoxLook {
+            ink: self.label_ink(mode),
+            dark: mode == pecofence_render::ThemeMode::Dark,
+            corner: match theme.map(|t| (t.corner_radius, t.liquid_glass)) {
+                Some((r, true)) if r > 0.0 => None,
+                Some((r, _)) => Some(r.min(4.0).max(r - 4.0)),
+                None => Some(4.0),
+            },
+        }
+    }
+
+    /// The title row on the screen, where the filter box opens; with the tabs in a left column
+    /// the row beside it, at the top of the content. In a fence that is opening: where that row
+    /// is once it is open.
+    pub fn title_row_rect(&self) -> RECT {
+        let mut r = self.window.window_rect();
+        if let Some(v) = self.view.borrow().as_ref() {
+            r.top += v.row_top_px();
+            r.bottom = r.top + v.title_h_px();
+            if let Some((w, align)) = v.width_target_px().filter(|_| !v.roll_target()) {
+                if align == HorizontalAnchor::Right {
+                    r.left = r.right - w;
+                } else {
+                    r.right = r.left + w;
+                }
+            }
+            if v.tabs_on_rail() && !v.roll_target() {
+                let drop = v.rail_row_drop_px();
+                (r.left, r.top, r.bottom) = (r.left + v.content_x, r.top + drop, r.bottom + drop);
+            }
+        }
+        r
+    }
+
     /// Whether the content is drawn in light text now (on a dark plate or a dark wallpaper):
     /// the `pf.theme` of a plugin in this fence is `dark` then.
     pub fn draws_light_text(&self, mode: pecofence_render::ThemeMode) -> bool {
@@ -3303,6 +3989,7 @@ impl FenceWindow {
             let shown = fence == v.active && !v.column_collapsed;
             return Some(crate::rename::TitlePlace {
                 x: px(x),
+                row_top: 0,
                 row_h: px(h),
                 font_dip: SIZES[usize::from(v.tabs[i].title_size.min(3))],
                 face,
@@ -3335,6 +4022,7 @@ impl FenceWindow {
         };
         Some(crate::rename::TitlePlace {
             x: px(x),
+            row_top: v.row_top_px(),
             row_h: v.title_h_px(),
             font_dip: SIZES[usize::from(size)],
             face,
@@ -3349,6 +4037,13 @@ impl FenceWindow {
             .borrow()
             .as_ref()
             .and_then(|v| v.item_cell_rect(item))
+    }
+
+    /// Screen rectangles of the cells of all its icons.
+    pub fn icon_rects(&self) -> Vec<RECT> {
+        let view = self.view.borrow();
+        view.as_ref()
+            .map_or(vec![], |v| v.cell_rects(0..v.items.len()))
     }
 
     /// Screen rectangle of an item's label, for the rename popup.
@@ -3373,6 +4068,20 @@ impl FenceWindow {
         self.view.borrow().as_ref().is_some_and(|v| v.device_lost)
     }
 
+    /// How many redraws of this fence failed with an error that is no device loss.
+    pub fn redraws_failed(&self) -> u32 {
+        (self.view.borrow().as_ref()).map_or(0, |v| v.redraw_failures.failed)
+    }
+
+    /// Drawing has gone quiet: the Liquid Glass lenses of controls the last frame did not draw
+    /// go (`GpuGlass::drop_idle_controls`). How many went.
+    pub fn drop_idle_glass(&self) -> usize {
+        let guard = self.view.try_borrow().ok();
+        (guard.as_ref().and_then(|g| g.as_ref()))
+            .and_then(|v| v.gpu_glass.try_borrow_mut().ok())
+            .map_or(0, |mut glass| glass.drop_idle_controls())
+    }
+
     /// After the render stack rebuilt its device: new surfaces on the same visuals + redraw.
     pub fn recreate_surfaces(&self, stack: &RenderStack) {
         self.with_view(|v| {
@@ -3395,6 +4104,9 @@ impl FenceWindow {
                 item.icon_fade = None;
                 item.icon_stand_in = None;
             }
+            if let Some(s) = &mut v.stand_in {
+                s.recreate(stack);
+            }
             v.device_lost = false;
             let (w, h) = window::window_rect_size(v.hwnd);
             if let Err(e) = v.layout_panels(w, h).and_then(|_| v.redraw()) {
@@ -3411,7 +4123,6 @@ impl FenceWindow {
             v.backdrops = backdrops;
             v.glass_dark_text.set(None);
             v.bare_dark_text.set(None);
-            v.plate_halo.set(false);
             v.invalidate_backdrop();
             // The content only follows the backdrop through its ink (as in `on_move`).
             let result = if old_ink != v.material_foreground().label_look()
@@ -3453,14 +4164,9 @@ impl FenceWindow {
             // The wallpaper moved, nobody used PecoFence: these draws leave the memory
             // housekeeping that waits for drawing to go quiet alone.
             let result = pecofence_render::stack::quiet_draws(|| {
-                // Rows pick their text colours from the glass under each of them.
                 let content = resampled
-                    && ((v.content_look.get())
-                        .is_some_and(|drawn| drawn != v.material_foreground().label_look())
-                        || (v.row_metrics().is_some()
-                            && v.live_glass().is_some_and(|live| {
-                                (v.gpu_glass.borrow_mut()).row_inks_changed(v.theme, &live)
-                            })));
+                    && (v.content_look.get())
+                        .is_some_and(|drawn| drawn != v.material_foreground().label_look());
                 if content {
                     v.redraw()
                 } else {
@@ -3579,6 +4285,77 @@ impl FenceWindow {
         ring
     }
 
+    /// The icons on show, in their order.
+    pub fn item_ids(&self) -> Vec<ItemId> {
+        (self.view.borrow().as_ref())
+            .map(|v| v.items.iter().map(|it| it.id).collect())
+            .unwrap_or_default()
+    }
+
+    /// A filter typed into the fence: selects the first icon of `among`, or (`next`) the one
+    /// after the selected icon, the first again behind the last.
+    pub fn select_match(&self, among: &HashSet<ItemId>, next: bool) {
+        self.with_view(|v| {
+            let after = v.anchor_index.filter(|_| next);
+            let mut at = (0..v.items.len()).filter(|i| among.contains(&v.items[*i].id));
+            let first = at.next();
+            let found = first
+                .into_iter()
+                .chain(at)
+                .find(|i| after.is_none_or(|a| *i > a))
+                .or(first);
+            if let Some(i) = found.filter(|_| !v.roll_target()) {
+                v.cursor_to(i, CursorMode::Select);
+                let _ = v.redraw_content();
+            }
+        });
+    }
+
+    /// The filter is gone: the icon picked among the matches stays in view among all of them.
+    pub fn show_selected(&self) {
+        self.with_view(|v| {
+            if !v.rolled_up && v.reveal_selection() {
+                let _ = v.redraw_content();
+            }
+        });
+    }
+
+    /// The tab Ctrl+Tab shows next (`back`: with Shift); None without tabs.
+    pub fn next_tab(&self, back: bool) -> Option<FenceId> {
+        let mut view = self.view.borrow_mut();
+        let v = view.as_mut().filter(|v| v.tabs.len() > 1)?;
+        Some(v.next_tab(back))
+    }
+
+    /// A key the filter box over the title row got and has no use for, as if pressed here
+    /// (its codes are those of `edit::EditControl`'s key handler; 0: none).
+    pub fn press_key(&self, key: u32) {
+        let hwnd = self.hwnd();
+        let vk = (key & 0xFFFF) as usize;
+        if key == pecofence_platform::edit::KEY_CONTEXT_MENU {
+            window::post_message(hwnd, msg::WM_CONTEXTMENU, hwnd.0 as usize, -1);
+        } else if key & pecofence_platform::edit::KEY_ALT != 0 {
+            // Bit 29: Alt is down.
+            window::post_message(hwnd, msg::WM_SYSKEYDOWN, vk, (1 << 29) | 1);
+        } else if key != 0 {
+            window::post_message(hwnd, msg::WM_KEYDOWN, vk, 1);
+        }
+    }
+
+    /// Enter in a box opened by typing: the selected match opens. False with none.
+    pub fn open_filter_match(&self, queue: &CommandQueue) -> bool {
+        let view = self.view.borrow();
+        let Some(v) = view.as_ref().filter(|v| !v.roll_target()) else {
+            return false;
+        };
+        let ids = v.selected_ids();
+        if ids.len() != 1 {
+            return false;
+        }
+        handler::open_items(v, queue, ids);
+        true
+    }
+
     /// The icons selected now, in the order shown.
     pub fn selected_items(&self) -> Vec<ItemId> {
         self.view
@@ -3634,15 +4411,15 @@ impl FenceWindow {
         });
     }
 
-    /// Marks the window as part of the desktop selection: a white ring just outside it (like
-    /// the drop outline), drawn with its shadow.
+    /// Marks the window as part of the desktop selection, or as the fence Settings › 「栅栏」
+    /// edits: a white ring just outside it (like the drop outline), drawn with its shadow.
     pub fn set_group_selected(&self, on: bool) {
         self.with_view(|v| {
             v.shadow.set_ring(on.then(|| selection_ring(&v.theme)));
             v.update_shadow();
             if v.is_clear() {
                 // The ring lives in the shadow, which a fully transparent plate hides at rest:
-                // a selected fence shows its plate.
+                // a fence of the desktop selection shows its plate (`plate_visible_target`).
                 let _ = v.redraw_chrome_only();
             }
         });
@@ -3683,7 +4460,6 @@ impl FenceWindow {
             if v.theme.liquid_glass != theme.liquid_glass || v.theme.mode != theme.mode {
                 v.glass_dark_text.set(None);
                 v.bare_dark_text.set(None);
-                v.plate_halo.set(false);
             }
             v.theme = theme;
             // A theme may bring its own title font: the tabs are measured again.

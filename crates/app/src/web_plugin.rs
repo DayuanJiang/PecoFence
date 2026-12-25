@@ -38,7 +38,11 @@ use windows_webview::{
 /// The custom scheme of the plugins' pages (registered with the environment,
 /// `WebEnvironment::create_async`).
 pub const SCHEME: &str = "pecofence-plugin";
-/// `WM_TIMER` id on the fence window: its hidden page is suspended.
+/// `WM_TIMER` ids on the fence window. A window with tabs has a page for each web tab that was
+/// shown in it, and the ids are the window's: the window serves each timer for all its pages
+/// (`fence_window::web::on_timer`), and no page ends a timer another page may wait for.
+///
+/// This one: a hidden page is suspended (`suspend_if_due`).
 pub const TIMER_WEB_SUSPEND: usize = 0x5E0;
 /// `WM_TIMER` id on the fence window: the browser is made, the page is set up (`setup`). Not in
 /// WebView2's own completion handler: WebView2 delivers no other callback while one runs, and
@@ -228,6 +232,7 @@ pub struct WebFence {
     version: String,
     /// The last press of a mouse button in the page.
     pressed: Cell<Option<Instant>>,
+    pub methods_ready: Cell<bool>,
     /// The size last told to the page (`resize`, DIPs).
     told: Cell<(i32, i32)>,
     live: RefCell<Option<Live>>,
@@ -237,6 +242,12 @@ pub struct WebFence {
     /// The page's place in the window's client area (px) and the fence's scale.
     bounds: Cell<(i32, i32, i32, i32, f64)>,
     shown: Cell<bool>,
+    /// When the page was hidden, until it shows again or is suspended (`suspend_if_due`).
+    hidden_at: Cell<Option<Instant>>,
+    /// Whether the fence is covered by another program's maximised/full-screen window. Only
+    /// the transition is sent to the page, which keeps its clock ticking but stops its visual
+    /// effects while covered (no catch-up jump when it is uncovered).
+    occluded: Cell<bool>,
     /// Looks left for the browser's window over the page (`TIMER_WEB_INPUT`).
     input_tries: Cell<u32>,
     /// The pointer is over the page (it was sent a move and no leave since).
@@ -249,6 +260,27 @@ pub struct WebFence {
     drag_data: RefCell<Option<windows_core::IUnknown>>,
     /// The addresses `pf.folder.url` gave this page (they go with it).
     files: Rc<RefCell<pecofence_core::web_files::Files>>,
+    post: Post,
+}
+
+/// Runs a closure on the UI thread, from any thread (the app's queue of jobs).
+pub type Post = std::sync::Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
+type FileAnswer = Box<dyn FnOnce(Option<Vec<u8>>)>;
+
+thread_local! {
+    /// The requests for a plugin's file whose bytes are being read on a thread, by a number
+    /// each, with what answers the request on this thread (the UI thread).
+    static FILE_WAITS: RefCell<(u64, std::collections::HashMap<u64, FileAnswer>)> =
+        RefCell::default();
+}
+
+/// The bytes of request `id` are in (`None`: no such file): the request is answered. A page
+/// that is gone by now has WebView2 refuse the answer, and nothing else happens.
+fn file_read(id: u64, body: Option<Vec<u8>>) {
+    let answer = FILE_WAITS.with_borrow_mut(|(_, waits)| waits.remove(&id));
+    if let Some(answer) = answer {
+        answer(body);
+    }
 }
 
 /// How long each step of `WebFence::ready` took, for the log (and each step of the settings
@@ -334,6 +366,7 @@ impl WebFence {
         queue: CommandQueue,
         init: serde_json::Value,
         at: Option<String>,
+        post: Post,
     ) -> Rc<Self> {
         let web = Rc::new_cyclic(|me| Self {
             visual: stack.compositor.create_container_visual(),
@@ -343,6 +376,7 @@ impl WebFence {
             me: me.clone(),
             queue,
             dark: Cell::new(init["theme"] == "dark"),
+            methods_ready: Cell::new(false),
             init,
             at,
             version: env.browser_version(),
@@ -353,12 +387,15 @@ impl WebFence {
             started: std::time::Instant::now(),
             bounds: Cell::new((0, 0, 1, 1, 1.0)),
             shown: Cell::new(true),
+            hidden_at: Cell::new(None),
+            occluded: Cell::new(false),
             input_tries: Cell::new(0),
             inside: Cell::new(false),
             captured: Cell::new(false),
             drag_inside: Cell::new(false),
             drag_data: RefCell::new(None),
             files: Rc::default(),
+            post,
         });
         // A browser that gives no answer while the page is made or closed is ended
         // (`hangwatch::watch_browser`).
@@ -399,8 +436,9 @@ impl WebFence {
     }
 
     /// `TIMER_WEB_READY`: hangs the browser WebView2 made into the fence and loads the page.
+    /// Nothing for a page whose browser is not made yet, or is set up already: the window
+    /// calls every page it has (and ends the timer itself).
     pub fn setup(&self) {
-        window::kill_timer(self.hwnd, TIMER_WEB_READY);
         let Some(comp) = self.made.borrow_mut().take() else {
             return;
         };
@@ -470,6 +508,7 @@ impl WebFence {
         // The plugin's files, each with the fixed CSP.
         {
             let (plugin, origin, files) = (self.plugin.clone(), origin.clone(), self.files.clone());
+            let post = self.post.clone();
             // WebRTC (`webrtc`): its connections go to peers nobody knows ahead, which the
             // allowlist would refuse.
             let allow = (!plugin.asks.webrtc).then(|| plugin.allowlist());
@@ -533,29 +572,62 @@ impl WebFence {
                     let plain = path.split('/').all(|p| {
                         !p.is_empty() && p != "." && p != ".." && !p.contains(['\\', ':', '%'])
                     });
-                    let body = plain
-                        .then(|| crate::app::local_plugin::read_asset(&plugin.dir, path).ok())
-                        .flatten();
-                    tracing::debug!(path, found = body.is_some(), "web plugin: file asked for");
-                    let inline = match &body {
-                        Some(b) if mime(path).starts_with("text/html") => {
-                            pecofence_core::page_csp::inline_code(&String::from_utf8_lossy(b))
+                    let (path, dir) = (path.to_string(), plugin.dir.clone());
+                    let read = {
+                        let path = path.clone();
+                        let read = move || crate::app::local_plugin::read_asset(&dir, &path).ok();
+                        move || plain.then(read).flatten()
+                    };
+                    let (plugin, allow, asked) = (plugin.clone(), allow.clone(), Instant::now());
+                    let answer = move |body: Option<Vec<u8>>| {
+                        let (path, read_ms) = (path.as_str(), asked.elapsed().as_millis() as u64);
+                        tracing::debug!(
+                            path,
+                            found = body.is_some(),
+                            read_ms,
+                            "web plugin: file asked for"
+                        );
+                        let inline = match &body {
+                            Some(b) if mime(path).starts_with("text/html") => {
+                                pecofence_core::page_csp::inline_code(&String::from_utf8_lossy(b))
+                            }
+                            _ => pecofence_core::page_csp::InlineCode::default(),
+                        };
+                        let response = match body {
+                            Some(b) => WebResourceResponse::new(b).content_type(mime(path)),
+                            None => WebResourceResponse::new(Vec::new()).status(404, "Not Found"),
+                        };
+                        // nosniff: a file runs as a script only when it is one (a picture that
+                        // is also valid JavaScript does not).
+                        let response = response
+                            .header("Content-Security-Policy", &plugin.csp(&inline))
+                            .header("X-Content-Type-Options", "nosniff");
+                        match &allow {
+                            Some(allow) => response.header("Connection-Allowlist", allow),
+                            None => response,
                         }
-                        _ => pecofence_core::page_csp::InlineCode::default(),
                     };
-                    let response = match body {
-                        Some(b) => WebResourceResponse::new(b).content_type(mime(path)),
-                        None => WebResourceResponse::new(Vec::new()).status(404, "Not Found"),
+                    // The file is read on a thread of its own and the request waits for it
+                    // (WebView2's deferral): Windows can keep the file's open waiting (an
+                    // antivirus reads a file that was just written, a disk is busy), and read
+                    // here every fence stood that long (1,005 ms at a page's first file on a
+                    // new test PC, 0.5.6 and earlier). The answer is given on this thread
+                    // (`file_read`).
+                    let Ok(later) = req.later() else {
+                        return Some(answer(read()));
                     };
-                    // nosniff: a file runs as a script only when it is one (a picture that is
-                    // also valid JavaScript does not).
-                    let response = response
-                        .header("Content-Security-Policy", &plugin.csp(&inline))
-                        .header("X-Content-Type-Options", "nosniff");
-                    Some(match &allow {
-                        Some(allow) => response.header("Connection-Allowlist", allow),
-                        None => response,
-                    })
+                    let id = FILE_WAITS.with_borrow_mut(|(last, waits)| {
+                        *last += 1;
+                        let answer = move |body| drop(later.respond(answer(body)));
+                        waits.insert(*last, Box::new(answer) as FileAnswer);
+                        *last
+                    });
+                    let post = post.clone();
+                    std::thread::spawn(move || {
+                        let body = read();
+                        post(Box::new(move || file_read(id, body)));
+                    });
+                    None
                 })?,
             );
         }
@@ -811,7 +883,21 @@ impl WebFence {
         laps.lap("bounds");
         controller.set_visible(true)?;
         laps.lap("visible");
-        self.look_for_browser_window();
+        if self.shown.get() {
+            self.look_for_browser_window();
+        } else {
+            // The browser got ready while its page is hidden (its tab is not the one shown, or
+            // the fence rolled up meanwhile). It draws, as a page hidden later does, so that
+            // it is there in the frame its fence shows it; it goes to low memory now and is
+            // suspended when its 30 s are over (the timer comes at once and goes on for the
+            // time that is left). `set_shown` looks for the browser's window when it shows.
+            let background = self.plugin.background;
+            if !background {
+                let _ = webview.set_memory_usage_target_level(MemoryUsageTargetLevel::Low);
+                window::set_timer(self.hwnd, TIMER_WEB_SUSPEND, 0);
+            }
+            tracing::info!(plugin = %self.plugin.id, fence = %self.fence, background, "web plugin: the browser got ready while its page is hidden (background: it runs on as it is; else low memory now, suspended when it has been hidden 30 s)");
+        }
         laps.lap("browser window");
         *self.live.borrow_mut() = Some(Live {
             comp,
@@ -852,6 +938,31 @@ impl WebFence {
                 .is_ok();
             tracing::debug!(plugin = %self.plugin.id, fence = %self.fence, name, ok, "web plugin: event to the page");
         }
+    }
+
+    /// A method call is on its way to a hidden page: it goes on if it was suspended, and is
+    /// suspended again 30 s after the call's time.
+    pub fn wake_for(&self, call: Duration) {
+        if self.runs() {
+            return;
+        }
+        if let Some(live) = self.live.borrow().as_ref() {
+            let _ = live.webview.resume();
+        }
+        self.hidden_at.set(Some(Instant::now() + call));
+        window::set_timer(self.hwnd, TIMER_WEB_SUSPEND, SUSPEND_AFTER_MS);
+        tracing::debug!(plugin = %self.plugin.id, fence = %self.fence, "web plugin: a hidden page goes on for a method call");
+    }
+
+    pub fn post_method(&self, msg: serde_json::Value) -> bool {
+        if !self.methods_ready.get() {
+            return false;
+        }
+        self.live.borrow().as_ref().is_some_and(|live| {
+            live.webview
+                .post_web_message_as_json(&msg.to_string())
+                .is_ok()
+        })
     }
 
     /// The answer to the page's call `id`: its Promise resolves or rejects.
@@ -1140,6 +1251,7 @@ impl WebFence {
         if self.shown.replace(shown) == shown {
             return;
         }
+        self.hidden_at.set((!shown).then(Instant::now));
         self.event(
             if shown { "show" } else { "hide" },
             &serde_json::Value::Null,
@@ -1161,31 +1273,58 @@ impl WebFence {
             let _ = live.webview.set_memory_usage_target_level(level);
         }
         if shown {
-            window::kill_timer(self.hwnd, TIMER_WEB_SUSPEND);
+            // The suspend timer is left as it is: another page of the window may wait for it,
+            // and one that finds no page due ends by itself.
             self.look_for_browser_window();
         } else {
+            // The window's one timer: where another hidden page waited for it, that page is
+            // suspended this much later, and the timer then goes on for the time each has left.
             window::set_timer(self.hwnd, TIMER_WEB_SUSPEND, SUSPEND_AFTER_MS);
         }
         tracing::info!(plugin = %self.plugin.id, fence = %self.fence, shown, "web plugin: page shown or hidden");
     }
 
-    /// `TIMER_WEB_SUSPEND`: the page has been hidden for 30 s.
-    pub fn suspend(&self) {
-        window::kill_timer(self.hwnd, TIMER_WEB_SUSPEND);
-        if self.shown.get() {
+    /// The fence got covered / uncovered by another program's maximised window. The page keeps
+    /// its clock ticking but pauses its visual effects while covered, so uncovering shows the
+    /// right time at once with no catch-up jump. Only the transition is sent.
+    pub fn set_occluded(&self, occluded: bool) {
+        // A page that is not there yet is told nothing, and what it was not told is not kept:
+        // the next look tells it.
+        if self.live.borrow().is_none() || self.occluded.replace(occluded) == occluded {
             return;
         }
-        if let Some(live) = self.live.borrow().as_ref() {
-            // WebView2 suspends only an invisible browser.
-            let _ = live.controller.set_visible(false);
-            let id = self.plugin.id.clone();
-            let asked = live.webview.try_suspend(move |r| {
-                tracing::info!(plugin = %id, suspended = ?r, "web plugin: hidden page suspended");
-            });
-            if let Err(e) = asked {
-                tracing::warn!(plugin = %self.plugin.id, error = %e, "web plugin: suspend refused");
-            }
+        self.event("occluded", &serde_json::json!({ "occluded": occluded }));
+        tracing::info!(plugin = %self.plugin.id, fence = %self.fence, occluded, "web plugin: page occlusion changed");
+    }
+
+    /// `TIMER_WEB_SUSPEND`, asked of every page of the window: a page that has been hidden for
+    /// 30 s stops drawing and is suspended, once. Returns how long a hidden page still has
+    /// until then, for the timer's next round; None for a page that shows, runs on in the
+    /// background, is suspended already, or has no browser yet (`ready` starts the timer for
+    /// that one).
+    pub fn suspend_if_due(&self) -> Option<Duration> {
+        let hidden_at = self.hidden_at.get()?;
+        if self.shown.get() || self.plugin.background {
+            return None;
         }
+        let after = Duration::from_millis(SUSPEND_AFTER_MS.into());
+        let hidden = hidden_at.elapsed();
+        if hidden < after {
+            return Some(after - hidden);
+        }
+        let live = self.live.borrow();
+        let live = live.as_ref()?;
+        self.hidden_at.set(None);
+        // WebView2 suspends only an invisible browser.
+        let _ = live.controller.set_visible(false);
+        let id = self.plugin.id.clone();
+        let asked = live.webview.try_suspend(move |r| {
+            tracing::info!(plugin = %id, suspended = ?r, "web plugin: hidden page suspended");
+        });
+        if let Err(e) = asked {
+            tracing::warn!(plugin = %self.plugin.id, error = %e, "web plugin: suspend refused");
+        }
+        None
     }
 }
 
@@ -1239,8 +1378,26 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
   const failed = () => {{ if (++errors <= 3) wv.postMessage({{ call: "errored", args: [] }}); }};
   addEventListener("error", failed);
   addEventListener("unhandledrejection", failed);
+  const methods = ({method_registry})((id, answer) => {{
+    const msg = {{call: "methods.reply", id, args: answer}};
+    if (new TextEncoder().encode(JSON.stringify(msg)).length > {max}) return false;
+    wv.postMessage(msg);
+    return true;
+  }});
+  const now = performance.now.bind(performance);
+  addEventListener("DOMContentLoaded", () => wv.postMessage({{call:"methods.ready"}}), {{once:true}});
   wv.addEventListener("message", e => {{
     const m = e.data;
+    if (m && m.methodOffer) {{
+      wv.postMessage({{call:"methods.take", id:m.methodOffer, args:now()}});
+      return;
+    }}
+    if (m && m.methodCall) {{
+      if (now() - m.since >= m.remaining)
+        wv.postMessage({{call:"methods.reply", id:m.methodCall, args:'{{"status":"expired"}}'}});
+      else methods.dispatch(m.methodCall, m.name, m.args);
+      return;
+    }}
     if (m && m.event) {{
       if (m.event === "settings" || m.event === "theme" || m.event === "lang") state[m.event] = m.data;
       if (m.event === "resize") Object.assign(state.fence, m.data);
@@ -1261,6 +1418,7 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
     wv.postMessage(m);
   }});
   const pf = {{
+    methods: methods.api,
     on(name, fn) {{ (handlers[name] = handlers[name] || []).push(fn); }},
     post: data => call("post", [data === undefined ? null : data]),
   }};
@@ -1281,6 +1439,7 @@ fn bridge_script(origin: &str, init: &serde_json::Value, drags: bool, webrtc: bo
   }});
 }})();"#,
         calls = CALLS,
+        method_registry = pecofence_plugin_host::METHOD_REGISTRY,
         max = pecofence_plugin_host::MAX_POST,
         no_drags = no_drags,
     )

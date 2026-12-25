@@ -31,7 +31,14 @@ function CdpOpen($port = 9352, $sec = 30, [switch]$Editor, [string]$Url = '') {
         if ($ws.State -eq 'Open') {
           $script:Cdp = $ws; $script:CdpN = 0
           $script:PageClass = if ($Editor) { 'PecoFence.SmartEditor' } else { 'PecoFence.Settings' }
-          Log "cdp connected: $($page.title) $($page.webSocketDebuggerUrl)"; return $true
+          Log "cdp connected: $($page.title) $($page.webSocketDebuggerUrl)"
+          # The list names a page by the address it is going to, and its document is the blank one until
+          # the first file of that address is in: a web plugin's index.html is read on a thread (80 ms on a
+          # new box, as long as Windows keeps the file's open waiting), and a step that asked the blank
+          # document for an element of the page got an exception (web-plugin-A, 2026-12-19). The document
+          # is waited for.
+          if ($Url) { for ($j = 0; $j -lt 150 -and "$(Js 'location.href')" -notlike $Url; $j++) { Start-Sleep -Milliseconds 100 } }
+          return $true
         }
       }
     } catch { Log "cdp: $($_.Exception.Message)"; Start-Sleep -Milliseconds 750 }
@@ -63,8 +70,23 @@ function Js([string]$expr) {
   if (-not $s) { return $null }
   return ($s | ConvertFrom-Json).v
 }
+# The expression's value once it is truthy, asked five times a second for $sec seconds. A page
+# exception inside the wait counts as "not yet": the document may not be the page's own yet
+# (about:blank, whose readyState is "complete", while a web plugin's files are read), and
+# document.getElementById('list').children throws there. When the wait runs out and its last
+# try threw, that exception is thrown, so a real fault in the expression is still told.
 function JsWait([string]$expr, $sec = 10) {
-  for ($i = 0; $i -lt $sec * 5; $i++) { $v = Js $expr; if ($v) { return $v }; Start-Sleep -Milliseconds 200 }
+  $last = $null
+  for ($i = 0; $i -lt $sec * 5; $i++) {
+    $last = $null; $v = $null
+    try { $v = Js $expr } catch {
+      $last = "$($_.Exception.Message)"
+      if ($last -notlike 'page exception:*') { throw }
+    }
+    if ($v) { return $v }
+    Start-Sleep -Milliseconds 200
+  }
+  if ($last) { throw "$last (at the last try of a wait of $sec s)" }
   return $v
 }
 
@@ -117,6 +139,32 @@ function PagePick([string]$sel, [string]$value, [int]$i = 0) {
   Start-Sleep -Milliseconds 250
   $now = Js "document.querySelectorAll($q)[$i].value"
   if ($now -ne $value) { throw "picked '$now' instead of '$value' in $sel [$i]" }
+}
+# ---- Settings › 栅栏: which fence the page edits. The fences are a list beside the settings
+# (#fenceList, a row per fence) and, in a window too narrow for the list, a drop-down
+# (#fenceSel); a build before the list has the drop-down alone. The steps go through these
+# helpers, which hold for all three.
+# Whether the list of fences shows.
+function FenceListShown() { return [bool](Js "(() => { const l = document.getElementById('fenceList'); return !!l && l.getClientRects().length > 0; })()") }
+# The fences the page offers, in its order, each with id and label. The label is the fence's
+# name and, in brackets, what the page says about it (a tab's group, a folder fence, 空，已隐藏,
+# its virtual desktops): the name a screen reader hears for the row, or the drop-down's entry.
+function PageFences() { return @(Js "(() => { const l = document.getElementById('fenceList'); const rows = l && l.getClientRects().length ? [...l.querySelectorAll('.fence-row:not(.all)')] : []; return rows.length ? rows.map(r => ({ id: r.dataset.id, label: r.getAttribute('aria-label') })) : [...document.querySelectorAll('#fenceSel option')].filter(o => !o.disabled).map(o => ({ id: o.value, label: o.textContent })); })()") }
+# The id of the one fence the page edits ('' while several are edited together).
+function PickedFence() { return "$(Js "document.getElementById('fenceSel').value")" }
+# Edits one fence alone, the way the page does it: the page's click on the fence's row, or the
+# drop-down's change where the list does not show. $id: the fence's id, or with -Label a text
+# its label contains. -Page shows the page 栅栏 first. Returns the id the page then edits
+# ($null with -Label when no fence has that text).
+function PickFence([string]$id, [switch]$Label, [switch]$Page) {
+  if ($Page) { Js "(() => { document.querySelector('nav a[data-page=fences]').click(); return true; })()" | Out-Null }
+  if ($Label) {
+    $id = "$((PageFences | Where-Object { "$($_.label)".Contains($id) } | Select-Object -First 1).id)"
+    if (-not $id) { return $null }
+  }
+  $q = $id | ConvertTo-Json
+  Js "(() => { const l = document.getElementById('fenceList'), row = l && l.getClientRects().length ? [...l.querySelectorAll('.fence-row')].find(r => r.dataset.id === $q) : null; if (row) row.click(); else { const s = document.getElementById('fenceSel'); s.value = $q; s.dispatchEvent(new Event('change', { bubbles: true })); } return true; })()" | Out-Null
+  return (PickedFence)
 }
 # The settings page's message bar: { on, error, text }.
 function PageToast() { return Js "(() => { const e = document.getElementById('toast'); return { on: e.classList.contains('on'), error: e.classList.contains('error'), text: document.getElementById('toastText').textContent }; })()" }

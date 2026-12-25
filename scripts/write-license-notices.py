@@ -10,6 +10,8 @@ metadata = json.loads(subprocess.check_output(
     ["cargo", "metadata", "--locked", "--format-version", "1"], cwd=ROOT
 ))
 members = set(metadata["workspace_members"])
+# A crate whose package has no licence file of its own: the text kept in this repository.
+EXTRA = {"taffy": ROOT / "third_party" / "taffy" / "LICENSE"}
 packages = sorted(
     (package for package in metadata["packages"] if package["id"] not in members),
     key=lambda package: (package["name"], package["version"]),
@@ -31,6 +33,8 @@ for package in packages:
     ]
     if package.get("license_file"):
         files.append(directory / package["license_file"])
+    if not files and package["name"] in EXTRA:
+        files.append(EXTRA[package["name"]])
     for path in sorted(set(files)):
         if not path.is_file():
             continue

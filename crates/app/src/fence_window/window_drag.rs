@@ -76,7 +76,9 @@ pub(super) fn flush_window_drag(
             .remote_drag
             .as_ref()
             .filter(|d| d.hwnd == controller)
-            .map_or((0, 0), |d| v.open_hang_px(&window::window_rect(d.hwnd)));
+            .map_or_else(Default::default, |d| {
+                v.open_hang_px(&window::window_rect(d.hwnd))
+            });
         let Some(drag) = v.remote_drag.as_mut() else {
             return false;
         };
@@ -89,6 +91,18 @@ pub(super) fn flush_window_drag(
         let Some(point) = drag.pending_pointer.take() else {
             return false;
         };
+        // A roll that keeps the fence's bottom edge (向上展开, opened upward) changes the height
+        // above the title row the pointer holds: the grab's distance from the top edge grows
+        // with it, so the row stays under the pointer (as in the system's loop, `on_moving`).
+        if drag.hwnd == controller
+            && v.anim_upward
+            && let Some(to) = height
+        {
+            let cur = window::window_rect(drag.hwnd);
+            let dpi = monitors::dpi_for_window(drag.hwnd).max(96) as i32;
+            let grown = to - (cur.bottom - cur.top);
+            drag.offset.1 += grown * drag.offset_dpi.max(96) as i32 / dpi;
+        }
         (
             drag.hwnd,
             point,
@@ -145,6 +159,8 @@ pub(super) fn flush_window_drag(
             snap_gap_px(gap_dip, scale),
             (SNAP_DIST_DIP as f32 * scale) as i32,
         );
+    } else if target == 0 {
+        guides = guides_where_it_stands(&rect, target_hwnd);
     }
     let snap_done = Instant::now();
     let (queue, hint_changed, requests, applied) = {

@@ -22,6 +22,12 @@
     Windows.Graphics.Capture.IGraphicsCaptureSession.StartCapture
     Windows.Graphics.Capture.IGraphicsCaptureSession2.put_IsCursorCaptureEnabled
     Windows.Graphics.Capture.IGraphicsCaptureSession3.put_IsBorderRequired
+    // A packaged program asks Windows for capture without the border before a session
+    // (`live_capture::border_left_out`).
+    Windows.Graphics.Capture.GraphicsCaptureAccess
+    Windows.Graphics.Capture.IGraphicsCaptureAccessStatics.RequestAccessAsync
+    Windows.Graphics.Capture.GraphicsCaptureAccessKind
+    Windows.Security.Authorization.AppCapabilityAccess.AppCapabilityAccessStatus
     Windows.Graphics.DirectX.DirectXPixelFormat
     Windows.Graphics.DirectX.Direct3D11.IDirect3DDevice
     Windows.Graphics.DirectX.Direct3D11.IDirect3DSurface

@@ -12,7 +12,12 @@ path = "src/main.rs"
 [dependencies]
 pecofence-core = { path = "../core" }
 pecofence-plugin-host = { path = "../plugin-host" }
+# The reader of a canvas path's `d`, the one PecoFence draws with (crates/render).
+kurbo = { version = "=0.13.1", default-features = false, features = ["std"] }
+serde = { workspace = true }
 serde_json = { workspace = true }
+# The distance between two spellings, for "did you mean".
+strsim = "0.11"
 
 [lints]
 workspace = true

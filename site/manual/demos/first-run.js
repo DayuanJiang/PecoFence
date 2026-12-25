@@ -67,7 +67,7 @@
         r.pulse = el('div', 'ring pulse', r.scene);
         r.note = el('div', 'chip', r.scene);
         r.tb = taskbar(root);
-        trayMenu = menu(r.scene, ['隐藏所有栅栏', '临时显示 Windows 桌面', '新建栅栏', '新建便签', { t: '新建小工具', sub: 1 },
+        trayMenu = menu(r.scene, ['隐藏所有栅栏', '临时显示 Windows 桌面', '新建栅栏', '新建便签', '新建小工具…',
             { t: '在桌面显示文件夹', sub: 1 }, '新建智能栅栏…', { t: '速览所有栅栏', key: 'Ctrl+Alt+空格' },
             '立即应用整理规则', '-', '恢复显示桌面图标', '修复桌面图标（图标消失时使用）', '发送反馈…', '设置…', '-',
             '退出 PecoFence'], MENU_W);

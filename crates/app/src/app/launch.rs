@@ -9,7 +9,7 @@ use pecofence_core::i18n;
 use serde_json::{Value, json};
 
 /// The fence menu's plugin entries: this id and the `MAX_MENU - 1` after it.
-pub(super) const CMD_PLUGIN_MENU: u32 = 1940;
+pub(super) const CMD_PLUGIN_MENU: u32 = 3100;
 pub(super) const CMD_PLUGIN_MENU_END: u32 =
     CMD_PLUGIN_MENU + pecofence_plugin_host::view::MAX_MENU as u32;
 /// `WM_HOTKEY` ids of plugin commands: from here up.
@@ -41,10 +41,26 @@ impl App {
         let window = self.window_for(fence);
         let row = window.and_then(|w| w.script_row_at_screen(at.0, at.1));
         let rows = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
-        let own = row
-            .and_then(|(i, _)| rows?.get(i))
-            .filter(|r| !r.menu.is_empty());
+        // The row's own entries, or in a container those of the first container upward with some.
+        let own = row.and_then(|(i, _)| {
+            let rows = rows?;
+            rows.get(crate::fence_window::row_up(rows, i, |r| {
+                !r.menu.is_empty()
+            })?)
+        });
         *self.light.menu_row.borrow_mut() = own.map(|r| json!(r.id));
+        // The DOM's `contextmenu`: the plugin hears which row the menu opened on (the row
+        // under the pointer, or the first one upward with an id); it cannot stop the menu.
+        if self.light_listens(fence, "contextmenu") {
+            let on = row.and_then(|(i, _)| {
+                let rows = rows?;
+                rows.get(crate::fence_window::row_up(rows, i, |r| r.id.is_some())?)
+            });
+            self.queue.push(Command::PluginContextMenu {
+                fence,
+                row: on.and_then(|r| r.id.clone()),
+            });
+        }
         if let Some(r) = own {
             tracing::info!(%fence, row = ?row, id = ?r.id, entries = r.menu.len(), "plugin fence: the row's own menu");
         }
@@ -52,18 +68,37 @@ impl App {
         let Some(items) = items.filter(|m| !m.is_empty()) else {
             return;
         };
-        // The ids as shown: a choice means these even when the plugin shows another menu meanwhile.
-        *self.light.menu_shown.borrow_mut() = items.iter().map(|m| m.id.clone()).collect();
+        // The ids as shown, in the order of their command numbers (an entry's submenu after
+        // the entries before it): a choice means these even when the plugin shows another menu
+        // meanwhile.
+        let mut shown = Vec::new();
         let sub = PopupMenu::new();
         let many = items.iter().filter(|m| !m.separator).count() > 3;
         let to = if many { &sub } else { menu.separator() };
-        for (i, m) in items.iter().enumerate() {
-            if m.separator {
-                to.separator();
+        let add =
+            |to: &PopupMenu, m: &pecofence_plugin_host::view::MenuItem, shown: &mut Vec<String>| {
+                if m.separator {
+                    to.separator();
+                } else {
+                    to.item(
+                        CMD_PLUGIN_MENU + shown.len() as u32,
+                        &m.title,
+                        m.checked,
+                        m.disabled,
+                    );
+                    shown.push(m.id.clone());
+                }
+            };
+        for m in items {
+            if m.submenu.is_empty() {
+                add(to, m, &mut shown);
             } else {
-                to.item(CMD_PLUGIN_MENU + i as u32, &m.title, m.checked, m.disabled);
+                let under = PopupMenu::new();
+                m.submenu.iter().for_each(|s| add(&under, s, &mut shown));
+                to.submenu(&m.title, under);
             }
         }
+        *self.light.menu_shown.borrow_mut() = shown;
         if many {
             menu.separator().submenu(&self.plugin_name(id), sub);
         }
@@ -180,7 +215,10 @@ impl App {
 
     /// `WM_HOTKEY` of a plugin command: its fence shows like a Peek of it alone and its plugin
     /// wakes, then gets `command`; pressed again while that Peek is open, the Peek ends. While
-    /// another fence is up alone, this one takes its place in the same Peek.
+    /// another fence is up alone, this one takes its place in the same Peek. The Peek is
+    /// remembered by the plugin's fence, as two plugins can be tabs of one window: the
+    /// shortcut of the other one shows its tab in the same Peek and gives it its command (it
+    /// ended the Peek and gave no command while only the window was remembered).
     pub(super) fn plugin_key_pressed(&mut self, id: i32) {
         let Some((fence, command, h)) = self.light.keys.get(&id).cloned() else {
             return;
@@ -195,12 +233,16 @@ impl App {
         let Some(hwnd) = self.window_for(fence).map(|w| w.hwnd()) else {
             return;
         };
-        let ours = self.peek.is_some() && self.peek_only == Some(hwnd);
-        tracing::info!(%fence, command, hotkey = %h, peek = self.peek.is_some(), ours, "plugin shortcut pressed");
+        let same_window = self.peek.is_some() && self.peek_only == Some(hwnd);
+        let ours = same_window && self.peek_plugin == Some(fence);
+        tracing::info!(%fence, command, hotkey = %h, peek = self.peek.is_some(), same_window, ours, "plugin shortcut pressed (same_window: a Peek of this fence's window alone is up; ours: this fence's shortcut opened it, so it ends)");
         if ours {
             return self.end_peek("hotkey or tray menu");
         }
-        if self.peek.is_some() && self.peek_only.is_some() {
+        if same_window {
+            // Another plugin tab of the window that is up alone: its tab was shown above.
+            self.peek_plugin = Some(fence);
+        } else if self.peek.is_some() && self.peek_only.is_some() {
             // In the same Peek: one that ends and opens again loses the keyboard to the window
             // under it and ends at once.
             tracing::info!(%fence, "plugin shortcut: the fence up alone gives its place to this one");
@@ -211,12 +253,15 @@ impl App {
                 a.set_peek(true, &over);
             }
             self.peek_only = Some(hwnd);
+            self.peek_plugin = Some(fence);
         } else if self.peek.is_none() {
             self.peek_only = Some(hwnd);
+            self.peek_plugin = Some(fence);
             self.toggle_peek_by_key();
             if self.peek.is_none() {
                 tracing::info!(%fence, "plugin shortcut: no Peek opened, the fence shows as it is");
                 self.peek_only = None;
+                self.peek_plugin = None;
             }
         }
         self.sync_light();
@@ -259,8 +304,8 @@ impl App {
         let (text, url) = (text.filter(|_| takes.text), url.filter(|_| takes.links));
         let paths = if takes.files { paths } else { Vec::new() };
         let nothing = paths.is_empty() && text.is_none() && url.is_none();
-        let page = self.window_for(fence).and_then(|w| w.web());
-        let page = page.is_some_and(|w| w.fence == fence);
+        let page = self.window_for(fence).and_then(|w| w.web_of(fence));
+        let page = page.is_some();
         if nothing || !(self.light.running.contains_key(&fence) || page) {
             return tracing::info!(%fence, files = paths.len(), "drop on a plugin fence refused: its plugin takes none of it or does not run");
         }
@@ -277,7 +322,13 @@ impl App {
         let drop = self.light.next_drop;
         let chars = text.as_ref().map_or(0, |t| t.chars().count());
         let rows = self.light.running.get(&fence).and_then(|r| r.0.as_ref());
-        let row = row.and_then(|i| rows?.get(i)?.id.clone());
+        // The row it fell on by its id; in a container the first row upward that has one.
+        let row = row.and_then(|i| {
+            let rows = rows?;
+            rows.get(crate::fence_window::row_up(rows, i, |r| r.id.is_some())?)?
+                .id
+                .clone()
+        });
         tracing::info!(%fence, files = files.len(), chars, link = url.is_some(), drop, ?row, ?point, page, "dropped on a plugin fence: its plugin is told");
         if !paths.is_empty() {
             self.light.drops.retain(|d| d.1 != fence);

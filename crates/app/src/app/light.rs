@@ -92,6 +92,9 @@ pub(super) struct Light {
     stops: HashMap<FenceId, Vec<Instant>>,
     /// The app's side of the `pf` calls, and the work it hands to this thread.
     host: Option<Arc<AppHost>>,
+    /// The fences whose plugin's main.js is being read for a start, each with what was sent
+    /// to its plugin meanwhile.
+    reading: std::cell::RefCell<HashMap<FenceId, Vec<host::Command>>>,
     pub(super) jobs: Arc<Mutex<Vec<UiJob>>>,
     replies: HashMap<u32, Reply>,
     next_reply: u32,
@@ -106,6 +109,13 @@ pub(super) struct Light {
     pub(super) menus: HashMap<FenceId, Vec<host::view::MenuItem>>,
     /// Each fence's `view.caption`: what its title row shows while it is rolled up.
     pub(super) captions: HashMap<FenceId, String>,
+    /// The events each fence's plugin has a handler for (`pf.on`), as its present start said.
+    pub(super) listens: HashMap<FenceId, Vec<String>>,
+    /// The `pf.theme` each fence's plugin was last told (true: light text), at its start or by
+    /// a `theme` event. A window remembers one text colour, of the fence it showed then: the
+    /// plugin of a tab that joined it, or that was hidden while the colour changed, is told
+    /// when it is shown (`sync_light`).
+    theme_told: std::cell::RefCell<HashMap<FenceId, bool>>,
     pub(super) menu_shown: std::cell::RefCell<Vec<String>>,
     /// The id of the row whose own menu is shown (Some(null): a row without an id).
     pub(super) menu_row: std::cell::RefCell<Option<serde_json::Value>>,
@@ -135,11 +145,52 @@ const POINTER_EVERY_MS: u32 = 33;
 /// How often the focus thread reads the focus and the caret.
 const FOCUS_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// How many of a plugin fence's saved settings hold something: a text the user typed (a box
+/// emptied again is saved as an empty text and does not count), a choice, a device, a secret.
+/// For the line of a plugin's start: feedback #354 said that the weather plugin shows the wrong
+/// place, and the log could not tell a city left empty (the place is then the weather
+/// service's guess from the network address) from a city typed.
+fn typed_settings(saved: &serde_json::Map<String, Value>) -> usize {
+    let holds = |v: &Value| match v {
+        Value::Null => false,
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Object(map) => !map.is_empty(),
+        _ => true,
+    };
+    saved.values().filter(|v| holds(v)).count()
+}
+
 impl App {
-    fn light_send(&self, cmd: host::Command) {
-        if let Some((tx, _)) = &self.light.thread {
-            let _ = tx.send(cmd);
+    /// False: there is no plugin thread.
+    pub(super) fn light_send(&self, cmd: host::Command) -> bool {
+        // What is sent to a plugin whose main.js is still being read waits for its start and
+        // follows it, in its order (a box's text that a held restart let through, a day
+        // picked while the restart waited: the new run hears them, as it did when the start
+        // was sent at once).
+        let fence = match &cmd {
+            host::Command::Shown(f, _) | host::Command::Event(f, ..) => Some(*f),
+            host::Command::Message(f, ..) => Some(*f),
+            host::Command::Method { fence, .. } => Some(*fence),
+            _ => None,
+        };
+        let mut reading = self.light.reading.borrow_mut();
+        if let Some(waiting) = fence.and_then(|f| reading.get_mut(&f)) {
+            waiting.push(cmd);
+            return true;
         }
+        drop(reading);
+        (self.light.thread.as_ref()).is_some_and(|(tx, _)| tx.send(cmd).is_ok())
+    }
+
+    pub(super) fn light_method_generation(
+        &self,
+        fence: FenceId,
+        id: &str,
+        version: &str,
+    ) -> Option<u32> {
+        let running = self.light.running.get(&fence)?;
+        let manifest = self.light.host.as_ref()?.manifest(fence)?;
+        (manifest.id == id && manifest.version == version).then_some(running.3)
     }
 
     /// The app's side of the `pf` calls (made with the first plugin or web page call).
@@ -170,17 +221,20 @@ impl App {
     /// Fence `fence` shows its content now (the native clock asks the same before it draws), or
     /// rolled up its title row shows the plugin's caption (a clock's time goes on there); the
     /// content size, and whether the content itself shows (only then a size is news).
-    fn light_shown(&self, fence: FenceId) -> (bool, (f32, f32), bool) {
-        let w = self.fences.get(&self.state.host_of(fence));
-        let w = w.filter(|w| w.active_fence() == fence);
-        w.map_or((false, (0.0, 0.0), false), |w| {
-            let content = w.shows_content();
-            (
-                content || w.shows_rolled_caption(),
-                w.content_dips(),
-                content,
-            )
-        })
+    ///
+    /// The fence of a hidden tab does not show; its size is still the content area of its
+    /// window, which its tabs share: a plugin that starts in a hidden tab was told 0 x 0, and
+    /// one that lays out by the width drew wrong until its first `resize`.
+    pub(super) fn light_shown(&self, fence: FenceId) -> (bool, (f32, f32), bool) {
+        let Some(w) = self.fences.get(&self.state.host_of(fence)) else {
+            return (false, (0.0, 0.0), false);
+        };
+        let size = w.content_dips();
+        if w.active_fence() != fence {
+            return (false, size, false);
+        }
+        let content = w.shows_content();
+        (content || w.shows_rolled_caption(), size, content)
     }
 
     /// What a plugin is told as it starts, in either layer: `pf.lang`, `pf.theme` (what the fence
@@ -198,6 +252,7 @@ impl App {
             w.draws_light_text(self.theme_mode)
         });
         let (_, size, _) = self.light_shown(fence);
+        self.light.theme_told.borrow_mut().insert(fence, dark);
         json!({
             "lang": pecofence_core::i18n::language().tag(),
             "theme": pecofence_core::plugins::theme(dark),
@@ -213,8 +268,22 @@ impl App {
             || (self.light.stopped.contains_key(&fence) && stops < STOPS_AN_HOUR)
     }
 
+    /// Whether fence `fence`'s plugin has a handler for event `name` (`pf.on`).
+    pub(super) fn light_listens(&self, fence: FenceId, name: &str) -> bool {
+        let names = self.light.listens.get(&fence);
+        names.is_some_and(|n| n.iter().any(|n| n == name))
+    }
+
     pub(super) fn light_runs(&self, fence: FenceId) -> bool {
         self.light.running.contains_key(&fence) || self.light.stopped.contains_key(&fence)
+    }
+
+    /// Whether fence `fence`'s plugin declares less than PecoFence 0.5.7: its view keeps the
+    /// sizes 0.5.6 gave its rows, so that it is no taller in a fence that was sized for it.
+    pub(super) fn light_old_sizes(&self, fence: FenceId) -> bool {
+        let first = pecofence_core::plugins::CONTAINERS_RELEASE;
+        let m = self.light.host.as_ref().and_then(|h| h.manifest(fence));
+        m.is_some_and(|m| pecofence_core::updates::is_newer(first, &m.min_pecofence))
     }
 
     /// The installed manifest of fence `fence`'s plugin, read once and kept until it stops.
@@ -244,20 +313,18 @@ impl App {
         let Some(p) = self.plugin(id).filter(|p| p.usable()) else {
             return;
         };
-        let code = if p.local_source {
-            super::local_plugin::read_asset(&p.dir, "main.js")
-                .ok()
-                .and_then(|b| String::from_utf8(b).ok())
-        } else {
-            std::fs::read_to_string(main).ok()
-        };
-        let Some(code) = code else {
-            return;
-        };
+        let (local, dir) = (p.local_source, p.dir.clone());
         let m = Arc::new(p.manifest.clone());
         let api = self.light_host();
         if let Ok(mut plugins) = api.plugins.lock() {
             plugins.insert(fence, m.clone());
+        }
+        // A local plugin's author reads what it says and why it stopped in its log file.
+        if let Ok(mut logs) = api.logs.lock() {
+            match local {
+                true => logs.insert(fence, self.plugins.local_log(id)),
+                false => logs.remove(&fence),
+            };
         }
         if self.light.thread.is_none() {
             let (out, control) = (self.light.out.clone(), self.control.hwnd().0 as isize);
@@ -299,15 +366,64 @@ impl App {
         if p.clipboard.reads() {
             self.ensure_clipboard_listener();
         }
-        let init = self.plugin_init(fence, &m);
         let (shown, size, _) = self.light_shown(fence);
-        tracing::info!(%fence, id, version = m.version, shown, ?size, background = p.background, "plugin fence starts its main.js");
         self.light.stopped.remove(&fence);
         self.light.starts += 1;
         let number = self.light.starts;
         self.light
             .running
             .insert(fence, (None, shown, size, number, Instant::now()));
+        // What the start before had handlers for is not this one's.
+        self.light.listens.remove(&fence);
+        // main.js is read on a thread of its own, and the plugin starts when its text is in:
+        // Windows can keep the file's open waiting (an antivirus reads a file that was just
+        // written, a disk is busy), and read here every fence stood that long (1.7 s at a
+        // plugin's first start on a new PC, 0.5.6 and earlier).
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        let main = main.to_path_buf();
+        self.light.reading.borrow_mut().entry(fence).or_default();
+        std::thread::spawn(move || {
+            let begun = Instant::now();
+            let code = match local {
+                true => (super::local_plugin::read_asset(&dir, "main.js").ok())
+                    .and_then(|b| String::from_utf8(b).ok()),
+                false => std::fs::read_to_string(&main).ok(),
+            };
+            let ms = begun.elapsed().as_millis();
+            let job: UiJob =
+                Box::new(move |app: &mut App| app.light_code_read(fence, number, code, ms));
+            Self::post_job(&jobs, control, job);
+        });
+        self.sync_plugin_keys();
+        self.sync_media();
+    }
+
+    /// The main.js of fence `fence`'s plugin is read (start `number`, after `ms`): the plugin
+    /// starts with it, unless it was stopped or started again meanwhile. A file that cannot
+    /// be read starts nothing.
+    fn light_code_read(&mut self, fence: FenceId, number: u32, code: Option<String>, ms: u128) {
+        let current = self
+            .light
+            .running
+            .get(&fence)
+            .is_some_and(|r| r.3 == number);
+        let Some((m, code)) = (self.light_manifest(fence).filter(|_| current)).zip(code) else {
+            tracing::info!(%fence, ms, current, "plugin fence: its main.js was read for a start that is over, or could not be read: nothing starts");
+            if current {
+                self.light.running.remove(&fence);
+                self.light.reading.borrow_mut().remove(&fence);
+            }
+            return;
+        };
+        let waiting = self.light.reading.borrow_mut().remove(&fence);
+        let init = self.plugin_init(fence, &m);
+        let (shown, size, _) = self.light_shown(fence);
+        if let Some(run) = self.light.running.get_mut(&fence) {
+            (run.1, run.2) = (shown, size);
+        }
+        let settings_typed = (self.state.config.scripts.get(&fence))
+            .map_or(0, |spec| typed_settings(&spec.settings));
+        tracing::info!(%fence, id = m.id, version = m.version, shown, ?size, background = m.permissions.background, settings_typed, read_ms = ms, "plugin fence starts its main.js");
         let config = self.state.config_path_on_disk();
         let cache = config
             .parent()
@@ -323,8 +439,9 @@ impl App {
             cache,
             number,
         })));
-        self.sync_plugin_keys();
-        self.sync_media();
+        for cmd in waiting.into_iter().flatten() {
+            self.light_send(cmd);
+        }
     }
 
     /// Plugin fence `fence` draws light text now, or dark: its plugin's `pf.theme` follows.
@@ -332,6 +449,7 @@ impl App {
         if self.light_runs(fence) {
             let theme = pecofence_core::plugins::theme(light_text);
             tracing::debug!(%fence, theme, "plugin told of its fence's text colour");
+            self.light.theme_told.borrow_mut().insert(fence, light_text);
             self.light_send(host::Command::Event(fence, "theme", json!(theme)));
         }
     }
@@ -386,6 +504,9 @@ impl App {
         self.script_runs.rows_waiting.remove(&fence);
         self.light.stopped.remove(&fence);
         self.light.stops.remove(&fence);
+        // (A start whose main.js is still being read is over: its number is no longer the
+        // fence's, and what waited for it goes nowhere.)
+        self.light.reading.borrow_mut().remove(&fence);
         if let Some(Ok(mut plugins)) = self.light.host.as_ref().map(|h| h.plugins.lock()) {
             plugins.remove(&fence);
         }
@@ -394,6 +515,8 @@ impl App {
         }
         self.light.menus.remove(&fence);
         self.light.captions.remove(&fence);
+        self.light.listens.remove(&fence);
+        self.light.theme_told.borrow_mut().remove(&fence);
         self.light.drops.retain(|d| d.1 != fence);
         self.sync_plugin_keys();
         self.sync_media();
@@ -416,7 +539,8 @@ impl App {
         }
     }
 
-    /// Tells each plugin whether its fence shows and how big it is, where that changed.
+    /// Tells each plugin whether its fence shows and how big it is, where that changed, and a
+    /// plugin that shows the text colour of its window when it was told another.
     pub(super) fn sync_light(&mut self) {
         let fences: Vec<FenceId> = self.light.running.keys().copied().collect();
         for fence in fences {
@@ -438,7 +562,18 @@ impl App {
                 let size = serde_json::json!({ "width": size.0, "height": size.1 });
                 self.light_send(host::Command::Event(fence, "resize", size));
             }
+            // The window draws another ink than the plugin was told: it became a tab of this
+            // window, or the colour changed while another tab was shown.
+            let ink = (self.window_for(fence).filter(|_| shown))
+                .map(|w| w.draws_light_text(self.theme_mode));
+            let told = self.light.theme_told.borrow().get(&fence).copied();
+            if let (Some(ink), Some(told)) = (ink, told)
+                && ink != told
+            {
+                self.plugin_ink_changed(fence, ink);
+            }
         }
+        self.sync_script_sizes();
         self.sync_media();
     }
 
@@ -614,11 +749,16 @@ impl App {
             Ok(mut out) if !out.is_empty() => std::mem::take(&mut *out),
             _ => return,
         };
-        let mut hosts = Vec::new();
+        // The fences whose view changed: each is pushed to its window when it is the one shown.
+        let mut changed: Vec<FenceId> = Vec::new();
+        // The boxes to open once their views are drawn (`autofocus`).
+        let mut opens: Vec<(FenceId, usize)> = Vec::new();
         for output in outputs {
             let (host::Output::Show(fence, number, _)
+            | host::Output::MethodReply(fence, number, ..)
             | host::Output::Post(fence, number, _)
             | host::Output::Stopped(fence, number, _)
+            | host::Output::Listens(fence, number, _)
             | host::Output::Errored(fence, number)) = output;
             let start = self.light.running.get(&fence).filter(|r| r.3 == number);
             let Some(began) = start.map(|r| r.4) else {
@@ -626,17 +766,31 @@ impl App {
                 continue;
             };
             match output {
+                host::Output::MethodReply(fence, generation, id, answer) => {
+                    self.finish_method(
+                        fence,
+                        super::plugin_methods::Runtime::Light(generation),
+                        &id,
+                        answer,
+                    );
+                }
                 host::Output::Show(fence, _, mut view) => {
                     let menu = std::mem::take(&mut view.menu);
                     let caption = view.caption.take();
+                    let by_user = view.user;
                     let rows = self.plugin_rows(fence, view);
+                    self.plugin_line_gone(fence, &rows);
+                    self.plugin_popup_gone(fence, &rows);
+                    // A box with `autofocus` that comes into a view the user's action made.
+                    let focus = by_user.then(|| self.autofocus_row(fence, &rows)).flatten();
                     // Shown now, or kept aside while its pictures are decoded (`hold_rows`).
                     let view = super::tools::RowsContent::Plugin(number, rows, menu, caption);
                     if let Some(super::tools::RowsContent::Plugin(number, rows, menu, caption)) =
                         self.hold_rows(fence, view)
                     {
                         self.show_plugin_view(fence, number, rows, menu, caption);
-                        hosts.push(self.state.host_of(fence));
+                        changed.push(fence);
+                        opens.extend(focus.map(|row| (fence, row)));
                     }
                 }
                 host::Output::Post(fence, _, json) => {
@@ -656,22 +810,36 @@ impl App {
                         host::Stopped::Error(e) => e,
                     };
                     self.light_stopped(fence, why);
-                    hosts.push(self.state.host_of(fence));
+                    changed.push(fence);
                     // In the first minute after an update, back to the version before.
                     self.plugin_stopped(fence, began, false);
                 }
                 // So do three errors that escaped a handler (logged, the plugin went on).
                 host::Output::Errored(fence, _) => self.plugin_stopped(fence, began, true),
+                host::Output::Listens(fence, _, names) => {
+                    tracing::debug!(%fence, ?names, "plugin fence: the events its plugin has a handler for");
+                    // A plugin that begins or ends to listen to keys or to double-clicks: its
+                    // fence's window is told with its view.
+                    let told = ["keydown", "dblclick"];
+                    let before = told.map(|n| self.light_listens(fence, n));
+                    self.light.listens.insert(fence, names);
+                    if told.map(|n| self.light_listens(fence, n)) != before {
+                        changed.push(fence);
+                    }
+                }
             }
         }
-        hosts.dedup();
+        changed.dedup();
         // A plugin's new view is content refreshing itself, as a script's new output: it does
         // not hold back the memory housekeeping.
         pecofence_render::stack::quiet_draws(|| {
-            for host in hosts {
-                self.push_tool_view(host);
+            for fence in changed {
+                self.push_tool_view_of(fence);
             }
         });
+        for (fence, row) in opens {
+            self.open_autofocus(fence, row);
+        }
         // A hide that came without its window message still pauses the plugin.
         self.sync_light();
     }
@@ -749,7 +917,7 @@ impl App {
         let pages: Vec<_> = self
             .fences
             .values()
-            .filter_map(|w| w.web())
+            .flat_map(|w| w.webs())
             .filter(|w| w.runs())
             .collect();
         let media_page = pages.iter().any(|w| w.plugin.media);
@@ -790,7 +958,7 @@ impl App {
         let pages = self
             .fences
             .values()
-            .filter_map(|w| w.web())
+            .flat_map(|w| w.webs())
             .filter(|w| w.runs());
         fences.extend(pages.filter(|w| w.plugin.apps).map(|w| w.fence));
         fences.sort();
@@ -867,7 +1035,7 @@ impl App {
                 .collect(),
             None => Vec::new(),
         };
-        let pages = self.fences.values().filter_map(|w| w.web());
+        let pages = self.fences.values().flat_map(|w| w.webs());
         fences.extend(
             pages
                 .filter(|w| w.shows() && page(&w.plugin))
@@ -885,7 +1053,7 @@ impl App {
         let page = self
             .fences
             .values()
-            .filter_map(|w| w.web())
+            .flat_map(|w| w.webs())
             .any(|w| w.fence == fence && w.shows());
         light || page
     }
@@ -1204,3 +1372,24 @@ impl App {
 }
 
 const WM_CLIPBOARDUPDATE: u32 = 0x031D;
+
+#[cfg(test)]
+mod tests {
+    use super::typed_settings;
+    use serde_json::json;
+
+    #[test]
+    fn a_setting_left_empty_is_not_one_the_user_typed() {
+        let saved = |v: serde_json::Value| v.as_object().cloned().unwrap();
+        assert_eq!(typed_settings(&saved(json!({}))), 0);
+        assert_eq!(typed_settings(&saved(json!({ "city": "" }))), 0);
+        assert_eq!(
+            typed_settings(&saved(json!({ "city": "  ", "note": null }))),
+            0
+        );
+        assert_eq!(typed_settings(&saved(json!({ "city": "北京" }))), 1);
+        // A choice, a number, and the devices and secrets kept under their own keys.
+        let full = json!({ "city": "Tokyo", "units": false, "days": 0, "__devices": { "host": "nas.local" }, "__secrets": {} });
+        assert_eq!(typed_settings(&saved(full)), 4);
+    }
+}

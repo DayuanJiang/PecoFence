@@ -320,7 +320,8 @@ if ($Part -match 'F') {
   }
   $ms = $sw.ElapsedMilliseconds
   # The plate right when the box shows (a strip of the content area, clear of the box and of the
-  # pointer), and at rest.
+  # pointer), and at rest. (The window is found a moment before the screen has the last step of the
+  # fade-in: up to 3.1 levels are left then, with builds before and after 2026-12-24 alike.)
   $first = [Px]::Grab($x + 20, $y + 100, 200, 60)
   $first.Save("$PfShots\mf6-plate-when-box-shows.png")
   Start-Sleep -Milliseconds 1500
@@ -328,7 +329,7 @@ if ($Part -match 'F') {
   $rest.Save("$PfShots\mf6-plate-at-rest.png")
   $d = [math]::Round([Px]::Diff($first, $rest, 0, 199, 0, 59), 1)
   Shot 'mf6-new-fence'
-  Check 'MF-6 the fence is fully shown when its name box appears' ($offer -ne [IntPtr]::Zero -and $seen -ne [IntPtr]::Zero -and $d -lt 2) "the plate differs from its resting look by $d when the box shows, $ms ms after the click (0 = fully faded in)"
+  Check 'MF-6 the fence is fully shown when its name box appears' ($offer -ne [IntPtr]::Zero -and $seen -ne [IntPtr]::Zero -and $d -le 4) "the plate differs from its resting look by $d when the box shows, $ms ms after the click (0 = fully faded in)"
   PrKey 0x1B 500
 
   Case 'follow-up: no name box over a window that covers the new fence'

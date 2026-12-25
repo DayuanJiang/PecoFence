@@ -41,8 +41,33 @@ pub struct Request {
     /// without executing it.
     #[serde(default = "default_timeout")]
     pub timeout_ms: u32,
+    /// Left by a second start of `pecofence.exe` that hands over to the running copy, for the
+    /// running copy's log; the CLI sends none. A copy that does not know the key skips it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "describe", schemars(skip))]
+    pub second_start: Option<SecondStartNote>,
+    /// For a local plugin call, includes time spent connecting and transferring the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_uptime_ms: Option<u64>,
     #[serde(flatten)]
     pub method: Method,
+}
+
+/// Which copy of PecoFence was started while another one runs (feedback #303: a newer version
+/// started from its own folder only opens the running copy's settings window, and the running
+/// copy's log did not say that this had happened).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "describe", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SecondStartNote {
+    /// The version of the copy that was started.
+    pub version: String,
+    /// Whether it is the running copy's own program file; `None` when that could not be read.
+    pub same_exe: Option<bool>,
+    /// 「新建栅栏」 of Windows' desktop menu started it: the fence goes where the desktop was
+    /// right-clicked, and its name box opens.
+    #[serde(default)]
+    pub desktop_menu: bool,
 }
 
 fn default_timeout() -> u32 {
@@ -54,6 +79,8 @@ impl Request {
         Self {
             protocol: PROTOCOL_VERSION,
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            second_start: None,
+            deadline_uptime_ms: None,
             method,
         }
     }
@@ -82,6 +109,17 @@ impl Request {
     rename_all_fields = "camelCase"
 )]
 pub enum Method {
+    #[serde(rename = "plugins.list")]
+    PluginsList,
+    #[serde(rename = "plugins.describe")]
+    PluginsDescribe { plugin_id: String },
+    #[serde(rename = "plugins.call")]
+    PluginsCall {
+        plugin_id: String,
+        method: String,
+        fence: String,
+        args: Value,
+    },
     // ---- read-only -------------------------------------------------------------------
     /// Version, pid, config path, counters. Result: [`StatusDto`].
     #[serde(rename = "status.get")]
@@ -195,11 +233,12 @@ pub enum Method {
     /// Per-fence option; `prop` and `value` use the same names and values as [`FenceDto`]
     /// (`iconSize` 24 to 128 in steps of 4, `spacing` compact|normal|loose, `spacingPx` -12 to 32
     /// in steps of 4, `iconAlign` left|center|right, `autoHeight`, `locked`, `expandUpward`, `raiseOnHover`,
-    /// `excludeFromQuickHide`, `opacity` default|clear|solid|transparent, `tint` "#RRGGBB"|null,
+    /// `dock` left|right|none, `excludeFromQuickHide`, `opacity` default|clear|solid|transparent, `tint` "#RRGGBB"|null,
     /// `tintTitleOnly`, `tabColor` "#RRGGBB"|null, `titleColor`, `titleSize`
     /// small|normal|large|extraLarge, `textSize` (note and script fences, same values),
     /// `titleOnHover` default|hover|always|never, `transparentOnHover`, `layout`
-    /// icons|list|details, `sort`, `reverse`, `groupByDate`, `foldersFirst`, `labelLines`
+    /// icons|list|details, `sort`, `reverse`, `groupByDate`, `foldersFirst`,
+    /// `blendIcons`, `labelLines`
     /// 0|1|2|3, `openFoldersInside`, `portalNavigate`, `portalTitleIcon`, `hideWhenEmpty`,
     /// `desktopLayout`). Result: `{changed, fence}`.
     #[serde(rename = "fences.setOption")]
@@ -408,6 +447,9 @@ impl Method {
         !matches!(
             self,
             Method::StatusGet
+                | Method::PluginsList
+                | Method::PluginsDescribe { .. }
+                | Method::PluginsCall { .. }
                 | Method::MonitorsList
                 | Method::VirtualDesktopsList
                 | Method::FencesList
@@ -497,6 +539,12 @@ impl From<Result<Value, IpcError>> for Response {
 #[cfg_attr(feature = "describe", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
+    PluginNotFound,
+    PluginMethodNotFound,
+    PluginFenceMismatch,
+    PluginNotReady,
+    PluginRuntimeGone,
+    PluginError,
     /// No PecoFence instance is listening (CLI-side).
     NotRunning,
     /// No reply within `--timeout` (CLI-side); the app is probably inside a menu or dialog.
@@ -554,6 +602,21 @@ pub struct IpcError {
 }
 
 impl IpcError {
+    /// Only a request known to have expired before delivery is safe to repeat blindly.
+    pub fn plugin_timeout(may_have_run: bool) -> Self {
+        let outcome = if may_have_run {
+            "unknown"
+        } else {
+            "not_dispatched"
+        };
+        let mut error = Self::new(ErrorCode::Timeout, "the plugin did not answer in time")
+            .details(serde_json::json!({ "outcome": outcome }));
+        if may_have_run {
+            error = error.hint("The plugin may have done it: read its state before you repeat a call that changes something");
+        }
+        error
+    }
+
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -844,6 +907,31 @@ mod tests {
         let back: Request = serde_json::from_str(r#"{"protocol":1,"method":"peek.end"}"#).unwrap();
         assert_eq!(back.method, Method::PeekEnd);
         assert_eq!(back.timeout_ms, DEFAULT_TIMEOUT_MS);
+    }
+
+    #[test]
+    fn a_second_starts_note_travels_and_a_copy_without_the_key_skips_it() {
+        let mut request = Request::new(Method::SettingsOpenUi);
+        request.second_start = Some(SecondStartNote {
+            version: "0.5.7".into(),
+            same_exe: Some(false),
+            desktop_menu: true,
+        });
+        let text = serde_json::to_string(&request).unwrap();
+        assert!(
+            text.contains(
+                r#""secondStart":{"version":"0.5.7","sameExe":false,"desktopMenu":true}"#
+            ),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
+        // The request type of 0.5.6 and before is this one without the key: a key the type
+        // does not have is skipped, so an older running copy still opens its settings window.
+        let unknown =
+            r#"{"protocol":1,"timeoutMs":15000,"aLaterKey":{"n":1},"method":"settings.openUi"}"#;
+        let read: Request = serde_json::from_str(unknown).unwrap();
+        assert_eq!(read.method, Method::SettingsOpenUi);
+        assert_eq!(read.second_start, None);
     }
 
     #[test]

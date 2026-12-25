@@ -65,7 +65,7 @@ if ($Part -eq 'G') {
   [Anim]::Set($true)
   ParkMouse 800 300
   $h = [HsScr]::Fence('底部栅栏')
-  $top0 = (Rect $h).T
+  $top0 = (Rect $h).T; $low0 = [int][HsScr]::Work()[3]
   function Watch($sec) {
     $seen = @(); $t0 = Get-Date
     while (((Get-Date) - $t0).TotalSeconds -lt $sec) { $t = (Rect $h).T; if ($seen.Count -eq 0 -or $seen[-1] -ne $t) { $seen += $t }; Start-Sleep -Milliseconds 5 }
@@ -75,7 +75,8 @@ if ($Part -eq 'G') {
   $down = @(Watch 3)
   Log "taskbar hidden: tops seen $($down -join ' ')"
   $top1 = (Rect $h).T
-  Check 'the fence on the taskbar follows the work area down' ($top1 - $top0 -eq 48) "top $top0 -> $top1, work area $([HsScr]::Work() -join ',')"
+  # (The taskbar is 48 px high on Windows 11, 40 px on the Windows 10 kind.)
+  Check 'the fence on the taskbar follows the work area down' ($top1 - $top0 -ge 40 -and $top1 - $top0 -eq [int][HsScr]::Work()[3] - $low0) "top $top0 -> $top1, work area $([HsScr]::Work() -join ',')"
   Check 'it glides there: places in between are seen' ($down.Count -ge 4) "tops seen: $($down -join ' ')"
   $steps = @(for ($i = 1; $i -lt $down.Count; $i++) { $down[$i] - $down[$i - 1] })
   Check 'no step of the glide goes back' (@($steps | Where-Object { $_ -lt 0 }).Count -eq 0) "steps: $($steps -join ' ')"
@@ -87,6 +88,16 @@ if ($Part -eq 'G') {
   Check 'it glides back as well' ($up.Count -ge 4) "tops seen: $($up -join ' ')"
   $g = HsFence '底部栅栏'
   Check 'the saved place is the one on screen' ($g.windowRect.y -eq $top0 -and $g.rect.y -eq $top0) "window $($g.windowRect.y) saved $($g.rect.y)"
+  # A fence that an open one holds pushed down keeps its own place in the layout meanwhile. Until 0.5.7 the
+  # pushed place was saved as its own: it stayed there once the one above was rolled up.
+  Pf fence create --title '上面' --rect '600,380,300,200' | Out-Null; Pf fence roll '上面' | Out-Null; Start-Sleep -Milliseconds 900
+  Pf fence create --title '下面' --rect '600,424,300,200' | Out-Null; Start-Sleep -Milliseconds 700
+  Pf fence unroll '上面' | Out-Null; Start-Sleep -Milliseconds 1500
+  $pushed = (HsFence '下面').windowRect.y; $said = "pushed to $pushed"
+  foreach ($hide in $true, $false) { [HsScr]::TaskbarAutoHide($hide); Start-Sleep -Seconds 4; $l = HsFence '下面'; $said += "; taskbar $(if ($hide) { 'hidden' } else { 'back' }): window $($l.windowRect.y), saved $($l.rect.y)" }
+  Pf fence roll '上面' | Out-Null; Start-Sleep -Milliseconds 1500; $l = HsFence '下面'
+  Check 'a fence that was pushed down meanwhile is back at its place when the one above rolls up' ($pushed -gt 560 -and $l.windowRect.y -eq 424 -and $l.rect.y -eq 424) "$said; rolled up: window $($l.windowRect.y), saved $($l.rect.y)"
+  Pf fence delete '上面' | Out-Null; Pf fence delete '下面' | Out-Null; Start-Sleep -Milliseconds 700
   # With Windows' animations off it goes there at once.
   [Anim]::Set($false)
   Start-Sleep -Milliseconds 500

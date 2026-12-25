@@ -37,6 +37,18 @@ Add-Type -ReferencedAssemblies System.Drawing @'
 using System;
 using System.Runtime.InteropServices;
 using System.Drawing;
+// Where Windows shows the icon that the window has in the notification area: 0 (1: it is a hidden icon,
+// and the place is that of the arrow that shows them), left, top, width, height. TrayIconRect, user.ps1.
+public static class TrayAt {
+  [StructLayout(LayoutKind.Sequential)] struct ID { public int cb; public IntPtr hWnd; public int uID; public Guid guid; }
+  [StructLayout(LayoutKind.Sequential)] struct RC { public int L, T, R, B; }
+  [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref ID id, out RC r);
+  public static int[] Of(IntPtr control) {
+    var id = new ID { cb = Marshal.SizeOf(typeof(ID)), hWnd = control, uID = 1 }; RC r;
+    int hr = Shell_NotifyIconGetRect(ref id, out r);
+    return new[] { hr, r.L, r.T, r.R - r.L, r.B - r.T };
+  }
+}
 public static class G {
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
@@ -47,6 +59,7 @@ public static class G {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint t, out IntPtr r);
   [DllImport("user32.dll")] public static extern uint SendInput(uint n, INPUT[] i, int size);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool SystemParametersInfoW(uint a, uint b, string c, uint d);
@@ -380,6 +393,9 @@ function Shot($name) {
 # A second PfStart in the same job keeps the config, so it tests a restart.
 # Variables set in $env: before PfStart reach the app (PECOFENCE_WEBVIEW_ARGS,
 # PECOFENCE_UI_TEST_WINDOWS for a debug build).
+# A Peek opens without its search box here (打开速览时显示搜索框 off): most steps were written before the box came with
+# every Peek, and check what a Peek does without it. $PeekBox = 1 in the steps, or --var PeekBox=1, keeps PecoFence's
+# default, the box; -Lang '' changes no setting at all, this one included.
 function PfStart([string[]]$Script = @('sleep 3600000'), [string]$Lang = 'en', [string]$LogLevel = 'pecofence=debug,pecofence::height_step=trace') {
   if (Get-Process pecofence -ErrorAction SilentlyContinue) { PfQuit }
   # A start renames the last log to .prev.log and a third start drops it: keep a copy of every
@@ -398,7 +414,10 @@ function PfStart([string[]]$Script = @('sleep 3600000'), [string]$Lang = 'en', [
   $h = WaitWin 'PecoFence.Control' 20 -Hidden
   Log "started $PfInst control=$h"
   Start-Sleep -Seconds 3
-  if ($Lang) { Pf settings set language $Lang | Out-Null }
+  if ($Lang) {
+    Pf settings set language $Lang | Out-Null
+    if (-not $PeekBox) { Pf settings set peek.showSearch false | Out-Null }
+  }
   if ($ModGuard -gt 0) { ModLook 'the start' }
 }
 
@@ -517,7 +536,16 @@ while ($true) { $c = $l.AcceptTcpClient(); try { $s = $c.GetStream(); $r = New-O
   if ($log) { $a += '-log', $log }
   if ($Slow) { $a += '-slow' }
   Log "feed on port $port from $dir log='$log' slow=$Slow"
-  return Start-Process powershell.exe -ArgumentList $a -WindowStyle Hidden -PassThru
+  $server = Start-Process powershell.exe -ArgumentList $a -WindowStyle Hidden -PassThru
+  # The stand-in listens when this returns. PecoFence asks for the plugin list in its first seconds (its two
+  # tries had failed 2.6 and 5.1 s after its start); a PowerShell that starts slowly (a busy box, a box without .NET's native
+  # images: ngen.ps1) was not listening by then, and plugin-migrate's four moves never came.
+  for ($i = 0; $i -lt 150; $i++) {
+    if ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object { $_.Port -eq $port }) { break }
+    Start-Sleep -Milliseconds 100
+  }
+  if ($i -ge 150) { Log "feed on port $port does not listen after 15 s" } elseif ($i -ge 10) { Log "feed on port $port listens after $($i / 10) s" }
+  return $server
 }
 
 # The process `id` and every process it started (as Task Manager groups them under the app),
@@ -555,7 +583,17 @@ function PfQuit() {
   for ($i = 0; $i -lt 50 -and (Get-Process pecofence -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }
   $left = [bool](Get-Process pecofence -ErrorAction SilentlyContinue)
   Log "quit; still running: $left"
-  if ($left) { Get-Process pecofence, pecofence-watchdog, pecofence-shell -ErrorAction SilentlyContinue | Stop-Process -Force }
+  if ($left) {
+    # The watchdog first: it starts PecoFence again after an end that looks like a crash. Then
+    # PecoFence by TerminateProcess: Stop-Process passes over a process whose exit code is
+    # already set, which is one that stands inside its own exit (it stayed, and the next
+    # start or the next job met it: plugin-events lost 62 checks that way on 2026-12-17).
+    Get-Process pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force
+    foreach ($p in @(Get-Process pecofence -ErrorAction SilentlyContinue)) { [Th]::Terminate($p.Id, 1) | Out-Null }
+    Get-Process pecofence-shell -ErrorAction SilentlyContinue | Stop-Process -Force
+    for ($i = 0; $i -lt 25 -and (Get-Process pecofence -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }
+    Log "quit: ended by force; still running: $([bool](Get-Process pecofence -ErrorAction SilentlyContinue))"
+  }
 }
 function Quit() { PfQuit }
 
@@ -570,8 +608,16 @@ function Lattice([int]$at, [int]$lo, [int]$hi) {
   $at = [math]::Min([math]::Max($at, $lo), $hi)
   for ($v = $at - 40 * [math]::Floor(($at - $lo) / 40); $v -le $hi; $v += 40) { $v }
 }
+# The screen as it is now. .NET keeps the list it read first until a message says that the display changed,
+# and the thread of the steps reads messages only now and then: after a change of the resolution in the same
+# job the old size stood there (desktop-menu-fence-150: 1600 x 900 on a screen of 2400 x 1350).
+function PfScreen() {
+  $f = [Windows.Forms.Screen].GetField('screens', [Reflection.BindingFlags]'NonPublic, Static')
+  if ($f) { $f.SetValue($null, $null) }
+  return [Windows.Forms.Screen]::PrimaryScreen
+}
 function FreeSpot([int]$NearX = -1, [int]$NearY = -1, [int]$Margin = 40) {
-  $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  $wa = (PfScreen).WorkingArea
   if ($NearX -lt 0) { $NearX = $wa.X + [int]($wa.Width / 2) }
   if ($NearY -lt 0) { $NearY = $wa.Y + [int]($wa.Height / 2) }
   $ys = @(Lattice $NearY ($wa.Top + $Margin) ($wa.Bottom - $Margin))
@@ -608,7 +654,7 @@ function DeskClick([int]$NearX = 1000, [int]$NearY = 780) {
 # Windows' desktop at every point 40 px apart in it and along its edges. Its top-left is the point
 # asked for when that has room, else the nearest point 40 px apart around it. $null when none.
 function FreeRect([int]$W, [int]$H, [int]$NearX = -1, [int]$NearY = -1) {
-  $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  $wa = (PfScreen).WorkingArea
   if ($NearX -lt 0) { $NearX = $wa.X + 40 }
   if ($NearY -lt 0) { $NearY = $wa.Y + 40 }
   $desk = @('Progman', 'WorkerW')
@@ -779,7 +825,26 @@ function DesktopBack([string]$when = '') {
 function CloseWindows() {
   (New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }
   Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+  # A question of Explorer's that an earlier line on the box left open stood in the middle of the screen, over
+  # the spot where free-place-scale lets an icon go.
+  foreach ($q in @([W]::Tops('#32770'))) { if ([W]::ProcOf($q) -eq 'explorer' -and [W]::Title($q) -match 'cancel all transfers') { [L]::PostMessageW($q, 0x111, [IntPtr]6, [IntPtr]::Zero) | Out-Null } }
   Start-Sleep -Milliseconds 400
+}
+
+# Explorer started again, without the name of the test instance in its environment (what Explorer
+# starts later would get it). Steps that ran the released 0.5.6 end with it: 0.5.6 can leave
+# Windows' desktop without Delete, F2 and Ctrl+Z, and the next line on the box then fails
+# (undo-after-new.ps1 has the reasons).
+function ShellAgain() {
+  [L]::PostMessageW([G]::FindWindowW('Shell_TrayWnd', [NullString]::Value), 0x5B4, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  for ($k = 0; $k -lt 40 -and (Get-Process explorer -ErrorAction SilentlyContinue); $k++) { Start-Sleep -Milliseconds 250 }
+  foreach ($p in @(Get-Process explorer -ErrorAction SilentlyContinue)) { & taskkill.exe /f /pid $p.Id 2>&1 | Out-Null }
+  Start-Sleep -Seconds 1
+  $name = $env:PECOFENCE_INSTANCE; Remove-Item Env:PECOFENCE_INSTANCE -ErrorAction SilentlyContinue
+  Start-Process explorer.exe
+  if ($name) { $env:PECOFENCE_INSTANCE = $name }
+  for ($k = 0; $k -lt 60 -and [G]::FindWindowW('Progman', [NullString]::Value) -eq [IntPtr]::Zero; $k++) { Start-Sleep -Milliseconds 500 }
+  Start-Sleep -Seconds 10
 }
 
 function Explorers() {
@@ -1004,7 +1069,9 @@ public static class W {
       if (r.R - r.L < 8 || r.B - r.T < 8) return true;
       string cls = Cls(h);
       if (cls == "PecoFence.Fence" || cls == "Progman" || cls == "WorkerW") return false;
-      sb.Append(ProcOf(h) + " | " + cls + " | " + Text(h).Replace("\n", " ") + " | " + r.L + "," + r.T + "," + r.R + "," + r.B + "\n");
+      // (The title as Windows keeps it: asking the window itself for its text waits for ever on a
+      // window whose thread does not answer, and a failed check then holds the whole job.)
+      sb.Append(ProcOf(h) + " | " + cls + " | " + Title(h).Replace("\n", " ") + " | " + r.L + "," + r.T + "," + r.R + "," + r.B + "\n");
       return true; }, IntPtr.Zero);
     return sb.ToString();
   }
@@ -1070,9 +1137,20 @@ function MenuRows($h) {
 # Entry texts, a greyed one marked (off).
 function MenuTexts($h) { return ((@(MenuRows $h) | Where-Object { $_.text } | ForEach-Object { if ($_.state -band 3) { "$($_.text) (off)" } else { $_.text } }) -join ' | ') }
 function MenuDupes($h) { return ((@(MenuRows $h) | Where-Object { $_.text } | Group-Object text | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name }) -join ', ') }
+# Whether an icon's menu has Windows 11's look now: its own commands are a row of buttons with their keys beside the names then.
+function Menus11() { return ([Environment]::OSVersion.Version.Build -ge 22000 -and "$(Pf settings get menuStyle)" -match 'windows11') }
 function MenuPoint($h, $regex) {
-  $row = @(MenuRows $h) | Where-Object { $_.text -match $regex } | Select-Object -First 1
+  $rows = @(MenuRows $h)
+  $row = $rows | Where-Object { $_.text -match $regex } | Select-Object -First 1
   if (-not $row) { return $null }
+  # A button of the icon menu in Windows 11's look (menu_w11.rs): its item is lower than any row (a fifth of one), and
+  # it is drawn as a column over the places of all of them. Measured against the menu's own rows: the rectangles come in
+  # this process' pixels, which are not the menu's at 150 %.
+  $low = 0.5 * (@($rows | Where-Object { $_.text } | ForEach-Object { $_.B - $_.T }) | Measure-Object -Maximum).Maximum
+  $buttons = @($rows | Where-Object { $_.text -and $_.B - $_.T -lt $low })
+  for ($i = 0; $i -lt $buttons.Count; $i++) {
+    if ($buttons[$i].i -eq $row.i) { return @([int]($row.L + ($row.R - $row.L) * ($i + 0.5) / $buttons.Count), [int](($buttons[0].T + $buttons[-1].B) / 2)) }
+  }
   return @([int](($row.L + $row.R) / 2), [int](($row.T + $row.B) / 2))
 }
 function MenuPick($regex, $h = [IntPtr]::Zero) {
@@ -1330,6 +1408,25 @@ function DumpVal($w, $name) {
   return $null
 }
 
+# A light plugin's text box that is typed in on the fence itself (the default since 0.5.7; the
+# setting tools.ownEditor off, a Peek, a screen reader and the text cursor indicator bring the
+# popup, the window PecoFence.Rename). OwnBox: the row the dump of fence $title names as open
+# within $sec seconds, '' when none comes. NoOwnBox: true when no box is open within $sec.
+# OwnBoxText and OwnBoxComp: the open box's text as code units in hex ('-' for none, 'closed'
+# without a box) and the part of it an input method is composing ("0..5", '-' for none).
+function OwnBox($title, $sec = 5) {
+  $until = (Get-Date).AddSeconds($sec)
+  do { $row = DumpVal (DumpOf $title 3) 'box'; if ($row) { return "$row" } } while ((Get-Date) -lt $until)
+  return ''
+}
+function NoOwnBox($title, $sec = 3) {
+  $until = (Get-Date).AddSeconds($sec)
+  do { if (-not (DumpVal (DumpOf $title 3) 'box')) { return $true } } while ((Get-Date) -lt $until)
+  return $false
+}
+function OwnBoxText($title) { $w = DumpOf $title 3; if (-not (DumpVal $w 'box')) { return 'closed' }; return "$(DumpVal $w 'box_text')" }
+function OwnBoxComp($title) { $w = DumpOf $title 3; if (-not (DumpVal $w 'box')) { return 'closed' }; return "$(DumpVal $w 'box_comp')" }
+
 # The shareable log of the test instance (what 「反馈」 sends).
 function ShareLog() { return "$env:LOCALAPPDATA\PecoFence\pecofence.$PfInst.share.log" }
 
@@ -1485,7 +1582,11 @@ function PfDialogs() { return @(@([W]::Tops('#32770')) | Where-Object { @('pecof
 
 # ---- job start: a known desktop
 
-[G]::Press(0x1B)
+# After a Paste from the desktop's menu on Windows Server 2022 Explorer's hidden progress window has the
+# keyboard: a space or Esc there asks "This will cancel all transfers in progress", and the question
+# stood over the fences of the box's next line (view-button after new-rename, 2026-12-23).
+function ProgressFront() { return ([W]::Cls([L]::GetForegroundWindow()) -eq 'OperationStatusWindow') }
+if (-not (ProgressFront)) { [G]::Press(0x1B) }
 CloseWindows
 # One virtual desktop: an earlier job may have left more.
 VdOnlyOne

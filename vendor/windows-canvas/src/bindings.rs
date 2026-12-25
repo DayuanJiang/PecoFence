@@ -46,6 +46,8 @@ pub type D2D1_COMPOSITE_MODE = i32;
 pub type D2D1_DASH_STYLE = i32;
 pub const D2D1_DASH_STYLE_DASH: D2D1_DASH_STYLE = 1;
 pub const D2D1_DASH_STYLE_DASH_DOT: D2D1_DASH_STYLE = 3;
+// PecoFence addition: the dashes given to CreateStrokeStyle.
+pub const D2D1_DASH_STYLE_CUSTOM: D2D1_DASH_STYLE = 5;
 pub const D2D1_DASH_STYLE_DOT: D2D1_DASH_STYLE = 2;
 pub const D2D1_DASH_STYLE_SOLID: D2D1_DASH_STYLE = 0;
 pub type D2D1_DEBUG_LEVEL = i32;
@@ -199,6 +201,17 @@ pub const DWRITE_FONT_STRETCH_NORMAL: DWRITE_FONT_STRETCH = 5;
 pub type DWRITE_FONT_STYLE = i32;
 pub const DWRITE_FONT_STYLE_NORMAL: DWRITE_FONT_STYLE = 0;
 pub type DWRITE_FONT_WEIGHT = i32;
+// PecoFence addition.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DWRITE_LINE_METRICS {
+    pub length: u32,
+    pub trailingWhitespaceLength: u32,
+    pub newlineLength: u32,
+    pub height: f32,
+    pub baseline: f32,
+    pub isTrimmed: windows_core::BOOL,
+}
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DWRITE_HIT_TEST_METRICS {
@@ -1768,7 +1781,9 @@ windows_core::imp::interface_hierarchy!(ID2D1Resource, windows_core::IUnknown);
 #[repr(C)]
 pub struct ID2D1Resource_Vtbl {
     pub base__: windows_core::IUnknown_Vtbl,
-    GetFactory: usize,
+    // PecoFence addition: the factory a context was made by.
+    pub GetFactory:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut *mut core::ffi::c_void),
 }
 impl windows_core::RuntimeName for ID2D1Resource {}
 windows_core::imp::define_interface!(
@@ -1808,7 +1823,8 @@ impl ID2D1SimplifiedGeometrySink {
 #[repr(C)]
 pub struct ID2D1SimplifiedGeometrySink_Vtbl {
     pub base__: windows_core::IUnknown_Vtbl,
-    SetFillMode: usize,
+    // PecoFence addition: 0 alternate (even-odd), 1 winding (nonzero).
+    pub SetFillMode: unsafe extern "system" fn(*mut core::ffi::c_void, i32),
     SetSegmentFlags: usize,
     pub BeginFigure: unsafe extern "system" fn(
         *mut core::ffi::c_void,
@@ -2161,6 +2177,36 @@ impl IDWriteFactory {
             .and_then(|| windows_core::imp::Type::from_abi(result__))
         }
     }
+    // PecoFence addition (written by hand as the generated `CreateTextLayout` above): no
+    // transform, GDI's classic widths.
+    pub(crate) unsafe fn CreateGdiCompatibleTextLayout<P2>(
+        &self,
+        string: &[u16],
+        textformat: P2,
+        layoutwidth: f32,
+        layoutheight: f32,
+        pixelsperdip: f32,
+    ) -> windows_core::Result<IDWriteTextLayout>
+    where
+        P2: windows_core::Param<IDWriteTextFormat>,
+    {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).CreateGdiCompatibleTextLayout)(
+                windows_core::Interface::as_raw(self),
+                string.as_ptr(),
+                string.len().try_into().unwrap(),
+                textformat.param().abi(),
+                layoutwidth,
+                layoutheight,
+                pixelsperdip,
+                core::ptr::null(),
+                windows_core::BOOL(0),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::Type::from_abi(result__))
+        }
+    }
 }
 #[repr(C)]
 pub struct IDWriteFactory_Vtbl {
@@ -2199,7 +2245,18 @@ pub struct IDWriteFactory_Vtbl {
         f32,
         *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
-    CreateGdiCompatibleTextLayout: usize,
+    pub CreateGdiCompatibleTextLayout: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *const u16,
+        u32,
+        *mut core::ffi::c_void,
+        f32,
+        f32,
+        f32,
+        *const core::ffi::c_void,
+        windows_core::BOOL,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     CreateEllipsisTrimmingSign: usize,
     CreateTextAnalyzer: usize,
     CreateNumberSubstitution: usize,
@@ -2277,8 +2334,11 @@ pub struct IDWriteTextFormat_Vtbl {
         *mut core::ffi::c_void,
         DWRITE_WORD_WRAPPING,
     ) -> windows_core::HRESULT,
-    SetReadingDirection: usize,
-    SetFlowDirection: usize,
+    /// PecoFence addition: called by `TextFormat::with_vertical_text`.
+    pub SetReadingDirection:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i32) -> windows_core::HRESULT,
+    pub SetFlowDirection:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i32) -> windows_core::HRESULT,
     SetIncrementalTabStop: usize,
     SetTrimming: usize,
     SetLineSpacing: usize,
@@ -2318,6 +2378,64 @@ windows_core::imp::interface_hierarchy!(
     IDWriteTextFormat
 );
 impl IDWriteTextLayout {
+    // PecoFence addition: a range's weight, slant, size and strike-through, and where a range
+    // stands (HitTestTextRange).
+    pub(crate) unsafe fn SetFontWeight(&self, weight: DWRITE_FONT_WEIGHT, textrange: DWRITE_TEXT_RANGE) {
+        unsafe {
+            _ = (windows_core::Interface::vtable(self).SetFontWeight)(
+                windows_core::Interface::as_raw(self),
+                weight,
+                textrange,
+            );
+        }
+    }
+    pub(crate) unsafe fn SetFontStyle(&self, style: DWRITE_FONT_STYLE, textrange: DWRITE_TEXT_RANGE) {
+        unsafe {
+            _ = (windows_core::Interface::vtable(self).SetFontStyle)(
+                windows_core::Interface::as_raw(self),
+                style,
+                textrange,
+            );
+        }
+    }
+    pub(crate) unsafe fn SetFontSize(&self, size: f32, textrange: DWRITE_TEXT_RANGE) {
+        unsafe {
+            _ = (windows_core::Interface::vtable(self).SetFontSize)(
+                windows_core::Interface::as_raw(self),
+                size,
+                textrange,
+            );
+        }
+    }
+    pub(crate) unsafe fn SetStrikethrough(&self, on: bool, textrange: DWRITE_TEXT_RANGE) {
+        unsafe {
+            _ = (windows_core::Interface::vtable(self).SetStrikethrough)(
+                windows_core::Interface::as_raw(self),
+                on.into(),
+                textrange,
+            );
+        }
+    }
+    pub(crate) unsafe fn HitTestTextRange(
+        &self,
+        textposition: u32,
+        textlength: u32,
+        metrics: &mut [DWRITE_HIT_TEST_METRICS],
+        actual: &mut u32,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).HitTestTextRange)(
+                windows_core::Interface::as_raw(self),
+                textposition,
+                textlength,
+                0.0,
+                0.0,
+                metrics.as_mut_ptr(),
+                metrics.len() as u32,
+                actual,
+            )
+        }
+    }
     // PecoFence addition: SetUnderline and SetDrawingEffect.
     pub(crate) unsafe fn SetUnderline(
         &self,
@@ -2441,16 +2559,32 @@ pub struct IDWriteTextLayout_Vtbl {
         unsafe extern "system" fn(*mut core::ffi::c_void, f32) -> windows_core::HRESULT,
     SetFontCollection: usize,
     SetFontFamilyName: usize,
-    SetFontWeight: usize,
-    SetFontStyle: usize,
+    pub SetFontWeight: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        DWRITE_FONT_WEIGHT,
+        DWRITE_TEXT_RANGE,
+    ) -> windows_core::HRESULT,
+    pub SetFontStyle: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        DWRITE_FONT_STYLE,
+        DWRITE_TEXT_RANGE,
+    ) -> windows_core::HRESULT,
     SetFontStretch: usize,
-    SetFontSize: usize,
+    pub SetFontSize: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        f32,
+        DWRITE_TEXT_RANGE,
+    ) -> windows_core::HRESULT,
     pub SetUnderline: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         windows_core::BOOL,
         DWRITE_TEXT_RANGE,
     ) -> windows_core::HRESULT,
-    SetStrikethrough: usize,
+    pub SetStrikethrough: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        windows_core::BOOL,
+        DWRITE_TEXT_RANGE,
+    ) -> windows_core::HRESULT,
     pub SetDrawingEffect: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
@@ -2476,14 +2610,21 @@ pub struct IDWriteTextLayout_Vtbl {
     GetLocaleNameLength: usize,
     GetLocaleName: usize,
     Draw: usize,
-    GetLineMetrics: usize,
+    // PecoFence addition: the lines' heights and baselines.
+    pub GetLineMetrics: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut DWRITE_LINE_METRICS,
+        u32,
+        *mut u32,
+    ) -> windows_core::HRESULT,
     pub GetMetrics: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut DWRITE_TEXT_METRICS,
     ) -> windows_core::HRESULT,
     GetOverhangMetrics: usize,
     GetClusterMetrics: usize,
-    DetermineMinWidth: usize,
+    pub DetermineMinWidth:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut f32) -> windows_core::HRESULT,
     pub HitTestPoint: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         f32,
@@ -2500,7 +2641,16 @@ pub struct IDWriteTextLayout_Vtbl {
         *mut f32,
         *mut DWRITE_HIT_TEST_METRICS,
     ) -> windows_core::HRESULT,
-    HitTestTextRange: usize,
+    pub HitTestTextRange: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        u32,
+        f32,
+        f32,
+        *mut DWRITE_HIT_TEST_METRICS,
+        u32,
+        *mut u32,
+    ) -> windows_core::HRESULT,
 }
 impl windows_core::RuntimeName for IDWriteTextLayout {}
 windows_core::imp::define_interface!(

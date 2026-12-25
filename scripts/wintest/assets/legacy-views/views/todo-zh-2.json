@@ -1,0 +1,1 @@
+{"menu":[{"disabled":true,"id":"clear","title":"删除已完成的事项"}],"rows":[{"input":{"id":"add","placeholder":"添加一件事…","type":"line","value":""}},{"id":"i:1","menu":[{"id":"edit","title":"编辑"},{"id":"delete","title":"删除"}],"text":"typed by the checker","todo":false}]}

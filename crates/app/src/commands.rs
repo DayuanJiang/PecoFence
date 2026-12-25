@@ -13,6 +13,13 @@ pub const WM_APP_COMMAND: u32 = msg::WM_APP + 1;
 /// File Explorer opens up to this many selected files with Enter and none beyond that; the
 /// fences ask before they open more (`Command::LaunchItems`, the item menu's 打开).
 pub const MANY_OPENS: usize = 15;
+/// Backspace pressed in a fence that is filtered by typing, as the text of
+/// `Command::TypeFenceFilter`: the last letter in the filter box goes.
+pub const BACKSPACE: &str = "\u{8}";
+/// Set in the key of `Command::FilterKeyToFence` for Ctrl and Shift as they were when it was
+/// pressed (Alt is `edit::KEY_ALT`): they may be up again when the command runs.
+pub const KEY_CTRL: u32 = 0x4_0000;
+pub const KEY_SHIFT: u32 = 0x8_0000;
 /// A folder watcher queued events; `wparam != 0` asks for a desktop sync whatever the batch
 /// holds (a menu verb that changed a namespace item).
 pub const WM_APP_FS_CHANGED: u32 = msg::WM_APP + 2;
@@ -116,6 +123,11 @@ pub const WM_APP_ICONS_SELECTED: u32 = msg::WM_APP + 51;
 /// To a fence window: a worker thread has decoded the pictures of script or plugin rows that
 /// wait for them (`FenceViewState::take_script_pictures`).
 pub const WM_APP_SCRIPT_PICTURE: u32 = msg::WM_APP + 50;
+/// To a docked fence that a hover opened: the pointer has gone on to another strip of its edge.
+pub const WM_APP_DOCK_HAND_OVER: u32 = msg::WM_APP + 53;
+/// A fence is on screen with the new name its name box gave it: the box can go
+/// (`rename::close_when_drawn`).
+pub const WM_APP_NAME_DRAWN: u32 = msg::WM_APP + 54;
 
 /// What a file drop does with the dropped paths (Explorer's Move / Copy / Create shortcut, the
 /// effect the drop target reported).
@@ -133,6 +145,8 @@ pub enum TransferMode {
 pub struct DesktopDrop {
     pub cursor: (i32, i32),
     pub centres: Vec<(ItemId, (i32, i32))>,
+    /// How far below its centre the middle of an icon's picture is (px).
+    pub picture_dy: i32,
     /// Let go on the bare desktop, outside every fence window (not on the icons of 「桌面」).
     pub bare: bool,
 }
@@ -160,6 +174,9 @@ pub enum Command {
     /// if it now covers another fence, it moves to the nearest free spot.
     FenceDropped(FenceId),
     ToggleRollUp(FenceId),
+    /// The view button of a title row was clicked: the fence (the tab that shows) goes from
+    /// icons to a list, from a list or details to icons.
+    ToggleView(FenceId),
     /// A rolled title row as wide as it needs (`rollUp.compactRolled`) needs another width: a
     /// clock's time got longer or shorter (9:59 to 10:00).
     RolledWidthStale(FenceId),
@@ -358,6 +375,10 @@ pub enum Command {
         to: FenceId,
         landed: Vec<PathBuf>,
         on_desktop: bool,
+        /// The files are still to come: the shell is moving them now, or the source writes
+        /// them itself after the drop (FileZilla, WinSCP, `dragdrop::files_end_with_drop`).
+        /// What is new on the desktop from here on goes into `to`.
+        downloads: bool,
         /// Where it was let go on the fence (`DropPlace`).
         place: Option<DropPlace>,
     },
@@ -399,6 +420,14 @@ pub enum Command {
         x: i32,
         y: i32,
     },
+    /// The right button went down on an item: its menu is asked for now, and [`Self::ItemMenu`]
+    /// shows it at the release. The fields are those of `ItemMenu`.
+    ItemMenuPressed {
+        items: Vec<ItemId>,
+        lead: ItemId,
+        x: i32,
+        y: i32,
+    },
     /// Context menu on an item at screen coordinates.
     ItemMenu {
         fence: FenceId,
@@ -421,16 +450,20 @@ pub enum Command {
     /// F2 while the pointer is on a fence's title row: its name box opens, as 「重命名」 in
     /// its menu does.
     EditFenceName(FenceId),
-    /// F2 / menu on a single selected item: open the inline rename popup.
+    /// F2, a second click on an item's name, or a new item: open the inline rename popup.
+    /// `selection` (F2): it names the other selected items too (`App::rename_items`).
     RenameItem {
         fence: FenceId,
         item: ItemId,
+        selection: bool,
     },
-    /// The rename popup committed a new display name for an item (file gets renamed).
+    /// The rename popup committed a new display name for an item (file gets renamed), and for
+    /// `rest`, the others of the selection it was opened for.
     /// `restore_focus` holds the fence of the item when the popup had the keyboard as it
     /// closed (Enter, or the view scrolling under it), else None (a click elsewhere).
     RenameItemCommit {
         item: ItemId,
+        rest: Vec<ItemId>,
         name: String,
         restore_focus: Option<FenceId>,
     },
@@ -468,6 +501,8 @@ pub enum Command {
     /// and not the taskbar.
     FocusFence(FenceId),
     DeleteFence(FenceId),
+    /// 「新建栅栏」 in Windows' desktop menu, chosen in the Store edition (`crates/deskmenu`).
+    NewFenceFromDesktopMenu,
     NewFence {
         x: i32,
         y: i32,
@@ -508,11 +543,6 @@ pub enum Command {
         page: std::rc::Weak<crate::web_plugin::WebFence>,
         failure: crate::web_plugin::Failure,
     },
-    /// 脚本栅栏: pick a script, then a new script fence near the screen point.
-    NewScript {
-        x: i32,
-        y: i32,
-    },
     /// 新建智能栅栏… (`fence` None; the new fence goes near the screen point) or 编辑条件… of a
     /// smart fence: the smart fence editor.
     OpenSmartEditor {
@@ -526,8 +556,19 @@ pub enum Command {
         kind: usize,
         bytes: Vec<u8>,
     },
-    /// Ctrl+F or 筛选… in a folder fence or a smart fence: open its filter box.
+    /// Ctrl+F or 筛选… opens the filter box.
     OpenFenceFilter(FenceId),
+    /// Text typed in a fence without Ctrl+F: its filter box opens with it, or goes on with the
+    /// filter the fence has. Empty: an input method needs the box before its first letter.
+    /// [`BACKSPACE`]: the last letter goes.
+    TypeFenceFilter(FenceId, String),
+    /// A key pressed in the filter box that is for the icons (`filter_box::on_key`): the fence
+    /// takes the keyboard, then the key (0: the keyboard alone).
+    FilterKeyToFence(FenceId, u32),
+    /// Enter in a box opened by typing: the selected match opens and the filter goes.
+    AcceptFenceFilter(FenceId),
+    /// The keyboard may have left a fence that is filtered by typing (`App::watch_typed_filter`).
+    WatchTypedFilter,
     /// The filter box's text changed (empty: no filter).
     FenceFilterText {
         fence: FenceId,
@@ -564,15 +605,19 @@ pub enum Command {
     /// 脚本栅栏: a click on a clickable row of the script's output.
     ScriptRowClicked {
         fence: FenceId,
-        row: usize,
-        /// The cell of a row of cells (0 for a plain row).
-        cell: usize,
+        /// The row or cell as the window had it: the app looks it up in its newest rows.
+        target: crate::fence_window::ScriptTarget,
         /// Where a slider was pressed or dragged to, 0 to 1.
         fraction: Option<f32>,
         /// Sent while a slider is dragged: only a script that keeps running gets these.
         dragging: bool,
         /// The second click of a double-click: the row's `dblaction=` runs.
         double: bool,
+    },
+    /// A plugin fence: the button was let go on a row or cell that a new view no longer has;
+    /// the press does nothing.
+    ScriptPressCancelled {
+        fence: FenceId,
     },
     /// 脚本栅栏: the pictures of the new rows of `fence` that the app keeps aside are decoded
     /// (`serial`: the number `FenceWindow::prepare_script_pictures` gave the wait).
@@ -590,22 +635,76 @@ pub enum Command {
     /// whether a box of several lines was left with Ctrl+Enter.
     PluginLineClosed {
         fence: FenceId,
-        row: usize,
+        target: crate::fence_window::ScriptTarget,
         text: Option<String>,
         submit: bool,
     },
-    /// A plugin fence: the pointer went onto row `row`, which tells its plugin (`hover:
-    /// "event"`), or (None) off such a row.
-    PluginHover {
+    /// A plugin fence: the button went down on (`up`: came up after a press on) the row, cell,
+    /// piece or drawn shape `target`; `at`: the pointer from the target's top left (DIPs);
+    /// `keys`: Ctrl, Shift and Alt held.
+    PluginPointer {
         fence: FenceId,
-        row: Option<usize>,
+        target: crate::fence_window::ScriptTarget,
+        up: bool,
+        at: (f32, f32),
+        keys: [bool; 3],
     },
-    /// A plugin fence: whole notches of the wheel over a `wheel: true` row or cell, positive
-    /// away from the user.
-    PluginWheel {
+    /// A plugin fence that has the keyboard: a key went down that PecoFence does not keep for
+    /// itself (the DOM's `keydown`). `keys`: Ctrl, Shift and Alt held; `repeat`: the key is
+    /// held down.
+    PluginKey {
+        fence: FenceId,
+        key: String,
+        keys: [bool; 3],
+        repeat: bool,
+    },
+    /// A plugin fence: the fence's menu opens on the row with this id (the DOM's `contextmenu`).
+    PluginContextMenu {
+        fence: FenceId,
+        row: Option<String>,
+    },
+    /// A plugin fence: the user dragged a `draggable` row to stand before another row of its
+    /// siblings (None: at their end).
+    PluginReorder {
+        fence: FenceId,
+        target: crate::fence_window::ScriptTarget,
+        before: Option<crate::fence_window::ScriptTarget>,
+    },
+    /// A plugin fence's open text box: its text changed under the user's hands (sent for a
+    /// plugin that listens to `input`).
+    PluginLineTyped {
+        fence: FenceId,
+        target: crate::fence_window::ScriptTarget,
+        text: String,
+    },
+    /// A plugin fence: the text box of row `row`, which stands inside a container, may stand
+    /// elsewhere now (the content's width or the scale changed): its open editor closes, with
+    /// its text.
+    PluginLineMoved {
         fence: FenceId,
         row: usize,
-        cell: usize,
+    },
+    /// A plugin fence's box that is typed in on the fence: its menu (撤销, 剪切, 复制, 粘贴,
+    /// 全选) opens at screen point `at`.
+    PluginBoxMenu {
+        fence: FenceId,
+        at: (i32, i32),
+    },
+    /// A press in a fence while a box of another fence is typed in: that box closes with its
+    /// text (a clock or a script fence takes no keyboard, so the box's fence hears nothing).
+    EndPluginBox,
+    /// A plugin fence: the pointer went onto row `row`, which tells its plugin (`hover:
+    /// "event"`), or (None) off such a row. The row as the window had it: the app looks it up
+    /// in its newest rows, as a click's.
+    PluginHover {
+        fence: FenceId,
+        row: Option<crate::fence_window::ScriptTarget>,
+    },
+    /// A plugin fence: whole notches of the wheel over a `wheel: true` row or cell (`target`,
+    /// as the window had it), positive away from the user.
+    PluginWheel {
+        fence: FenceId,
+        target: crate::fence_window::ScriptTarget,
         steps: i32,
     },
     /// A click on the row under a fence's empty-state text (a smart fence that needs
@@ -750,6 +849,8 @@ pub enum Command {
     FadeOutDone(HWND),
     /// A tool fence's window was shown, hidden, rolled up or opened: its plugin learns it.
     ToolShownChanged,
+    /// A menu started in this window of another program (`dnd::watch_desktop_drops`).
+    MenuStarted(HWND),
     /// The user clicked a fence: bring it above the other fences.
     RaiseFence(HWND),
     /// A hover peek (or a file drag resting on its title) opened a rolled fence: above the
@@ -761,6 +862,10 @@ pub enum Command {
     EndHoverRaise(HWND),
     /// End the temporary placement above normal windows when the fence leaves the top edge.
     EndHoverFront(HWND),
+    /// The pointer rested at the edge of the screen over the strip of this docked fence.
+    DockEdgeRested(FenceId),
+    /// A docked fence was shown or hidden.
+    DockedShown,
     /// A zoom ended (`fence_window/zoom.rs`): the fence's auto height, which waited, is
     /// measured again.
     ZoomEnded(FenceId),
@@ -768,6 +873,10 @@ pub enum Command {
     /// that room closed (`DropGap`): the window is as tall as its icons with the room
     /// (`App::follow_drop_room`; the layout keeps the fence's own height).
     DropRoomResized(FenceId),
+    /// A plugin fence made from the plugin list or a menu drew its first rows: its height
+    /// becomes theirs and 16 DIPs more (the height in px). The fence is the one its window
+    /// shows; a window with several tabs sends none.
+    FirstRowsDrawn(FenceId, i32),
     /// Details-view header click: sort by that column (again = reverse).
     SortColumn {
         fence: FenceId,

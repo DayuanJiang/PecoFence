@@ -64,8 +64,7 @@ minutes with `--fleet 48`, 103 on six boxes), so it runs at a few fixed points; 
 
 **Short pass**: every change, one box, 15 minutes at most.
 
-1. On the dev box: `cargo fmt --all -- --check`, `cargo clippy --target x86_64-pc-windows-msvc
-   --workspace --all-targets -- -D warnings`, `cargo test -p pecofence-core`.
+1. On the dev box: `python3 scripts/check.py`, with `--ui` after a change of the settings page.
 2. `unit.sh`: all unit tests in the desktop session, about a minute.
 3. The steps file written for the change, on main and on the branch (`run.sh --bin <a build of
    main>`): its new checks fail before and pass after.
@@ -127,7 +126,9 @@ Check 'new-note opens the editor' ($ed -ne [IntPtr]::Zero) "editor=$ed"
 - A long file can run in parts across calls: `run.sh --var Part=AB ...` sets `$Part = 'AB'`
   for the steps (`tests/holdout2-fixes.ps1` reads its part another way, from `--extra`).
 - `PfStart` starts the build under test as a portable instance (own config, own log; `-Script`
-  gives test-script lines, `-Lang`; `$env:` variables set before it reach the app), `PfQuit`
+  gives test-script lines, `-Lang`; `$env:` variables set before it reach the app; a Peek opens
+  without its search box, unlike PecoFence's default: `$PeekBox = 1` or `--var PeekBox=1` keeps
+  the box), `PfQuit`
   ends it like a sign-out, `Pf` / `PfJson` run `pecofence-cli` against it (`fence list`,
   `item list` and `rule list` print plain arrays), `PfFence`, `PfWaitLog`, `PfLogAll`,
   `PfLogErrors` (all logs of the job, also across restarts and of an installed copy).
@@ -159,6 +160,10 @@ Check 'new-note opens the editor' ($ed -ne [IntPtr]::Zero) "editor=$ed"
   opens it and connects, `Js` / `JsWait` evaluate in the page, `PageRect`, `PageClick`,
   `PageType`, `PagePick` (a `<select>` by keyboard), `PageToast`; `$PfDebugBuild` says which build
   runs. On a release build, click by coordinates measured on the debug build.
+- Pictures of a change: `ShownStart x y w h`, the action, `ShownStop ms` give every picture Windows really
+  showed (desktop duplication) in `[Px]::Frames`. A check that judges single pictures uses these:
+  `[Px]::Burst` reads the screen again and again (BitBlt), each read makes Windows take over the change of
+  the windows that is just being made, and pictures come out that nobody at the screen sees.
 - Pixels (pixels.ps1): `[Px]::Grab/Ink/FirstInk/MaxInk/Marker/Diff/Burst/Track/Strip`, `Crop`,
   `GreyWallpaper`, `MeanRgb`, `ExplorerIconRgb` (Explorer's own icon of a file, a reference for
   thumbnails), `OcrText` / `ToastOcr` (Windows' OCR: toasts and a release build's settings page,
@@ -352,6 +357,9 @@ scripts/wintest/hyperv/run-hyperv.sh --vm PF-Win10 --extra <dir> scripts/wintest
 It copies the kit, the build and `--extra` to a folder of its own under the PC's `%TEMP%`, starts
 `hyperv/guest-run.ps1` there outside the ssh session (so a dropped connection does not end the
 run), waits for it and prints the same table as `run.sh`. Run it as the background command itself.
+pf's password in the guests is `WINTEST_HV_PASSWORD` in the private `config.sh` (below): `run-hyperv.sh`
+puts it into a file of the run's folder on the PC, which the guest runner reads once and removes;
+`hyperv/signout-watch.ps1` takes it on standard input.
 The guest runner:
 
 - needs the guest Off with no checkpoint (another session's checkpoint means it is in use);
@@ -398,11 +406,17 @@ once can see that.
 
 ## The boxes
 
-`box.sh create <name>` launches a box from `~/.config/pecofence-wintest/userdata.ps1` (OpenSSH
+`box.sh create <name>` launches a box from Amazon's newest base image (see the updates below) with `~/.config/pecofence-wintest/userdata.ps1` (OpenSSH
 for the dev box key, a standard user `pf` that signs in by itself, the `PFJob` task, WebView2,
-Chinese fonts, Windows Update off); it is ready about 20 minutes later. `box.sh up` starts a
+Chinese fonts, Windows Update off); it is ready about 20 minutes later. Begin the name with `ec2-`:
+`suite.sh --boxes` refuses any other name, because it would send that box's lines to
+`run-hyperv.sh`, which means to the maintainer's own PC. `box.sh up` starts a
 stopped box and keeps an RDP session for pf open from a virtual X server, so pf's desktop is
-1600x900 (`WINTEST_SIZE`); `box.sh down` stops both. pf's Chinese input method hangs on a box
+1600x900 (`WINTEST_SIZE`); `box.sh down` stops both. `WINTEST_RDP_ARGS` adds options to the RDP
+client of the link that an `up` or a `fleet` starts: with `/sound:sys:fake` pf's session has an
+audio device (Remote Audio, played nowhere), which real music players need (without one a remote
+session has no audio endpoint, whatever is installed on the box: foobar2000 answers a play with
+"Element not found"). pf's Chinese input method hangs on a box
 now and then (every key waits 10 s and arrives as a plain letter, in Notepad too; the setup
 check of `tests/peek-chinese-input.ps1` says so): `box.sh ime-reset <name>` ends its two
 processes, which pf cannot do, and Windows starts them again.
@@ -411,7 +425,7 @@ Boxes for one run come from an image. `box.sh image <name>` stops a ready box (w
 1.4 installed, see `smart.ps1`) and makes an image of it, about 15 minutes, and writes
 `WINTEST_IMAGE` into `config.sh`. `box.sh fleet <n>` launches n boxes from it, waits until pf's
 desktop is there on each (a minute and a half), reads the programs' files ahead (`warm.ps1`, 4
-minutes) and prints their names, `ec2-` plus the end of the instance id; `box.sh drop <name> ...`
+minutes) while Windows' queue of .NET native images is compiled (`ngen.ps1`, see below), and prints their names, `ec2-` plus the end of the instance id; `box.sh drop <name> ...`
 terminates them. A fleet box that nobody drops
 turns itself off 3 hours after its launch (`WINTEST_FLEET_HOURS`), and that terminates it. A
 session that wants a box of its own for a round takes one this way (`box.sh fleet 1`) and drops
@@ -433,7 +447,12 @@ first sight" is switched off with them: with it a file Defender's cloud has not 
 corner of the screen, where the checks look (it covered the window under test in four jobs on
 2026-12-07, on standing boxes). Left to itself a box
 just launched replaces Edge and the WebView2 runtime four to seven minutes after its start and installs
-Windows components for a quarter of an hour, in the middle of the lines. Two things follow:
+Windows components for a quarter of an hour, in the middle of the lines. Windows' Automatic Maintenance
+is switched off with them (`MaintenanceDisabled` = 1): on a box fresh from the image it starts some
+twenty tasks 14 minutes after the sign-in and again after 26 to 33 minutes, one of them holds a registry
+hive for about 0.7 s and the disk is busy with the rest, and a job that ran just then failed its last
+check, the UI thread's answer within 300 ms (two lines of 502 in the whole suite of 2026-12-16).
+`up`'s line "updates: off (...)" ends with "Automatic Maintenance off". Two things follow:
 
 - The WebView2 runtime under test is the image's. `box.sh webview <name>` prints it and its age
   ("WebView2 runtime 158.0.4370.45, built 2026-11-25, 12 days ago"). Before a release, and whenever it
@@ -446,9 +465,48 @@ Windows components for a quarter of an hour, in the middle of the lines. Two thi
   person's PC does: `WINTEST_UPDATES=on scripts/wintest/suite.sh --installers <folder> --fleet 3`.
   With `WINTEST_UPDATES=on`, `up` leaves the updaters and Defender's block at first sight as Windows has
   them, and switches them on again on a box that had them off.
+- Windows' security updates come only with `box.sh patch <name>`: a box with Windows Update off takes
+  none by itself, and the company's own patch runs fail on it too (a search ends with 0x80240438; on
+  2026-12-11 a security notice named two updates that no box had). After Microsoft's update day of each
+  month, before a release test, and when a notice names an update: `box.sh fleet 1`,
+  `box.sh patch <name>`, `box.sh image <name>`, and `box.sh patch <name>` for every standing box.
+  `patch` puts the updaters back, installs what Windows Update offers as SYSTEM (`patch.ps1`: the
+  installer refuses an ssh session), restarts the box and goes on until nothing is offered; it writes
+  the tag `Patched` on the instance. A .NET update leaves the native images of the framework's own
+  assemblies for Windows to compile in a later idle hour; an image made before that hour gives every box
+  the invalid ones, and each .NET program there, Windows PowerShell among them, starts without native
+  images (2026-12-15, image of 2026-12-12: 1.4 to 2.0 s for a start of powershell.exe that takes 0.2 s;
+  a script fence's run then passes the second after which its footer says that it runs, and a stand-in
+  server in PowerShell is late: o2-tools D1 and plugin-migrate failed on every new box). So `patch` ends
+  with `ngen.ps1` (ngen.exe executeQueuedItems for both frameworks), and `fleet` runs it on every box
+  beside `warm.ps1`: about 330 s on a new box from such an image (a fleet was ready after 491 to 495 s
+  for 385 s), no time when nothing waits; `fleet` prints what each box compiled. `fleet` refuses an image older than 35 days
+  (`WINTEST_OLD_IMAGE=1` for the box that makes the new one), and also one made before Microsoft's
+  last update day (the second Tuesday of a month, 18:00 UTC) once that day is more than 3 days ago, so
+  that no box runs for weeks without a month's security updates (`update-day.sh`, tested by
+  `update-day-test.sh`).
+- The same rule holds for every box at every `up`, and so at every job (`run.sh` begins with `up`):
+  a box has the updates of its `Patched` tag, or without the tag those of its image. A box of
+  `box.sh create` is made from Amazon's newest base image of its Windows: `WINTEST_AMI` in
+  `config.sh` is Amazon's parameter for it, in the form `run-instances` takes
+  (`resolve:ssm:/aws/service/ami-windows-latest/Windows_Server-2025-English-Full-Base`; an image id
+  there is a fixed image), and `create` prints the image it took. Amazon publishes these images a
+  few days after each update day. When even the newest lacked the update day at the box's launch, the
+  box's first `up` installs Windows' updates before any job (`box.sh patch`, about 40 minutes). A box
+  that was current once and stood, up or stopped, over an update day is refused from the fourth day
+  after it until `box.sh patch <name>` ran ("its Windows has the updates of ..., before Microsoft's
+  update day of ...").
+- What fails on a new Server 2022 box (`box.sh create` with its image) without a fault of the program:
+  for an hour after pf's first sign-in Windows accepts no notifications (`SHQueryUserNotificationState`
+  answers 6, quiet time), so no rating or update card comes (`cards-rating`, `card-ink`). The what's-new
+  card offers the Windows 11 menus and never shows there (`cards-whats-new`, the part W of `card-ink`,
+  three checks of `cards-rating`). `owner-notices` needs Everything installed and Windows 11's registry
+  entry for the notices, `smart-editor-A` and `-B` need Everything, and `showdesk-settings` (parts
+  A and B) is made for the raised desktop of Windows 11.
 
 Private settings live outside the repo in `~/.config/pecofence-wintest/`: `config.sh` (pf's
-password, AMI, subnet, security group, `WINTEST_IMAGE`, `WINTEST_TAGS` for more tags on what a
+password on the boxes `WINTEST_PF_PASSWORD` and in the Hyper-V guests `WINTEST_HV_PASSWORD`, AMI,
+subnet, security group, `WINTEST_IMAGE`, `WINTEST_TAGS` for more tags on what a
 launch makes), `boxes` (`name instance-id private-ip` per line), the ssh key `pfwin` and
 `known_hosts`.
 

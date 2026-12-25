@@ -43,6 +43,82 @@ pub(super) struct ShellPaste {
     on_desktop: bool,
 }
 
+/// A paste whose files or whose folder are on a share, or a drop into a folder there, that waits
+/// for what the share says (`App::ask_share_for_paste`, `App::ask_share_for_drop`).
+pub(super) struct PasteWait {
+    /// When it was asked for; also what tells it from the others.
+    since: Instant,
+    fence: FenceId,
+    /// The folder the fence showed then, None for a fence of desktop icons.
+    portal: Option<PathBuf>,
+    /// The clipboard's sequence number then (0 for a drop).
+    seq: u32,
+    cut: bool,
+    /// The files of a drop and what it does with them, None for a paste.
+    dropped: Option<(Vec<PathBuf>, TransferMode)>,
+}
+
+/// How long a paste waits for a share: after that its files are not pasted any more.
+const PASTE_WAIT: Duration = Duration::from_secs(60);
+/// How long a paste asks a share for one name after the other: what is left is taken for there
+/// (Windows says what is wrong once the files are copied). A share that is silent costs 21 s
+/// for the first name already.
+const PASTE_LOOK: Duration = Duration::from_secs(5);
+
+/// What `paste_files` has to know from the disk, asked beforehand on a thread.
+pub(super) struct PasteLook {
+    seq: u32,
+    /// How many of the files are not there.
+    missing: usize,
+    /// The share of the files did not answer in time (`PASTE_LOOK`).
+    silent: bool,
+    /// The entries of the folder, for copies within it.
+    entries: HashSet<PathBuf>,
+    /// The places in the folder whose names are taken.
+    taken: HashSet<PathBuf>,
+}
+
+impl PasteLook {
+    /// On a worker thread. `dest`: where the files go, a folder fence's folder with `portal`.
+    /// A `drop` has to know the names taken there and nothing else.
+    fn ask(
+        paths: &[PathBuf],
+        dest: Option<&Path>,
+        (portal, cut, drop): (bool, bool, bool),
+        seq: u32,
+    ) -> Self {
+        let late = |since: Instant| since.elapsed() > PASTE_LOOK;
+        let started = Instant::now();
+        let missing = (paths.iter())
+            .filter(|p| !drop && !late(started) && !p.exists())
+            .count();
+        // (A disk that only had to wake up is slow as well, and its files are there.)
+        let silent = missing > 0 && late(started);
+        let within = |d: &&Path| !drop && !cut && !silent && all_in(paths, d);
+        let entries = dest.filter(within).map(dir_entries).unwrap_or_default();
+        let started = Instant::now();
+        let place = |p: &PathBuf| Some(dest?.join(shell::transferred_name(p)?));
+        let taken = (paths.iter().filter(|_| portal && !silent))
+            .filter_map(place)
+            .filter(|p| !late(started) && p.exists())
+            .collect();
+        Self {
+            seq,
+            missing,
+            silent,
+            entries,
+            taken,
+        }
+    }
+}
+
+/// Are all of `paths` directly in `dir`?
+fn all_in(paths: &[PathBuf], dir: &Path) -> bool {
+    let key = ItemKey::from_path(&dir.to_string_lossy());
+    let in_dir = |d: &Path| ItemKey::from_path(&d.to_string_lossy()) == key;
+    paths.iter().all(|p| p.parent().is_some_and(in_dir))
+}
+
 /// Runs `job`'s paste: the shell's modal progress and name-conflict dialogs run here, so the
 /// caller holds no App borrow.
 pub(super) fn run_shell_paste(job: &ShellPaste) -> dragdrop::DropEffect {
@@ -164,8 +240,9 @@ pub(super) fn opens_under_way() -> usize {
 
 impl App {
     /// The end of `shutdown` when the process outlives its fences: it stays for an open
-    /// that is still with Windows (`wait_for_opens`), or it starts the new version of the ZIP
-    /// edition before it ends. Nothing else of this PecoFence stays. The command line's pipe
+    /// that is still with Windows (`wait_for_opens`) or for scripts that tidy up
+    /// (`EndingScripts::wait`), or it starts the new version of the ZIP edition before it ends.
+    /// Nothing else of this PecoFence stays. The command line's pipe
     /// closes, the hooks on other programs' windows and on the mouse go, and every window of
     /// this thread goes (a settings window or a notice that was open, the Control window with
     /// the hotkeys, timers and raw input Windows keeps for it). So no key, command or dialog
@@ -173,7 +250,7 @@ impl App {
     /// meanwhile finds the pipe and the hotkeys free: one that found the pipe taken ran
     /// without the command line. The hidden owners of the opens stay: Windows calls into
     /// them until the programs have started.
-    pub(super) fn leave_the_process(&mut self, new_version: bool) {
+    pub(super) fn leave_the_process(&mut self, new_version: bool, scripts: usize) {
         let began = Instant::now();
         let control = self.control.hwnd();
         pecofence_platform::hangwatch::ending();
@@ -186,21 +263,36 @@ impl App {
         if let Some(a) = self.anchor.borrow_mut().as_mut() {
             a.end_hooks();
         }
-        // Their browsers close with them, as when the user closes these windows.
-        self.settings = None;
-        self.smart_editor = None;
+        let editor = self.smart_editor.take().map(|e| e.host);
+        let hosts = self.settings.take().into_iter().chain(editor);
+        let hosts: Vec<_> = hosts.chain(self.hosts_going.drain(..)).collect();
+        let long = (new_version || with_windows() > 0)
+            && (hosts.iter()).all(|h| pecofence_platform::hangwatch::browser_answers(h.hwnd(), 20));
+        if long {
+            // Their browsers close with them, as when the user closes these windows.
+            drop(hosts);
+        } else {
+            // For the second that scripts take to tidy up, or with a browser that gives no
+            // answer, they are only taken off the screen and left to end with the process, as
+            // the fences with a web page (`shutdown`): closing one waits for its browser.
+            for host in hosts {
+                let _ = pecofence_platform::desktop::set_cloak(host.hwnd(), true);
+                std::mem::forget(host);
+            }
+        }
         // The helper gets no further request and ends itself: at once when it is idle, one
         // with a copy running or a prompt up when that is through.
         self.shell_host.borrow_mut().retire_all("PecoFence ends");
         // So does the process kept for the next dialog or file operation.
         crate::shell_shot::let_kept_go();
-        let windows = window::destroy_thread_windows("PecoFence.");
+        let windows = window::destroy_thread_windows("PecoFence.", long);
         tracing::info!(
             opens = with_windows(),
+            scripts,
             new_version,
             windows,
             ms = began.elapsed().as_millis() as u64,
-            "exit: the pipe, the hooks and the windows of this PecoFence are gone; the process alone stays (for an open that is still with Windows, or to start the new version)"
+            "exit: the pipe, the hooks and the windows of this PecoFence are gone; the process alone stays (for an open that is still with Windows, for scripts that tidy up, or to start the new version)"
         );
     }
 }
@@ -272,9 +364,16 @@ pub(super) enum RenameError {
     Io(String),
 }
 
+/// A rename that waited this long for the disk or a share's server gets a log line.
+const RENAME_SLOW_MS: u64 = 500;
+
 /// Renames the file `old` to `new` (`same`: the same name in another case) unless a file of
 /// that name is there. On any thread: every call asks the disk, or a share's server.
-fn rename_on_disk(old: &Path, new: &Path, same: bool) -> std::result::Result<(), RenameError> {
+pub(super) fn rename_on_disk(
+    old: &Path,
+    new: &Path,
+    same: bool,
+) -> std::result::Result<(), RenameError> {
     if !same && new.exists() {
         return Err(RenameError::Exists);
     }
@@ -313,12 +412,13 @@ impl App {
             })
             .collect();
         let matched = started.elapsed();
+        let arrows = self.state.config.settings.icons.shortcut_arrows;
         let views: Vec<ItemView> = kept
             .into_iter()
             .map(|it| {
                 let path = PathBuf::from(it.path().unwrap_or(""));
                 let (_, icon_only) = crate::icons::icon_key_for(&path, it.is_folder, it.mtime);
-                ItemView::new(
+                let mut view = ItemView::new(
                     it.id,
                     path,
                     it.display_name.clone(),
@@ -327,7 +427,14 @@ impl App {
                     icon_only,
                     it.mtime,
                     it.size,
-                )
+                );
+                view.cloud = shell::cloud_mark(it.attrs, it.is_folder).map(|mark| {
+                    let link = (view.path.extension()).is_some_and(|e| {
+                        e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url")
+                    });
+                    (mark, arrows && link)
+                });
+                view
             })
             .collect();
         // What a list of thousands costs before the window gets it, part by part.
@@ -456,7 +563,11 @@ impl App {
                             .map(|it| it.id)
                     });
                     if let Some(item) = item {
-                        self.queue.push(Command::RenameItem { fence, item });
+                        self.queue.push(Command::RenameItem {
+                            fence,
+                            item,
+                            selection: false,
+                        });
                     }
                     return;
                 }
@@ -925,6 +1036,7 @@ impl App {
             let host = self.state.host_of(fence);
             self.switch_tab(host, fence);
         }
+        self.show_past_filter(fence, &[item], "a name box opens on it");
         let Some(w) = self.window_for(fence) else {
             return;
         };
@@ -967,7 +1079,7 @@ impl App {
         // As wide as the name is drawn: a name fitted to the wider box keeps it in the box.
         let inset = w.item_label_inset(item);
         tracing::info!(?rect, centered, inset, "item rename box opened");
-        let ink = w.label_ink(self.theme_mode);
+        let look = w.box_look(self.theme_mode);
         let label_size = self.ctx.chrome.label_size();
         crate::rename::begin_item_rename(
             rect,
@@ -981,7 +1093,7 @@ impl App {
             select_end,
             centered.then_some(inset),
             self.queue.clone(),
-            ink,
+            look,
         );
         if let Some(units) = max_len {
             crate::rename::limit_active(units);
@@ -1012,9 +1124,9 @@ impl App {
         let (keep_item, keep_title) = match crate::rename::active_target() {
             Some(crate::rename::RenameTarget::Item(item)) => (Some(item), None),
             Some(crate::rename::RenameTarget::Fence(fence)) => {
-                (None, self.window_for(fence).map(|w| w.hwnd()))
+                (self.name_awaited, self.window_for(fence).map(|w| w.hwnd()))
             }
-            Some(crate::rename::RenameTarget::PluginLine(..)) | None => (None, None),
+            Some(crate::rename::RenameTarget::PluginLine(..)) | None => (self.name_awaited, None),
         };
         for w in self.fences.values() {
             if keep_item.is_none() || w.renaming_item() != keep_item {
@@ -1023,6 +1135,14 @@ impl App {
             if keep_title != Some(w.hwnd()) {
                 w.set_title_renaming(false);
             }
+        }
+    }
+
+    /// The file of the icon whose name box closed has its new name, or does not get it (yet):
+    /// the icon shows the name it has now.
+    pub(super) fn show_awaited_name(&mut self) {
+        if self.name_awaited.take().is_some() {
+            self.end_item_rename_visuals();
         }
     }
 
@@ -1041,32 +1161,35 @@ impl App {
         if cls == "#32768" {
             return;
         }
-        let rename_owner = (cls == "PecoFence.Rename")
-            .then(|| {
-                crate::rename::active_fence().and_then(|f| self.window_for(f).map(|w| w.hwnd()))
-            })
-            .flatten();
+        // A name box or the filter box in front is its fence's.
+        let owner = match cls.as_str() {
+            "PecoFence.Rename" => crate::rename::active_fence(),
+            "PecoFence.Filter" => crate::filter_box::active_fence(),
+            _ => None,
+        }
+        .and_then(|f| self.window_for(f).map(|w| w.hwnd()));
         for w in self.fences.values() {
-            let active = front == w.hwnd() || rename_owner == Some(w.hwnd());
+            let active = front == w.hwnd() || owner == Some(w.hwnd());
             w.sync_active(active);
         }
     }
 
     /// Renames the file behind an item to `name` (+ the hidden extension Explorer would keep).
-    /// The inline-edit path: problems are toasted, nothing is returned.
-    pub(super) fn rename_item_file(&mut self, item: ItemId, name: &str) {
+    /// The inline-edit path: problems are toasted. False: there is nothing to rename; else
+    /// `show_awaited_name` runs when the file has its name or did not get it.
+    pub(super) fn rename_item_file(&mut self, item: ItemId, name: &str) -> bool {
         let Some(it) = self.state.item(item) else {
-            return;
+            return false;
         };
         if it.is_namespace() {
-            return;
+            return false;
         }
         let name = name.trim();
         // `old` is the file name (hidden extension included), not the displayed spelling. An
         // emptied box keeps the name, as in Explorer (else the hidden suffix alone, ".txt" or
         // ".lnk", would become the whole name).
         if name.is_empty() || name == it.display_name {
-            return;
+            return false;
         }
         let file_name = it
             .path()
@@ -1077,33 +1200,22 @@ impl App {
         let old = it.path().map(PathBuf::from);
         let new_name = format!("{name}{suffix}");
         let portal = self.state.is_portal_item(item);
-        // A file of a fence on a share is renamed on a thread of its own: the check for the
-        // name and the rename wait for the server (72 s without an answer in a test).
-        if portal
-            && old.as_deref().is_some_and(crate::state::on_share)
-            && let Ok((from, to, same)) = self.rename_plan(item, &new_name)
-            && to != from
-            && let Some(dir) = from.parent().map(Path::to_path_buf)
-        {
-            let (f, t, typed) = (from.clone(), to.clone(), name.to_string());
-            let work = move || rename_on_disk(&f, &t, same);
-            self.on_share_thread(dir, work, move |app, done, shown| {
-                if done.is_ok() {
-                    app.renamed(item, &from, &to, same);
-                }
-                shown(app);
-                // Another file has the name, which only the server knew: the box comes back
-                // with the reason, as `reopen_refused_name` does for a local folder.
-                let taken = matches!(done, Err(RenameError::Exists));
-                if taken && app.reopen_name_box(item, &typed, &Self::name_taken(), false) {
-                    return;
-                }
-                app.rename_outcome(item, old, &new_name, portal, done.map(|()| to));
-            });
-            return;
-        }
-        let result = self.rename_item_to(item, &new_name);
-        self.rename_outcome(item, old, &new_name, portal, result);
+        let typed = name.to_string();
+        let share = portal && old.as_deref().is_some_and(crate::state::on_share);
+        self.rename_item_on_thread(item, &new_name.clone(), move |app, result| {
+            // Another file has the name. On a share only this thread's check finds that (the
+            // server is asked nowhere else): the box comes back with the reason, as
+            // `reopen_refused_name` does for a local folder. A local file was asked for when
+            // its box closed, and `reopen_refused_name` brought the box back then or let the
+            // name go at the second click elsewhere ("once per name"). Coming back here as
+            // well undid that: the box stayed at every click until Esc.
+            let taken = matches!(result, Err(RenameError::Exists));
+            if !(taken && share && app.reopen_name_box(item, &typed, &Self::name_taken(), false)) {
+                app.rename_outcome(item, old, &new_name, portal, result);
+            }
+            app.show_awaited_name();
+        });
+        true
     }
 
     /// What the name box's rename came to: the fence follows the icon and Ctrl+Z gets its
@@ -1131,7 +1243,7 @@ impl App {
                 // One step of Ctrl+Z in the fences, unless the name on disk stayed the same
                 // ("note" to "note.").
                 if let Some(old) = old.filter(|old| *old != new) {
-                    self.note_rename_for_undo(old, new);
+                    self.note_rename_for_undo(vec![(old, new)]);
                 }
                 None
             }
@@ -1140,19 +1252,12 @@ impl App {
                 // Explorer asks for administrator permission here, or says which program has
                 // the file open with 重试; the shell's own rename does the same.
                 Some(old) => {
-                    let owner = self
-                        .state
-                        .portal_of_item(item)
-                        .or_else(|| {
-                            let f = self.state.fences().iter().find(|f| f.contains_item(item));
-                            f.map(|f| f.id)
-                        })
-                        .and_then(|f| self.window_for(f))
-                        .map_or_else(|| self.control.hwnd(), |w| w.hwnd());
+                    let owner = self.owner_of_item(item);
                     // The watcher reports the prompt's rename; it must not be refused for a
                     // deleted file's record at the new name (as in `rename_item_to`).
-                    self.state.forget_orphan_at(&old.with_file_name(new_name));
-                    self.start_shell_rename(old, new_name.to_string(), owner);
+                    let new = old.with_file_name(new_name);
+                    self.state.forget_orphan_at(&new);
+                    self.start_shell_rename(vec![(old, new)], owner, true);
                     None
                 }
                 None => Some(pecofence_core::i18n::format("重命名失败：{0}", &[e])),
@@ -1171,10 +1276,26 @@ impl App {
         }
     }
 
+    /// The fence window `item` is in, which owns Windows' boxes about it.
+    pub(super) fn owner_of_item(&self, item: ItemId) -> HWND {
+        self.state
+            .portal_of_item(item)
+            .or_else(|| {
+                let f = self.state.fences().iter().find(|f| f.contains_item(item));
+                f.map(|f| f.id)
+            })
+            .and_then(|f| self.window_for(f))
+            .map_or_else(|| self.control.hwnd(), |w| w.hwnd())
+    }
+
     /// Why `name` can never be the name of `item`, in the user's words: it holds a character
-    /// Windows refuses, or another file in the folder has it. None for a name that can be
-    /// taken or changes nothing.
-    pub(super) fn name_refused(&self, item: ItemId, name: &str) -> Option<String> {
+    /// Windows refuses, or, with `ask_disk`, another file in the folder has it. None for a
+    /// name that can be taken or changes nothing. `ask_disk` is for the box that a click
+    /// elsewhere closed, which answers at once; Enter asks on a thread (`name_box_enter`).
+    /// That one question to the disk stays on the UI thread by choice (2026-12-18, with
+    /// feedback #351): asked on a thread, the box would come back a moment after the click
+    /// landed elsewhere, which changes what that click does.
+    pub(super) fn name_refused(&self, item: ItemId, name: &str, ask_disk: bool) -> Option<String> {
         let it = self.state.item(item)?;
         let name = name.trim();
         if it.is_namespace() || name.is_empty() || name == it.display_name {
@@ -1187,11 +1308,11 @@ impl App {
             );
         }
         let (new, same) = self.typed_path(item, name)?;
-        // A file on a share is not asked for here: `name_box_enter` asks on a thread.
-        (!same && !crate::state::on_share(&new) && new.exists()).then(Self::name_taken)
+        // A file on a share is never asked for here: its server may not answer.
+        (ask_disk && !same && !crate::state::on_share(&new) && new.exists()).then(Self::name_taken)
     }
 
-    fn name_taken() -> String {
+    pub(super) fn name_taken() -> String {
         pecofence_core::i18n::text("此文件夹中已有同名项目。").to_string()
     }
 
@@ -1214,21 +1335,29 @@ impl App {
 
     /// Enter in the name box of `item`, which holds `name`. A name that cannot be taken keeps
     /// the box open with the reason under it, where the user is looking; any other closes
-    /// the box and is taken. Whether another file on a share has the name is asked on a
-    /// thread (the server may not answer): the box stays open with the name until then.
+    /// the box and is taken. Whether another file has the name is asked on a thread (a share's
+    /// server may not answer, and Windows may keep a question to a local disk waiting too,
+    /// feedback #351): the box stays open with the name until then.
     pub(super) fn name_box_enter(&mut self, item: ItemId, name: &str) {
-        let on_share = (self.typed_path(item, name))
-            .filter(|(new, same)| !same && crate::state::on_share(new));
-        if let Some(why) = self.name_box_problem(item, name) {
+        // Several icons get numbers where a name is taken, and keep their extensions.
+        let group = crate::rename::active_is_group();
+        let other = (self.typed_path(item, name))
+            .filter(|(_, same)| !group && !same && !name.trim().is_empty());
+        let problem = match group {
+            true => self.name_refused(item, name, false),
+            false => self.name_box_problem(item, name),
+        };
+        if let Some(why) = problem {
             tracing::info!(%item, "name box stays open after Enter: the name cannot be taken");
             if !crate::rename::show_hint(&why) {
                 self.toast(why);
             }
-        } else if let Some((new, _)) = on_share {
+        } else if let Some((new, _)) = other {
             // Another Enter meanwhile asks again; an answer for a box that has closed or holds
-            // another name by then is dropped (`share_name_checked`).
+            // another name by then is dropped (`name_checked`).
             let asked = (item, name.to_string());
-            tracing::info!(%item, "name box stays open after Enter: a share is asked whether the name is taken");
+            let on_share = crate::state::on_share(&new);
+            tracing::debug!(%item, on_share, "name box stays open after Enter: a thread asks whether the name is taken");
             let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
             std::thread::spawn(move || {
                 let taken = match std::fs::symlink_metadata(&new) {
@@ -1236,10 +1365,12 @@ impl App {
                     // ERROR_FILE_NOT_FOUND only: `ErrorKind::NotFound` is also a server that
                     // was not found (os error 53), after a minute of waiting.
                     Err(e) if e.raw_os_error() == Some(2) => Ok(false),
-                    Err(e) => Err(e.to_string()),
+                    Err(e) if on_share => Err(e.to_string()),
+                    // A local disk: the rename itself says what is wrong, as before.
+                    Err(_) => Ok(false),
                 };
                 let job: super::light_host::UiJob =
-                    Box::new(move |app: &mut App| app.share_name_checked(asked, taken));
+                    Box::new(move |app: &mut App| app.name_checked(asked, on_share, taken));
                 Self::post_job(&jobs, control, job);
             });
         } else {
@@ -1247,19 +1378,22 @@ impl App {
         }
     }
 
-    /// The share's answer to `name_box_enter`. Taken: the reason under the box, as for a
-    /// local folder. Free: the box closes and the name is taken. No answer from the server:
-    /// the box closes and a notice says that the rename failed.
-    fn share_name_checked(
+    /// The thread's answer to `name_box_enter`. Taken: the reason under the box. Free: the
+    /// box closes and the name is taken. No answer from a share's server: the box closes and
+    /// a notice says that the rename failed.
+    fn name_checked(
         &mut self,
         asked: (ItemId, String),
+        on_share: bool,
         taken: std::result::Result<bool, String>,
     ) {
         // Esc closed the box, or it holds another name by now: this answer is for nothing.
         if crate::rename::active_item_text(asked.0).as_deref() != Some(asked.1.as_str()) {
             return;
         }
-        tracing::info!(item = %asked.0, ?taken, "name box: the share answered");
+        if on_share || taken != Ok(false) {
+            tracing::info!(item = %asked.0, on_share, ?taken, "name box: the answer whether the name is taken");
+        }
         match taken {
             Ok(true) if crate::rename::show_hint(&Self::name_taken()) => {}
             Ok(true) => self.toast(Self::name_taken()),
@@ -1277,13 +1411,24 @@ impl App {
     /// under it, as after Enter. The name was dropped and a notification in the corner said
     /// why. Once for the same name (a second click elsewhere lets it go), and only while one
     /// of PecoFence's own windows is in front: the box needs the keyboard. True when it opened.
-    pub(super) fn reopen_refused_name(&mut self, item: ItemId, name: &str) -> bool {
-        let refused = self.name_refused(item, name);
-        let extension = refused.is_none() && self.extension_change(item, name).is_some();
+    /// `rest`: the other icons the box names.
+    pub(super) fn reopen_refused_name(
+        &mut self,
+        item: ItemId,
+        rest: &[ItemId],
+        name: &str,
+    ) -> bool {
+        let single = rest.is_empty();
+        let refused = self.name_refused(item, name, single);
+        let extension = single && refused.is_none() && self.extension_change(item, name).is_some();
         let Some(why) = refused.or_else(|| extension.then(Self::extension_hint)) else {
             return false;
         };
-        self.reopen_name_box(item, name, &why, extension)
+        let opened = self.reopen_name_box(item, name, &why, extension);
+        if opened {
+            crate::rename::set_active_rest(rest.to_vec());
+        }
+        opened
     }
 
     /// The name box of `item` opens again over `name` with `why` under it
@@ -1363,7 +1508,7 @@ impl App {
     /// so the typed name is not lost: it used to close, keep the old name and say so in a
     /// Windows notification at the other end of the screen.
     pub(super) fn name_box_problem(&mut self, item: ItemId, name: &str) -> Option<String> {
-        if let Some(why) = self.name_refused(item, name) {
+        if let Some(why) = self.name_refused(item, name, false) {
             return Some(why);
         }
         // A changed or dropped extension (only where the name shows it): the file may not
@@ -1417,9 +1562,62 @@ impl App {
         // Else only trailing dots or spaces differed ("note" to "note."): nothing to rename.
         if new != old {
             rename_on_disk(&old, &new, same)?;
-            self.renamed(item, &old, &new, same);
+            self.renamed(&[(item, old, new.clone())]);
         }
         Ok(new)
+    }
+
+    /// `rename_item_to` with the disk asked on a thread of its own, for the name box: the check for the name and the rename wait for the disk, or for a share's
+    /// server, as long as Windows keeps them waiting (a share 72 s without an answer in a test;
+    /// a file on a local disk over 40 s inside MoveFileExW in feedback #351, and every fence
+    /// stood still behind it). `done` gets the outcome on the UI thread, after the item table
+    /// and the views followed; at once when no disk is asked (the name is refused, or only
+    /// trailing dots or spaces differ).
+    pub(super) fn rename_item_on_thread(
+        &mut self,
+        item: ItemId,
+        file_name: &str,
+        done: impl FnOnce(&mut App, std::result::Result<PathBuf, RenameError>) + Send + 'static,
+    ) {
+        let (from, to, same) = match self.rename_plan(item, file_name) {
+            Ok((from, to, same)) if to != from => (from, to, same),
+            plan => return done(self, plan.map(|(_, to, _)| to)),
+        };
+        // A folder fence on a share: its listing is read behind the rename, on the same thread.
+        let share = (self.state.is_portal_item(item) && crate::state::on_share(&from))
+            .then(|| from.parent().map(Path::to_path_buf))
+            .flatten();
+        let (f, t, on_share) = (from.clone(), to.clone(), share.is_some());
+        let work = move || {
+            let began = Instant::now();
+            let out = rename_on_disk(&f, &t, same);
+            let ms = began.elapsed().as_millis() as u64;
+            if ms >= RENAME_SLOW_MS {
+                tracing::info!(
+                    ms,
+                    on_share,
+                    ok = out.is_ok(),
+                    "rename: it waited for the disk or the server; the fences went on meanwhile"
+                );
+            }
+            out
+        };
+        type Shown = Option<Box<dyn FnOnce(&mut App)>>;
+        let then = move |app: &mut App, out: std::result::Result<(), RenameError>, shown: Shown| {
+            if out.is_ok() {
+                app.renamed(&[(item, from, to.clone())]);
+            }
+            if let Some(shown) = shown {
+                shown(app);
+            }
+            done(app, out.map(|()| to));
+        };
+        match share {
+            Some(dir) => self.on_share_thread(dir, work, move |app, out, shown| {
+                then(app, out, Some(shown))
+            }),
+            None => self.on_disk_thread(work, move |app, out| then(app, out, None)),
+        }
     }
 
     /// What renaming `item` to `file_name` means: the old path, the new one, and whether the
@@ -1453,54 +1651,67 @@ impl App {
         Ok((old, new, same))
     }
 
-    /// The file is renamed (`rename_on_disk`): the item table, the views and a folder fence's
-    /// ids follow.
-    fn renamed(&mut self, item: ItemId, old: &Path, new: &Path, same: bool) {
+    /// The files are renamed (`rename_on_disk`), each from and to: the item table, the views
+    /// and a folder fence's ids follow.
+    pub(super) fn renamed(&mut self, files: &[super::group_rename::Renaming]) {
         // The item table is ahead of every listing of the desktop that was read before this
         // rename: one that is on its way (`DesktopListing::syncs`) is thrown away and the
         // folders are listed again. Taken up, it had the file under its old name: the renamed
         // icon left its fence and the old name came into 「桌面」 as a new file, until the next
         // batch of changes put it right.
         self.desktop_syncs += 1;
-        if same {
-            // Same name, another case: the item keeps its key, its path and name take the new
-            // spelling. (Callers already skipped unchanged names.)
-            if self.state.rename_item(old, new) {
-                self.schedule_save();
-            }
-            self.refresh_fences_with(item);
-            return;
+        for (item, _, new) in files {
+            self.rename_past_typed_filter(*item, new);
         }
-        tracing::info!(from = %old.display(), to = %new.display(), "item renamed");
-        if self.state.is_portal_item(item) {
-            // Portal ids are path hashes. Update the old view's identity before the folder
-            // refresh so rename does not clear selection and focus.
-            let new_id = crate::state::portal_item_id(&new.to_string_lossy());
-            for w in self.fences.values() {
-                w.rekey_item(item, new_id);
+        let (mut dirs, mut shown, mut save) = (Vec::new(), Vec::new(), false);
+        for (item, old, new) in files {
+            if super::group_rename::same_name(old, new) {
+                // Same name, another case: the item keeps its key, its path and name take the
+                // new spelling. (Callers already skipped unchanged names.)
+                save |= self.state.rename_item(old, new);
+                shown.push(*item);
+                continue;
             }
-            self.refresh_portals_in(
-                &old.parent()
-                    .map(Path::to_path_buf)
-                    .into_iter()
-                    .collect::<Vec<_>>(),
-            );
-        } else {
-            self.state.forget_orphan_at(new);
-            if self.state.rename_item(old, new) {
-                self.refresh_fences_with(item);
-                self.schedule_save();
+            tracing::info!(from = %old.display(), to = %new.display(), "item renamed");
+            let mut touched: Vec<_> = old.parent().map(Path::to_path_buf).into_iter().collect();
+            let folder_changed = self.track_folder_rename(old, new, false, &mut touched);
+            save |= folder_changed;
+            let portal = self.state.is_portal_item(*item);
+            if portal {
+                // Portal ids are path hashes. Update the old view's identity before the folder
+                // refresh so rename does not clear selection and focus.
+                let new_id = crate::state::portal_item_id(&new.to_string_lossy());
+                for w in self.fences.values() {
+                    w.rekey_item(*item, new_id);
+                }
+            } else {
+                self.state.forget_orphan_at(new);
+                if self.state.rename_item(old, new) {
+                    shown.push(*item);
+                    save = true;
+                }
             }
+            if portal || folder_changed {
+                touched.retain(|d| !dirs.contains(d));
+                dirs.extend(touched);
+            }
+        }
+        if save {
+            self.schedule_save();
+        }
+        self.refresh_fences_with(&shown);
+        if !dirs.is_empty() {
+            self.refresh_portals_in(&dirs);
         }
     }
 
-    /// Re-renders every fence that lists `item`.
-    fn refresh_fences_with(&mut self, item: ItemId) {
+    /// Re-renders every fence that lists one of `items`.
+    fn refresh_fences_with(&mut self, items: &[ItemId]) {
         let fences: Vec<FenceId> = self
             .state
             .fences()
             .iter()
-            .filter(|f| f.items.iter().any(|r| r.item_id == item))
+            .filter(|f| f.items.iter().any(|r| items.contains(&r.item_id)))
             .map(|f| f.id)
             .collect();
         for f in fences {
@@ -1582,6 +1793,12 @@ impl App {
         let pointer = window::cursor_pos();
         let (x, y) = at.unwrap_or((pointer.x, pointer.y));
         let (count, menu) = (paths.len(), at.is_some());
+        // The helper is in the package too: its sheet of such a shortcut never showed.
+        if let [path] = paths.as_slice()
+            && self.run_hidden_in_explorer(path, "properties")
+        {
+            return;
+        }
         tracing::info!(
             count,
             x,
@@ -1593,6 +1810,30 @@ impl App {
         self.shell_host
             .borrow_mut()
             .run_verb(verb, &paths, (x, y), owner);
+    }
+
+    /// GitHub #244: for the shortcut at `path` whose program the Store edition, installed on
+    /// another drive, cannot see (`hidden_from_package`), Explorer's own process runs `verb`
+    /// (`shell::run_verb_in_explorer`), on a thread that may wait for Explorer. True when it
+    /// was asked; false for every other item, before anything is started.
+    pub(super) fn run_hidden_in_explorer(&self, path: &Path, verb: &str) -> bool {
+        if hidden_from_package(path).is_none() {
+            return false;
+        }
+        let (path, verb) = (path.to_path_buf(), verb.to_string());
+        std::thread::Builder::new()
+            .name("pecofence-explorer-verb".into())
+            .spawn(move || {
+                let _com = pecofence_platform::com::StaGuard::init();
+                let ran = shell::run_verb_in_explorer(&path, &verb);
+                tracing::info!(
+                    verb,
+                    ran = ran.is_ok(),
+                    error = ran.as_ref().err().map(|e| e.to_string()),
+                    "the shortcut's program is hidden from the Store edition here; Explorer's own process was asked to run the entry"
+                );
+            })
+            .is_ok()
     }
 
     /// 以管理员身份运行 / Ctrl+Shift+Enter: one program, batch file or management console, or
@@ -1622,6 +1863,10 @@ impl App {
         else {
             return;
         };
+        // Windows' own call would look the program up here and end in its box.
+        if self.run_hidden_in_explorer(&path, "runas") {
+            return;
+        }
         let ext = shell::log_ext(&path);
         let file = !shell::is_namespace_path(&path) && shell::can_run_as_admin_file(&path);
         if !file && shell::is_app_shortcut(&path) {
@@ -1813,6 +2058,9 @@ impl App {
             clipboard_emptied = ours,
             "Esc: cut taken back"
         );
+        // A paste of it that still waits for a share does not begin any more.
+        let seq = self.cut_clip_seq;
+        self.paste_waits.retain(|w| !(w.cut && w.seq == seq));
         if ours {
             clipboard::clear();
         }
@@ -1839,13 +2087,156 @@ impl App {
             self.paste_shell_items(fence);
             return;
         };
+        let portal = self.state.portal_path(fence);
+        let dest = portal.clone().or_else(shell::user_desktop);
+        if (paths.iter().chain(&dest)).any(|p| crate::state::on_share(p)) {
+            self.ask_share_for_paste(fence, portal, dest, paths, cut);
+            return;
+        }
+        self.paste_files(fence, paths, cut, None);
+    }
+
+    /// A share can keep whoever asks it for a file waiting until the network gives up (21 s at
+    /// a paste into a fence on a share that had gone silent, every fence stood still): what the
+    /// paste of `paths` has to know is asked on a thread of its own, and the paste begins when
+    /// it is back (`share_answered_paste`).
+    fn ask_share_for_paste(
+        &mut self,
+        fence: FenceId,
+        portal: Option<PathBuf>,
+        dest: Option<PathBuf>,
+        paths: Vec<PathBuf>,
+        cut: bool,
+    ) {
+        let (since, seq) = (Instant::now(), clipboard::sequence());
+        self.paste_waits.retain(|w| w.since.elapsed() < PASTE_WAIT);
+        // Pressed again meanwhile: the first press pastes. Files that were cut move once.
+        let same = |w: &PasteWait| {
+            let place = w.fence == fence && w.portal == portal;
+            w.dropped.is_none() && w.seq == seq && (cut || place)
+        };
+        if self.paste_waits.iter().any(same) {
+            tracing::info!(%fence, cut, "paste: pressed again while the first one waits for the share, left to that one");
+            return;
+        }
+        tracing::info!(%fence, files = paths.len(), cut, folder_fence = portal.is_some(), "paste: files or folder on a share, asked on a thread of its own");
+        let wait = PasteWait {
+            since,
+            fence,
+            portal,
+            seq,
+            cut,
+            dropped: None,
+        };
+        self.ask_share(wait, paths, dest);
+    }
+
+    /// Files let go on the folder fence `to`, whose folder is on a share: which names are taken
+    /// there is asked as at a paste, and the files go into the folder with the answer.
+    pub(super) fn ask_share_for_drop(
+        &mut self,
+        to: FenceId,
+        paths: Vec<PathBuf>,
+        mode: TransferMode,
+    ) {
+        // Now, not when the share answers: the user may be typing somewhere else by then.
+        self.keys_to_dropped(to);
+        let since = Instant::now();
+        let portal = self.state.portal_path(to);
+        self.paste_waits.retain(|w| w.since.elapsed() < PASTE_WAIT);
+        let same = |w: &PasteWait| {
+            let place = w.fence == to && w.portal == portal;
+            place && w.dropped.as_ref().is_some_and(|(p, _)| *p == paths)
+        };
+        if self.paste_waits.iter().any(same) {
+            tracing::info!(fence = %to, "drop: the same files again while the first drop waits for the share, left to that one");
+            return;
+        }
+        tracing::info!(fence = %to, files = paths.len(), ?mode, "drop: folder on a share, asked on a thread of its own");
+        let wait = PasteWait {
+            since,
+            fence: to,
+            portal: portal.clone(),
+            seq: 0,
+            cut: false,
+            dropped: Some((paths.clone(), mode)),
+        };
+        self.ask_share(wait, paths, portal);
+    }
+
+    /// Asks the share for `wait` on a thread of its own; `share_answered_paste` gets the answer.
+    fn ask_share(&mut self, wait: PasteWait, paths: Vec<PathBuf>, dest: Option<PathBuf>) {
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        let (since, seq, cut) = (wait.since, wait.seq, wait.cut);
+        let kind = (wait.portal.is_some(), cut, wait.dropped.is_some());
+        std::thread::spawn(move || {
+            let look = PasteLook::ask(&paths, dest.as_deref(), kind, seq);
+            let job: super::light_host::UiJob =
+                Box::new(move |app: &mut App| app.share_answered_paste(since, paths, cut, look));
+            Self::post_job(&jobs, control, job);
+        });
+        self.paste_waits.push(wait);
+    }
+
+    /// The share has answered, or the network gave up: the paste begins, unless its fence is
+    /// gone or shows another folder, the cut was taken back, or the answer came too late.
+    fn share_answered_paste(
+        &mut self,
+        since: Instant,
+        paths: Vec<PathBuf>,
+        cut: bool,
+        look: PasteLook,
+    ) {
+        let ms = crate::share_log::millis(since.elapsed());
+        let at = self.paste_waits.iter().position(|w| w.since == since);
+        let Some(w) = at.map(|at| self.paste_waits.remove(at)) else {
+            tracing::info!(ms, "paste: the share answered, the paste was taken back");
+            return;
+        };
+        let late = since.elapsed() >= PASTE_WAIT;
+        let there = (self.state.fence(w.fence))
+            .is_some_and(|f| f.tool.is_none() && f.smart.is_none())
+            && self.state.portal_path(w.fence) == w.portal;
+        tracing::info!(fence = %w.fence, ms, dropped = w.dropped.is_some(), missing = look.missing, silent = look.silent, late, there, "paste: the share answered; it goes on unless late or its fence or folder is no longer there");
+        if late {
+            const NO_NETWORK_PATH: windows_core::HRESULT =
+                windows_core::HRESULT(0x8007_0035_u32 as i32);
+            let why = pecofence_platform::Error::from_hresult(NO_NETWORK_PATH).message();
+            let text = match w.dropped {
+                Some(_) => "移动到文件夹失败：{0}",
+                None => "粘贴失败：{0}",
+            };
+            self.toast(pecofence_core::i18n::format(text, &[why]));
+        } else if let (true, Some((_, mode))) = (there, &w.dropped) {
+            self.drop_into_portal(paths, w.fence, *mode, Some(&look.taken));
+        } else if there {
+            self.paste_files(w.fence, paths, cut, Some(look));
+        }
+    }
+
+    /// `paste_into` for the files `paths` of the clipboard. `asked`: what the disk says about
+    /// them, None to ask it here (nothing is on a share).
+    fn paste_files(
+        &mut self,
+        fence: FenceId,
+        paths: Vec<PathBuf>,
+        cut: bool,
+        asked: Option<PasteLook>,
+    ) {
         // GitHub #270: files copied in a virtual machine and pasted on the host failed with
         // 「系统找不到指定的文件」. Such a clipboard names files that are not on this disk and
         // also carries their contents; Explorer then writes the contents out, so the paste
         // goes through the shell as it does for a .zip's files.
-        let missing = paths.iter().filter(|p| !p.exists()).count();
+        let missing = match &asked {
+            Some(a) => a.missing,
+            None => paths.iter().filter(|p| !p.exists()).count(),
+        };
         if missing > 0 {
-            let through_shell = clipboard::shell_items().is_some();
+            // (Not when a share gave no answer: the shell's drop runs on this thread and would
+            // wait for it. Nor when the clipboard holds something else by now.)
+            let can_ask =
+                (asked.as_ref()).is_none_or(|a| !a.silent && clipboard::sequence() == a.seq);
+            let through_shell = can_ask && clipboard::shell_items().is_some();
             tracing::info!(
                 %fence,
                 files = paths.len(),
@@ -1861,14 +2252,9 @@ impl App {
         }
         let dest = self.state.portal_path(fence).or_else(shell::user_desktop);
         if !cut && let Some(dest) = dest.as_ref() {
-            let dest_key = ItemKey::from_path(&dest.to_string_lossy());
-            let all_here = paths.iter().all(|p| {
-                p.parent()
-                    .is_some_and(|par| ItemKey::from_path(&par.to_string_lossy()) == dest_key)
-            });
-            if all_here {
+            if all_in(&paths, dest) {
                 let owner = self.window_for(fence).map(|w| w.hwnd());
-                let known = dir_entries(dest);
+                let known = asked.map_or_else(|| dir_entries(dest), |a| a.entries);
                 let running = self.fileops_running;
                 let made = fileops::MadePaths::default();
                 self.start_fileop(FileOp {
@@ -1916,9 +2302,14 @@ impl App {
         // In a folder fence a name that is taken in the folder waits for the answer to
         // Windows' question: skipped, the file there is not the pasted one (`Pasted::held`).
         // On the desktop the drop handler below finds those names itself.
-        let (held, expected): (Vec<PathBuf>, Vec<PathBuf>) = expected
-            .into_iter()
-            .partition(|p| portal && !paths.contains(p) && p.exists());
+        let (held, expected): (Vec<PathBuf>, Vec<PathBuf>) = expected.into_iter().partition(|p| {
+            let taken = || {
+                asked
+                    .as_ref()
+                    .map_or_else(|| p.exists(), |a| a.taken.contains(p))
+            };
+            portal && !paths.contains(p) && taken()
+        });
         let mut pasted = self.paste_started(fence, expected);
         pasted.held = held;
         self.pasted = Some(pasted);
@@ -1935,14 +2326,15 @@ impl App {
         });
         self.select_pasted();
         if cut {
+            let seq = asked.map_or_else(clipboard::sequence, |a| a.seq);
             if self.fileops_running > running {
                 // Foreign files are still being moved by a worker: emptied when it succeeds,
                 // so a cancelled conflict dialog leaves the files on the clipboard for another
                 // try (`on_fileop_done`). The serial names that operation (another transfer
                 // finishing first must not settle this paste); the sequence number tells
                 // whether the clipboard still holds this paste by then.
-                self.cut_paste = Some((self.fileop_serial, clipboard::sequence()));
-            } else {
+                self.cut_paste = Some((self.fileop_serial, seq));
+            } else if clipboard::sequence() == seq {
                 self.finish_cut_paste();
             }
         }
@@ -2113,6 +2505,7 @@ impl App {
             fence,
             if on_desktop { landed } else { Vec::new() },
             on_desktop,
+            false,
             None,
         );
         self.select_pasted();
@@ -2134,7 +2527,13 @@ impl App {
             let fence = d.fence;
             let virtual_fence = self.state.portal_path(fence).is_none();
             let started = Instant::now();
-            let by_name = pasted_duplicates(&d.known, &dir_entries(&d.dir), &d.sources);
+            // (In a folder fence the names decide nothing, and a share may not answer.)
+            let now = if !virtual_fence && crate::state::on_share(&d.dir) {
+                HashSet::new()
+            } else {
+                dir_entries(&d.dir)
+            };
+            let by_name = pasted_duplicates(&d.known, &now, &d.sources);
             // The reports that came since the last look, each looked at once: the copies are
             // the ones in the paste's own folder (what a copied folder holds is reported too).
             // The whole list was copied and compared item against item at every sync.
@@ -2224,8 +2623,8 @@ impl App {
             return;
         };
         let fence = p.fence;
-        // Checked before anything is selected: a file that shows only now (it was hidden by
-        // the fence's filter, or it never came) is not "what I just pasted" any more.
+        // Checked before anything is selected: a file that comes only now is not "what I just
+        // pasted" any more.
         if self.fileops_running == 0 && p.since.elapsed().as_secs() > PENDING_CREATION_SECS {
             tracing::debug!(%fence, "pasted files are no longer selected: the paste is too long ago");
             self.pasted = None;
@@ -2263,6 +2662,10 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
+        if self.filter_hides(fence, &ids) {
+            self.show_past_filter(fence, &ids, "pasted into the fence");
+            return self.select_pasted();
+        }
         let mut chosen = p.chosen.clone();
         let renaming = w.renaming_item().is_some();
         if renaming {
@@ -2277,7 +2680,7 @@ impl App {
                 selected = got.len(),
                 "pasted files selected"
             );
-            // None of them shows (the fence's filter hides them): the selection is untouched.
+            // None of them shows: the selection is untouched.
             if !got.is_empty() {
                 chosen = got;
             }
@@ -2350,7 +2753,14 @@ impl App {
     /// the fence; false opens it in Explorer (one of several items opened at once, a Peek search
     /// match).
     pub(super) fn launch(&mut self, item: ItemId, from: FenceId, inside: bool) {
+        if let Some(a) = self.anchor.borrow_mut().as_mut() {
+            a.note_started();
+        }
         self.launch_decided(item, from, inside, false);
+        // What was looked for by typing is found: the fence shows everything again.
+        if self.typed_filter == Some(from) {
+            self.end_typed_filter("an item was opened");
+        }
     }
 
     /// [`Self::launch`]. `downloaded`: the item is a shortcut that was only online, and its
@@ -2511,19 +2921,67 @@ impl App {
                     let users_choice = (!is_folder)
                         .then(|| shell::kind_has_user_choice(target.as_deref().unwrap_or(&path)))
                         .flatten();
+                    // Feedback #161: the program registered for the kind is gone (uninstalled,
+                    // or updated into another folder). ShellExecute would end in Windows' box
+                    // 「找不到应用程序」 and nothing more; File Explorer's double-click brings
+                    // Windows' "Open with" window, where another program is picked. So does a
+                    // fence. A shortcut is Windows' to resolve ("Problem with Shortcut").
+                    let program_gone = !is_folder && ext != "lnk" && shell::kind_program_gone(&path);
+                    // The program Windows has for the kind: a document that "does not open"
+                    // went to a program that cannot read its kind (feedback #338: Word got
+                    // Google Docs pointer files), which the kind alone does not show.
+                    let opens_with = match is_folder {
+                        true => "folder".to_string(),
+                        false => shell::log_program(target.as_deref().unwrap_or(&path)),
+                    };
                     tracing::info!(
                         file_ext = ext.as_str(),
                         target_ext = target_ext.as_deref(),
+                        opens_with = opens_with.as_str(),
                         place = shell::path_place(&path),
                         folder = is_folder,
                         fence_icon = item.is_some(),
                         users_choice,
-                        "open: the item goes to Windows with its default verb; Windows shows its own Open with window when no program or several can open the kind and the user picked none (users_choice), and once after a new program announced itself for the kind"
+                        program_gone,
+                        "open: the item goes to Windows with its default verb; Windows picks the program (opens_with: the file name of the program it has for the kind, none where it has none or asks) and shows its own Open with window when no program or several can open the kind and the user picked none (users_choice), and once after a new program announced itself for the kind; a kind whose registered program file is gone (program_gone) is handed to that window, as File Explorer's double-click does"
                     );
-                    shell::shell_execute(&path, None, Some(owner.hwnd()))
+                    let verb = program_gone.then_some("openas");
+                    let error = shell::shell_execute(&path, verb, Some(owner.hwnd()))
                         .err()
-                        .map(|e| e.to_string())
+                        .map(|e| e.to_string());
+                    if error.is_some() {
+                        // 0x800704C7 says only that Windows showed a box of its own and it
+                        // was closed. Which box it can have been is in what Windows makes of
+                        // the file (feedback #363, #161).
+                        let f = shell::open_facts(&path, target.as_deref().unwrap_or(&path));
+                        tracing::info!(
+                            file_ext = ext.as_str(),
+                            place = shell::path_place(&path),
+                            zone = f.zone,
+                            launch = f.launch,
+                            marked = f.marked,
+                            low_label = f.low_label,
+                            command = f.command,
+                            program_gone = f.program_gone,
+                            app = f.app,
+                            handler_object = f.handler_object,
+                            "open: it did not end in a program; what Windows makes of the file. zone: its security zone (0 this computer, 3 internet, 4 restricted sites; a file here is in zone 3 when it is marked as downloaded (marked) or its integrity label is low (low_label)). launch: Windows' setting for starting programs from that zone (0 allow, 1 ask: its security warning, 3 disable: its box that the Internet security settings prevented the file from being opened, for programs and shortcuts, in File Explorer too). The kind's program: command (its verb has a command line), program_gone (the program file of that line is not there, as this process sees it), app (a Store app opens the kind), handler_object (a handler object does)"
+                        );
+                    }
+                    error
                 };
+                // A program that did not open: what it asks Windows for at its start says which
+                // of Windows' rules it met (feedback #384 could not be read from its log).
+                if error.is_some()
+                    && let Some((_, asks)) = shell::program_asks(&path)
+                {
+                    tracing::info!(
+                        admin = asks.admin,
+                        ui_access = asks.ui_access,
+                        store_edition = pecofence_platform::process::is_packaged(),
+                        "open: a program did not open; what its manifest asks Windows for at its start (admin: administrator rights; ui_access: uiAccess; Windows refuses the two together to a package's process, which the Store edition is)"
+                    );
+                }
                 let ms = crate::share_log::millis(started.elapsed());
                 if ms >= 1000.0 && decide_again.is_none() {
                     let ext = shell::log_ext(&path);
@@ -2704,6 +3162,7 @@ impl App {
         } else {
             Vec::new()
         };
+        self.read_places_for_moved(items, to);
         if self.move_items_placed(items, to, at) > 0 {
             self.note_items_for_undo(to, places);
         }
@@ -2712,9 +3171,26 @@ impl App {
     /// The user dragged `items` to display index `index` of their own fence (手动 order):
     /// one step of Ctrl+Z, which puts the order back.
     pub(super) fn reorder_items(&mut self, fence: FenceId, items: &[ItemId], index: usize) {
-        let before = self.state.manual_places(fence);
-        if self.state.reorder_items(fence, items, index) {
-            self.note_order_for_undo(fence, before, Vec::new());
+        let query = self.fence_filter(fence);
+        let folder_order = self.state.portal_order(fence);
+        let places = if folder_order.is_none() {
+            self.state.manual_places(fence)
+        } else {
+            Vec::new()
+        };
+        if self
+            .state
+            .reorder_visible_items(fence, items, index, |item| {
+                query
+                    .as_deref()
+                    .is_none_or(|q| filter::filter_keeps(item, q))
+            })
+        {
+            if let Some((folder, order)) = folder_order {
+                self.note_folder_order_for_undo(fence, folder, order);
+            } else {
+                self.note_order_for_undo(fence, places, Vec::new());
+            }
             self.refresh_fence(fence);
             self.schedule_save();
         }
@@ -2867,6 +3343,7 @@ impl App {
                 w.land_moved_icons(&crate::commands::DesktopDrop {
                     cursor: at.cursor,
                     centres,
+                    picture_dy: 0,
                     bare: false,
                 });
             }
@@ -2889,8 +3366,8 @@ impl App {
             .filter(|id| !self.state.is_portal_item(**id))
             .filter_map(|id| {
                 let path = self.state.item(*id)?.path()?.to_string();
-                let middle = at.centres.iter().find(|(i, _)| i == id)?.1;
-                Some((path, middle))
+                let (x, y) = at.centres.iter().find(|(i, _)| i == id)?.1;
+                Some((path, (x, y + at.picture_dy)))
             })
             .collect();
         if wanted.is_empty() {
@@ -2977,6 +3454,7 @@ impl App {
     /// long one after its last icon), and F2, Delete or Enter go on with them. During a Peek
     /// the keys stay with the dimmer.
     pub(super) fn show_dropped(&mut self, items: &[ItemId], to: FenceId) -> Vec<ItemId> {
+        self.show_past_filter(to, items, "dropped into the fence");
         let host = self.state.host_of(to);
         let selected = self
             .fences
@@ -3083,7 +3561,19 @@ impl App {
 
     /// [`Self::move_items`] without the undo step; returns how many fence entries moved.
     pub(super) fn move_items_unrecorded(&mut self, items: &[ItemId], to: FenceId) -> usize {
+        self.read_places_for_moved(items, to);
         self.move_items_placed(items, to, None)
+    }
+
+    /// Icons moved to 「桌面」 with no place pointed at (移出栅栏, 移动到, the command line; a
+    /// drop has given its icons cells by now) take their places on Windows' desktop.
+    fn read_places_for_moved(&mut self, items: &[ItemId], to: FenceId) {
+        if self.state.inbox_id() != Some(to) || self.desktop_menu_at.is_some() {
+            return;
+        }
+        let mut back = items.to_vec();
+        back.retain(|id| !self.state.is_portal_item(*id));
+        self.windows_places_for_returning(back);
     }
 
     /// [`Self::move_items_at`] without the undo step; returns how many fence entries moved.

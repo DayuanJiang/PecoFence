@@ -5,20 +5,16 @@
 //! `pecofence_platform::dragdrop::shell_folder_drop` asks [`target`] for the target and calls
 //! it through COM on the UI thread; the rules of the wait are those of `crate::shell_shot`.
 
-use crate::shell_shot::{self, Came, SHOWN_LIMIT, START_LIMIT, Shot, Shots};
+use crate::shell_shot::{self, Came, Quiet, SHOWN_LIMIT, START_LIMIT, Shot, Shots};
 use pecofence_ipc::shell::{self, DropRequest, Line, Request};
 use pecofence_platform::dragdrop::{self, DropSession, IDropTarget};
 use pecofence_platform::shell::E_HELPER_LOST;
-use pecofence_platform::{Error, HWND, com, desktop, process, window};
+use pecofence_platform::{Error, com, process, window};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-/// After `DragEnter`: no window of the helper on screen for this long.
-const SILENT_LIMIT: Duration = Duration::from_secs(30);
-/// After the last window of the helper went.
-const CANCEL_LIMIT: Duration = Duration::from_secs(10);
 /// How often the watch looks.
 const LOOK: Duration = Duration::from_millis(250);
 
@@ -56,8 +52,8 @@ struct RemoteDrop {
     shot: Option<Shot>,
     pid: u32,
     asked: Instant,
-    /// When the target had taken `DragEnter` (`None`: not yet), for the watch.
-    entered: Arc<Mutex<Option<Instant>>>,
+    /// The target has taken `DragEnter`, for the watch.
+    entered: Arc<AtomicBool>,
     /// The calls are over: the watch ends.
     over: Arc<AtomicBool>,
     /// A call into the helper failed on the way (the helper ended, or was ended): what the
@@ -74,7 +70,7 @@ impl DropSession for RemoteDrop {
             ms,
             "drop: the folder's drop target in the helper has the data"
         );
-        *self.entered.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        self.entered.store(true, Ordering::Relaxed);
     }
 
     fn over(&self, error: Option<&Error>) {
@@ -146,26 +142,18 @@ impl Drop for RemoteDrop {
 
 /// The calls of a drop are made by the UI thread, which is inside them: this thread ends the
 /// helper when the target has not taken `DragEnter` 5 s after its process started, or when, after
-/// that, no window of the helper is on screen for 30 s (10 s once one was). A window on
-/// screen waits for the person.
-fn watch(pid: u32, asked: Instant, over: Arc<AtomicBool>, entered: Arc<Mutex<Option<Instant>>>) {
-    let on_screen = move |w: &HWND| desktop::window_pid(*w) == pid && desktop::is_visible(*w);
-    let mut window_at: Option<Instant> = None;
+/// that, the helper does nothing for its limit ([`Quiet`]). A window on screen waits for the
+/// person.
+fn watch(pid: u32, asked: Instant, over: Arc<AtomicBool>, entered: Arc<AtomicBool>) {
+    let mut quiet = Quiet::new();
     while !over.load(Ordering::Relaxed) {
         std::thread::sleep(LOOK);
-        if desktop::top_level_windows().iter().any(&on_screen) {
-            window_at = Some(Instant::now());
-            continue;
-        }
-        let entered = *entered.lock().unwrap_or_else(|e| e.into_inner());
-        let why = match (entered, window_at) {
-            (None, _) if asked.elapsed() >= SHOWN_LIMIT => {
+        let late = quiet.look(pid);
+        let why = match (entered.load(Ordering::Relaxed), late) {
+            (false, _) if !quiet.window && asked.elapsed() >= SHOWN_LIMIT => {
                 "the drop target did not take the data within 5 s"
             }
-            (Some(_), Some(at)) if at.elapsed() >= CANCEL_LIMIT => {
-                "no answer for 10 s after its window went"
-            }
-            (Some(at), None) if at.elapsed() >= SILENT_LIMIT => "no window and no answer for 30 s",
+            (true, Some(why)) => why,
             _ => continue,
         };
         if over.load(Ordering::Relaxed) {
@@ -258,7 +246,10 @@ fn target(
     }
     let ms = crate::share_log::millis(asked.elapsed());
     tracing::info!(pid, ms, "drop: the helper's drop target is here");
-    let (entered, over) = (Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)));
+    let (entered, over) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
     let (at, done) = (entered.clone(), over.clone());
     let _ = std::thread::Builder::new()
         .name("pecofence-shell-drop-watch".into())

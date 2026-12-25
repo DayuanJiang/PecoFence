@@ -14,9 +14,24 @@ fn a_scrolling_fence_keeps_the_scrollbar_strip_clear() {
     assert_eq!(render::label_inset(true), 3.0);
 }
 
+/// The view button shows and makes the other view: icons and a list take turns, and 详细信息
+/// goes to icons (the button never selects it).
+#[test]
+fn the_view_button_goes_between_icons_and_a_list() {
+    use pecofence_core::ViewLayout::{Details, Icons, List};
+    assert_eq!(view_after_click(Icons), List);
+    assert_eq!(view_after_click(List), Icons);
+    assert_eq!(view_after_click(Details), Icons);
+    // Two clicks from icons or a list are back where they began.
+    for start in [Icons, List] {
+        assert_eq!(view_after_click(view_after_click(start)), start);
+    }
+}
+
 /// The details header's chevron points where File Explorer's does: up for the order that has
 /// the smallest value on top. 修改日期 and 大小 start with the newest and the largest, so their
-/// first order shows it pointing down and 倒序 pointing up (feedback #217).
+/// first order shows it pointing down and the other one pointing up (feedback #217). The menu's
+/// 升序 and 降序 say the same.
 #[test]
 fn the_sort_chevron_points_as_in_explorer() {
     use pecofence_core::model::SortMode;
@@ -25,9 +40,11 @@ fn the_sort_chevron_points_as_in_explorer() {
         (SortMode::Type, false),
         (SortMode::Date, true),
         (SortMode::Size, true),
+        (SortMode::OpenCount, true),
+        (SortMode::Manual, false),
     ] {
-        assert_eq!(render::sort_descending(sort, false), first_points_down);
-        assert_eq!(render::sort_descending(sort, true), !first_points_down);
+        assert_eq!(sort.descending(false), first_points_down);
+        assert_eq!(sort.descending(true), !first_points_down);
     }
 }
 
@@ -388,6 +405,39 @@ fn rolled_count_gives_way_to_a_strip_that_scrolls() {
     assert!(!strip_leaves_count_room(two, exact - 1.0, 0.0, count));
 }
 
+/// Feedback #286 point 7: a title row filled by its tabs keeps 24 DIPs free before the chevron's
+/// room. A strip that leaves that much by itself ends where it did, and so does a row too narrow
+/// for one tab beside the handle.
+#[test]
+fn a_full_tab_row_keeps_a_handle() {
+    let six = tab_strip_span(&[56.0; 6], None);
+    // A 240 DIP fence: the strip's room ends at 240 - 44.
+    assert_eq!(strip_end_with_handle(196.0, six), 196.0 - TAB_HANDLE_W);
+    // The tabs fit with the handle to spare: nothing moves.
+    let two = tab_strip_span(&[56.0; 2], None);
+    assert_eq!(strip_end_with_handle(196.0, two), 196.0);
+    assert_eq!(
+        strip_end_with_handle(TAB_LEFT + two + TAB_HANDLE_W, two),
+        TAB_LEFT + two + TAB_HANDLE_W
+    );
+    // They fit, but with less than the handle free: the strip ends sooner and scrolls.
+    let end = TAB_LEFT + two + TAB_HANDLE_W - 1.0;
+    assert_eq!(strip_end_with_handle(end, two), end - TAB_HANDLE_W);
+    // No room for one tab beside the handle: no handle.
+    let narrow = TAB_LEFT + TAB_HANDLE_W + TAB_MIN_W - 1.0;
+    assert_eq!(strip_end_with_handle(narrow, six), narrow);
+}
+
+/// The view button's place in a row of tabs (GitHub #310): kept where one tab fits beside it,
+/// from 128 DIPs on, or 144 with a lock glyph. A narrower fence keeps the tab.
+#[test]
+fn a_narrow_row_of_tabs_keeps_a_tab_before_the_view_button() {
+    let keeps =
+        |width, lock_w| strip_leaves_count_room(TAB_MIN_W, width, lock_w, TitleDeco::VIEW_W);
+    assert!(keeps(128.0, 0.0) && !keeps(127.0, 0.0));
+    assert!(keeps(144.0, 16.0) && !keeps(143.0, 16.0));
+}
+
 /// A scrolled title-row strip keeps every pill at its natural width, `TAB_GAP` apart, and the
 /// merge gap opens a slot in it.
 #[test]
@@ -597,27 +647,48 @@ fn right_drag_choices_follow_source_and_target() {
     assert_eq!(transfer_mode(DropEffect::None), None);
     // Modifier table clipped to the source mask.
     assert_eq!(
-        effect_for(dragdrop::MK_ALT, DropEffect::Copy.to_raw(), true),
+        effect_for(dragdrop::MK_ALT, DropEffect::Copy.to_raw(), true, None),
         DropEffect::Copy
     );
-    assert_eq!(effect_for(0, dragdrop::ALL_EFFECTS, true), DropEffect::Move);
+    assert_eq!(
+        effect_for(0, dragdrop::ALL_EFFECTS, true, None),
+        DropEffect::Move
+    );
     // From another drive a plain drag copies; Shift still moves.
     assert_eq!(
-        effect_for(0, dragdrop::ALL_EFFECTS, false),
+        effect_for(0, dragdrop::ALL_EFFECTS, false, None),
         DropEffect::Copy
     );
     assert_eq!(
-        effect_for(dragdrop::MK_SHIFT, dragdrop::ALL_EFFECTS, false),
+        effect_for(dragdrop::MK_SHIFT, dragdrop::ALL_EFFECTS, false, None),
+        DropEffect::Move
+    );
+    let both = dragdrop::MK_CONTROL | dragdrop::MK_SHIFT;
+    assert_eq!(
+        effect_for(both, dragdrop::ALL_EFFECTS, true, None),
+        DropEffect::Link
+    );
+    // The effect the source prefers decides a drag without a key (the folder out of an
+    // Explorer window's address bar: move, copy and link offered, the link preferred; feedback
+    // #381), on the same volume and from another; a key decides as before, and a preferred
+    // effect the source does not offer after all gives the usual one.
+    let link = Some(DropEffect::Link);
+    for same_volume in [true, false] {
+        assert_eq!(
+            effect_for(0, dragdrop::ALL_EFFECTS, same_volume, link),
+            DropEffect::Link
+        );
+    }
+    assert_eq!(
+        effect_for(dragdrop::MK_SHIFT, dragdrop::ALL_EFFECTS, true, link),
         DropEffect::Move
     );
     assert_eq!(
-        effect_for(
-            dragdrop::MK_CONTROL | dragdrop::MK_SHIFT,
-            dragdrop::ALL_EFFECTS,
-            true
-        ),
-        DropEffect::Link
+        effect_for(dragdrop::MK_CONTROL, dragdrop::ALL_EFFECTS, true, link),
+        DropEffect::Copy
     );
+    let no_link = DropEffect::Move.to_raw() | DropEffect::Copy.to_raw();
+    assert_eq!(effect_for(0, no_link, true, link), DropEffect::Move);
 }
 
 /// A link dropped in never tells its source "moved".
@@ -955,6 +1026,38 @@ fn one_wheel_notch_glides_as_before() {
     assert_eq!(wheel_frames(1, 35, true), wheel_frames(1, 35, false));
 }
 
+/// The row of a rolled fence as wide as its title keeps the edge at its side (GitHub #344), and
+/// the open rect comes back from the row, whatever steps lie between; a window that is dragged
+/// meanwhile takes the drag along.
+#[test]
+fn a_compact_row_and_its_open_rect_keep_the_same_side() {
+    use pecofence_core::HorizontalAnchor::{Left, Right};
+
+    let rect = |left: i32, w: i32| RECT {
+        left,
+        top: 12,
+        right: left + w,
+        bottom: 66,
+    };
+    // The two fences of the issue: 548 and 1096 px wide at the right of a 3840 px screen.
+    assert_eq!(left_for_width(Right, &rect(3280, 548), 282), 3828 - 282);
+    assert_eq!(left_for_width(Right, &rect(2744, 1096), 342), 3840 - 342);
+
+    for (side, row_left) in [(Left, 1420), (Right, 2420 - 281)] {
+        let mut r = rect(1420, 1000);
+        for w in [951, 803, 612, 419, 281] {
+            r = rect(left_for_width(side, &r, w), w);
+        }
+        assert_eq!((r.left, r.right), (row_left, row_left + 281), "{side:?}");
+        assert_eq!(left_for_width(side, &r, 1000), 1420, "{side:?}");
+        r = rect(r.left + 50, 281);
+        for w in [390, 555, 777, 1000] {
+            r = rect(left_for_width(side, &r, w), w);
+        }
+        assert_eq!((r.left, r.right), (1470, 2470), "{side:?}");
+    }
+}
+
 /// A wheel kept turning scrolls at an even speed: once the second notch has taken over, no
 /// frame moves a tenth less than the one before it until the last notch has arrived. The
 /// decelerate curve restarted at every notch swung by more than a third.
@@ -1065,6 +1168,63 @@ fn a_wheel_notch_without_speed_to_carry_starts_from_rest() {
 /// at the end).
 /// A height change keeps the top edge, or the bottom edge of a fence that expands upward
 /// (issue #125): a title row resting on the taskbar grows away from it.
+/// A title row at the bottom (a 向上展开 fence that opened upward) is hit where it is drawn:
+/// the painter moves the row down by the whole number of device pixels the hit tests subtract,
+/// at every scale and height, and by nothing for a row at the top.
+#[test]
+fn a_title_row_at_the_bottom_is_hit_where_it_is_drawn() {
+    use pecofence_render::fence_chrome::{FenceStyle, title_row_dy};
+    let theme = Theme::dark();
+    let below = FenceStyle {
+        title_below: true,
+        ..FenceStyle::default()
+    };
+    for dpi in [96, 120, 144, 168, 192, 240] {
+        let scale = dpi as f32 / 96.0;
+        let title_h = (theme.title_height * scale).round() as i32;
+        for h in [title_h, title_h + 1, 173, 301, 640, 1079] {
+            let dy_px = title_row_dy(below, &theme, scale, h as f32 / scale) * scale;
+            assert!((dy_px - dy_px.round()).abs() < 1e-3, "dpi {dpi} h {h}");
+            assert_eq!(
+                dy_px.round() as i32,
+                row_top_in(true, h, title_h),
+                "dpi {dpi} h {h}"
+            );
+        }
+        assert_eq!(
+            title_row_dy(FenceStyle::default(), &theme, scale, 300.0),
+            0.0
+        );
+        // Rolled up the row is the whole window: at its top either way.
+        assert_eq!(row_top_in(true, title_h, title_h), 0);
+        assert_eq!(row_top_in(false, 640, title_h), 0);
+    }
+}
+
+/// What WM_NCHITTEST takes for the title row and for the content beside it: the first lines
+/// of the window, or the last ones of a fence whose row stands at the bottom.
+#[test]
+fn the_title_row_takes_the_last_lines_of_a_fence_that_opened_upward() {
+    // 300 px tall, a row of 36 px. `bottom` is 1 on the window's last line.
+    assert!(row_holds(false, 0, 300, 36));
+    assert!(row_holds(false, 35, 265, 36));
+    assert!(!row_holds(false, 36, 264, 36));
+    assert!(!row_holds(true, 263, 37, 36));
+    assert!(row_holds(true, 264, 36, 36));
+    assert!(row_holds(true, 299, 1, 36));
+    // The content's first line is no title row there, as its last line is none above.
+    assert!(!row_holds(true, 0, 300, 36));
+    assert!(!row_holds(false, 299, 1, 36));
+    // 「不显示」: no row anywhere.
+    assert!(!row_holds(true, 299, 1, 0));
+    assert!(!row_holds(false, 0, 300, 0));
+    // The scroll bar's strip keeps clear of the row at its edge and of the resize border
+    // (6 px) at the other one; without a row, of the border at both.
+    assert_eq!(content_margins(false, 36, 6), (36, 6));
+    assert_eq!(content_margins(true, 36, 6), (6, 36));
+    assert_eq!(content_margins(true, 0, 6), (6, 6));
+}
+
 #[test]
 fn expand_upward_keeps_the_bottom_edge() {
     let r = RECT {
@@ -1078,6 +1238,16 @@ fn expand_upward_keeps_the_bottom_edge() {
     // Rolling back up lands on the same row.
     let expanded = RECT { top: 600, ..r };
     assert_eq!(top_for_height(true, &expanded, 32), 968);
+}
+
+#[test]
+fn a_rolled_clear_row_has_its_plate_under_the_pointer_and_without_a_name() {
+    // GitHub #298: with a name the row is transparent at rest, like the open fence.
+    assert!(!rolled_row_needs_plate(false, "工作文档"));
+    assert!(rolled_row_needs_plate(true, "工作文档"));
+    // Nothing to find it by: the plate stays.
+    assert!(rolled_row_needs_plate(false, ""));
+    assert!(rolled_row_needs_plate(false, "  "));
 }
 
 #[test]
@@ -1671,6 +1841,26 @@ fn rc(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
 
 /// A fence dragged near the middle of the work area snaps to be centred on it, and the centre
 /// guides span the work area; far from the middle it stays where the pointer put it.
+/// A fence dragged over two fences that lie on each other (one opened over the other) joins
+/// only the one in front: the fence whose title row lies covered under the open one's body
+/// is not looked at. A point the front one does not hold reaches the one behind.
+#[test]
+fn a_merge_looks_at_the_front_fence_under_the_pointer_only() {
+    let open_in_front = rc(100, 100, 400, 500);
+    let covered = rc(100, 300, 400, 336);
+    let rects = [open_in_front, covered];
+    // On the front fence's body, where the covered title row is.
+    assert_eq!(front_at(&rects, (200, 310)), Some(0));
+    assert_eq!(front_at(&[covered, open_in_front], (200, 310)), Some(0));
+    // Beside the front fence nothing is in the way of the one behind.
+    assert_eq!(
+        front_at(&[rc(100, 100, 150, 500), covered], (200, 310)),
+        Some(1)
+    );
+    assert_eq!(front_at(&rects, (50, 310)), None);
+    assert_eq!(front_at(&rects, (400, 310)), None);
+}
+
 #[test]
 fn drag_snaps_to_the_work_area_centre_lines() {
     let work = rc(0, 0, 3840, 2064);
@@ -1852,6 +2042,7 @@ fn neighbours<'a>(others: &'a [RECT], work: Option<&'a RECT>, align: bool) -> Ne
         gap: 8,
         dist: 10,
         align,
+        stop: true,
     }
 }
 
@@ -2069,6 +2260,26 @@ fn group_drag_keeps_offsets_and_snaps_its_bounding_box() {
     assert_eq!(r, rc(150, 150, 350, 350));
     assert_eq!(placed, vec![rc(370, 150, 570, 310)]);
     assert!(guides.is_empty());
+    // Without snapping the box stays where the hand put it, and an edge that the hand put
+    // level with another fence's gets its line all the same (GitHub #269, item 3).
+    let level = rc(700, 150, 900, 400);
+    let mut r = rc(150, 150, 350, 350);
+    let (placed, guides) = place_group(&mut r, &start, &[member], &[level], |_| Some(work), None);
+    assert_eq!(r, rc(150, 150, 350, 350));
+    assert_eq!(placed, vec![rc(370, 150, 570, 310)]);
+    assert_eq!(
+        guides,
+        vec![GuideLine {
+            vertical: false,
+            at: 150,
+            from: 150,
+            to: 900,
+        }]
+    );
+    // One pixel off: no line.
+    let mut r = rc(150, 151, 350, 351);
+    let (_, guides) = place_group(&mut r, &start, &[member], &[level], |_| Some(work), None);
+    assert!(guides.is_empty());
     // The box (170..590) ends 10 px short of a gap before the fence at 600: it moves 2 px
     // right as a whole, and its top joins that fence's top.
     let other = rc(600, 0, 800, 400);
@@ -2114,7 +2325,7 @@ fn hover_switches_only_to_another_tab() {
 
 #[test]
 fn hover_switch_waits_less_after_the_first_one() {
-    // The first tab waits the hover delay of 「展开快慢」; the tabs after it the short wait.
+    // The first tab waits the hover delay of 「悬停等待时间」; the tabs after it the short wait.
     assert_eq!(tab_hover_wait_ms(400, false), 400);
     assert_eq!(tab_hover_wait_ms(400, true), TAB_HOVER_NEXT_MS);
     assert_eq!(tab_hover_wait_ms(1000, true), TAB_HOVER_NEXT_MS);
@@ -2124,7 +2335,37 @@ fn hover_switch_waits_less_after_the_first_one() {
 
 /// A 300 x 400 px window at 100 %: 6 px edges, corners that reach 16 px along each edge.
 fn edge(left: i32, top: i32) -> Option<isize> {
-    resize_edge_at((left, top, 300 - left, 400 - top), (300, 400), 6, 6, 16)
+    edge_round(left, top, 0)
+}
+
+/// The same window with corners of `radius` px.
+fn edge_round(left: i32, top: i32, radius: i32) -> Option<isize> {
+    let inside = (left, top, 300 - left, 400 - top);
+    resize_edge_at(inside, (300, 400), 6, 6, 16, (radius, radius))
+}
+
+/// All along the arc of a rounded corner that is seen the diagonal resize answers, also where
+/// a big one lies further inside the window than its straight edges are deep.
+#[test]
+fn a_rounded_corner_resizes_along_its_arc() {
+    for radius in [8i32, 16, 22, 28] {
+        for (x, y) in (0..radius).flat_map(|x| (0..radius).map(move |y| (x, y))) {
+            let from_centre = ((radius - x).pow(2) as f32 + (radius - y).pow(2) as f32).sqrt();
+            if (radius as f32 - 4.0..=radius as f32).contains(&from_centre) {
+                let corners = [(x, y), (300 - x, y), (x, 400 - y), (300 - x, 400 - y)];
+                let codes = corners.map(|(x, y)| edge_round(x, y, radius));
+                let all = [
+                    msg::HTTOPLEFT,
+                    msg::HTTOPRIGHT,
+                    msg::HTBOTTOMLEFT,
+                    msg::HTBOTTOMRIGHT,
+                ];
+                assert_eq!(codes, all.map(Some), "radius {radius}, ({x}, {y})");
+            }
+        }
+        // Inside of it the content begins.
+        assert_eq!(edge_round(radius, radius, radius), None);
+    }
 }
 
 /// The diagonal resize answers along 16 px of both edges of a corner, as a normal window's
@@ -2156,7 +2397,8 @@ fn corners_reach_sixteen_px_along_each_edge() {
 #[test]
 fn corner_beside_a_scrollbar_keeps_the_bars_strip() {
     let at = |left: i32, top: i32| {
-        resize_edge_at((left, top, 300 - left, 400 - top), (300, 400), 6, 3, 16)
+        let inside = (left, top, 300 - left, 400 - top);
+        resize_edge_at(inside, (300, 400), 6, 3, 16, (0, 0))
     };
     assert_eq!(at(295, 390), None);
     assert_eq!(at(298, 390), Some(msg::HTBOTTOMRIGHT));
@@ -2168,11 +2410,11 @@ fn corner_beside_a_scrollbar_keeps_the_bars_strip() {
 /// bottom edge between its corners.
 #[test]
 fn corners_of_a_narrow_window_leave_the_edge_between_them() {
-    let at = |left: i32| resize_edge_at((left, 397, 80 - left, 3), (80, 400), 6, 6, 16);
+    let at = |left: i32| resize_edge_at((left, 397, 80 - left, 3), (80, 400), 6, 6, 16, (0, 0));
     assert_eq!(at(10), Some(msg::HTBOTTOMLEFT));
     assert_eq!(at(40), Some(msg::HTBOTTOM));
     assert_eq!(at(70), Some(msg::HTBOTTOMRIGHT));
-    let tiny = |left: i32| resize_edge_at((left, 397, 30 - left, 3), (30, 400), 6, 6, 16);
+    let tiny = |left: i32| resize_edge_at((left, 397, 30 - left, 3), (30, 400), 6, 6, 16, (0, 0));
     assert_eq!(tiny(15), Some(msg::HTBOTTOM));
 }
 
@@ -2180,12 +2422,17 @@ fn corners_of_a_narrow_window_leave_the_edge_between_them() {
 /// is 5 px (4.5 rounded), where a move used to cut it to 4 and a resize used 5.
 #[test]
 fn snap_gap_is_rounded_at_fractional_scales() {
-    assert_eq!(snap_gap_px(8, 1.0), 8);
-    assert_eq!(snap_gap_px(8, 1.25), 10);
-    assert_eq!(snap_gap_px(3, 1.5), 5);
-    assert_eq!(snap_gap_px(2, 1.25), 3);
-    assert_eq!(snap_gap_px(6, 1.75), 11);
-    assert_eq!(snap_gap_px(0, 1.5), 0);
+    assert_eq!(snap_gap_px(8.0, 1.0), 8);
+    assert_eq!(snap_gap_px(8.0, 1.25), 10);
+    assert_eq!(snap_gap_px(3.0, 1.5), 5);
+    assert_eq!(snap_gap_px(2.0, 1.25), 3);
+    assert_eq!(snap_gap_px(6.0, 1.75), 11);
+    assert_eq!(snap_gap_px(0.0, 1.5), 0);
+    // 「0.5 px」: one screen pixel, where a gap of 1 is two from 150 % on.
+    for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+        assert_eq!(snap_gap_px(0.5, scale), 1);
+    }
+    assert_eq!(snap_gap_px(1.0, 1.5), 2);
 }
 
 /// The lock glyph follows its hover fade, except while the lock has just refused a drag: then
@@ -2378,4 +2625,344 @@ fn a_cancelled_title_drag_takes_the_other_monitors_scale_out_of_the_size() {
         size_after_cancel((300, 260), (450, 390), 0, 144),
         (450, 390)
     );
+}
+
+/// A resize shows the lines of the edges the pointer drags, and of no other edge: also when it
+/// does not snap (GitHub #269, item 3).
+#[test]
+fn a_line_with_a_text_box_is_a_container_whose_rows_know_their_cells() {
+    let rows = ScriptRowView::from_output(
+        "Total | action=t\n:: Name | width=40 :: Hint | action=n input=a%20b fill=true :: ! | action=x :: ok\nNote | action=note input=",
+    );
+    // The line of cells: its container, a cell, the box, the two cells after it.
+    let sources: Vec<_> = rows.iter().map(|r| r.source).collect();
+    assert_eq!(sources, [(0, 0), (1, 0), (1, 0), (1, 1), (1, 2), (2, 0)]);
+    assert!(rows[1].container && rows[1].parent.is_none() && rows[1].key != 0);
+    assert!(rows[2..5].iter().all(|r| r.parent == Some(1)));
+    assert_eq!((rows[2].cells.len(), rows[4].cells.len()), (1, 2));
+    let input = |at: usize| rows[at].input.as_ref().expect("a text box");
+    assert_eq!(
+        (
+            input(3).id.as_deref(),
+            &*input(3).value,
+            &*input(3).placeholder
+        ),
+        (Some("n"), "a b", "Hint")
+    );
+    // One that fills takes the room; the others keep their width.
+    let grow = |at: usize| rows[at].style.as_ref().and_then(|s| s.grow);
+    assert_eq!(
+        (grow(2), grow(3), grow(4)),
+        (Some(0.0), Some(1.0), Some(0.0))
+    );
+    // A box on a line of its own is a row, as a plugin's.
+    assert!(rows[5].parent.is_none() && rows[5].clickable);
+    assert_eq!(
+        (input(5).id.as_deref(), &*input(5).value),
+        (Some("note"), "")
+    );
+    // The box is found again in another output by its action.
+    let target = script_target(0, &rows, 3, 0);
+    let next = ScriptRowView::from_output("new\nnew\n:: Hint | action=n input=c :: Name");
+    assert_eq!(resolve_target(0, &next, &target), Some((3, 0)));
+    assert_eq!(
+        resolve_target(0, &ScriptRowView::from_output("new"), &target),
+        None
+    );
+    let mut rows = rows;
+    ScriptRowView::set_typed(&mut rows, "n", "typed");
+    assert_eq!(rows[3].input.as_ref().map(|i| &*i.value), Some("typed"));
+    assert_eq!(rows[5].input.as_ref().map(|i| &*i.value), Some(""));
+}
+
+#[test]
+fn a_resize_shows_the_guides_of_the_dragged_edges_only() {
+    let other = rc(600, 100, 800, 500);
+    // Top and bottom are both level with the other fence's; the pointer drags the bottom edge.
+    let me = rc(100, 100, 400, 500);
+    let bottom = SizingEdges {
+        bottom: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        edge_guides(&me, &[other], bottom),
+        vec![GuideLine {
+            vertical: false,
+            at: 500,
+            from: 100,
+            to: 800,
+        }]
+    );
+    let right = SizingEdges {
+        right: true,
+        ..Default::default()
+    };
+    assert!(edge_guides(&me, &[other], right).is_empty());
+}
+
+/// A card (a container with an id, a tip, a menu and `hover: "event"`) holding a text with
+/// only a tip, a text with an id of its own, a text box and a plain text; a container without
+/// anything of its own round a text; a top-level row with only a tip.
+fn card_rows() -> Vec<ScriptRowView> {
+    use pecofence_plugin_host::view as host_view;
+    let row = |parent: Option<usize>| ScriptRowView {
+        parent,
+        plugin: true,
+        ..ScriptRowView::default()
+    };
+    let item = host_view::MenuItem {
+        id: "m".into(),
+        title: "M".into(),
+        ..host_view::MenuItem::default()
+    };
+    vec![
+        // 0: the card
+        ScriptRowView {
+            container: true,
+            id: Some("card".into()),
+            clickable: true,
+            tip: Some("the card's tip".into()),
+            menu: vec![item],
+            hover: Some(host_view::Hover {
+                event: true,
+                ..host_view::Hover::default()
+            }),
+            ..row(None)
+        },
+        // 1: a text with only a tip
+        ScriptRowView {
+            tip: Some("the text's tip".into()),
+            ..row(Some(0))
+        },
+        // 2: a text with an id of its own
+        ScriptRowView {
+            id: Some("own".into()),
+            clickable: true,
+            ..row(Some(0))
+        },
+        // 3: a text box (a click opens its editor: it has no id as a row)
+        ScriptRowView {
+            clickable: true,
+            input: Some(host_view::Input {
+                kind: "line".into(),
+                ..host_view::Input::default()
+            }),
+            ..row(Some(0))
+        },
+        // 4: a plain text
+        row(Some(0)),
+        // 5: a container with nothing of its own, 6: a text in it
+        ScriptRowView {
+            container: true,
+            ..row(Some(0))
+        },
+        row(Some(5)),
+        // 7: a top-level row with only a tip
+        ScriptRowView {
+            tip: Some("top".into()),
+            ..row(None)
+        },
+    ]
+}
+
+#[test]
+fn a_row_of_a_container_hands_the_pointer_upward_when_it_has_nothing_of_its_own() {
+    let rows = card_rows();
+    let click = |at: usize| row_up(&rows, at, |r| r.clickable);
+    let tip = |at: usize| row_up(&rows, at, |r| r.tip.is_some());
+    let menu = |at: usize| row_up(&rows, at, |r| !r.menu.is_empty());
+    let tells = |at: usize| row_up(&rows, at, |r| r.hover.as_ref().is_some_and(|h| h.event));
+    let id = |at: usize| row_up(&rows, at, |r| r.id.is_some());
+    // The click, and with it the hover and the pressed plate: the card for the text with only
+    // a tip, the plain text and the text two levels down; a row with an id and a text box for
+    // themselves.
+    assert_eq!([click(1), click(4), click(6), click(0)], [Some(0); 4]);
+    assert_eq!((click(2), click(3)), (Some(2), Some(3)));
+    // The tip: the row's own first, else the card's.
+    assert_eq!((tip(1), tip(2), tip(6)), (Some(1), Some(0), Some(0)));
+    // The menu, `hover: "event"` and a drop's row: the card's from anywhere in it; a drop on
+    // the text box (no id as a row) names the card.
+    let all = [menu(1), menu(2), menu(6), tells(3), tells(6), id(3), id(4)];
+    assert_eq!(all, [Some(0); 7]);
+    assert_eq!(id(2), Some(2));
+    // A top-level row has no container: nothing to hand to.
+    assert_eq!((click(7), tip(7), menu(7)), (None, Some(7), None));
+    assert_eq!(row_up(&rows, 99, |_| true), None);
+}
+
+#[test]
+fn a_view_holds_a_control_with_a_box_a_button_a_slider_an_input_or_a_cards_plate() {
+    use pecofence_plugin_host::view as host_view;
+    let view = |rows: Vec<ScriptRowView>| ScriptView {
+        rows,
+        ..ScriptView::default()
+    };
+    let text = |t: &str| ScriptRowView {
+        text: t.to_string(),
+        ..ScriptRowView::default()
+    };
+    let cell = |c: ScriptCellView| ScriptRowView {
+        cells: vec![c],
+        ..ScriptRowView::default()
+    };
+    let input = |kind: &str| ScriptRowView {
+        input: Some(host_view::Input {
+            kind: kind.to_string(),
+            ..host_view::Input::default()
+        }),
+        ..ScriptRowView::default()
+    };
+    let filled = |color: &str, row: ScriptRowView| ScriptRowView {
+        style: Some(host_view::Style {
+            background: Some(color.to_string()),
+            ..host_view::Style::default()
+        }),
+        ..row
+    };
+    let container = || ScriptRowView {
+        container: true,
+        ..ScriptRowView::default()
+    };
+    // Plain rows, a to-do, text pieces, a clickable cell and a ticked cell of a script: none.
+    let plain = view(vec![
+        text("a row"),
+        ScriptRowView {
+            todo: Some(false),
+            ..text("a to-do")
+        },
+        ScriptRowView {
+            spans: vec![host_view::Span::default()],
+            ..text("")
+        },
+        cell(ScriptCellView {
+            text: "Play".to_string(),
+            clickable: true,
+            checkbox: Some(true),
+            ..ScriptCellView::default()
+        }),
+        // A container without a background, and a note.
+        ScriptRowView {
+            container: true,
+            style: Some(host_view::Style::default()),
+            ..ScriptRowView::default()
+        },
+        input("note"),
+        // A rule line (an empty box with a background) and a text on `transparent`.
+        filled("GrayText", container()),
+        filled("transparent", text("clear")),
+    ]);
+    assert!(!plain.has_controls());
+    assert!(!ScriptView::default().has_controls());
+    // Each of these alone makes the view one with a control.
+    let controls = [
+        input("line"),
+        input("select"),
+        cell(ScriptCellView {
+            slider: Some(0.4),
+            ..ScriptCellView::default()
+        }),
+        cell(ScriptCellView {
+            button: Some(pecofence_render::fence_chrome::ButtonKind::Standard),
+            ..ScriptCellView::default()
+        }),
+        cell(ScriptCellView {
+            control: Some(Control::Checkbox),
+            ..ScriptCellView::default()
+        }),
+        // A chip: a text with a background of its own.
+        filled("SelectedItem", text("a chip")),
+    ];
+    for row in controls {
+        let with = view(vec![text("a row"), row.clone()]);
+        assert!(with.has_controls(), "{row:?}");
+        // A hidden row is not shown: it brings no backing.
+        let hidden = ScriptRowView {
+            hidden: true,
+            ..row
+        };
+        assert!(!view(vec![text("a row"), hidden]).has_controls());
+    }
+    // A plugin's grey text, in each place it can stand; a script's grey is a colour of its own.
+    let grey = Some("gray".to_string());
+    let plugin = |row: ScriptRowView| ScriptRowView {
+        plugin: true,
+        ..row
+    };
+    let colored = |row: ScriptRowView| ScriptRowView {
+        color: grey.clone(),
+        ..row
+    };
+    let piece = host_view::Span {
+        color: Some("Grey".into()),
+        ..host_view::Span::default()
+    };
+    let step = host_view::Step {
+        text: Some("9".into()),
+        color: grey.clone(),
+        ..host_view::Step::default()
+    };
+    let group = host_view::Step {
+        g: Some(vec![step]),
+        ..host_view::Step::default()
+    };
+    let greys = [
+        colored(text("passed")),
+        cell(ScriptCellView {
+            color: grey.clone(),
+            ..ScriptCellView::default()
+        }),
+        ScriptRowView {
+            spans: vec![piece],
+            ..ScriptRowView::default()
+        },
+        ScriptRowView {
+            style: Some(host_view::Style {
+                color: Some("GrayText".into()),
+                ..host_view::Style::default()
+            }),
+            ..text("styled")
+        },
+        ScriptRowView {
+            canvas: Some(std::rc::Rc::new(host_view::Canvas {
+                draw: vec![group],
+                ..host_view::Canvas::default()
+            })),
+            ..ScriptRowView::default()
+        },
+    ];
+    for row in greys {
+        assert!(!view(vec![row.clone()]).has_controls(), "{row:?}");
+        assert!(view(vec![plugin(row.clone())]).has_controls(), "{row:?}");
+    }
+    // A card: a container with a background and a row in it.
+    let inside = ScriptRowView {
+        parent: Some(0),
+        ..text("in the card")
+    };
+    assert!(view(vec![filled("ButtonFace", container()), inside]).has_controls());
+    // A view that shows nothing yet keeps what the view before it had; any other view has
+    // its own.
+    let starting = ScriptView {
+        quiet: true,
+        ..ScriptView::default()
+    };
+    assert!(starting.controls_after(true) && !starting.controls_after(false));
+    assert!(!plain.controls_after(true));
+    assert!(view(vec![input("line")]).controls_after(false));
+}
+
+/// A fence whose draw fails, fails at every frame: the log gets each part and error code
+/// once per fence, and the count goes on.
+#[test]
+fn a_failed_redraw_is_said_once_per_part_and_error_code() {
+    let mut failures = RedrawFailures::default();
+    assert_eq!(failures.note(false, -2003238911), Some(1));
+    for _ in 0..500 {
+        assert_eq!(failures.note(false, -2003238911), None);
+    }
+    // The same error in the content, then another error in the chrome: one line each.
+    assert_eq!(failures.note(true, -2003238911), Some(502));
+    assert_eq!(failures.note(false, -2147467259), Some(503));
+    assert_eq!(failures.note(true, -2003238911), None);
+    assert_eq!(failures.failed, 504);
 }

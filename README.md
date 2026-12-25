@@ -88,6 +88,9 @@ shortcut in Settings.
 
 ![Pressing Ctrl twice opens Peek with its search box; typing "meet" lists Meeting notes.docx from a fence, then two files Everything found on the computer; the down arrow picks one and Enter opens it.](docs/assets/search.gif)
 
+To search one fence only, click it and type: it shows just the icons that match. **Enter** opens
+the selected one, **↓** moves to the icons, and **Esc** shows everything again.
+
 ### The right folder in Open and Save dialogs.
 
 In an Open or Save dialog, switch to File Explorer and back, and the dialog jumps to the folder
@@ -141,7 +144,7 @@ More in the manual: [a set of fences for each virtual desktop](https://pecofence
 | :--- | :--- |
 | **AI + CLI** | `pecofence-cli`: **Configure it in your own words.** Change themes, transparency, icon sizes and global settings, or adjust every fence at once. |
 | **Less sorting** | Rules for file types, extensions, names, wildcards, shortcut targets, time and size. New files find their fence automatically. |
-| **Smart fences** | A fence that shows the live result of a search, such as the downloads of the last 7 days or every file over 1 GB. The files stay where they are. Press Ctrl+F in a folder fence or smart fence to filter it as you type. |
+| **Smart fences** | A fence that shows the live result of a search, such as the downloads of the last 7 days or every file over 1 GB. The files stay where they are. Press Ctrl+F in a fence to filter it as you type. |
 | **A set for each virtual desktop** | Each Windows virtual desktop can have its own fences. Switch desktops, and the fences of that desktop fade in. |
 | **Glass that fits your desktop** | Fluent and Liquid Glass themes, light/dark modes, per-fence colors, opacity and icon tinting. |
 | **Familiar file handling** | File Explorer context menus, drag and drop, copy/paste, multi-select, thumbnails and icon/list/details views. |
@@ -172,7 +175,7 @@ The Microsoft Store edition is signed by Microsoft, updates automatically and ne
 
 - Windows 10 1809 or later (the Microsoft Store edition: 2004 or later), or Windows 11 22H2 or later. Settings needs the Microsoft Edge WebView2 Runtime. Windows 11 includes it; on Windows 10 install it from Microsoft if Settings does not open.
 - The first launch creates four fences in your selected language: Programs, Folders, Files and documents, and Desktop. Windows desktop icons are restored when you exit.
-- Configuration lives in `%APPDATA%\PecoFence\config.json`. Launch with `--portable` to keep it in a `config` folder beside the executable.
+- Configuration lives in `%APPDATA%\PecoFence\config.json`. Launch with `--portable` to keep it in a `config` folder beside the executable. An empty file named `.portable` beside it does the same.
 - The ZIP and the installer are unsigned. If Windows SmartScreen appears on first launch, choose **More info → Run anyway**.
 
 [Portable edition guide](docs/PORTABLE.md) · [Language guide](docs/LOCALIZATION.md) · [Windows installer guide](docs/INSTALLER.md)

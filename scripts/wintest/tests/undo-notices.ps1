@@ -167,7 +167,8 @@ foreach ($i in 1, 2) {
   $was = Lines $Before
   $sub = VdSubmenu 'Other'
   Start-Sleep -Milliseconds 400
-  $picked = MenuPick '^Two' $sub
+  # Task View of Windows Server 2022 has another layout: VdTwo names nothing there.
+  $picked = MenuPick '^(Two|Desktop 2)' $sub
   $n = WaitNotice 4
   ParkMouse
   $left = (FVis 'Other') -eq $false

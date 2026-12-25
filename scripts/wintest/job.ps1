@@ -15,6 +15,29 @@ trap {
 # coming up leave it down for the session (2026-11-28: a held Shift made the next job's Delete a
 # permanent delete and its Ctrl+Z no undo).
 foreach ($vk in 0x10, 0x11, 0x12) { [G]::KeyUp($vk) }
+# Explorer's keyboard holder of the Start menu (StartAndCortanaFocusHoldingTank, a window without a size in
+# the shell's own band): on some boxes Explorer has it from the sign-in on, until the Start menu is opened
+# for the first time (3 of 23 boxes fresh from the image on the morning of 2026-12-15, 3 of 4 in each of
+# two fleets the evening before; none after a restart of six boxes). While it
+# is there, Windows gives it the foreground whenever the window in front goes away (a property sheet or a
+# note's editor closed, a fence deleted, PecoFence quit), Search's hidden window takes it from there, and a
+# fence that asks for the keyboard back is refused: desktop-input-A and owner-tools-A failed on such a box,
+# in whatever job came after the first window that closed. A click on the desktop moves the foreground and
+# leaves the holder (the next closed window brings it back); the Start menu opened and closed once takes
+# the holder away for the session, which is why a box that had run jobs before passed. So that is done
+# here, before the check of the foreground below.
+$holder = [G]::FindWindowW('StartAndCortanaFocusHoldingTank', [NullString]::Value)
+if ($holder -ne [IntPtr]::Zero) {
+  [G]::Press(0x5B)
+  for ($i = 0; $i -lt 50 -and (Fg) -notmatch "^Windows\.UI\.Core\.CoreWindow '(Start|Search)'"; $i++) { Start-Sleep -Milliseconds 100 }
+  $opened = Fg
+  Start-Sleep -Milliseconds 500
+  [G]::Press(0x1B)
+  for ($i = 0; $i -lt 30 -and (Fg) -match '^Windows\.UI\.Core\.CoreWindow'; $i++) { Start-Sleep -Milliseconds 100 }
+  Start-Sleep -Milliseconds 300
+  $left = [G]::FindWindowW('StartAndCortanaFocusHoldingTank', [NullString]::Value) -ne [IntPtr]::Zero
+  Log "the Start menu's keyboard holder was there (Explorer's, from the sign-in until Start is opened once): Start was opened ($opened) and closed with Esc; the holder is $(if ($left) { 'still there' } else { 'gone' }); in front now: $(Fg)"
+}
 # And a window that shows has the foreground. After a job in which Windows showed a notification,
 # PecoFence's quit left the foreground with the notifications' window (Windows.UI.Core.CoreWindow
 # 'New notification', visible to IsWindowVisible and cloaked): every job after stress-fileops
@@ -100,14 +123,14 @@ if ($onEc2 -or (Test-Path -LiteralPath (Join-Path $PfDesk 'EC2 Feedback.url'))) 
       [DeskIcons]::Refresh(); Start-Sleep -Milliseconds 800
     }
     $cx = [int](([DeskIcons]::Spacing() -split ',')[0]); $cy = [int]((([DeskIcons]::Spacing() -split ',')[1] -split ' ')[0])
-    $far = @([DeskIcons]::List() | Where-Object { [int](($_ -split '\|')[1]) -ge $cx })
+    $outOfColumn = @([DeskIcons]::List() | Where-Object { [int](($_ -split '\|')[1]) -ge $cx })
     # And a first column with an empty cell in it (2026-12-08: on ec2-9 the Recycle Bin stood at the
     # column's foot, on ec2-2 the column began one cell down, and offer-rectangle's case I, which
     # draws below the lowest of Windows' icons, failed there and passed on the image's layout).
     $ys = @([DeskIcons]::List() | ForEach-Object { [int](($_ -split '\|')[2]) } | Sort-Object)
     $gap = $false
     for ($i = 0; $i -lt $ys.Count; $i++) { if ($ys[$i] - $(if ($i) { $ys[$i - 1] } else { -$cy / 2 }) -gt $cy * 1.5) { $gap = $true } }
-    if (($far.Count -or $gap) -and -not ([DeskIcons]::Flags() -band 1)) {
+    if (($outOfColumn.Count -or $gap) -and -not ([DeskIcons]::Flags() -band 1)) {
       Log "desktop: Windows' icons an earlier job left out of the first column or with an empty cell between them are packed again: $(([DeskIcons]::List() | ForEach-Object { ($_ -split '\|')[3] + ' ' + ($_ -split '\|')[1] + ',' + ($_ -split '\|')[2] }) -join '; ')"
       [DeskIcons]::SetFlags(1, 1) | Out-Null; Start-Sleep -Milliseconds 700
       [DeskIcons]::SetFlags(1, 0) | Out-Null; Start-Sleep -Milliseconds 300

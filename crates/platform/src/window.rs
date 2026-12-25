@@ -6,6 +6,9 @@
 
 use crate::bindings::*;
 use crate::wide::to_wide;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
 use windows_core::{Error, PCWSTR, Result};
 
 /// Per-window message handler. Return `Some(result)` to handle the message, `None` to fall
@@ -95,6 +98,22 @@ pub struct WindowClass {
 }
 
 impl WindowClass {
+    /// A plain class for several windows of this thread: registered with the first of them, gone
+    /// with the last.
+    pub fn shared(name: &'static str) -> Result<Rc<Self>> {
+        thread_local! {
+            static SHARED: RefCell<HashMap<&'static str, Weak<WindowClass>>> = RefCell::default();
+        }
+        SHARED.with_borrow_mut(|all| {
+            if let Some(class) = all.get(name).and_then(Weak::upgrade) {
+                return Ok(class);
+            }
+            let class = Rc::new(Self::register(name, ClassOptions::default())?);
+            all.insert(name, Rc::downgrade(&class));
+            Ok(class)
+        })
+    }
+
     pub fn register(name: &str, options: ClassOptions) -> Result<Self> {
         let name = to_wide(name);
         let mut style = 0u32;
@@ -621,6 +640,15 @@ pub fn post_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) {
     unsafe {
         let _ = PostMessageW(Some(hwnd), msg, WPARAM(wparam), LPARAM(lparam));
     }
+}
+
+/// Lets a program without administrator rights post `msg` to `hwnd`, a window of this process,
+/// when this process has them: Windows holds such messages back otherwise.
+pub fn allow_message(hwnd: HWND, msg: u32) {
+    windows_core::link!("user32.dll" "system" fn ChangeWindowMessageFilterEx(hwnd: HWND, message: u32, action: u32, status: *mut core::ffi::c_void) -> windows_core::BOOL);
+    const MSGFLT_ALLOW: u32 = 1;
+    // SAFETY: plain FFI call; no status is asked for.
+    let _ = unsafe { ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, std::ptr::null_mut()) };
 }
 
 /// The owner handed to the shell for one open (`ShellExecuteEx`'s `hwnd`): a hidden window
@@ -1514,8 +1542,20 @@ pub fn window_rect(hwnd: HWND) -> RECT {
     rect
 }
 
-/// Moves/resizes any window without activating it or changing its z-order.
+/// The window gets another place and another size: Windows takes the two over one after the other.
+pub fn place_and_size_change(hwnd: HWND, x: i32, y: i32, size: (i32, i32)) -> bool {
+    let r = window_rect(hwnd);
+    (x, y) != (r.left, r.top) && size != (r.right - r.left, r.bottom - r.top)
+}
+
+/// Moves/resizes any window without activating it or changing its z-order. A new place with a
+/// new size keeps clear of the next refresh (`dwm::clear_of_refresh`): both are on screen in
+/// one picture.
 pub fn set_window_bounds(hwnd: HWND, x: i32, y: i32, width: i32, height: i32) -> Result<()> {
+    if place_and_size_change(hwnd, x, y, (width, height)) {
+        crate::dwm::late_change();
+        crate::dwm::clear_of_refresh(1);
+    }
     // SAFETY: plain FFI call on a caller-supplied HWND.
     unsafe {
         SetWindowPos(
@@ -1541,9 +1581,10 @@ pub struct WindowPos {
 }
 
 /// Moves/resizes several top-level windows of this thread in one step (`DeferWindowPos`):
-/// Windows applies every position before any of the windows hears of its own, so no composed
-/// frame shows one of them at its new place beside another at its old one. Activation and
-/// z-order stay. One `SetWindowPos` per window when the batch cannot be built.
+/// Windows applies every position before any of the windows hears of its own. No composed frame
+/// shows one of them at its new place beside another at its old one when the caller keeps clear
+/// of the next refresh (`dwm::clear_of_refresh`). Activation and z-order stay. One
+/// `SetWindowPos` per window when the batch cannot be built.
 pub fn set_window_positions(positions: &[WindowPos]) {
     let flags = |p: &WindowPos| {
         let keep = swp::NOACTIVATE | swp::NOZORDER | swp::NOOWNERZORDER;
@@ -1581,6 +1622,30 @@ pub fn set_window_positions(positions: &[WindowPos]) {
             let (w, h) = p.size.unwrap_or_default();
             let _ = SetWindowPos(p.hwnd, None, p.x, p.y, w, h, flags(p));
         }
+    }
+}
+
+/// Presses the primary (or secondary) button once more where the pointer is: a window that took a
+/// press and has turned click-through since hands it on to the one below. From the first press
+/// to the last release Windows sends everything to the window that took the press, so this one
+/// is let go before the button goes down again; the user's release then follows the new press.
+/// A release that is over already comes with it.
+pub fn press_again(secondary: bool) {
+    // Windows swaps the buttons of a simulated press as it does those of a real one.
+    let right = secondary != crate::rawinput::buttons_swapped();
+    let (vk, down, up) = if right {
+        (VK_RBUTTON, 0x08, 0x10)
+    } else {
+        (VK_LBUTTON, 0x02, 0x04)
+    };
+    let steps = if key_down_async(vk as u32) {
+        [up, down]
+    } else {
+        [down, up]
+    };
+    for step in steps {
+        // SAFETY: plain FFI call.
+        unsafe { mouse_event(step, 0, 0, 0, 0) }
     }
 }
 
@@ -1757,8 +1822,13 @@ pub fn pointer_history(now: POINT) -> (Vec<(u32, POINT)>, (i32, i32)) {
 
 /// The time the pointer's reports carry (`GetTickCount`), now.
 pub fn tick_count() -> u32 {
+    uptime_ms() as u32
+}
+
+/// Monotonic Windows clock shared by the CLI and app processes.
+pub fn uptime_ms() -> u64 {
     // SAFETY: no arguments.
-    unsafe { GetTickCount64() as u32 }
+    unsafe { GetTickCount64() }
 }
 
 /// Sets the pointer to where it is. Nothing moves; Windows takes it as mouse input and looks
@@ -1842,10 +1912,8 @@ pub fn pump_while(more: impl Fn() -> bool, limit: std::time::Duration) {
     }
 }
 
-/// Destroys the calling thread's top-level windows whose class name begins with `prefix`
-/// (their child windows go with them); how many went. What Windows keeps for a window goes
-/// with it: its hotkeys, timers, raw input and notifications.
-pub fn destroy_thread_windows(prefix: &str) -> usize {
+/// The calling thread's top-level windows, hidden ones too.
+pub fn thread_windows() -> Vec<HWND> {
     windows_core::link!("user32.dll" "system" fn EnumThreadWindows(thread: u32, each: WNDENUMPROC, lparam: LPARAM) -> windows_core::BOOL);
     unsafe extern "system" fn each(hwnd: HWND, list: LPARAM) -> windows_core::BOOL {
         // SAFETY: `list` is the Vec of the call below, which outlives the enumeration.
@@ -1861,8 +1929,18 @@ pub fn destroy_thread_windows(prefix: &str) -> usize {
             LPARAM(&mut all as *mut Vec<HWND> as isize),
         );
     }
-    all.into_iter()
+    all
+}
+
+/// Destroys the calling thread's top-level windows whose class name begins with `prefix`
+/// (their child windows go with them); how many went. What Windows keeps for a window goes
+/// with it: its hotkeys, timers, raw input and notifications. Without `cloaked`, the ones that
+/// were taken off the screen by a cloak stay.
+pub fn destroy_thread_windows(prefix: &str, cloaked: bool) -> usize {
+    thread_windows()
+        .into_iter()
         .filter(|&hwnd| crate::desktop::class_name(hwnd).starts_with(prefix))
+        .filter(|&hwnd| cloaked || !crate::desktop::is_cloaked(hwnd))
         // SAFETY: a window of this thread; one that went with its owner a moment ago is
         // refused by Windows.
         .filter(|&hwnd| unsafe { DestroyWindow(hwnd) }.as_bool())
@@ -1918,6 +1996,12 @@ thread_local! {
     static MESSAGE_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+/// Whether the thread's processor time is read before a message, for `cpu_ms` of the line
+/// "slow message": before the outermost one, and before no raw input message (`wndproc`).
+fn times_cpu(depth: u32, msg: u32) -> bool {
+    depth == 0 && msg != crate::msg::WM_INPUT
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY: GWLP_USERDATA holds either null or a `Box<State>` we installed. The handler is
     // an `Rc<dyn Fn>` cloned before the call, so re-entrant messages (and even destruction of
@@ -1940,7 +2024,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         const WM_ENTERIDLE: u32 = 0x0121;
         const MSGF_MENU: usize = 2;
         if msg == WM_ENTERIDLE && wparam.0 == MSGF_MENU {
-            crate::tray::menu_idle();
+            crate::tray::menu_idle(HWND(lparam.0 as *mut core::ffi::c_void));
         }
         // A submenu of the open popup menu opens: one whose rows come from the shell helper
         // is filled now. No menu extension of another program is in this process to pass a
@@ -1965,7 +2049,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // The thread's own processor time over the message: far less than the time that
             // passed says it waited (for the processor, a disk, a lock, another process)
             // and did not work. Windows counts it in steps of its clock (up to 16 ms).
-            let cpu_before = (depth == 0).then(crate::busy::own_thread_cpu).flatten();
+            // Not around a raw input message: Windows 10 and Server 2022 send one for every
+            // report of the mouse, up to thousands a second, and each read is a system call.
+            let cpu_before = times_cpu(depth, msg)
+                .then(crate::busy::own_thread_cpu)
+                .flatten();
             handled = handler(hwnd, msg, wparam.0, lparam.0);
             MESSAGE_DEPTH.with(|d| d.set(depth));
             let spent = started.elapsed();
@@ -2022,6 +2110,20 @@ pub fn create_click_through(class: &WindowClass, title: &str) -> Result<Window> 
 #[cfg(test)]
 mod frame_tests {
     use super::*;
+
+    #[test]
+    fn the_processor_time_is_read_for_the_outermost_message_but_no_raw_input() {
+        // A timer, a mouse move over a fence, a command: read.
+        assert!(times_cpu(0, crate::msg::WM_TIMER));
+        assert!(times_cpu(0, crate::msg::WM_MOUSEMOVE));
+        assert!(times_cpu(0, crate::msg::WM_APP + 1));
+        // A message handled inside another one: its time is the outer one's.
+        assert!(!times_cpu(1, crate::msg::WM_TIMER));
+        // Raw input (0x00FF): one per report of the mouse on Windows 10 and Server 2022.
+        assert_eq!(crate::msg::WM_INPUT, 0x00FF);
+        assert!(!times_cpu(0, crate::msg::WM_INPUT));
+        assert!(!times_cpu(1, crate::msg::WM_INPUT));
+    }
 
     #[test]
     fn what_ends_the_wait_for_a_menu_that_is_being_built() {

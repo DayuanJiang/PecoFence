@@ -1,6 +1,6 @@
 //! Fence geometry normalization between physical pixels and per-monitor DIPs (plan §7.4).
 
-use crate::model::{Anchor, Fence, FenceId, NormGeometry};
+use crate::model::{Anchor, Fence, FenceId, HorizontalAnchor, NormGeometry};
 
 pub const MIN_W_DIP: f32 = 64.0;
 pub const MIN_H_DIP: f32 = 36.0;
@@ -74,6 +74,22 @@ pub fn monitor_model(id: &str) -> Option<&str> {
         .filter(|m| !m.is_empty())
 }
 
+/// A connected screen as Windows names it now: GDI name, monitor rectangle (left, top, right,
+/// bottom) and DPI.
+pub type Screen = (String, (i32, i32, i32, i32), u32);
+
+/// Whether `known`, the monitors the fences are laid out for, are the screens connected
+/// `now`: the same GDI names at the same places, resolutions and scales. A work area alone may
+/// differ (the taskbar). False from a display change until the fences are placed for it.
+pub fn same_screens(known: &[WorkArea], now: &[Screen]) -> bool {
+    known.len() == now.len()
+        && known.iter().all(|k| {
+            let rect = (k.mon_left, k.mon_top, k.mon_right, k.mon_bottom);
+            let same = |(name, r, dpi): &Screen| *name == k.gdi_name && *r == rect && *dpi == k.dpi;
+            now.iter().any(same)
+        })
+}
+
 /// A window rectangle in physical (virtual-screen) pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PxRect {
@@ -131,6 +147,11 @@ fn pick_anchor(x: f32, y: f32, w: f32, h: f32, work_w: f32, work_h: f32, edge: f
         (0, 2) => Anchor::HCenterBottom,
         _ => Anchor::Center,
     }
+}
+
+/// The side edge a rolled-up row as wide as its title keeps at `rect` ([`Anchor::horizontal`]).
+pub fn horizontal_anchor(rect: PxRect, work: &WorkArea) -> HorizontalAnchor {
+    normalize(rect, work).anchor.horizontal()
 }
 
 /// Converts a physical rectangle on `work` into monitor-relative DIPs.
@@ -385,6 +406,44 @@ mod tests {
             mon_right: w,
             mon_bottom: h,
         }
+    }
+
+    /// GitHub #340: a remote tool takes a 2560 x 1440 screen at 125 % to 1920 x 1080 at 100 %.
+    /// Until the fences are placed for it, the monitors the layout knows are not the screens
+    /// there are; a taskbar that hides itself leaves them the same.
+    #[test]
+    fn the_known_monitors_are_the_screens_until_a_mode_changes() {
+        const NAME: &str = r"\\.\DISPLAY1";
+        let mut local = work(120, 2560, 1390);
+        local.gdi_name = NAME.into();
+        local.mon_bottom = 1440;
+        let screen = |w: i32, h: i32, dpi: u32| (NAME.to_string(), (0, 0, w, h), dpi);
+        assert!(same_screens(
+            std::slice::from_ref(&local),
+            &[screen(2560, 1440, 120)]
+        ));
+        let mut taskbar_hidden = local.clone();
+        taskbar_hidden.bottom = 1440;
+        assert!(same_screens(&[taskbar_hidden], &[screen(2560, 1440, 120)]));
+        // Another resolution and scale, the scale alone, the resolution alone.
+        for now in [
+            screen(1920, 1080, 96),
+            screen(2560, 1440, 96),
+            screen(1920, 1080, 120),
+        ] {
+            assert!(!same_screens(std::slice::from_ref(&local), &[now]));
+        }
+        // A second screen came, the screen has another name, no screen at all.
+        let second = (r"\\.\DISPLAY2".to_string(), (2560, 0, 4480, 1080), 96);
+        assert!(!same_screens(
+            std::slice::from_ref(&local),
+            &[screen(2560, 1440, 120), second.clone()]
+        ));
+        assert!(!same_screens(
+            std::slice::from_ref(&local),
+            &[(second.0, (0, 0, 2560, 1440), 120)]
+        ));
+        assert!(!same_screens(&[local], &[]));
     }
 
     #[test]
@@ -687,5 +746,88 @@ mod tests {
         );
         let after: Vec<NormGeometry> = fences.iter().map(|f| f.geometry.clone()).collect();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn horizontal_anchor_matches_normalize_and_is_preserved_when_compacted() {
+        let wa = work(144, 3840, 2088);
+        // Right-anchored (issue #344 `work` and `game` examples).
+        let work_rect = PxRect {
+            left: 3280,
+            top: 12,
+            right: 3828,
+            bottom: 524,
+        };
+        assert_eq!(
+            normalize(work_rect, &wa).anchor.horizontal(),
+            HorizontalAnchor::Right
+        );
+        assert_eq!(horizontal_anchor(work_rect, &wa), HorizontalAnchor::Right);
+        let work_compact = PxRect {
+            left: 3828 - 282,
+            top: 12,
+            right: 3828,
+            bottom: 66,
+        };
+        assert_eq!(
+            horizontal_anchor(work_compact, &wa),
+            HorizontalAnchor::Right
+        );
+
+        let game_rect = PxRect {
+            left: 2744,
+            top: 1288,
+            right: 3840,
+            bottom: 2088,
+        };
+        assert_eq!(
+            normalize(game_rect, &wa).anchor.horizontal(),
+            HorizontalAnchor::Right
+        );
+        let game_compact = PxRect {
+            left: 3840 - 342,
+            top: 2034,
+            right: 3840,
+            bottom: 2088,
+        };
+        assert_eq!(
+            horizontal_anchor(game_compact, &wa),
+            HorizontalAnchor::Right
+        );
+
+        // Left-anchored.
+        let left_rect = PxRect {
+            left: 12,
+            top: 12,
+            right: 560,
+            bottom: 524,
+        };
+        assert_eq!(horizontal_anchor(left_rect, &wa), HorizontalAnchor::Left);
+        let left_compact = PxRect {
+            left: 12,
+            top: 12,
+            right: 12 + 282,
+            bottom: 66,
+        };
+        assert_eq!(horizontal_anchor(left_compact, &wa), HorizontalAnchor::Left);
+
+        // In the middle: the left edge, open and as a row.
+        let center_rect = PxRect {
+            left: 1420,
+            top: 12,
+            right: 2420,
+            bottom: 524,
+        };
+        assert_eq!(horizontal_anchor(center_rect, &wa), HorizontalAnchor::Left);
+        let center_compact = PxRect {
+            left: 1420,
+            top: 12,
+            right: 1420 + 282,
+            bottom: 66,
+        };
+        assert_eq!(
+            horizontal_anchor(center_compact, &wa),
+            HorizontalAnchor::Left
+        );
     }
 }

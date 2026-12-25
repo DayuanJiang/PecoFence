@@ -36,6 +36,7 @@ const KEY_MESSAGES: &[&str] = &[
     "fence DPI changed",
     "fence WM_DPICHANGED",
     "fence rect saved",
+    "fence rect not saved",
     "fences covered",
     "fence hidden/minimized",
     "fence minimized by another program",
@@ -43,6 +44,8 @@ const KEY_MESSAGES: &[&str] = &[
     "quitting",
     "work area changed",
     "icon host changed",
+    // Logged when what the backdrop is built from changes, not at every new picture.
+    "wallpaper read",
     "show desktop",
     "fences visibility toggled",
     "double-click on empty desktop",
@@ -58,6 +61,18 @@ const KEY_MESSAGES: &[&str] = &[
     "session ending",
     "UI thread",
 ];
+/// Key messages a run writes once, near its start, that say what the PC has: the menu
+/// extensions of other programs that the shell helper loaded, and whether Windows' part of the
+/// item menus is off. The newest key lines alone always pushed them out of a long run's excerpt
+/// (feedback #352: "the menu has no entry of IP-guard", and nothing in the log named a module),
+/// so they are kept first, within [`ONCE_BYTES`].
+const ONCE_MESSAGES: &[&str] = &[
+    "shell extension loaded",
+    "shell helper ready",
+    "item menu: without the Windows part",
+];
+/// Room for the lines of [`ONCE_MESSAGES`] in a left-out stretch: about fourteen lines.
+const ONCE_BYTES: usize = 2 * 1024;
 /// The feedback service refuses a system fact longer than this (UTF-16 units).
 const FACT_MAX: usize = 200;
 
@@ -248,6 +263,23 @@ fn tail(text: &str, max: usize) -> &str {
     cut.find('\n').map(|i| &cut[i + 1..]).unwrap_or(cut)
 }
 
+/// How much of the watchdog's log a report carries.
+const WATCHDOG_BYTES: usize = 2048;
+
+/// The watchdog's log for a report: its last lines under a heading; nothing without a log.
+/// It tells what PecoFence's own log cannot: what happened after a run was gone (its exit
+/// code, started again or why not, the desktop icons). The watchdog writes fixed words and
+/// numbers only.
+fn watchdog_lines(log: Option<&str>) -> String {
+    match log.map(str::trim_end).filter(|log| !log.is_empty()) {
+        Some(log) => format!(
+            "--- the watchdog's last lines ---\n{}\n",
+            tail(log, WATCHDOG_BYTES)
+        ),
+        None => String::new(),
+    }
+}
+
 /// The first whole lines of `text` within `max` bytes.
 fn head(text: &str, max: usize) -> &str {
     if text.len() <= max {
@@ -268,12 +300,19 @@ fn is_key_line(line: &str) -> bool {
         return true;
     }
     let message = line.split_once(": ").map_or("", |(_, m)| m);
-    KEY_MESSAGES.iter().any(|k| message.starts_with(k))
+    KEY_MESSAGES.iter().any(|k| message.starts_with(k)) || is_once_line(line)
+}
+
+/// Whether a shareable log line is one of [`ONCE_MESSAGES`].
+fn is_once_line(line: &str) -> bool {
+    let message = line.split_once(": ").map_or("", |(_, m)| m);
+    ONCE_MESSAGES.iter().any(|k| message.starts_with(k))
 }
 
 /// The lines of `stretch` an excerpt keeps ([`is_key_line`]), each with the lines that go on
-/// from it (a crash's stack, a repeat count), within `max` bytes: the newest when they do not
-/// all fit. Returns them and how many lines they are.
+/// from it (a crash's stack, a repeat count), within `max` bytes: when they do not all fit, the
+/// lines a run writes once ([`ONCE_MESSAGES`], the oldest first) and then the newest of the
+/// others. Returns them and how many lines they are.
 fn key_lines(stretch: &str, max: usize) -> (String, usize) {
     let mut records: Vec<String> = Vec::new();
     let mut keeping = false;
@@ -291,17 +330,28 @@ fn key_lines(stretch: &str, max: usize) -> (String, usize) {
             records.push(line.to_string());
         }
     }
-    let mut kept = Vec::new();
+    let mut keep = vec![false; records.len()];
     let mut bytes = 0;
-    for record in records.into_iter().rev() {
+    for (i, record) in records.iter().enumerate() {
+        if is_once_line(record) && bytes + record.len() <= ONCE_BYTES.min(max) {
+            bytes += record.len();
+            keep[i] = true;
+        }
+    }
+    for (i, record) in records.iter().enumerate().rev() {
+        if keep[i] {
+            continue;
+        }
         if bytes + record.len() > max {
             break;
         }
         bytes += record.len();
-        kept.push(record);
+        keep[i] = true;
     }
-    kept.reverse();
-    let text = kept.concat();
+    let text: String = (records.iter().zip(&keep))
+        .filter(|(_, keep)| **keep)
+        .map(|(record, _)| record.as_str())
+        .collect();
     let lines = text.lines().count();
     (text, lines)
 }
@@ -380,6 +430,56 @@ fn fact(text: String) -> String {
     }
     cut.push('…');
     cut
+}
+
+/// What starts PecoFence at sign-in, in a report's `startup` fact: the Run entry and Windows'
+/// own switch for it (`pecofence_platform::autostart::ProductEntry`).
+fn autostart_words(entry: pecofence_platform::autostart::ProductEntry) -> String {
+    let run = match entry.this_copy {
+        None => "none",
+        Some(true) => "this copy",
+        Some(false) => "another copy",
+    };
+    let windows = match entry.windows_on {
+        None => "not set",
+        Some(true) => "on",
+        Some(false) => "off",
+    };
+    format!(", Run entry {run}, Windows' switch {windows}")
+}
+
+/// What starts the Store edition at sign-in, in a report's `startup` fact: the state Windows
+/// keeps for the package's startup task, and with a policy state Windows' two values behind it
+/// (`pecofence_platform::store::StartupPolicy`).
+fn store_startup_words(
+    state: pecofence_platform::store::StartupState,
+    policy: pecofence_platform::store::StartupPolicy,
+) -> String {
+    use pecofence_platform::store::StartupState;
+    match state {
+        StartupState::DisabledByPolicy | StartupState::EnabledByPolicy => {
+            format!(", startup task {state:?} ({})", policy.words())
+        }
+        _ => format!(", startup task {state:?}"),
+    }
+}
+
+/// One line on what starts the installer or ZIP edition at sign-in: at the start, and after
+/// 「随 Windows 启动」 was switched (`switched`). Feedback #355 said that PecoFence does not
+/// start with Windows although the setting is on, and neither the log nor the report's facts
+/// had anything but the setting.
+pub(super) fn log_autostart(wanted: bool, switched: bool) {
+    if pecofence_platform::process::is_packaged() {
+        return;
+    }
+    let entry = pecofence_platform::autostart::product_entry();
+    tracing::info!(
+        setting_on = wanted,
+        switched,
+        this_copy = ?entry.this_copy,
+        windows_on = ?entry.windows_on,
+        "autostart: the Run entry (this_copy: None there is none, false it starts another copy) and Windows' own switch for it (windows_on: None no record, false switched off in Windows' Startup apps, where the entry is then passed by at sign-in)"
+    );
 }
 
 fn on_off(on: bool) -> &'static str {
@@ -646,6 +746,25 @@ impl App {
             mem.private_working_set as f64 / MB,
             mem.private_commit as f64 / MB,
         );
+        // 全透明 fences: one that "does not look transparent" is one the pointer is over.
+        let clear: Vec<&pecofence_core::AppearanceOverride> = (self.state.fences().iter())
+            .filter_map(|f| f.appearance.as_ref())
+            .filter(|a| a.opacity.is_some_and(|o| o <= 0.0))
+            .collect();
+        // Windows itself: its build, where it sends the wheel (to the window with the keyboard,
+        // a fence scrolls only after a click), and a Desktop folder labelled low, at which
+        // Windows asks or refuses at every open. (The service takes twelve facts: no new one.)
+        let mut windows_facts = format!(
+            "build {}, wheel to {}",
+            pecofence_platform::desktop::os_build(),
+            sysparams::wheel_goes_to()
+        );
+        if super::DESKTOP_LABEL
+            .get()
+            .is_some_and(|label| *label == "low")
+        {
+            windows_facts.push_str(", Desktop folder's integrity label low");
+        }
         // The settings that change how the fences sit on the desktop.
         let behavior = format!(
             "showDesktop {:?}, zorder {:?}, hideIcons {}, quickHide {}, peek {} (dim {}, {}, active {}), windowsDesktop hotkey {}, autostart {}, iconSize {}",
@@ -655,7 +774,12 @@ impl App {
             on_off(settings.quick_hide.enabled),
             on_off(settings.peek.enabled),
             on_off(settings.peek.dim),
-            settings.peek.chosen_hotkey(),
+            // 「双击 Ctrl」 chosen: no combination is registered, the fact says which it is.
+            if settings.peek.double_ctrl {
+                "double Ctrl".to_string()
+            } else {
+                settings.peek.chosen_hotkey().to_string()
+            },
             self.peek_hotkey
                 .map_or_else(|| "none".to_string(), |h| h.to_string()),
             settings
@@ -707,6 +831,19 @@ impl App {
             std::env::current_exe().map_or("?".to_string(), |exe| drive_of(&exe)),
             drive_of(&self.state.config_path()),
         );
+        // What starts it at sign-in besides the setting (the Store edition's is Windows' own).
+        if !pecofence_platform::process::is_packaged() {
+            startup.push_str(&autostart_words(
+                pecofence_platform::autostart::product_entry(),
+            ));
+        } else if let Some(state) = self.store_startup_state {
+            // The Store edition: Windows' switch for the package, and for a policy state the
+            // two values of Windows that give it (forum linux.do 3135080 #37).
+            startup.push_str(&store_startup_words(
+                state,
+                pecofence_platform::store::startup_policy(),
+            ));
+        }
         // Files the start could not use, by their OS error (the log may be unreadable too).
         for (what, _, error) in &self.state.load_failures {
             let reason = match error {
@@ -746,14 +883,16 @@ impl App {
         // The service takes 12 facts at most: this is the 12th.
         let system = serde_json::json!({
             "app": format!("PecoFence {} ({install})", env!("CARGO_PKG_VERSION")),
-            "windows": format!("build {}", pecofence_platform::desktop::os_build()),
+            "windows": fact(windows_facts),
             "displays": fact(displays.join(", ")),
             "settings": fact(behavior),
             "state": fact(windows),
             "startup": fact(startup),
             "language": pecofence_core::i18n::language().tag(),
+            // With 自动隐藏滚动条 (设置 › 外观; off as installed: the bar of a fence that scrolls
+            // always shows). It stands here because the settings line is at its 200 characters.
             "theme": format!(
-                "{}{}, {}",
+                "{}{}, {}, hideScrollbar {}, {}{}",
                 if self.ctx.theme.borrow().liquid_glass { "LiquidGlass" } else { "Fluent" },
                 match (settings.custom_theme.as_deref(), &self.custom_theme_error) {
                     (None, _) => String::new(),
@@ -764,12 +903,22 @@ impl App {
                         ready => format!(" ({ready})"),
                     },
                 },
-                if self.theme_mode == ThemeMode::Dark { "dark" } else { "light" }
+                if self.theme_mode == ThemeMode::Dark { "dark" } else { "light" },
+                on_off(settings.roll_up.hide_inactive_scrollbar),
+                // The backdrop's brightness beside the desktop's own (feedback #313), and the
+                // redraws that failed, when any did.
+                super::visuals::backdrop_check_words(),
+                match self.fences.values().map(|w| w.redraws_failed()).sum::<u32>() {
+                    0 => String::new(),
+                    failed => format!(", {failed} redraws failed"),
+                },
             ),
             "workspace": format!(
-                "{} fences, {} items",
+                "{} fences, {} items, {} fully transparent ({} keep clear under the pointer)",
                 self.state.fences().len(),
-                self.state.workspace_item_count()
+                self.state.workspace_item_count(),
+                clear.len(),
+                clear.iter().filter(|a| a.transparent_on_hover).count(),
             ),
             "memory": memory,
             "gpu": fact(self.ctx.stack.adapter().unwrap_or_else(|| "unknown".to_string())),
@@ -789,12 +938,29 @@ impl App {
             .read_share_log(pecofence_core::brand::SHARE_LOG)
             // The report still says why it has no log.
             .unwrap_or_else(|e| format!("--- the log could not be read: {e} ---\n"));
+        let watchdog = watchdog_lines(
+            self.share_log(pecofence_core::brand::WATCHDOG_LOG)
+                .as_deref(),
+        );
+        // This run's log went on in a new file: the previous one is this run's too, and the
+        // newest lines come first in the room.
+        let continued = current.starts_with(pecofence_core::log_file::CONTINUED);
         let log = report_log(
             previous.as_deref(),
-            previous_run,
+            previous_run.filter(|_| !continued),
             &current,
-            log_budget(message_bytes),
+            log_budget(message_bytes).saturating_sub(watchdog.len()),
         );
+        let log = if continued {
+            log.replacen(
+                "--- previous run ---\n",
+                "--- this run, before its log went on in a new file ---\n",
+                1,
+            )
+        } else {
+            log
+        };
+        let log = format!("{watchdog}{log}");
         let url = pecofence_core::brand::var("PECOFENCE_FEEDBACK_URL")
             .ok()
             .filter(|u| u.starts_with("https://") || u.starts_with("http://127.0.0.1:"))
@@ -1008,6 +1174,49 @@ mod tests {
         assert_eq!(words(&odd), (Some("exception"), None, "shell_menu"));
     }
 
+    /// Feedback #355: the report's facts say what starts PecoFence at sign-in, not only that
+    /// the setting is on.
+    #[test]
+    fn the_startup_fact_names_the_store_task_and_the_values_behind_a_policy_state() {
+        use pecofence_platform::store::{StartupPolicy, StartupState};
+        let policy = |enable, support| StartupPolicy { enable, support };
+        assert_eq!(
+            store_startup_words(StartupState::Enabled, policy(Some(2), Some(1))),
+            ", startup task Enabled"
+        );
+        assert_eq!(
+            store_startup_words(StartupState::DisabledByPolicy, policy(Some(0), Some(1))),
+            ", startup task DisabledByPolicy (enable 0, support 1)"
+        );
+        assert_eq!(
+            store_startup_words(StartupState::DisabledByPolicy, policy(Some(2), None)),
+            ", startup task DisabledByPolicy (enable 2, support none)"
+        );
+    }
+
+    #[test]
+    fn the_startup_fact_names_the_run_entry_and_windows_switch() {
+        use pecofence_platform::autostart::ProductEntry;
+        let words = |this_copy, windows_on| {
+            autostart_words(ProductEntry {
+                this_copy,
+                windows_on,
+            })
+        };
+        assert_eq!(
+            words(Some(true), Some(false)),
+            ", Run entry this copy, Windows' switch off"
+        );
+        assert_eq!(
+            words(Some(false), Some(true)),
+            ", Run entry another copy, Windows' switch on"
+        );
+        let longest = words(None, None);
+        assert_eq!(longest, ", Run entry none, Windows' switch not set");
+        // The fact before it is about 125 characters on an ordinary PC: both fit the limit.
+        assert!(longest.len() <= 50 && words(Some(false), None).len() <= 50);
+    }
+
     #[test]
     fn tails_start_on_a_whole_line() {
         let log = "first line\nsecond line\nthird\n";
@@ -1169,6 +1378,55 @@ mod tests {
         assert_eq!(at(last_kept) + 1, at(tail_first));
     }
 
+    /// Feedback #352: a run of eight hours, and the report said that the menu has no entry of
+    /// one program. The lines that name the menu extensions the helper loaded are written two
+    /// seconds after the start; the excerpt's head was full of a first run's own lines and the
+    /// newest key lines filled the room of the stretch left out.
+    #[test]
+    fn the_lines_a_run_writes_once_stay_in_a_long_runs_excerpt() {
+        let mut log: String = (0..120)
+            .map(|i| line(i, "INFO", "desktop item routed reason=new item"))
+            .collect();
+        let once = [
+            "shell helper ready pid=9696 version=2 packaged=false elevated=false ms=93.5",
+            "shell extension loaded module=rarext.dll by=Prewarm in=helper",
+            "shell extension loaded module=other.dll by=Prewarm in=helper",
+        ];
+        for (i, message) in once.iter().enumerate() {
+            log.push_str(&line(120 + i, "INFO", message));
+        }
+        log.extend((0..6000).map(|i| line(200 + i, "INFO", "fence rect saved by=fit")));
+        // The head ends before the three lines: they are in the stretch left out.
+        assert!(!head(&log, LOG_HEAD_BYTES).contains("shell helper ready"));
+        let cut = excerpt(&log, LOG_MAX_BYTES);
+        assert!(cut.len() <= LOG_MAX_BYTES);
+        let kept = cut
+            .split_once("among them follow ---\n")
+            .and_then(|(_, rest)| rest.split_once("--- end of the lines kept"))
+            .map(|(kept, _)| kept)
+            .unwrap();
+        assert!(kept.len() <= LOG_KEPT_BYTES);
+        let lines: Vec<&str> = kept.lines().collect();
+        for (i, message) in once.iter().enumerate() {
+            assert!(lines[i].ends_with(message), "{}", lines[i]);
+        }
+        // After them the newest of the others, up to the tail.
+        assert!(lines.len() > 20 && lines[3..].iter().all(|l| l.contains("fence rect saved")));
+        // More of them than their room: the first ones stay, and the newest key lines too.
+        let many: String = (0..200)
+            .map(|i| {
+                line(
+                    i,
+                    "INFO",
+                    &format!("shell extension loaded module=m{i}.dll"),
+                )
+            })
+            .collect();
+        let (kept, _) = key_lines(&(many + &log), LOG_KEPT_BYTES);
+        assert!(kept.contains("module=m0.dll") && !kept.contains("module=m199.dll"));
+        assert!(kept.len() <= LOG_KEPT_BYTES && kept.ends_with("fence rect saved by=fit\n"));
+    }
+
     #[test]
     fn key_messages_are_logged() {
         let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -1187,7 +1445,7 @@ mod tests {
                 }
             }
         }
-        for key in KEY_MESSAGES {
+        for key in KEY_MESSAGES.iter().chain(ONCE_MESSAGES) {
             assert!(
                 sources.contains(&format!("\"{key}")),
                 "no log message starts with {key:?}"

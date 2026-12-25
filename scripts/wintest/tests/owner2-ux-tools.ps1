@@ -70,10 +70,15 @@ public static class UX {
     for (int i = 0; i < l.Length; i++) if (Math.Abs(l[i] - med) >= thr) { n++; if (i % w > right) right = i % w; }
     return n + " " + right;
   }
-  // Puts the pointer at (px, py) and reads the mean brightness of a region as fast as it can
-  // for `ms`: the values in the order they were seen, repeats dropped, as "t:value" pairs.
+  // Reads the mean brightness of a region, puts the pointer at (px, py) and reads the region as
+  // fast as it can for `ms`: the values in the order they were seen, repeats dropped, as
+  // "t:value" pairs. The first pair, "0:value", is the region before the pointer moved: a
+  // first reading after the move came 33 ms late on a slow box, with the plate already there,
+  // and "the plate snaps" had no value of the row at rest to compare with (2026-12-15).
   public static string Watch(int px, int py, int x, int y, int w, int h, int ms) {
-    var seen = new List<string>(); double last = -1; var sw = Stopwatch.StartNew();
+    var seen = new List<string>(); double last = Math.Round(Mean(Grab(x, y, w, h)), 1);
+    seen.Add("0:" + last.ToString("0.0"));
+    var sw = Stopwatch.StartNew();
     SetCursorPos(px, py);
     while (sw.ElapsedMilliseconds < ms) {
       double m = Math.Round(Mean(Grab(x, y, w, h)), 1);
@@ -437,7 +442,10 @@ Pf fence move $cid --rect '100,100,240,140' | Out-Null
 Start-Sleep -Milliseconds 1200
 $w = DumpOf '时钟'
 $wide = [UX]::Ink($w.l + 16, $w.t + 38, 200, 50, 50) -split ' '
-Check 'at 240 px the seconds are back' ([int]$wide[1] -ge 100) "the time's last text pixel is $($wide[1]) px from its left edge; time form: $(DumpVal $w 'clock_time')"
+# Whether the seconds show is the fence's own word (clock_time: full, or short for a form
+# without them); the width of the text says only that it grew. A width of 100 px was asked
+# here, and a time of narrow digits has less with its seconds (95 px at 1:19:07).
+Check 'at 240 px the seconds are back' ((DumpVal $w 'clock_time') -eq 'full' -and [int]$wide[1] -gt [int]$ink[1]) "time form: $(DumpVal $w 'clock_time'); the time's last text pixel is $($wide[1]) px from its left edge, $($ink[1]) px in the 86 px wide clock"
 # A 12 hour format without seconds: at 86 px the hours and minutes stay whole, the AM / PM goes.
 Pf settings set tools.clockSeconds false | Out-Null
 Set-Culture en-US

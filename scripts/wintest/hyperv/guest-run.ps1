@@ -23,7 +23,13 @@ Remove-Item $doneFile -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $res -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $res | Out-Null
 function L($m) { "$(Get-Date -Format HH:mm:ss) $m" | Add-Content $log -Encoding UTF8 }
-$cred = New-Object PSCredential('pf', (ConvertTo-SecureString 'pecofence' -AsPlainText -Force))
+# pf's password in the guests is not in the repo: run-hyperv.sh writes it into pf-password.txt beside this file
+# (WINTEST_HV_PASSWORD of the private settings); it is read once here and the file is removed.
+$pwFile = Join-Path $base 'pf-password.txt'
+$pfPassword = if (Test-Path $pwFile) { "$(Get-Content $pwFile -Raw)".Trim() } else { '' }
+Remove-Item $pwFile -Force -ErrorAction SilentlyContinue
+if (-not $pfPassword) { L "ERROR no pf-password.txt in $($base): run-hyperv.sh takes it from WINTEST_HV_PASSWORD in the private config.sh"; 'no password' | Set-Content $doneFile; exit 1 }
+$cred = New-Object PSCredential('pf', (ConvertTo-SecureString $pfPassword -AsPlainText -Force))
 $cp = 'wintest-run'
 $took = $false
 $s = $null
@@ -98,7 +104,7 @@ function SignIn() {
     # Any key brings the password box; Esc types nothing into it.
     Invoke-CimMethod -InputObject $kb -MethodName TypeKey -Arguments @{ keyCode = [uint32]27 } | Out-Null
     Start-Sleep -Seconds 2
-    Invoke-CimMethod -InputObject $kb -MethodName TypeText -Arguments @{ asciiText = 'pecofence' } | Out-Null
+    Invoke-CimMethod -InputObject $kb -MethodName TypeText -Arguments @{ asciiText = $pfPassword } | Out-Null
     Start-Sleep -Milliseconds 500
     Invoke-CimMethod -InputObject $kb -MethodName TypeKey -Arguments @{ keyCode = [uint32]13 } | Out-Null
     $w = WaitDesktop 30

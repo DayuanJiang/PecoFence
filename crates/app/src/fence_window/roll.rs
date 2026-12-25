@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// Whether the rolled-up row of a fully transparent fence shows its plate: under the pointer,
+/// and at rest when the row has no name to be found by.
+pub(super) fn rolled_row_needs_plate(pointer_inside: bool, title: &str) -> bool {
+    pointer_inside || title.trim().is_empty()
+}
+
 /// The rolled state the chrome shows: the end state of a roll in flight, else the resting one.
 pub(super) fn roll_target_of(rolling_to: Option<bool>, rolled_up: bool) -> bool {
     rolling_to.unwrap_or(rolled_up)
@@ -29,8 +35,69 @@ pub(super) fn sizes_once() -> bool {
     })
 }
 
+/// For the desktop tests (`title-bottom.ps1`): with PECOFENCE_HOLD_STEPS=<n> in the environment
+/// the first n steps of every height animation make no picture (the window takes its size at
+/// each of them; nothing is drawn and the compositor is told nothing), as on a PC where the
+/// pictures of an animation that follows a rest reach the screen later than the window's sizes.
+/// What shows meanwhile is the last picture, where the compositor keeps it for the new size.
+pub(super) fn held_steps() -> u32 {
+    static HOLD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *HOLD.get_or_init(|| {
+        let steps = pecofence_core::brand::var_os("PECOFENCE_HOLD_STEPS")
+            .and_then(|v| v.to_str()?.parse().ok())
+            .unwrap_or(0);
+        if steps > 0 {
+            tracing::info!(
+                steps,
+                "PECOFENCE_HOLD_STEPS: the first steps of every height animation make no picture"
+            );
+        }
+        steps
+    })
+}
+
 pub(super) fn top_for_height(row_bottom: bool, r: &RECT, h: i32) -> i32 {
     if row_bottom { r.bottom - h } else { r.top }
+}
+
+/// Left edge of window rect `r` when it becomes `w` wide and keeps its edge at `side`: the title
+/// row of its open rect, the open rect of its title row, and every step between the two.
+pub(crate) fn left_for_width(side: HorizontalAnchor, r: &RECT, w: i32) -> i32 {
+    match side {
+        HorizontalAnchor::Left => r.left,
+        HorizontalAnchor::Right => r.right - w,
+    }
+}
+
+/// Horizontal anchor of `rect` on its monitor's work area, falling back to `fallback` when the
+/// monitor cannot be queried.
+fn compact_align_at(rect: &RECT, fallback: HorizontalAnchor) -> HorizontalAnchor {
+    let cx = (rect.left + rect.right) / 2;
+    let cy = (rect.top + rect.bottom) / 2;
+    let Some(m) = monitors::query(monitors::monitor_from_point(cx, cy)) else {
+        return fallback;
+    };
+    let wa = pecofence_core::geometry::WorkArea {
+        device_path: String::new(),
+        gdi_name: String::new(),
+        left: m.work_area.left,
+        top: m.work_area.top,
+        right: m.work_area.right,
+        bottom: m.work_area.bottom,
+        dpi: m.dpi,
+        mon_left: m.work_area.left,
+        mon_top: m.work_area.top,
+        mon_right: m.work_area.right,
+        mon_bottom: m.work_area.bottom,
+    };
+    pecofence_core::geometry::horizontal_anchor(crate::state::px_rect(rect), &wa)
+}
+
+/// Width component of a roll animation: the tween and the side edge that stays still.
+#[derive(Clone, Copy)]
+pub(super) struct WidthAnim {
+    pub(super) width: Tween,
+    pub(super) align: HorizontalAnchor,
 }
 
 /// Roll-up / expand: the window height itself moves, which only the app can animate (an
@@ -40,9 +107,12 @@ pub(super) fn top_for_height(row_bottom: bool, r: &RECT, h: i32) -> i32 {
 /// cross-fades on the compositor).
 pub(super) struct RollAnim {
     pub(super) height: Tween,
-    /// A fence with a left tab column collapses to that column: its width moves too.
-    pub(super) width: Option<Tween>,
+    /// A fence with a left tab column or `rollUp.compactRolled`: its width moves too.
+    pub(super) width: Option<WidthAnim>,
     pub(super) rolled_at_end: bool,
+    /// Opening without an animation: its picture at the open size is made, the window follows
+    /// (`FrameHandle::draws_ahead`).
+    pub(super) drawn_ahead: bool,
 }
 
 /// Whole-window fade (root visual opacity, plus a 0.97 scale for entrances / exits). The
@@ -150,6 +220,7 @@ pub(super) fn hide_with_fade(view: &ViewCell, hwnd: HWND, exit: bool, destroy: b
             None => (false, None),
         }
     };
+    dock::sync_stand_in(view, hwnd);
     if !animated {
         if let Some(shadow) = shadow {
             desktop::hide_window(shadow);
@@ -212,7 +283,9 @@ impl FenceViewState {
             || self.drop_insert.is_some()
             || self.drop_tab.is_some()
             || self.behavior.floating.get()
-            || self.menu_open;
+            || self.menu_open
+            // (The pointer may be on its strip, a window of its own.)
+            || (self.dock.is_some() && self.peeking);
         let target = if self.merge_carry {
             MERGE_CARRY_OPACITY
         } else if self.bare() || engaged {
@@ -229,6 +302,9 @@ impl FenceViewState {
         let opacity = self.idle_fade.value_at(now);
         if opacity != self.idle_opacity_applied {
             self.idle_layer.set_opacity(opacity);
+            if let Some(s) = &self.stand_in {
+                s.set_opacity(opacity);
+            }
             self.idle_opacity_applied = opacity;
             self.apply_shadow_alpha(now);
         }
@@ -270,6 +346,61 @@ impl FenceViewState {
             tracing::error!(error = %e, "height step redraw failed");
         }
         self.update_shadow();
+    }
+
+    /// Where the title, or the first tab, starts (px) in a title row `w` px wide of the fence as
+    /// it is now, rolled up or open. (A left tab column stands at the left end of both.)
+    fn title_x_in(&self, w: i32) -> f32 {
+        if self.tabs_on_rail() {
+            return 0.0;
+        }
+        let scrolled = self.tab_scroll.get();
+        self.row_w_for.set(Some(w));
+        let x = if self.title_row_strip() {
+            self.tab_rects().first().map_or(0.0, |(x, _)| *x)
+        } else {
+            self.lone_title_text_span().0
+        };
+        self.row_w_for.set(None);
+        self.tab_scroll.set(scrolled);
+        x * self.scale()
+    }
+
+    /// Without an animation the picture of the open fence, `w` x `h`, can show for a moment in
+    /// the window of the row, which is narrower with `rollUp.compactRolled`: before the window
+    /// grows (`draw_ahead`), and after it shrank until the row is drawn. Its title stands where
+    /// the row's does then, wherever 标题对齐 puts it.
+    fn glue_title(&self, w: i32, h: i32) -> Result<()> {
+        let at = self.title_moves.get();
+        // Anew at the window's next size (`update_shape_clip`), where it is the same place.
+        self.root_anchor.set((Some(-1), None));
+        let keeps_bottom = self.row_bottom || self.anim_upward;
+        self.motion.anchor_at(
+            &self.root,
+            Some((at, w as f32)),
+            keeps_bottom.then_some(h as f32),
+        )
+    }
+
+    /// The chrome's picture and the clip for window rect `r`, which the window gets in the next
+    /// frame (`FrameHandle::draws_ahead`). What lies outside the window does not show yet.
+    pub(super) fn draw_ahead(&mut self, r: RECT) {
+        self.update_backdrop_at(r);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let drawn = self
+            .update_shape_clip(w, h)
+            .and_then(|_| {
+                if window::window_rect_size(self.hwnd).0 < w {
+                    self.glue_title(w, h)
+                } else {
+                    Ok(())
+                }
+            })
+            .and_then(|_| self.chrome_panel.resize(w, h))
+            .and_then(|_| self.draw_chrome_panel());
+        if let Err(e) = drawn {
+            tracing::error!(error = %e, "drawing ahead of the window's size failed");
+        }
     }
 
     /// One line per step of a height animation, at trace level under its own target
@@ -320,9 +451,23 @@ impl FenceViewState {
         self.once.set(Some(false));
     }
 
+    /// This step of the running height animation makes no picture (`held_steps`).
+    pub(super) fn holds_step(&self) -> bool {
+        let held = self.steps_held.get();
+        if held >= held_steps() {
+            return false;
+        }
+        self.steps_held.set(held + 1);
+        tracing::debug!(fence = %self.fence_id, step = held + 1, "height step held: no picture");
+        true
+    }
+
     /// The animation began or got a new end: how it sizes its window is asked anew. One that
     /// sizes at every step keeps doing so until it has landed.
     fn height_anim_begins(&self, running: bool) {
+        if !running {
+            self.steps_held.set(0);
+        }
         if !(running && self.once.get() == Some(false)) {
             self.once.set(None);
         }
@@ -333,6 +478,10 @@ impl FenceViewState {
     /// Such a fence is pushed down (`app/push.rs`), or stops this one short. Read from the
     /// windows as they stand, so it says yes a little more often than the push does.
     fn reaches_fence_below(&self, target_h: i32) -> bool {
+        // 允许栅栏重叠: a fence that opens by a click moves and stops for none.
+        if self.behavior.allow_overlap.get() && !self.peeking {
+            return false;
+        }
         let r = self.shown_rect();
         let end = if target_h > r.bottom - r.top {
             let scale = self.dpi.max(96) as f32 / 96.0;
@@ -375,7 +524,7 @@ impl FenceViewState {
             self.shadow.update(r, self.dpi);
             return;
         }
-        if self.height_animating() {
+        if self.sizes_change() {
             // Frame-clock driven resize: one upload per frame keeps the shadow on the plate.
             self.update_shadow_now();
             return;
@@ -410,11 +559,16 @@ impl FenceViewState {
             window::kill_timer(self.hwnd, TIMER_SHADOW);
             self.shadow_timer = false;
         }
+        self.shadow.set_radius(if self.strip_shows() {
+            self.theme.strip_radius
+        } else {
+            self.theme.corner_radius
+        });
         let mut r = self.plate_rect();
         // A plate that moves its bottom edge: the shadow ends straight at the height of
         // `shadow_step_rect`, without the edge under the body (`ShadowWindow::set_cut`).
         let mut cut_extra = 0;
-        if self.height_animating() {
+        if self.sizes_change() {
             self.shadow_settles = None;
             r = self.shadow_step_rect(r);
             if !self.anim_upward {
@@ -444,7 +598,7 @@ impl FenceViewState {
             }
             self.shadow_settles = None;
         }
-        if !self.height_animating() {
+        if !self.sizes_change() {
             self.shadow.set_cut(None);
         }
         let resized = self.shadow.body_size() != Some((r.right - r.left, r.bottom - r.top));
@@ -452,7 +606,7 @@ impl FenceViewState {
         // a new bitmap with every frame: they go through one DIB section, tall enough for the
         // taller end of the animation (the glide's: the plate with the whole title row).
         let gliding = !self.title_reveal.is_done(Instant::now());
-        let tallest = (self.height_animating() || gliding).then(|| {
+        let tallest = (self.sizes_change() || gliding).then(|| {
             let h = r.bottom - r.top;
             let whole = if gliding { h + self.plate_inset_px } else { h };
             whole.max(self.height_target_px().map_or(h, |t| {
@@ -514,15 +668,18 @@ impl FenceViewState {
             .map(|a| a.height)
             .or(self.height_anim)
             .map_or(cur.1, |t| t.value_at(soon).round() as i32 - off);
-        let next_w = self
+        let (next_w, width_align) = self
             .roll_anim
             .as_ref()
             .and_then(|a| a.width)
-            .map_or(cur.0, |t| t.value_at(soon).round() as i32);
+            .map_or((cur.0, HorizontalAnchor::Left), |wa| {
+                (wa.width.value_at(soon).round() as i32, wa.align)
+            });
         let w = cur.0.min(before.0).min(next_w).max(1);
         let h = cur.1.min(before.1).min(next_h).max(1);
         let mut out = r;
-        out.right = r.left + w;
+        out.left = left_for_width(width_align, &r, w);
+        out.right = out.left + w;
         // The edge the animation keeps still.
         if self.anim_upward {
             out.top = r.bottom - h;
@@ -537,26 +694,90 @@ impl FenceViewState {
     pub(super) fn plate_rect(&self) -> RECT {
         // Inside the app's frame: where the frame's batch is about to put the window.
         let mut r = self.behavior.frame_rect(self.hwnd);
-        r.top = (r.top + self.plate_inset_px).min(r.bottom - 1);
+        if self.title_below() {
+            // The row is folded away at the bottom.
+            r.bottom = (r.bottom - self.plate_inset_px).max(r.top + 1);
+        } else {
+            r.top = (r.top + self.plate_inset_px).min(r.bottom - 1);
+        }
         // Square top corners at the screen edge: the shadow is cast by a shape that starts
         // one radius higher, so it runs straight up to the edge beside the plate.
         r.top -= self.square_top_px();
+        // The same for a strip at the side edge.
+        if self.strip_shows() {
+            let by = (self.theme.strip_radius * self.scale()).ceil() as i32;
+            if self.docked_right() {
+                r.right += by;
+            } else {
+                r.left -= by;
+            }
+        }
         r
+    }
+
+    /// The edge the fence keeps as its height changes (`row_bottom`), for every caller that
+    /// changes it. Where that takes the title row to the window's other edge (`title_below`),
+    /// the fence is laid out and drawn for it.
+    pub(super) fn set_row_bottom(&mut self, on: bool, reason: &'static str) {
+        if self.row_bottom == on {
+            return;
+        }
+        let below = self.title_below();
+        self.row_bottom = on;
+        tracing::debug!(
+            fence = %self.fence_id,
+            row_bottom = on,
+            title_below = self.title_below(),
+            rolled = self.rolled_up,
+            animating = self.height_animating(),
+            reason,
+            "the edge the fence keeps changed"
+        );
+        if self.title_below() != below {
+            self.row_place_changed();
+        }
+    }
+
+    /// The title row went to the window's other edge (`title_below` changed): an open fence
+    /// gets its content above or below the row and everything drawn again, a rolled one (its
+    /// row is all of it) its shape and its chevron. One whose height is moving is laid out when
+    /// it lands (`FenceWindow::land`).
+    pub(super) fn row_place_changed(&mut self) {
+        if self.height_animating() {
+            return;
+        }
+        let (w, h) = self.chrome_panel.size_px();
+        let drawn = if self.rolled_up {
+            self.update_shape_clip(w, h)
+                .and_then(|_| self.draw_chrome_panel())
+        } else {
+            self.layout_panels(w, h).and_then(|_| self.redraw())
+        };
+        if let Err(e) = drawn {
+            tracing::error!(error = %e, "layout after the title row changed its edge failed");
+        }
+        self.update_shadow_now();
     }
 
     /// After a chrome draw moved the plate's top edge or changed its alpha: the root clip and
     /// the shadow follow (per frame while the fold or the 全透明 fade runs).
     pub(super) fn sync_plate_shape(&mut self, inset_px: i32, alpha: f32) {
-        if inset_px != self.plate_inset_px {
-            self.plate_inset_px = inset_px;
+        let moved = inset_px != self.plate_inset_px;
+        let faded = (alpha - self.plate_alpha).abs() > f32::EPSILON;
+        // The clip has the plate's corners only while a plate shows.
+        let came_or_went = (alpha > 0.0) != (self.plate_alpha > 0.0);
+        self.plate_inset_px = inset_px;
+        self.plate_alpha = alpha;
+        if moved || came_or_went {
             let (w, h) = self.chrome_panel.size_px();
             if let Err(error) = self.update_shape_clip(w, h) {
                 tracing::warn!(%error, "plate clip update failed");
             }
+        }
+        if moved {
             self.update_shadow_now();
         }
-        if (alpha - self.plate_alpha).abs() > f32::EPSILON {
-            self.plate_alpha = alpha;
+        if faded {
             self.apply_shadow_alpha(Instant::now());
         }
         // The glide is over: the shadow's bitmaps no longer share a kept section. Its last
@@ -572,7 +793,8 @@ impl FenceViewState {
     pub(super) fn apply_shadow_alpha(&mut self, now: Instant) {
         let a = self.shadow_alpha.value_at(now).clamp(0.0, 1.0)
             * self.plate_alpha
-            * self.idle_fade.value_at(now);
+            * self.idle_fade.value_at(now)
+            * self.dock_shadow(now);
         self.shadow.set_alpha((a * 255.0).round() as u8);
     }
 
@@ -582,23 +804,58 @@ impl FenceViewState {
         self.roll_anim.is_some() || self.height_anim.is_some()
     }
 
-    /// How far the fence reaches beyond its window rect `rest` once it opens, to the right and
-    /// below (see `FenceWindow::open_hang_px`).
-    pub(super) fn open_hang_px(&self, rest: &RECT) -> (i32, i32) {
-        if !(self.roll_target() || self.peeking) {
-            return (0, 0);
+    /// A roll or height animation sets the window's left or top edge at every step: a row at the
+    /// right opens or closes, or a fence with its title row at the bottom.
+    pub(super) fn roll_moves_place(&self) -> bool {
+        let width = self.roll_anim.as_ref().and_then(|a| a.width);
+        width.is_some_and(|w| w.align != HorizontalAnchor::Left)
+            || (self.height_animating() && self.anim_upward)
+    }
+
+    /// A name, a note or a filter is being typed in the fence, which stays open meanwhile.
+    pub(super) fn typed_into(&self) -> bool {
+        self.renaming.is_some()
+            || self.title_renaming
+            // The note's editor draws nothing itself: a fence that rolled up left the typing
+            // unseen.
+            || self.note_edit.is_some()
+            || crate::filter_box::active_fence() == Some(self.active)
+            || (self.filter_active && self.win_active)
+    }
+
+    /// An animation gives the window another size at its steps. (Not that of a docked fence.)
+    pub(super) fn sizes_change(&self) -> bool {
+        self.height_animating() && !self.dock_rolls()
+    }
+
+    /// How far the fence reaches beyond its window rect `rest` once it opens, to the left,
+    /// to the right, and below (see `FenceWindow::open_hang_px`).
+    pub(super) fn open_hang_px(&self, rest: &RECT) -> crate::layout::clearance::OpenHang {
+        // A docked fence opens over what is there and takes no room for it.
+        if !(self.roll_target() || self.peeking) || self.dock.is_some() {
+            return crate::layout::clearance::OpenHang::default();
         }
-        let right = if self.narrowed() {
-            (rest.left + self.expanded_w_px - rest.right).max(0)
+        let extra = if self.narrowed() {
+            (self.expanded_w_px - (rest.right - rest.left)).max(0)
         } else {
             0
+        };
+        let (left, right) = if extra == 0 {
+            (0, 0)
+        } else if self.column_collapsed {
+            (0, extra)
+        } else {
+            match compact_align_at(rest, self.compact_align) {
+                HorizontalAnchor::Left => (0, extra),
+                HorizontalAnchor::Right => (extra, 0),
+            }
         };
         let below = if self.expand_upward || self.row_bottom {
             0
         } else {
             (rest.top + self.expanded_h_px - rest.bottom).max(0)
         };
-        (right, below)
+        crate::layout::clearance::OpenHang { left, right, below }
     }
 
     pub(super) fn rolled_at_rest(&self) -> bool {
@@ -939,13 +1196,19 @@ impl FenceViewState {
 
     /// The window has no title row now: a `rowless` fence, except where its row is out
     /// (`title_visible_target`: rolled up, its title being renamed, a fence dragged over it
-    /// to merge).
+    /// to merge, 筛选).
     pub(super) fn row_gone(&self) -> bool {
         self.rowless() && !self.title_visible_target()
     }
 
+    /// 筛选 has something in the title row: its box, or the tag of a filter that stays.
+    pub(super) fn filter_row(&self) -> bool {
+        self.filter_box || self.filter_tag.is_some()
+    }
+
     /// Whether the title row is shown right now (title-on-hover rule): also while another
-    /// fence is dragged over it to merge and while the title is being renamed. With 「不显示」
+    /// fence is dragged over it to merge, while the title is being renamed and while it holds
+    /// the filter box or its tag. With 「不显示」
     /// the pointer brings it only in a fence whose tabs run along the top: the row holds
     /// them, and tabs nobody sees would still take presses meant to move the fence. Every
     /// other fence with 「不显示」 has no row for the pointer to bring (`rowless`), in a hover
@@ -957,6 +1220,7 @@ impl FenceViewState {
             || self.roll_target()
             || self.merge_hint
             || self.title_renaming
+            || self.filter_row()
     }
 
     /// 外观 → 全透明: no plate (glass, tint, rim, shadow) at rest.
@@ -1002,10 +1266,29 @@ impl FenceViewState {
                 || self.peek_changes_text())
     }
 
+    /// A rolled-up fully transparent fence has its plate where its title row alone could not
+    /// be found on the wallpaper: under the pointer, also with 鼠标移入时保持透明 (which keeps
+    /// the open fence clear), and at rest when the row has no name to show. With a name the
+    /// row is transparent at rest like the open fence (GitHub #298, feedback #304): the
+    /// title stands on the wallpaper in the ink picked for it, with its halo.
+    fn rolled_plate(&self) -> bool {
+        self.roll_target() && rolled_row_needs_plate(self.mouse_inside, &self.title)
+    }
+
+    /// The fence is part of the desktop selection (a marquee on the desktop, Ctrl+click on
+    /// titles). The ring Settings › 「栅栏」 puts around the fence it edits is not one: with it
+    /// a fully transparent fence kept its plate for as long as the page was open, so 「全透明」
+    /// picked there looked like 「默认」 (feedback #327).
+    fn desktop_selected(&self) -> bool {
+        (self.behavior.selection.try_borrow())
+            .is_ok_and(|s| s.iter().any(|(hwnd, _)| *hwnd == self.hwnd))
+    }
+
     /// Whether the plate is shown right now: always, except on a fully transparent fence,
-    /// whose plate appears while the pointer is over it, while it is rolled up, floats above
-    /// other windows (Peek) or is selected with a desktop marquee (the ring is part of the
-    /// shadow), and while something is dropped on it or merged into it.
+    /// whose plate appears while the pointer is over it, floats above other windows (Peek)
+    /// or is selected with a desktop marquee (the ring is part of the shadow), while
+    /// something is dropped on it or merged into it, and on its rolled-up row as
+    /// `rolled_plate` says.
     pub(super) fn plate_visible_target(&self) -> bool {
         // 像桌面一样排列: never a plate, in Peek too; hover, selection and drops show the
         // items' own fills, as on the desktop.
@@ -1014,8 +1297,8 @@ impl FenceViewState {
         }
         !self.is_clear()
             || self.pointer_reveals()
-            || self.shadow.ring().is_some()
-            || self.roll_target()
+            || self.desktop_selected()
+            || self.rolled_plate()
             || self.behavior.floating.get()
             || self.merge_hint
             || self.drop_hover
@@ -1025,12 +1308,38 @@ impl FenceViewState {
             || self.title_renaming
     }
 
-    /// End width (device px) of a collapse to (or expand from) a left tab column in flight.
-    pub(super) fn width_target_px(&self) -> Option<i32> {
+    /// The window's width changes at its left edge: a rolled row as wide as its title at the right
+    /// of the screen, and its way to and from the open fence.
+    pub(super) fn keeps_right_edge(&self) -> bool {
+        let side = match self.roll_anim.as_ref().and_then(|a| a.width) {
+            Some(width) => width.align,
+            None if self.compact_collapsed => self.compact_align,
+            None => HorizontalAnchor::Left,
+        };
+        side == HorizontalAnchor::Right
+    }
+
+    /// A width animation begins: what is drawn now stands on the edge the animation keeps before
+    /// its first step (`update_shape_clip`), or by its title when the window takes the width in
+    /// one step (`glue_title`).
+    fn anchor_for_width_anim(&self, one_step: bool) {
+        let (w, h) = self.chrome_panel.size_px();
+        let anchored = if one_step {
+            self.glue_title(w, h)
+        } else {
+            self.update_shape_clip(w, h)
+        };
+        if let Err(error) = anchored {
+            tracing::warn!(%error, "the picture was not put on the edge its fence keeps");
+        }
+    }
+
+    /// End width (device px) and horizontal anchor of a width roll animation in flight.
+    pub(super) fn width_target_px(&self) -> Option<(i32, HorizontalAnchor)> {
         self.roll_anim
             .as_ref()
             .and_then(|a| a.width)
-            .map(|w| w.target().round() as i32)
+            .map(|wa| (wa.width.target().round() as i32, wa.align))
     }
 
     /// End height (device px) of the roll / auto-height tween in flight.
@@ -1061,7 +1370,8 @@ impl FenceViewState {
         if let Some((h, true)) = self.behavior.step_height(self.hwnd) {
             r.bottom = r.top + h;
         }
-        pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
+        (pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
+            || self.on_stand_in(pt)
     }
 
     /// How long after a hover expansion began a click where the pointer rested on the arrow
@@ -1137,11 +1447,78 @@ impl FenceViewState {
         }
     }
 
+    /// The fence opens, or a hover expansion is kept open: with the pointer over the fence,
+    /// the view button keeps away until the pointer has moved (`forget_view_rest`). A button
+    /// that came up under a resting pointer took the next click on the title (the second
+    /// double-click that rolls the fence up again) and changed the view instead.
+    pub(super) fn hold_view_button(&mut self, reason: &'static str) {
+        self.view_rest_at = self.pointer_in_rect().then(|| {
+            let p = window::cursor_pos();
+            (p.x, p.y)
+        });
+        tracing::debug!(
+            fence = %self.fence_id,
+            reason,
+            held = self.view_rest_at.is_some(),
+            "view button after an open (held: the pointer is over the fence, the button waits for it to move)"
+        );
+    }
+
+    /// The pointer is at the screen point `pt`: once it has moved from where it was when the
+    /// fence opened, the view button may come.
+    pub(super) fn forget_view_rest(&mut self, pt: (i32, i32)) {
+        if let Some((ax, ay)) = self.view_rest_at {
+            let (dx, dy) = window::drag_threshold();
+            if (pt.0 - ax).abs() > dx || (pt.1 - ay).abs() > dy {
+                self.view_rest_at = None;
+                tracing::debug!(
+                    fence = %self.fence_id,
+                    "pointer moved since the fence opened: the view button may show"
+                );
+                let _ = self.redraw_chrome_only();
+            }
+        }
+    }
+
+    /// The window goes from under the pointer by itself: it rolls up, or it slides back as the
+    /// fence that pushed it does (a step in every frame; a tenth of a second covers slow ones).
+    /// A docked fence is pushed by none.
+    fn slides(&self) -> bool {
+        self.dock.is_none()
+            && (self.roll_anim.is_some()
+                || (self.moved_at).is_some_and(|t| t.elapsed() < Duration::from_millis(100)))
+    }
+
+    /// The pointer is off the fence. While the window slides that may be the window's doing: a row
+    /// at the bottom of the screen, rolled up by its arrow in 83 ms, came back under the resting
+    /// pointer 0.1 s later, and the hover peek opened it again.
+    pub(super) fn pointer_off(&mut self, reason: &'static str) {
+        if self.peek_blocked && self.slides() {
+            self.left_sliding = true;
+            tracing::debug!(fence = %self.fence_id, reason, "the fence slides: hover peek stays blocked until the pointer comes to it at rest");
+            self.end_compact_hold(reason);
+        } else {
+            self.lift_peek_block(reason);
+        }
+    }
+
+    /// The pointer comes to the fence: from elsewhere, or the window slid back under it.
+    pub(super) fn pointer_on(&mut self) {
+        if self.left_sliding && !self.slides() {
+            self.lift_peek_block("the pointer came back to the fence at rest");
+        }
+    }
+
     /// The pointer has left the fence (or the fence opens): a hover peek may start again.
     pub(super) fn lift_peek_block(&mut self, reason: &'static str) {
+        self.left_sliding = false;
         if std::mem::take(&mut self.peek_blocked) {
             tracing::debug!(fence = %self.fence_id, reason, "hover peek allowed again");
         }
+        self.end_compact_hold(reason);
+    }
+
+    fn end_compact_hold(&mut self, reason: &'static str) {
         // The row that kept its width under the pointer narrows now (at once, as when its
         // name changes; a roll still in flight does it when it lands).
         if std::mem::take(&mut self.compact_hold) && self.compacts() {
@@ -1154,7 +1531,12 @@ impl FenceViewState {
     /// travels there in 167 ms on the curve of a roll-up, as its width does when a fence
     /// rolls up to its title or to its tab column. False when it takes the width at once:
     /// Windows' animations are off, or the window does not show.
-    pub(super) fn start_rolled_width_anim(&mut self, from_w: i32, to_w: i32) -> bool {
+    pub(super) fn start_rolled_width_anim(
+        &mut self,
+        from_w: i32,
+        to_w: i32,
+        align: HorizontalAnchor,
+    ) -> bool {
         if !self.motion.enabled() || !desktop::is_visible(self.hwnd) {
             return false;
         }
@@ -1164,34 +1546,78 @@ impl FenceViewState {
         self.height_anim_begins(false);
         self.roll_anim = Some(RollAnim {
             height: self.motion.tween(h, h, motion::FAST, Curve::Smooth, now),
-            width: Some(self.motion.tween(
-                from_w as f32,
-                to_w as f32,
-                motion::FAST,
-                Curve::Smooth,
-                now,
-            )),
+            width: Some(WidthAnim {
+                width: self.motion.tween(
+                    from_w as f32,
+                    to_w as f32,
+                    motion::FAST,
+                    Curve::Smooth,
+                    now,
+                ),
+                align,
+            }),
             rolled_at_end: true,
+            drawn_ahead: false,
         });
+        // (Animated at every 展开动画快慢: a row that takes a new width is not a roll.)
+        self.anchor_for_width_anim(false);
         tracing::debug!(
             fence = %self.fence_id,
             from_w,
             to_w,
+            ?align,
             "rolled row travels to its new width"
         );
         self.frames.request();
         true
     }
 
+    /// The resting pointer opens the rolled-up fence, for as long as it stays over it.
+    pub(super) fn hover_open(&mut self) {
+        self.peeking = true;
+        self.pointer_peek = true;
+        if self.expanded_h_px <= self.title_h_px() {
+            self.expanded_h_px = self.title_h_px() + (200.0 * self.scale()) as i32;
+        }
+        self.start_roll_anim(false);
+        // (A docked fence: once its wait is over, `dock_step`.)
+        if self.dock.is_none() {
+            self.hover_opens();
+        }
+    }
+
+    /// The fence opens under the pointer or a dragged file from this moment.
+    pub(super) fn hover_opens(&mut self) {
+        // The rolled fences the pointer comes to next follow after the short wait.
+        if self.pointer_peek {
+            self.behavior.rolled_fence_hover_expanded();
+            if self.dock.is_some() {
+                // (By now the pointer is on the window of the strip, off the title row.)
+                self.behavior.note_rolled_title_pointer(false);
+            }
+        }
+        // Above the other fences while it is open: a neighbour the push cannot clear (it stops
+        // at the bottom of the screen) must not cover it (#197).
+        self.hover_raised = true;
+        self.queue.push(Command::RaiseForHover(self.hwnd));
+    }
+
     pub(super) fn start_roll_anim(&mut self, rolled: bool) {
         self.hide_tip();
+        // 展开动画快慢: everything that belongs to the roll takes this share of its time.
+        let speed = self.behavior.roll_speed.get();
         if rolled {
             self.arrow_click_at = None;
+            self.view_rest_at = None;
         }
         if !rolled {
             self.lift_peek_block("the fence opens");
+            self.hold_view_button("the fence opens");
         }
         let now = Instant::now();
+        if self.dock.is_some() {
+            return self.start_dock_roll(rolled, now);
+        }
         // Painted x per tab before the target state changes: the pills slide the 64 DIP the
         // item-count reserve takes (or frees) instead of jumping there.
         let prev: Vec<(FenceId, f32)> = self
@@ -1200,11 +1626,16 @@ impl FenceViewState {
             .map(|t| t.id)
             .zip(self.tab_draw_xs(now))
             .collect();
+        let title_x = if self.roll_animates() {
+            0.0
+        } else {
+            self.title_x_in(self.row_w_px())
+        };
         // 向上展开: which way the fence opens is decided as it starts to expand, from the room
         // on either side of its title row, which stays where it is. A roll that takes over a
         // running height animation keeps moving the same edge.
         let side = (!rolled && self.expand_upward && !self.height_animating()).then(|| {
-            let want = if self.auto_height {
+            let want = if self.follows_grid() {
                 self.wanted_height_px()
             } else {
                 self.expanded_h_px.max(self.title_h_px() + 40)
@@ -1213,7 +1644,7 @@ impl FenceViewState {
             crate::layout::clearance::expand_side(want, above, below)
         });
         if let Some((up, _)) = side {
-            self.row_bottom = up;
+            self.set_row_bottom(up, "an expansion picked its side");
         }
         if !self.height_animating() {
             self.anim_upward = self.row_bottom;
@@ -1234,6 +1665,11 @@ impl FenceViewState {
                 self.expanded_w_px
             }
         });
+        let width_align = if self.tabs_on_rail() || self.column_collapsed {
+            HorizontalAnchor::Left
+        } else {
+            self.compact_align
+        };
         self.column_collapsed = rolled && self.tabs_on_rail();
         self.compact_collapsed = rolled && self.compacts();
         self.capped_h_px = None;
@@ -1241,11 +1677,11 @@ impl FenceViewState {
             self.rolled_h_px()
         } else if let Some((_, h)) = side {
             let h = h.max(self.title_h_px() + 1);
-            if self.auto_height {
+            if self.follows_grid() {
                 self.expanded_h_px = h;
             }
             h
-        } else if self.auto_height {
+        } else if self.follows_grid() {
             // Items may have changed while rolled (the remembered height is stale then): expand
             // straight to the fitting height so the settle does not add a second glide.
             let h = self.fitting_height_px();
@@ -1285,22 +1721,27 @@ impl FenceViewState {
             to_h,
             to_w = ?to_w,
             upward = self.anim_upward,
+            title_below = self.title_below(),
             side = ?side,
             rooms = ?self.expand_rooms_px(),
             expanded_h = self.expanded_h_px,
             mid_roll,
+            ?speed,
             "roll starts"
         );
         if rolled {
             // WinUI Expander: the content cross-fades out (83 ms linear) while the height
             // collapses; the surface stays at its expanded size and the shrinking HWND
-            // conceals it, so nothing is re-rasterised.
-            let _ = self.motion.fade_to(
-                &self.content_panel.visual,
-                0.0,
-                motion::FASTER,
-                Curve::Linear,
-            );
+            // conceals it, so nothing is re-rasterised. (Without an animation it goes with the
+            // window's new size, `land`: gone now, the open fence was seen empty for a picture.)
+            if self.roll_animates() {
+                let _ = self.motion.fade_to(
+                    &self.content_panel.visual,
+                    0.0,
+                    speed.time(motion::FASTER),
+                    Curve::Linear,
+                );
+            }
         } else {
             self.rolled_up = false;
             if self.script.is_some() {
@@ -1309,12 +1750,13 @@ impl FenceViewState {
             // Rasterise the content once at its final size; the growing HWND reveals it. It
             // starts where it does in the open fence: at the top edge of one without a title
             // row (`rowless`).
+            // Under a row at the bottom (`title_below`) it starts at the window's top edge and
+            // is cut where the row begins at every step (`update_shape_clip`).
             let w = to_w.unwrap_or_else(|| self.chrome_panel.size_px().0);
-            self.content_y = self.head_px();
+            self.content_y = self.content_top_px();
             let top = self.content_y;
-            let _ = self
-                .content_panel
-                .resize((w - self.content_x).max(1), (to_h - top).max(1));
+            let head = self.head_px();
+            let _ = self.resize_content((w - self.content_x).max(1), (to_h - head).max(1));
             self.content_panel
                 .visual
                 .set_offset(self.content_x as f32, top as f32, 0.0);
@@ -1328,7 +1770,7 @@ impl FenceViewState {
             let _ = self.motion.fade_to(
                 &self.content_panel.visual,
                 1.0,
-                motion::FASTER,
+                speed.time(motion::FASTER),
                 Curve::Linear,
             );
         }
@@ -1340,6 +1782,7 @@ impl FenceViewState {
         } else {
             (motion::SLOW, Curve::Decelerate)
         };
+        let dur = speed.time(dur);
         let curve = if self.theme.liquid_glass {
             Curve::Smooth
         } else {
@@ -1350,9 +1793,20 @@ impl FenceViewState {
             height: self
                 .motion
                 .tween(cur_h as f32, to_h as f32, dur, curve, now),
-            width: to_w.map(|w| self.motion.tween(cur_w as f32, w as f32, dur, curve, now)),
+            width: to_w.map(|w| WidthAnim {
+                width: self.motion.tween(cur_w as f32, w as f32, dur, curve, now),
+                align: width_align,
+            }),
             rolled_at_end: rolled,
+            drawn_ahead: false,
         });
+        if let Some(to_w) = to_w {
+            if to_w != cur_w && !self.roll_animates() {
+                self.title_moves
+                    .set((self.title_x_in(to_w) - title_x) / (to_w - cur_w) as f32);
+            }
+            self.anchor_for_width_anim(!self.roll_animates());
+        }
         // A fence that gets smaller: its shadow sets out a frame before the plate does
         // (`shadow_step_rect`), so the first step finds no shadow standing below the plate.
         // Where the animation sizes its windows once (`height_once`) the first step does it:
@@ -1373,16 +1827,17 @@ impl FenceViewState {
         if self.tabs.len() > 1 && self.tab_drag.is_none() && !self.tabs_on_rail() {
             self.sync_tab_slides(&prev, now);
         }
-        // 时钟与日期 or a plugin with a caption (feedback #175): the title row swaps the name for
-        // the time (the caption), or back; the new text fades in as a folder's name does, and
-        // the clock ticks at what it now shows.
+        // 时钟与日期 or a plugin with a caption (feedback #175), alone in its window: the title
+        // row swaps the name for the time (the caption), or back; the new text fades in as a
+        // folder's name does. With more than one tab there is no caption and nothing to fade.
+        // A clock ticks at what it now shows, in a strip too (its seconds only while open).
+        if self.clock.is_some() {
+            self.arm_clock();
+        }
         if self.caption_when_rolled().is_some() {
-            if self.motion.enabled() {
+            if self.roll_animates() {
                 self.chrome_fades.snap(ChromeKey::TitleSwap, 1.0, now);
                 self.chrome_fades.set(true, ChromeKey::TitleSwap, 0.0, now);
-            }
-            if self.clock.is_some() {
-                self.arm_clock();
             }
             tracing::debug!(fence = %self.fence_id, rolled, "rolled caption: the title row shows the {}", if rolled { "caption" } else { "name" });
         }
@@ -1423,9 +1878,9 @@ impl FenceViewState {
             self.update_shadow_now();
         }
         let (w, ch) = self.content_panel.size_px();
-        let target_ch = (to_h - self.content_y).max(1);
+        let target_ch = (to_h - self.head_px()).max(1);
         if target_ch > ch {
-            let _ = self.content_panel.resize(w, target_ch);
+            let _ = self.resize_content(w, target_ch);
             let _ = self.redraw_content();
         }
         self.frames.request();

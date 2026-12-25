@@ -1,34 +1,50 @@
-//! The filter box of a folder fence (筛选): a small activatable popup hosting an EDIT control in
-//! the fence's title row, as the inline rename does. It looks like Windows 11's search box:
-//! rounded, a magnifier at the left, the grey hint 筛选“<name>”, then at the right how many
-//! files show ("4 / 31") and × to clear the text, with the accent line of a focused text box
-//! at the bottom. Every change filters the fence at once; Enter or a click elsewhere closes
-//! the box and keeps the filter, Esc clears it.
+//! The filter box of an icon fence (筛选): a small activatable popup hosting an EDIT control in
+//! the fence's title row, over all of it, as the inline rename does. A magnifier at the left,
+//! the grey hint 筛选“<name>”, then at the right how many files show ("4 / 31") and × to clear
+//! the text. In Liquid Glass it has round ends, else the corners of Windows' text boxes with the
+//! accent line of a focused one; the corners are drawn here, on a copy of the screen under
+//! the box, so that they are smooth on every PC. Every change filters the fence at once; Enter or a click elsewhere closes
+//! the box and keeps the filter, Esc clears it. For direct typing Enter opens the match.
 //!
 //! A type as Finder takes it: a text that names one (pdf, 图片) offers 「类型：PDF」 at the right,
 //! Tab makes it a chip before the text (`kind:` or `类型:` words become one too), Backspace in
 //! an empty box takes the last chip back. The fence is filtered by `kind:<type>` words in
 //! front of the text.
 
-use crate::commands::{Command, CommandQueue};
+use crate::commands::{BACKSPACE, Command, CommandQueue, KEY_CTRL, KEY_SHIFT};
+use crate::rename::BoxLook;
 use pecofence_core::FenceId;
 use pecofence_core::type_filter::{self, TypeToken};
 use pecofence_platform::window::{
     self, ClassOptions, MessageHandler, Window, WindowBuilder, WindowClass, style,
 };
-use pecofence_platform::{HWND, RECT, dwm, edit, fonts, monitors, msg, paint};
-use pecofence_render::ColorF;
+use pecofence_platform::{HWND, RECT, edit, fonts, monitors, msg, paint};
 use std::cell::{Cell, RefCell};
 
-const FILTER_CLASS: &str = "PecoFence.Filter";
+pub const FILTER_CLASS: &str = "PecoFence.Filter";
 
 // Layout in DIPs.
 const BOX_H: f32 = 28.0;
+/// Between the box and the fence's left and right edges.
+const BOX_SIDE: f32 = 6.0;
+/// How much of the box's field is its own colour; the rest is what the fence shows there.
+const FIELD: f32 = 0.82;
 const GLYPH_W: f32 = 30.0;
 const COUNT_W: f32 = 56.0;
 const CLEAR_W: f32 = 28.0;
 const EDIT_H: f32 = 20.0;
 const SUGGEST_W: f32 = 140.0;
+
+const VK_BACK: u32 = 0x08;
+const VK_TAB: u32 = 0x09;
+const VK_PRIOR: u32 = 0x21;
+const VK_NEXT: u32 = 0x22;
+const VK_UP: u32 = 0x26;
+const VK_DOWN: u32 = 0x28;
+const VK_C: u32 = 0x43;
+const VK_F: u32 = 0x46;
+const VK_X: u32 = 0x58;
+const ALT_ENTER: u32 = edit::KEY_ALT | msg::VK_RETURN;
 
 thread_local! {
     static ACTIVE: RefCell<Option<FilterSession>> = const { RefCell::new(None) };
@@ -36,9 +52,16 @@ thread_local! {
 }
 
 struct FilterSession {
+    /// Opened by a letter typed in the fence, without Ctrl+F: Enter opens the selected match
+    /// (`App::typed_filter`).
+    quick: bool,
+    /// An icon is selected in the fence: the keys that act on one go there (`key_for_icons`).
+    picked: bool,
     window: Window,
     edit: edit::EditControl,
     fence: FenceId,
+    /// The row of the fence it stands in the middle of (`follow`).
+    row: RECT,
     queue: CommandQueue,
     dpi: u32,
     /// How many files show, at the right ("4 / 31", or all of them while the text is empty).
@@ -51,6 +74,11 @@ struct FilterSession {
     tokens: Vec<TypeToken>,
     suggest: Option<TypeToken>,
     edit_at: Cell<(i32, i32)>,
+    dark: bool,
+    /// The box without its texts, drawn once over what the screen showed there.
+    frame: Option<paint::ScreenCopy>,
+    /// It is on the screen (`reveal`).
+    shown: Cell<bool>,
 }
 
 impl FilterSession {
@@ -114,28 +142,49 @@ fn type_change() {
     }
 }
 
-/// Opens (or moves) the filter box over `fence_hwnd`'s title row with `current` in it; `cue`
-/// is the grey hint while it is empty. `ink` is the colour the fence draws its title in: the
-/// box takes it for its text, on the field that colour reads on, as a name box does.
+/// Opens (or moves) the filter box over the title row `row` (on the screen) of `fence_hwnd`
+/// with `current` in it; `cue` is the grey hint while it is empty. It has the keyboard, and
+/// shows with `reveal`. `plain`: the screen shows something else there still (icons that move
+/// away, a focus mark, no open fence yet); the fence's plate shows at these two points.
 pub fn open(
     fence_hwnd: HWND,
+    (row, plain): (RECT, Option<[(i32, i32); 2]>),
     fence: FenceId,
     current: &str,
     cue: &str,
     queue: CommandQueue,
-    ink: ColorF,
+    look: BoxLook,
 ) {
     close();
-    let (dark, text_color) = crate::rename::box_colors(ink);
+    let (dark, text_color) = (look.dark, crate::rename::box_text(&look));
     tracing::debug!(%fence, dark_field = dark, text = format_args!("{text_color:06x}"), "filter box colours");
-    let r = window::window_rect(fence_hwnd);
     let dpi = monitors::dpi_for_window(fence_hwnd).max(96);
     let px = |dip: f32| (dip * dpi as f32 / 96.0).round() as i32;
-    // Over the whole title row, as the rename box: the roll-up chevron stays clear.
-    let left = r.left + px(8.0);
-    let right = (r.right - px(44.0)).max(left + px(120.0));
-    let top = r.top + px(4.0);
-    let (w, h) = (right - left, px(BOX_H));
+    let left = row.left + px(BOX_SIDE);
+    let right = (row.right - px(BOX_SIDE)).max(left + px(120.0));
+    let h = px(BOX_H);
+    let top = row.top + (row.bottom - row.top - h) / 2;
+    let w = right - left;
+    let place = RECT {
+        left,
+        top,
+        right,
+        bottom: top + h,
+    };
+    let frame = match plain {
+        Some([left, right]) => paint::ScreenCopy::take_plain(place, left, right),
+        None => paint::ScreenCopy::take(place),
+    };
+    // The field: the colour of a text box, with a little of what lies under it.
+    let field = edit::back_color(dark);
+    let columns: Vec<i32> = (1..16).map(|i| w * i / 16).collect();
+    let back = (frame.as_ref().and_then(|f| f.mean(&columns, 2)))
+        .map_or(field, |under| paint::mix(under, field, FIELD));
+    let edge = paint::mix(back, if dark { 0x00FF_FFFF } else { 0 }, 0.16);
+    let corner = look.corner.map_or(h / 2, px);
+    // (Along large round corners the line would be a cut piece.)
+    let line = (corner <= px(4.0)).then(|| (px(2.0), accent(dark)));
+    let rows = (frame.as_ref()).map(|f| f.draw_box(corner, back, edge, line));
     CLASS.with(|c| {
         if c.borrow().is_none() {
             *c.borrow_mut() = WindowClass::register(FILTER_CLASS, ClassOptions::default()).ok();
@@ -211,14 +260,16 @@ pub fn open(
         WindowBuilder::new(class)
             .title("filter")
             .style(style::POPUP | style::CLIPCHILDREN)
-            .ex_style(style::EX_TOOLWINDOW | style::EX_TOPMOST)
+            .ex_style(style::EX_TOOLWINDOW | style::EX_TOPMOST | style::EX_LAYERED)
             .bounds(left, top, w, h)
             .create(handler)
             .ok()
     });
     let Some(window) = created else { return };
-    // Rounded as a Fluent text box; Windows draws the corners where it can (a GPU).
-    let _ = dwm::set_corner_preference(window.hwnd(), dwm::CornerPreference::RoundSmall);
+    crate::desktop_peek::window_made(window.hwnd());
+    // Out of sight until it is drawn whole (`reveal`): it came up as a bar without its ends.
+    window::set_layered_alpha(window.hwnd(), 0);
+    window::set_window_region(window.hwnd(), rows.as_deref());
     let edit_x = px(GLYPH_W);
     let edit_w = (w - edit_x - px(COUNT_W + CLEAR_W + 4.0)).max(px(40.0));
     // A type in the current filter comes back as its chip.
@@ -236,16 +287,21 @@ pub fn open(
         return;
     };
     ctl.set_text_color(text_color);
+    ctl.set_back_color(back);
     ctl.set_bounds(edit_x, (h - px(EDIT_H)) / 2, edit_w, px(EDIT_H));
-    ctl.set_cue(cue);
+    // Drawn by us: Windows' own hint stays beside the letters an input method composes.
+    ctl.set_hint(cue, dim_ink(dark));
     window::show_normal(window.hwnd());
     window::bring_to_front(window.hwnd());
     ctl.focus_at_end();
     ACTIVE.with(|a| {
         *a.borrow_mut() = Some(FilterSession {
+            quick: false,
+            picked: false,
             window,
             edit: ctl,
             fence,
+            row,
             queue,
             dpi,
             count: String::new(),
@@ -255,43 +311,61 @@ pub fn open(
             tokens,
             suggest: None,
             edit_at: Cell::new((edit_x, edit_w)),
+            dark,
+            frame,
+            shown: Cell::new(false),
         })
     });
 }
 
-/// The box around the text: border, accent line, magnifier, count and ×.
+/// Shows the box that `open` made, drawn whole, with its count and the letter typed.
+pub fn reveal() {
+    let windows = ACTIVE.with(|a| {
+        let a = a.borrow();
+        let s = a.as_ref().filter(|s| !s.shown.replace(true))?;
+        Some((s.window.hwnd(), s.edit.window()))
+    });
+    if let Some((hwnd, edit)) = windows {
+        window::paint_now(hwnd);
+        window::paint_now(edit);
+        window::set_layered_alpha(hwnd, 255);
+    }
+}
+
+/// The accent as a focused text box has it along its bottom (COLORREF).
+fn accent(dark: bool) -> u32 {
+    pecofence_platform::theme::accent_palette().map_or(0x00B8_5F00, |c| {
+        let rgb = if dark { c.light2 } else { c.dark1 };
+        u32::from_le_bytes([rgb[0], rgb[1], rgb[2], 0])
+    })
+}
+
+/// The grey of the hint, the count and the glyphs.
+fn dim_ink(dark: bool) -> u32 {
+    if dark { 0x00C5_C5C5 } else { 0x005F_5F5F }
+}
+
+/// The box around the text: its frame, magnifier, count and ×.
 fn paint_box(hwnd: HWND) {
-    let p = paint::Paint::begin(hwnd);
+    let p = paint::Paint::begin_buffered(hwnd);
     ACTIVE.with(|a| {
         let Ok(a) = a.try_borrow() else { return };
         let Some(s) = a.as_ref() else { return };
         let (w, h) = window::window_rect_size(hwnd);
-        let back = s.edit.back_color();
-        let dark = back < 0x0080_8080;
-        let border = if dark { 0x0050_5050 } else { 0x00C8_C8C8 };
-        let dim = if dark { 0x00C5_C5C5 } else { 0x005F_5F5F };
-        let all = RECT {
-            left: 0,
-            top: 0,
-            right: w,
-            bottom: h,
-        };
-        p.fill(all, back);
-        p.round_rect(all, s.px(4.0), back, border);
-        // A focused Fluent text box: 2 px of the accent along the bottom.
-        let accent = pecofence_platform::theme::accent_palette().map_or(0x00B8_5F00, |c| {
-            let rgb = if dark { c.light2 } else { c.dark1 };
-            u32::from_le_bytes([rgb[0], rgb[1], rgb[2], 0])
-        });
-        p.fill(
-            RECT {
-                left: s.px(3.0),
-                top: h - s.px(2.0),
-                right: w - s.px(3.0),
-                bottom: h,
-            },
-            accent,
-        );
+        let dark = s.dark;
+        let dim = dim_ink(dark);
+        match &s.frame {
+            Some(frame) => p.copy(frame),
+            None => p.fill(
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: w,
+                    bottom: h,
+                },
+                s.edit.back_color(),
+            ),
+        }
         let row = |left: i32, right: i32| RECT {
             left,
             top: 0,
@@ -306,8 +380,8 @@ fn paint_box(hwnd: HWND) {
             paint::Align::Center,
         );
         // The type chips, then the text box after them.
-        let tint = if dark { 0x0060_4A33 } else { 0x00F7_E8D9 };
         let accent_text = if dark { 0x00FF_C060 } else { 0x00B8_5F00 };
+        let tint = paint::mix(s.edit.back_color(), accent_text, 0.16);
         let mut x = s.px(GLYPH_W);
         for t in &s.tokens {
             let label = type_filter::label(t);
@@ -362,11 +436,13 @@ fn paint_box(hwnd: HWND) {
     });
 }
 
-/// How many files the fence shows now, at the right of the box ("4 / 31").
-pub fn set_count(text: &str) {
+/// How many files the fence shows now, at the right of the box ("4 / 31"), and whether one of
+/// them is selected.
+pub fn set_count(text: &str, picked: bool) {
     let hwnd = ACTIVE.with(|a| {
         let mut a = a.try_borrow_mut().ok()?;
         let s = a.as_mut()?;
+        s.picked = picked;
         if s.count == text {
             return None;
         }
@@ -379,12 +455,93 @@ pub fn set_count(text: &str) {
     }
 }
 
+/// The box was opened by typing in the fence (`quick`), or by Ctrl+F or 筛选….
+pub fn set_quick(quick: bool) {
+    ACTIVE.with(|a| {
+        if let Some(s) = a.borrow_mut().as_mut() {
+            s.quick = quick;
+        }
+    });
+}
+
+pub fn has_focus(fence: FenceId) -> bool {
+    ACTIVE.with(|a| {
+        a.borrow()
+            .as_ref()
+            .is_some_and(|s| s.fence == fence && s.edit.has_focus())
+    })
+}
+
+/// Text typed in the fence goes into the box at the caret, through the edit's normal change
+/// path. [`BACKSPACE`] is pressed there as a key.
+pub fn insert(fence: FenceId, text: &str) {
+    if text.is_empty() || !has_focus(fence) {
+        return;
+    }
+    let edit = ACTIVE.with(|a| {
+        let a = a.borrow();
+        a.as_ref().map(|s| (s.edit.window(), s.edit.handle()))
+    });
+    match edit {
+        Some((hwnd, _)) if text == BACKSPACE => {
+            window::post_message(hwnd, msg::WM_KEYDOWN, VK_BACK as usize, 1)
+        }
+        Some((_, edit)) => edit.replace_selection(text),
+        None => {}
+    }
+}
+
+/// The text of the box becomes `text`, the caret behind it.
+pub fn put_back(fence: FenceId, text: &str) {
+    ACTIVE.with(|a| {
+        if let Some(s) = a.borrow().as_ref().filter(|s| s.fence == fence) {
+            s.edit.set_text(text);
+            s.edit.focus_at_end();
+        }
+    });
+}
+
+/// The command of a key that is for the icons of the fence and not for the text. A line of text
+/// has no use for Up, Down, PageUp, PageDown and Tab: with each the keyboard goes to the icons.
+/// F2, Alt+Enter, the menu key, Ctrl+Shift+Enter, and Ctrl+C and Ctrl+X while no text is
+/// selected act on the selected icon. Delete, Home, End, Left, Right and Space are the text's,
+/// as in File Explorer's search box, Delete at the end of the text too: a file is deleted only
+/// when the keyboard has gone to the icons.
+fn key_for_icons(vk: u32) -> Option<(CommandQueue, Command)> {
+    let ctrl = window::key_down(msg::VK_CONTROL) && !window::key_down(msg::VK_MENU);
+    let shift = window::key_down(msg::VK_SHIFT);
+    let held = if ctrl { KEY_CTRL } else { 0 } | if shift { KEY_SHIFT } else { 0 };
+    let to_fence = |fence| Command::FilterKeyToFence(fence, vk | held);
+    ACTIVE.with(|a| {
+        let a = a.try_borrow().ok()?;
+        let s = a.as_ref()?;
+        let command = match vk {
+            // Ctrl+Tab shows the next tab, as in the fence.
+            VK_TAB if !ctrl => Command::FilterKeyToFence(s.fence, 0),
+            VK_TAB | VK_PRIOR | VK_NEXT | VK_UP | VK_DOWN => to_fence(s.fence),
+            msg::VK_RETURN if s.quick && !ctrl && !s.combined().is_empty() => {
+                Command::AcceptFenceFilter(s.fence)
+            }
+            VK_C | VK_X if ctrl && s.picked => {
+                let (from, to) = s.edit.handle().selection();
+                (from == to).then(|| to_fence(s.fence))?
+            }
+            msg::VK_RETURN if ctrl && shift && s.picked => to_fence(s.fence),
+            // Ctrl+F while typing: the filter becomes one that stays.
+            VK_F if ctrl && s.quick => Command::OpenFenceFilter(s.fence),
+            msg::VK_F2 | edit::KEY_CONTEXT_MENU | ALT_ENTER if s.picked => to_fence(s.fence),
+            _ => return None,
+        };
+        Some((s.queue.clone(), command))
+    })
+}
+
 fn on_key(vk: u32) -> bool {
     // Tab takes the type the text names; Backspace in an empty box takes the last chip back.
     let took = ACTIVE.with(|a| {
         let mut a = a.try_borrow_mut().ok()?;
         let s = a.as_mut()?;
-        if vk == 0x09 && s.suggest.is_some() {
+        if vk == VK_TAB && s.suggest.is_some() {
             let t = s.suggest.take()?;
             tracing::info!(fence = %s.fence, token = %type_filter::word(&t), "filter box: Tab takes the type");
             s.tokens.push(t);
@@ -392,7 +549,7 @@ fn on_key(vk: u32) -> bool {
             return Some(Some(String::new()));
         }
         // Tab after a kind: word still being typed finishes it.
-        if vk == 0x09 {
+        if vk == VK_TAB {
             let text = s.edit.text();
             let (found, rest) = finished_types(&format!("{text} "));
             if !found.is_empty() {
@@ -406,7 +563,7 @@ fn on_key(vk: u32) -> bool {
                 return Some(Some(rest));
             }
         }
-        if vk == 0x08 && s.edit.text().is_empty() && s.tokens.pop().is_some() {
+        if vk == VK_BACK && s.edit.text().is_empty() && s.tokens.pop().is_some() {
             tracing::info!(fence = %s.fence, "filter box: Backspace takes the last chip back");
             s.queue.push(Command::FenceFilterText {
                 fence: s.fence,
@@ -431,6 +588,10 @@ fn on_key(vk: u32) -> bool {
         Some(None) => return true,
         None => {}
     }
+    if let Some((queue, command)) = key_for_icons(vk) {
+        queue.push(command);
+        return true;
+    }
     match vk {
         k if k == msg::VK_RETURN => {
             close();
@@ -454,6 +615,31 @@ fn on_key(vk: u32) -> bool {
 /// The fence whose filter box is open, if one is.
 pub fn active_fence() -> Option<FenceId> {
     ACTIVE.with(|a| a.try_borrow().ok()?.as_ref().map(|s| s.fence))
+}
+
+/// The row of its fence is at `row` now: the box goes there with it. A row of another size
+/// needs another box: false, and it stays where it is.
+pub fn follow(row: RECT) -> bool {
+    let to = ACTIVE.with(|a| {
+        let mut a = a.try_borrow_mut().ok()?;
+        let s = a.as_mut()?;
+        let size = |r: &RECT| (r.right - r.left, r.bottom - r.top);
+        if size(&row) != size(&s.row) {
+            return Some(None);
+        }
+        let (dx, dy) = (row.left - s.row.left, row.top - s.row.top);
+        s.row = row;
+        let at = window::window_rect(s.window.hwnd());
+        let moved = (dx, dy) != (0, 0);
+        Some(Some(
+            moved.then(|| (s.window.hwnd(), at.left + dx, at.top + dy)),
+        ))
+    });
+    match to {
+        Some(Some(Some((hwnd, x, y)))) => window::move_window_to(hwnd, x, y).is_ok(),
+        Some(None) => false,
+        _ => true,
+    }
 }
 
 /// Closes the box; the filter stays as typed.

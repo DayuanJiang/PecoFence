@@ -44,7 +44,12 @@ pub fn one(line: &str, owner: &HiddenOwner, out: &Out) {
         tracing::info!(ms, ?took_front, "dialog: on screen");
         shown.send(&Line::Shown);
     });
-    let picked = filedialog::show(&request, took_front.map(|_| owner.hwnd()));
+    let picked = filedialog::show(&request, took_front.map(|_| owner.hwnd()), &|what| {
+        out.send(&Line::Stage {
+            what: what.into(),
+            ms: started.elapsed().as_millis() as u64,
+        })
+    });
     closed.store(true, Ordering::Relaxed);
     // The dialog is closed. With the hidden owner in front, the person was in the dialog to
     // the end: the window that asked takes the keyboard back, which this process allows.

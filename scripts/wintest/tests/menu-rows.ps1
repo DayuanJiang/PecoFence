@@ -1,4 +1,4 @@
-# The icon menu on screen, row by row, against the last release's (2026-12-08: the row of
+﻿# The icon menu on screen, row by row, against the last release's (2026-12-08: the row of
 # Microsoft Defender's menu extension was in 0.5.5's menu and missing from the menu the shell
 # helper builds, and no line of the suite saw it: the test-script line item-menu builds a menu
 # without a window in front, where that row is missing in every build, and the boxes have no
@@ -141,8 +141,22 @@ public static class MrMenu {
 $Known = @(
   @('\| missing in this build: sub\|\|Bandizip$|^[^|]+\| Bandizip \| missing in this build: ', 'Bandizip''s packaged entry, which File Explorer''s classic menu leaves out: its command refuses the question Windows asks under the flag Explorer builds that menu with (CMF_ASYNCVERBSTATE), which the menu of an icon is built with since 0.5.6; Bandizip''s own entries stay (CHANGELOG, feedback #275)'),
   @('\| only in this build: sub\|\|Cast to Device$|^[^|]+\| Cast to Device \| only in this build: ', 'Windows'' own row for pictures, music and videos, which File Explorer''s classic menu has: it comes with the flag Explorer builds that menu with (CMF_ASYNCVERBSTATE), which the menu of an icon is built with since 0.5.6; the release before built it without'),
+  @('^fence background \| top \| only in this build: row\|[^|]*\|(Filter…|筛选…) ~ Ctrl\+F$', '筛选… in the menu of an ordinary fence: Ctrl+F and this row filter every fence that shows icons in a frame since PR #333 (GitHub #332); the last release had them in folder fences and smart fences only.'),
   @('^fence background \| New \| only in this build: row\|[^|]*\|(Rich Text Document|RTF 文档|RTF 格式)$', 'RTF 文档 in the fence menu''s 新建 where Windows offers it (Windows 10: File Explorer''s own 新建 has it): its starting content is text in the registry, and the last release read starting bytes alone and left the kind out.')
+  @('^[^|]+\| top \| only in this build: row\|[^|]*\|(Rename|重命名)( ~ F2)?$', '重命名 in the menu of several icons, as in File Explorer (feedback #392): one name for all of them; until the next release is the one compared with')
 )
+# On a box with WinRAR (the twelve real programs): the last release's helper told the
+# extensions Windows 6.2, and WinRAR put its entries straight into the menu; this build's has
+# them in the submenu 「WinRAR」 File Explorer's menu has (feedback #372). The menu's widest row
+# went with them, so every row of the top menu is narrower. Until the next release is the
+# baseline.
+if (Test-Path 'C:\Program Files\WinRAR\RarExt.dll') {
+  $rar = 'WinRAR''s entries in one submenu, as in File Explorer''s menu: the shell helper names Windows 10 and 11 in its manifest, and WinRAR is told the Windows the PC runs (the last release: 6.2, for which WinRAR puts them straight into the menu; feedback #372)'
+  $Known += , @('\| top \| only in this build: sub\|\|WinRAR$', $rar)
+  $Known += , @('\| top \| missing in this build: row\|\|(添加到压缩文件|添加到 ".*\.rar"|压缩并通过邮件发送|压缩到 ".*\.rar" 并通过邮件发送|用 WinRAR 打开|解压文件|解压到)', $rar)
+  $Known += , @('\| WinRAR \| only in this build: row\|\|', $rar)
+  $Known += , @('\| top \| another size \(\d+x(\d+) -> \d+x\1\): ', 'the top menu is narrower without WinRAR''s four entries, the widest of which was its widest row (feedback #372)')
+}
 if (-not $Old) { $Old = "$PfExtra\last-release" }
 # --var Dark=1: PecoFence's dark theme in both builds (its menus are dark, and what Windows and
 # the extensions give a dark program shows: the picture of 「共享」 is white there).
@@ -277,6 +291,14 @@ function MrBuild($build, $from, $only = @()) {
 # A row as it is compared. The test extension's row names where its window came from, which
 # is the thread's active window in the last release and the menu's site in the shell helper.
 function MrKey($r) { return "$($r.kind)|$($r.flags)|$($r.text -replace '\((site|active) (\d+)\)', '(window $2)')" }
+# With --var Style=windows11 the menu of an icon has the rows of the last release's compact menu in
+# another arrangement (0.5.7: five of them are buttons, 属性 is the last one), drawn by PecoFence:
+# there the rows are compared as a set, by kind, state and name.
+function MrLoose($t) { return ($Style -eq 'windows11' -and $t.icon) }
+function MrName($r) {
+  $flags = (@("$($r.flags)" -split ' ' | Where-Object { @('grey', 'checked', 'radio') -contains $_ }) -join ' ')
+  return "$($r.kind)|$flags|$((($r.text -split ' ~ ')[0] -replace '\(\w\)', '' -replace '\((site|active) (\d+)\)', '(window $2)').Trim())"
+}
 
 # What differs between two readings of one target's menus (the keys of $script:MrData), one line each.
 function MrDiff($t, $ok, $nk) {
@@ -287,6 +309,16 @@ function MrDiff($t, $ok, $nk) {
     if (@(@($a) + @($b) | Where-Object { $_.kind -eq 'not on screen' }).Count) { $script:MrSkipped += "$($t.name) | $path"; continue }
     $ka = @($a | ForEach-Object { MrKey $_ }); $kb = @($b | ForEach-Object { MrKey $_ })
     $where = "$($t.name) | $(if ($path) { $path } else { 'top' })"
+    if (MrLoose $t) {
+      $ka = @($a | Where-Object { $_.kind -ne 'sep' } | ForEach-Object { MrName $_ }); $kb = @($b | Where-Object { $_.kind -ne 'sep' } | ForEach-Object { MrName $_ })
+      foreach ($d in @(Compare-Object $ka $kb -SyncWindow 200)) { $mine += "$where | $(if ($d.SideIndicator -eq '<=') { 'missing in this build' } else { 'only in this build' }): $($d.InputObject)" }
+      # The buttons' icons are not where a row has its icon: icon-menu-w11.ps1 has pictures of them.
+      foreach ($r in @($a | Where-Object { $_.icon -and $_.icon -ne 'none' -and $_.icon -ne 'unseen' -and $_.text -notmatch '^(Cut|Copy|Rename|Share|Delete)( ~|$)' })) {
+        $now = @($b | Where-Object { (MrName $_) -eq (MrName $r) }) | Select-Object -First 1
+        if ($now -and $now.icon -eq 'none') { $mine += "$where | no picture any more: $(MrName $r)" }
+      }
+      continue
+    }
     foreach ($d in @(Compare-Object $ka $kb -SyncWindow 200)) { $mine += "$where | $(if ($d.SideIndicator -eq '<=') { 'missing in this build' } else { 'only in this build' }): $($d.InputObject)" }
     if (($ka -join "`n") -ne ($kb -join "`n") -and -not @(Compare-Object $ka $kb -SyncWindow 200).Count) { $mine += "$where | the same rows in another order: $($kb -join ' / ')" }
     # The rows both have, in order: their size and their icon.
@@ -454,5 +486,7 @@ if ($has -and $dll) {
   foreach ($k in $ExtKeys) { Remove-Item -LiteralPath $k -Force -ErrorAction SilentlyContinue }
   Remove-Item -Path "HKCU:\Software\Classes\CLSID\$ExtClsid" -Recurse -Force -ErrorAction SilentlyContinue
   foreach ($f in $script:MrFiles) { Remove-Item -LiteralPath $f -Recurse -Force -ErrorAction SilentlyContinue }
+  # The released 0.5.6 ran on this box.
+  ShellAgain
   Check 'the test extension is no longer registered' (-not (Test-Path -LiteralPath $ExtKeys[0]) -and -not (Test-Path -LiteralPath $ExtKeys[1]))
 }

@@ -1,0 +1,15 @@
+{
+  "id": "chart",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": {
+    "en": "Chart"
+  },
+  "description": {
+    "en": "A test plugin of a light plugin's charts by Chart.js's configuration (plugin-canvas.ps1)."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.7",
+  "permissions": {}
+}

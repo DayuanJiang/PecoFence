@@ -14,12 +14,19 @@ thread_local! {
 pub const SYSTEM_FOREGROUND: u32 = EVENT_SYSTEM_FOREGROUND as u32;
 pub const SYSTEM_MINIMIZESTART: u32 = EVENT_SYSTEM_MINIMIZESTART as u32;
 pub const SYSTEM_MINIMIZEEND: u32 = EVENT_SYSTEM_MINIMIZEEND as u32;
+/// A menu started in a window (the event names that window): a menu bar's, or a context menu.
+pub const SYSTEM_MENUSTART: u32 = 0x0004;
 /// A popup menu opened, closed. The event names the menu window's client area (`OBJID_CLIENT`).
 pub const SYSTEM_MENUPOPUPSTART: u32 = 0x0006;
 pub const SYSTEM_MENUPOPUPEND: u32 = 0x0007;
 /// A window changed the z-order of its children; for top-level windows the desktop window
 /// reports it (`OBJID_CLIENT`), once per change, from the thread that made it.
 pub const OBJECT_REORDER: u32 = 0x8004;
+/// The selection inside a window changed: one item took it (`OBJECT_SELECTION`), or one of the
+/// three kinds after it (an item more, an item less, many at once). The event names the list
+/// (`OBJID_CLIENT`), a hidden one too.
+pub const OBJECT_SELECTION: u32 = 0x8006;
+pub const OBJECT_SELECTIONWITHIN: u32 = 0x8009;
 
 /// An installed hook; unhooked on drop.
 pub struct WinEventHook {
@@ -97,11 +104,12 @@ unsafe extern "system" fn event_proc(
     _time: u32,
 ) {
     // OBJID_WINDOW == 0: only whole-window events (a reorder names the parent's client area,
-    // a popup menu its own).
+    // a popup menu its own, a selection change its list's).
     if id_object != 0
         && !matches!(
             event,
-            OBJECT_REORDER | SYSTEM_MENUPOPUPSTART | SYSTEM_MENUPOPUPEND
+            OBJECT_REORDER | SYSTEM_MENUPOPUPSTART | SYSTEM_MENUPOPUPEND | OBJECT_SELECTION
+                ..=OBJECT_SELECTIONWITHIN
         )
     {
         tracing::debug!(

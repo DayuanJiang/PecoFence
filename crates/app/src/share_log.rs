@@ -12,8 +12,8 @@
 //!   and fence names, titles and every other string become [`OMITTED`].
 //!
 //! Debug / trace events, other crates' events and the test-script driver are left out. Runs of
-//! one message (an anchor error repeating every frame) collapse into a count, and a run stops
-//! writing at [`MAX_BYTES`] (error lines a little later).
+//! one message (an anchor error repeating every frame) collapse into a count, and a file that
+//! reaches [`MAX_BYTES`] is put aside as the previous one while the run goes on in a new one.
 
 use std::fmt::{self, Write as _};
 use std::io::Write;
@@ -27,11 +27,25 @@ use tracing_subscriber::layer::{Context, Layer};
 
 /// Stands in for a value that may carry user data.
 pub const OMITTED: &str = "<omitted>";
-/// A run's shareable log stops growing here; the feedback page only sends its tail anyway.
-const MAX_BYTES: u64 = 2 * 1024 * 1024;
-/// Error lines may go this far past [`MAX_BYTES`]: the next start looks for a `PANIC` or
-/// `CRASH` line to offer crash feedback.
-const ERROR_RESERVE_BYTES: u64 = 256 * 1024;
+/// A shareable log file that has this much is put aside as the previous one and the run goes
+/// on in a new file (`main::init_logging` gives the size to the file's writer, and `Sink`
+/// counts the same bytes). The log used to stop here for the rest of the run: a PC that is
+/// never switched off then sent reports without its newest lines (feedback #320 ended 41
+/// hours before its report was sent, #337 nine and a half).
+pub const MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+/// [`MAX_BYTES`], or what `PECOFENCE_SHARE_LOG_BYTES` says for the tests (a run would have to
+/// write for days to get there).
+pub fn max_bytes() -> u64 {
+    static MAX: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| {
+        pecofence_core::brand::var("PECOFENCE_SHARE_LOG_BYTES")
+            .ok()
+            .and_then(|bytes| bytes.parse().ok())
+            .filter(|bytes| *bytes >= 4096)
+            .unwrap_or(MAX_BYTES)
+    })
+}
 /// Identical consecutive lines written out before the rest of the run is only counted.
 const REPEATS_SHOWN: u32 = 3;
 /// Consecutive lines of one message with other fields (one per fence after a display change)
@@ -58,8 +72,10 @@ const CODE_TEXT_FIELDS: &[&str] = &[
     "host_kind",
     "in",
     "install",
+    "key_kind",
     "language",
     "layers",
+    "media_app",
     "memory",
     "method",
     "mode",
@@ -67,7 +83,9 @@ const CODE_TEXT_FIELDS: &[&str] = &[
     "module_owner",
     "new",
     "old",
+    "opens_with",
     "outcome",
+    "owned_by",
     "payload",
     "place",
     "position",
@@ -332,8 +350,14 @@ struct Run {
 
 struct Sink {
     out: Box<dyn Write + Send>,
+    /// Bytes since the file began. The file's writer counts the same way
+    /// (`log_file::background_capped`: one write a line) and puts the file aside behind the
+    /// line that reaches `max`.
     written: u64,
+    max: u64,
     run: Option<Run>,
+    /// Bytes per message since the file began: the next file's first line names the largest.
+    most: std::collections::HashMap<String, u64>,
 }
 
 impl Sink {
@@ -365,7 +389,7 @@ impl Sink {
         }
         let (level, target, message) = key;
         self.write(
-            level,
+            Some(&format!("{target}: {message}")),
             &format!("{time} {level:>5} {target}: {message}{}\n", fields.rest),
         );
     }
@@ -376,7 +400,7 @@ impl Sink {
         {
             let (level, target, _) = run.key;
             self.write(
-                level,
+                None,
                 &format!(
                     "{time} {level:>5} {target}: (the previous message repeated {} more times)\n",
                     run.hidden
@@ -385,31 +409,30 @@ impl Sink {
         }
     }
 
-    fn write(&mut self, level: Level, line: &str) {
-        let limit = if level == Level::ERROR {
-            MAX_BYTES + ERROR_RESERVE_BYTES
-        } else {
-            MAX_BYTES
-        };
-        if self.written >= limit {
+    /// Writes one line (`message`: what it is a line of, for the count). The line that fills
+    /// the file is the old file's last: the writer goes on in a new one, whose first line of
+    /// ours says how much went before and which messages made most of it.
+    fn write(&mut self, message: Option<&str>, line: &str) {
+        let _ = self.out.write_all(line.as_bytes());
+        self.written += line.len() as u64;
+        if let Some(message) = message {
+            *self.most.entry(message.to_string()).or_default() += line.len() as u64;
+        }
+        if self.written < self.max {
             return;
         }
-        let before = self.written;
-        self.written += line.len() as u64;
-        let line = if self.written < limit {
-            line
-        } else if level == Level::ERROR {
-            "(size limit reached: the rest of this run is not recorded)\n"
-        } else {
-            "(size limit reached: only errors are recorded from here on)\n"
-        };
-        let _ = self.out.write_all(line.as_bytes());
-        // An error line can be the one that ends the room for the other levels.
-        if before < MAX_BYTES && (MAX_BYTES..limit).contains(&self.written) {
-            let _ = self
-                .out
-                .write_all(b"(size limit reached: only errors are recorded from here on)\n");
-        }
+        let mut most: Vec<(String, u64)> = self.most.drain().collect();
+        most.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let named: Vec<String> = (most.iter().take(3))
+            .map(|(message, bytes)| format!("{message} ({} KB)", bytes / 1024))
+            .collect();
+        let first = format!(
+            "(the {} KB before this line are in the previous log; most of them: {})\n",
+            self.written / 1024,
+            named.join("; ")
+        );
+        let _ = self.out.write_all(first.as_bytes());
+        self.written = first.len() as u64;
     }
 }
 
@@ -424,7 +447,9 @@ impl ShareLayer {
             sink: Mutex::new(Sink {
                 out: Box::new(out),
                 written: 0,
+                max: max_bytes(),
                 run: None,
+                most: Default::default(),
             }),
         }
     }
@@ -585,6 +610,24 @@ mod tests {
         assert_eq!(error_codes("expected value at line 1 column 1"), None);
     }
 
+    /// The fields of the lines a failed update writes (feedback #303): an HTTP status and an
+    /// exit code are numbers and stay; the error text of a refused download has no Windows
+    /// code and goes, so its status has a field of its own.
+    #[test]
+    fn a_failed_updates_numbers_are_written() {
+        let refused = "HTTP 403 from https://github.com/a/b/releases/download/v1/x.zip";
+        assert_eq!(safe_text("error", refused), OMITTED);
+        assert_eq!(safe_text("http_status", "Some(403)"), "Some(403)");
+        assert_eq!(safe_text("http_status", "None"), "None");
+        let blocked = "This program is blocked by group policy. (os error 1260)";
+        assert_eq!(safe_text("error", blocked), "os error 1260");
+        assert_eq!(safe_text("code", "Some(1260)"), "Some(1260)");
+        assert_eq!(safe_text("code", "Some(-1073741819)"), "Some(-1073741819)");
+        // A second start's version comes from another process: numbers stay, text goes.
+        assert_eq!(safe_text("version", "0.5.7"), "0.5.7");
+        assert_eq!(safe_text("version", r"0.5.7 C:\Users\jane"), OMITTED);
+    }
+
     #[test]
     fn source_locations_drop_the_build_machine_path() {
         assert_eq!(
@@ -641,48 +684,41 @@ mod tests {
     }
 
     #[test]
-    fn errors_are_kept_past_the_size_limit() {
+    fn a_full_file_ends_and_the_run_goes_on_with_what_filled_it() {
         let out = Shared::default();
         let mut sink = Sink {
             out: Box::new(out.clone()),
             written: 0,
+            max: MAX_BYTES,
             run: None,
+            most: Default::default(),
         };
-        let filler = format!("t  INFO pecofence: {}\n", "x".repeat(1000));
-        while sink.written < MAX_BYTES {
-            sink.write(Level::INFO, &filler);
-        }
-        sink.write(Level::INFO, "t  INFO pecofence: dropped\n");
+        let filler = format!("t  INFO pecofence: filler {}\n", "x".repeat(1000));
         sink.write(
-            Level::ERROR,
-            "t ERROR pecofence: PANIC location=crates/app/src/x.rs:1:2\n",
+            Some("pecofence::app: seldom"),
+            "t  INFO pecofence::app: seldom\n",
         );
-        let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
-        assert!(text.contains("size limit reached"));
-        assert!(!text.contains("dropped"));
-        assert!(text.ends_with("PANIC location=crates/app/src/x.rs:1:2\n"));
-    }
-
-    #[test]
-    fn an_error_line_that_reaches_the_size_limit_says_so() {
-        let out = Shared::default();
-        let mut sink = Sink {
-            out: Box::new(out.clone()),
-            written: 0,
-            run: None,
-        };
-        let filler = format!("t  INFO pecofence: {}\n", "x".repeat(1000));
-        while sink.written + (filler.len() as u64) < MAX_BYTES {
-            sink.write(Level::INFO, &filler);
+        // Until the file is full: the line that fills it is followed by the new file's first.
+        while (out.0.lock().unwrap().len() as u64) <= MAX_BYTES {
+            sink.write(Some("pecofence: filler"), &filler);
         }
-        let error = format!("t ERROR pecofence: {}\n", "e".repeat(2000));
-        sink.write(Level::ERROR, &error);
-        sink.write(Level::INFO, "t  INFO pecofence: dropped\n");
+        sink.write(Some("pecofence: newest"), "t  INFO pecofence: newest\n");
         let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
-        assert!(!text.contains("dropped"));
-        assert!(text.ends_with(&format!(
-            "{error}(size limit reached: only errors are recorded from here on)\n"
-        )));
+        // Nothing is dropped, and the new file's first line names what filled the old one.
+        assert!(text.ends_with("t  INFO pecofence: newest\n"));
+        let first = text.lines().rev().nth(1).unwrap();
+        assert!(first.starts_with("(the 204"), "{first}");
+        assert!(
+            first.contains(
+                " KB before this line are in the previous log; most of them: pecofence: filler (204"
+            ),
+            "{first}"
+        );
+        assert!(first.ends_with("pecofence::app: seldom (0 KB))"), "{first}");
+        // The count is the new file's: that line and the newest one.
+        let newest = "t  INFO pecofence: newest\n".len();
+        assert_eq!(sink.written as usize, first.len() + 1 + newest);
+        assert_eq!(sink.most.len(), 1);
     }
 
     // ---- Source audit: every info / warn / error callsite in the workspace -------------------
@@ -697,6 +733,7 @@ mod tests {
         ("at", "?args.position()"), // where a drag began in a web page: two numbers
         ("behavior", "?behavior"),  // ShowDesktopBehavior enum
         ("by", "by"),               // `&'static str`: what saved a fence rect / changed settings
+        ("by", "%by"),              // class of the window that covers a live wallpaper's monitor
         ("differs", "differs"),     // wallpaper_refresh::key_change: fixed words
         ("class", "%class"),        // window class (under the cursor / above the desktop)
         ("class", "%cls"),          // class of the window that ended a peek
@@ -713,6 +750,8 @@ mod tests {
         // A plugin's command id: from its reviewed plugin.json (letters, digits, -).
         ("command", "command"),
         ("command", "k.1"),
+        // shell::OpenFacts::command, a bool: the kind's verb has a command line.
+        ("command", "f.command"),
         // shell::path_place: fixed words for the kind of place a path is on.
         ("place", "shell::path_place(&primary)"),
         ("place", "shell::path_place(path)"),
@@ -721,6 +760,8 @@ mod tests {
         ("place", "shell::path_place(&path)"),
         ("place", "shell::path_place(&target)"),
         ("place", "shell::path_place(&folder)"),
+        ("place", "shell::path_place(&real)"),
+        ("place", "shell::path_place(&dest)"),
         ("place", "crate::shell::path_place(&dir)"),
         ("place", "place"), // shell::drive_kind of a script picture: fixed names
         ("command", "a.worst_command"), // `Command` variant name (command_name)
@@ -730,6 +771,9 @@ mod tests {
             "command",
             "running_command().as_deref().unwrap_or(\"none\")",
         ),
+        // media session: the AppUserModelID of the program that plays (`QQMusic.exe`, `MSEdge`,
+        // a package's id); one with a path or other text in it is refused by `code_text`.
+        ("media_app", "%app"),
         ("effect", "?effect"),         // DropEffect enum
         ("effect", "?outcome.effect"), // DropEffect enum (a drag out of a plugin row)
         ("family", "%f.family"),       // installed font family
@@ -738,6 +782,10 @@ mod tests {
         // shell::log_ext: an extension of up to 10 ASCII letters and digits, `other`, `none`.
         ("file_ext", "ext.as_str()"),
         ("target_ext", "target_ext.as_deref()"),
+        // shell::log_program: `folder`, `none`, `other`, `itself`, or the file name of the
+        // program Windows has for a kind of file, in lower case, when it is up to 40 ASCII
+        // letters, digits and `._-+` (`winword.exe`): a program's name, as `module` is a DLL's.
+        ("opens_with", "opens_with.as_str()"),
         // shell::path_place of a shortcut's target.
         ("target_place", "target_place.as_deref()"),
         ("generation", "?generation"), // DesktopGeneration enum
@@ -753,7 +801,7 @@ mod tests {
         ("language", "language.tag()"), // BCP 47 tag of a Language variant
         ("location", "%location"),     // panic `file:line`
         ("memory", "%m.summary()"),    // MemoryStats::summary: numbers only
-        ("method", "method"),          // IPC method name
+        ("method", "method"),          // IPC method, or a plugin's (reviewed plugin.json)
         ("mode", "?mode"),             // ThemeMode enum
         ("module", "%file"),           // shell_menu::LoadWatch: file name of a loaded DLL
         ("module", "module"),          // feedback: file name of the DLL a crash line names
@@ -765,23 +813,30 @@ mod tests {
         ("old", "?before"),            // store::StartupState enum
         ("old", "?self.store_startup_state"), // Option<store::StartupState>
         ("outcome", "?effect.as_ref().map(|r|(r.dropped,r.effect))"), // (bool, DropEffect)
+        ("outcome", "?e.code"),        // ipc::ErrorCode enum
         ("outcome", "outcome.kind()"), // scripts::Outcome::kind: fixed names
         ("outcome", "?outcome"),       // dialogs::JumpOutcome enum (dialog_jump.rs)
         ("outcome", "outcome"),        // fixed words: log_route outcomes, search menu choice
+        // shell::owned_by: fixed words for who owns a file (user, administrators, system, ...).
+        ("owned_by", "owned_by(path)"),
+        ("owned_by", "owned_by"),
+        ("place", "path_place(path)"), // shell::path_place of a refused operation's item
         ("payload", "payload"),        // panic payload when `&'static str`
         ("position", "?snapshot.position"), // WallpaperPosition enum
         ("prop", "prop"),              // fence property key from our settings page
         ("queue", "stack.queue_path"), // composition queue kind, static
-        ("reason", "reason"),          // `&'static str` reasons (reanchor / sync)
-        ("report", "?report"),         // SyncReport: counts
-        ("source", "source"),          // fixed names of the file the settings came from
+        ("place", "place"),            // shell::path_place of a delete's first file: fixed words
+        ("key_kind", "key_kind"), // double_ctrl::key_kind: fixed words for a key's kind, never the key
+        ("reason", "reason"),     // `&'static str` reasons (reanchor / sync)
+        ("report", "?report"),    // SyncReport: counts
+        ("source", "source"),     // fixed names of the file the settings came from
         ("source", "?report.menu_style"), // MenuStyleFrom: Default, MigratedOnce, Chosen
         ("stack", "%frames.join(\"\\n\")"), // crashlog: `module+rva` per frame
         ("stack", "%halfway.join(\"\\n\")"), // hang watch: the same, halfway to the limit
         ("storage", "state.storage_kind()"), // fixed names of the config folder's kind
-        ("style", "?style"),           // backdrop style enum
+        ("style", "?style"),      // backdrop style enum
         ("style", "?config.settings.menu_style"), // MenuStyle enum
-        ("verb", "verb"),              // shell verb (canonical name)
+        ("verb", "verb"),         // shell verb (canonical name)
         ("verb", "%verb"),
         ("wanted", "%h"),          // Hotkey
         ("what", "what"),          // `&'static str` operation names, rules::category_name

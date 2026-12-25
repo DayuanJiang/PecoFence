@@ -101,8 +101,8 @@ impl FenceViewState {
 /// keeps the App borrowed (see `App::track_menu`).
 pub struct FrameHandle {
     id: FenceId,
-    hwnd: HWND,
-    view: Rc<RefCell<Option<FenceViewState>>>,
+    pub(super) hwnd: HWND,
+    pub(super) view: Rc<RefCell<Option<FenceViewState>>>,
 }
 
 impl FenceWindow {
@@ -123,6 +123,11 @@ impl FenceWindow {
         if let Some(v) = self.view.borrow_mut().as_mut() {
             v.close_zoom(hwnd);
         }
+    }
+
+    /// The fence opens or rolls up now, without an animation.
+    pub fn rolls_at_once(&self) -> bool {
+        (self.view.borrow().as_ref()).is_some_and(|v| v.roll_anim.is_some() && !v.roll_animates())
     }
 
     pub fn frame_handle(&self) -> FrameHandle {
@@ -156,7 +161,14 @@ impl FrameHandle {
             // The glide's clock starts with its first frame: what the caller did after asking
             // for it (an import saves and repaints first) does not eat the motion.
             g.begin(now);
-            Some(g.at(now))
+            let (at, goal) = (g.at(now), g.to);
+            // A roll that moves the same edges began meanwhile: it starts from the goal
+            // (`start_glide` does not begin during one).
+            Some(if v.roll_moves_place() {
+                (goal, true)
+            } else {
+                at
+            })
         }) else {
             return (false, false);
         };
@@ -218,12 +230,12 @@ impl FrameHandle {
                 return false;
             };
             let upward = v.anim_upward;
-            // A collapse to a left tab column (or an expand from it) also moves the width.
+            // A collapse to a left tab column or `rollUp.compactRolled` also moves the width.
             let width = v
                 .roll_anim
                 .as_ref()
                 .and_then(|a| a.width)
-                .map(|t| t.value_at(now).round() as i32);
+                .map(|wa| (wa.width.value_at(now).round() as i32, wa.align));
             let height = v
                 .roll_anim
                 .as_ref()
@@ -235,7 +247,7 @@ impl FrameHandle {
             let draw_chrome = !moved
                 && height.is_none_or(|(h, _, _)| {
                     let (cur_w, cur_h) = window::window_rect_size(hwnd);
-                    h == cur_h && width.is_none_or(|w| w == cur_w)
+                    h == cur_h && width.is_none_or(|(w, _)| w == cur_w)
                 });
             let more = v.tick(now, draw_chrome) || gliding;
             (
@@ -250,9 +262,19 @@ impl FrameHandle {
             self.end_height_step();
             return more;
         };
+        if let Some(goes_on) = self.dock_step(now, more) {
+            return goes_on;
+        }
         let r = window::window_rect(hwnd);
-        let w = w.unwrap_or(r.right - r.left);
-        let top = top_for_height(upward, &r, h);
+        let (left, w) = match w {
+            Some((w, align)) => (left_for_width(align, &r, w), w),
+            None => (r.left, r.right - r.left),
+        };
+        // (A docked fence that would reach below the screen stands higher.)
+        let docked = (self.view.borrow().as_ref())
+            .filter(|v| v.dock.is_some())
+            .map(|v| v.dock_top.min(v.dock_work.bottom - h).max(v.dock_work.top));
+        let top = docked.unwrap_or_else(|| top_for_height(upward, &r, h));
         // Inside the app's frame a size that makes the window smaller waits for the push pass:
         // the window, its shadow and the fences it pushes then move in one batch, and the
         // animation lands after it. (A refresh that fell between the resize and the moves
@@ -286,6 +308,7 @@ impl FrameHandle {
             if let Some(target) = target
                 && once
                 && top == r.top
+                && left == r.left
                 && w == cur_w
                 && !pushes
             {
@@ -350,12 +373,22 @@ impl FrameHandle {
         }
         let pos = window::WindowPos {
             hwnd,
-            x: r.left,
+            x: left,
             y: top,
             size: Some((w, h)),
         };
-        if w <= r.right - r.left
-            && h <= r.bottom - r.top
+        let to = RECT {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        };
+        if done && self.draws_ahead(&r, to) {
+            return true;
+        }
+        let drawn = (self.view.borrow().as_ref())
+            .is_some_and(|v| v.roll_anim.as_ref().is_some_and(|a| a.drawn_ahead));
+        if (drawn || (w <= r.right - r.left && h <= r.bottom - r.top))
             && let Some(behavior) = behavior
             && behavior.defer_position(pos)
         {
@@ -367,12 +400,36 @@ impl FrameHandle {
             }
             return more || !done;
         }
-        let _ = window::set_window_bounds(hwnd, r.left, top, w, h);
+        let _ = window::set_window_bounds(hwnd, left, top, w, h);
         if !done {
             return true;
         }
         self.land(rolled_at_end);
         more
+    }
+
+    /// A fence that opens without an animation (`FenceViewState::roll_animates`), from window
+    /// rect `from` to `to` in one step: its picture for `to` is made a frame ahead of the
+    /// window's size, once. True in that frame. In the next one the window grows in the frame's
+    /// batch, with the fences it pushes. A picture reaches the screen later than window moves of
+    /// the same frame: the pushed fences stood at their new places for a picture with nothing
+    /// above them.
+    fn draws_ahead(&self, from: &RECT, to: RECT) -> bool {
+        let mut guard = self.view.borrow_mut();
+        let Some(v) = guard.as_mut() else {
+            return false;
+        };
+        let grows = to.bottom - to.top > from.bottom - from.top
+            && to.right - to.left >= from.right - from.left;
+        let animates = v.roll_animates();
+        let Some(roll) = v.roll_anim.as_mut() else {
+            return false;
+        };
+        if animates || !grows || std::mem::replace(&mut roll.drawn_ahead, true) {
+            return false;
+        }
+        v.draw_ahead(to);
+        true
     }
 
     /// A height animation that sized the window once (`on_frame`) is gone without landing (a
@@ -419,7 +476,7 @@ impl FrameHandle {
     pub fn land(&self, rolled_at_end: Option<bool>) {
         let hwnd = self.hwnd();
         // Phase 3: final geometry — lay the frozen content out once and rasterise everything.
-        let (queue, behavior, own_drag) = {
+        let (queue, behavior, own_drag, goal) = {
             let mut guard = self.view.borrow_mut();
             let Some(v) = guard.as_mut() else {
                 return;
@@ -456,7 +513,7 @@ impl FrameHandle {
                 // The title row it shrank to is no longer under the pointer (rolled up from
                 // its menu, or with the pointer over the content): nothing to wait for.
                 if rolled && v.peek_blocked && !v.pointer_in_rect() {
-                    v.lift_peek_block("the rolled fence is not under the pointer");
+                    v.pointer_off("the rolled fence is not under the pointer");
                 }
                 // The pointer left while it rolled up at its full width (`compact_hold`).
                 if rolled && !v.compact_hold && v.compacts() && !v.compact_collapsed {
@@ -481,7 +538,7 @@ impl FrameHandle {
             // Rolled up with 向上展开 switched off meanwhile: the row stays, and from now on it
             // is the top of the fence again (the bounds recorded below hang the rect below it).
             if rolled_at_end == Some(true) && !v.expand_upward {
-                v.row_bottom = false;
+                v.set_row_bottom(false, "rolled up with 向上展开 off");
             }
             let r = window::window_rect(hwnd);
             tracing::debug!(
@@ -490,6 +547,7 @@ impl FrameHandle {
                 rect = ?(r.left, r.top, r.right - r.left, r.bottom - r.top),
                 kept_bottom = v.anim_upward,
                 row_bottom = v.row_bottom,
+                title_below = v.title_below(),
                 peeking = v.peeking,
                 "height animation landed"
             );
@@ -498,7 +556,8 @@ impl FrameHandle {
             let own_drag = v.remote_drag.as_ref().is_some_and(|d| {
                 d.hwnd == hwnd && matches!(d.origin, super::tabs::WindowDragOrigin::Caption { .. })
             });
-            (v.queue.clone(), v.behavior.clone(), own_drag)
+            let goal = v.glide.as_ref().map(|g| g.to);
+            (v.queue.clone(), v.behavior.clone(), own_drag, goal)
         };
         // Landed while its title is being dragged: the drag's end records where the fence
         // rests. Recorded here, the place it was passing became a step of Ctrl+Z, also for a
@@ -513,6 +572,22 @@ impl FrameHandle {
             tracing::debug!(fence = %self.id, "roll landed during a title drag: bounds wait for its end");
             return;
         }
-        queue_bounds_changed(&queue, &behavior, self.id, hwnd);
+        // On its way to another place (Ctrl+Z, a drop on another fence): it rests there. Saved
+        // where it was passing, the place was the user's newest move for the app, and a row at the
+        // right of its fence came back at the left.
+        let mut rect = window::window_rect(hwnd);
+        if let Some((x, y)) = goal {
+            rect = RECT {
+                left: x,
+                top: y,
+                right: x + rect.right - rect.left,
+                bottom: y + rect.bottom - rect.top,
+            };
+        }
+        let rect = behavior.resting_rect(hwnd, rect);
+        queue.push(Command::FenceBoundsChanged {
+            fence: self.id,
+            rect,
+        });
     }
 }

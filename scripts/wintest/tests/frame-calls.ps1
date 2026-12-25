@@ -110,6 +110,8 @@ Case 'setup: a tall fence of 150 files, the counters in place'
 $dir = "$PfRun\many"; New-Item -ItemType Directory -Force $dir | Out-Null
 1..150 | ForEach-Object { [IO.File]::WriteAllText(("$dir\f{0:D3}.txt" -f $_), 'x') }
 PfStart
+# 普通: the steps look at a fence on its way, and it is there for twice as long as with 快, the default.
+Pf settings set rollUp.rollSpeed normal | Out-Null
 Pf fence create --portal $dir --title Many --rect '40,60,420,600' | Out-Null; Start-Sleep -Seconds 4
 $f = PfFence 'Many'
 $n = [Calls]::Attach((Get-Process pecofence | Select-Object -First 1).Id, '^(user32|gdi32|dwmapi|imm32|uxtheme|comctl32)\.dll$')

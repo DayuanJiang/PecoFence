@@ -10,7 +10,7 @@
 # CDP, the clicks are real.
 Add-Type @"
 using System; using System.Runtime.InteropServices;
-public static class TrayAt {
+public static class O6Tray {
   [StructLayout(LayoutKind.Sequential)] public struct NII { public uint cbSize; public IntPtr hWnd; public uint uID; public Guid guidItem; }
   [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, R_, B; }
   [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref NII id, out R r);
@@ -26,7 +26,7 @@ public static class TrayAt {
   }
 }
 "@
-function TrayAsk() { return @(([TrayAt]::Ask([G]::FindWindowW('PecoFence.Control', [NullString]::Value), 1)) -split ' ' | ForEach-Object { [int]$_ }) }
+function TrayAsk() { return @(([O6Tray]::Ask([G]::FindWindowW('PecoFence.Control', [NullString]::Value), 1)) -split ' ' | ForEach-Object { [int]$_ }) }
 function TrayThere() { return ((TrayAsk)[0] -ge 0) }
 # Waits until the icon is there ($true) or gone ($false); the milliseconds it took, -1 = never.
 function TrayWait($want, $sec = 6) {
@@ -38,7 +38,7 @@ function TraySetting() { return "$(Pf settings get showTrayIcon)".Trim() }
 function T6Log($regex) { return (@(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match $regex }) | Select-Object -Last 1) }
 function T6CloseSettings() {
   $w = [G]::FindWindowW('PecoFence.Settings', [NullString]::Value)
-  if ($w -ne [IntPtr]::Zero) { [TrayAt]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 800 }
+  if ($w -ne [IntPtr]::Zero) { [O6Tray]::PostMessageW($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Milliseconds 800 }
 }
 # A picture of the right end of the taskbar with the list of hidden icons open (the "^" button):
 # Windows keeps the icon of a program it has not seen for long in that list.
@@ -170,7 +170,7 @@ Case 'a notification brings the icon for as long as it shows'
 # The Peek shortcut is taken (by this job) when PecoFence starts: it takes another one and says
 # so in a notification. Windows shows one only for an icon that is in the notification area.
 PfQuit
-$taken = [TrayAt]::RegisterHotKey([IntPtr]::Zero, 77, 3, 0x20)
+$taken = [O6Tray]::RegisterHotKey([IntPtr]::Zero, 77, 3, 0x20)
 Log "Ctrl+Alt+Space registered by the job: $taken"
 [G]::MoveTo(700, 450)
 PfStart -Lang ''
@@ -181,15 +181,15 @@ $said = T6Log 'hidden tray icon shown while a notification is up'
 Check 'the notification goes out and the icon is there with it' ($taken -and $up -ge 0 -and [bool]$said -and [bool](T6Log 'peek hotkey taken; using fallback')) "icon after $up ms; log: $said"
 $down = TrayWait $false 45
 Check 'the icon leaves again when the notification is gone' ($down -ge 0 -and [bool](T6Log 'hidden tray icon taken out again')) "gone after $down ms more; log: $(T6Log 'hidden tray icon taken out again')"
-[TrayAt]::UnregisterHotKey([IntPtr]::Zero, 77) | Out-Null
+[O6Tray]::UnregisterHotKey([IntPtr]::Zero, 77) | Out-Null
 T6Corner 'corner-after-notice'
 
 Case 'the icon stays while no Peek shortcut works'
 # Every combination Peek can take is taken (by this job) when PecoFence starts: its notice says
 # to use Peek from the tray menu, so the icon is there until a shortcut works again.
 PfQuit
-$t1 = [TrayAt]::RegisterHotKey([IntPtr]::Zero, 77, 3, 0x20)
-$t2 = [TrayAt]::RegisterHotKey([IntPtr]::Zero, 78, 9, 0x20)
+$t1 = [O6Tray]::RegisterHotKey([IntPtr]::Zero, 77, 3, 0x20)
+$t2 = [O6Tray]::RegisterHotKey([IntPtr]::Zero, 78, 9, 0x20)
 Log "Ctrl+Alt+Space and Win+Alt+Space registered by the job: $t1 $t2"
 [G]::MoveTo(700, 450)
 PfStart -Lang ''
@@ -205,8 +205,8 @@ Start-Sleep -Milliseconds 1000
 $dim = [G]::FindWindowW('PecoFence.PeekDimmer', [NullString]::Value)
 Check 'its menu starts the Peek' ([bool]$picked -and $dim -ne [IntPtr]::Zero -and [G]::IsWindowVisible($dim)) "menu: $script:LastTrayMenu; peek window=$dim"
 [G]::Press(0x1B); Start-Sleep -Milliseconds 1200
-[TrayAt]::UnregisterHotKey([IntPtr]::Zero, 77) | Out-Null
-[TrayAt]::UnregisterHotKey([IntPtr]::Zero, 78) | Out-Null
+[O6Tray]::UnregisterHotKey([IntPtr]::Zero, 77) | Out-Null
+[O6Tray]::UnregisterHotKey([IntPtr]::Zero, 78) | Out-Null
 # Any change of a setting makes PecoFence try the shortcuts again.
 Pf settings set featureTips true | Out-Null
 $ms = TrayWait $false
@@ -252,8 +252,8 @@ Check 'switched off again, it is gone' ((TrayWait $false) -ge 0)
 
 Case 'cleanup'
 Remove-Item $T6Marker -ErrorAction SilentlyContinue
-[TrayAt]::UnregisterHotKey([IntPtr]::Zero, 77) | Out-Null
-[TrayAt]::UnregisterHotKey([IntPtr]::Zero, 78) | Out-Null
+[O6Tray]::UnregisterHotKey([IntPtr]::Zero, 77) | Out-Null
+[O6Tray]::UnregisterHotKey([IntPtr]::Zero, 78) | Out-Null
 CloseWindows
 PfQuit
 Get-Process pecofence-watchdog -ErrorAction SilentlyContinue | Stop-Process -Force

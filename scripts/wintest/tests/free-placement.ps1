@@ -57,6 +57,9 @@ function Park() { ParkMouse 1560 820 }
 Case 'seed'
 foreach ($n in $FpNames + $FpExtra) { Remove-Item -LiteralPath (Join-Path $PfDesk $n) -Force -ErrorAction SilentlyContinue }
 foreach ($n in $FpNames) { DeskFile $n | Out-Null }
+# One drag takes the icon of Microsoft Edge out of Programs. Windows Server 2022 has no such shortcut on its desktop.
+$FpEdge = if (-not (Test-Path "$env:PUBLIC\Desktop\Microsoft Edge.lnk")) { "$PfDesk\Microsoft Edge.lnk" }
+if ($FpEdge) { $s = (New-Object -ComObject WScript.Shell).CreateShortcut($FpEdge); $s.TargetPath = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"; $s.Save() }
 # A first start takes the places Windows has the icons at (#204): line them up there in name
 # order down the first column, with the Recycle Bin after them and the shortcuts (they go to
 # Programs) out of the way. Windows snaps each to its grid (76 x 102 px at 100 %, but the
@@ -256,6 +259,49 @@ if ($Part -eq 'A' -and $New) {
   Check 'sorted by name: the icons stand down the columns in name order' ($inOrder -and $order[0] -le 1) "cells $($order -join ' '); $(FpAll)"
   Shot 'new-09-sorted'
 
+  Case 'tidy again: Sort by in a loose icon''s own menu, the ticked order, Ctrl+Z (GitHub #331)'
+  # Sorted by name and lined up. Two icons dragged away; then Sort by > Name, the order that is
+  # ticked already, chosen in the menu of an icon: the icons line up again, free placement stays
+  # on, Ctrl+Z puts them back where they stood. The same from the menu of Desktop itself, which
+  # opens at the empty corner of an icon's cell.
+  $tidy = FpAll
+  foreach ($d in @(@('Bravo.fpx', 1004, 450), @('Delta.fpx', 1164, 546))) {
+    $from = FpAt (FpCell $d[0])
+    DragTo $from[0] $from[1] $d[1] $d[2] 20
+    Start-Sleep -Milliseconds 800
+  }
+  Park
+  $untidy = FpAll
+  Check 'two icons stand away from their column' ($untidy -ne $tidy) "tidy $tidy | now $untidy"
+  $p = FpAt (FpCell 'Alpha.fpx')
+  [G]::RClick($p[0], $p[1])
+  $m = MenuWin 8
+  $texts = if ($m -ne [IntPtr]::Zero) { MenuTexts $m } else { '' }
+  Check 'the menu of a loose icon has Sort by' ($texts -match 'Sort by') "$texts"
+  $sub = OpenSubmenu $m '^Sort by' 'Name'
+  $row = @(MenuRows $sub) | Where-Object { $_.text -eq 'Name' } | Select-Object -First 1
+  Check 'Name is the ticked order' ($row -and ($row.state -band 8)) "state=$($row.state) rows: $(if ($sub -ne [IntPtr]::Zero) { MenuTexts $sub })"
+  Shot 'new-09b-icon-menu-sort'
+  MenuPick '^Name$' $sub | Out-Null
+  Start-Sleep -Seconds 2
+  Park
+  Check 'the ticked order chosen again lines the icons up again, free placement stays on' ((FpAll) -eq $tidy -and (FenceGet inbox).freePlacement -eq $true) "tidy $tidy | now $(FpAll) free=$((FenceGet inbox).freePlacement)"
+  $p = FpAt (FpCell 'Alpha.fpx')
+  [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 300
+  Chord 0x11 0x5A
+  Start-Sleep -Seconds 2
+  Park
+  Check 'Ctrl+Z puts the icons back where they stood' ((FpAll) -eq $untidy) "untidy $untidy | now $(FpAll)"
+  $p = FpAt (FpCell 'Alpha.fpx')
+  [G]::RClick($p[0] - 36, $p[1] - 26)
+  $m = MenuWin 8
+  $sub = OpenSubmenu $m '^Sort by' 'Name'
+  MenuPick '^Name$' $sub | Out-Null
+  Start-Sleep -Seconds 2
+  Park
+  Check 'the same in the menu of Desktop, opened at the corner of a cell' ((FpAll) -eq $tidy) "tidy $tidy | now $(FpAll)"
+  CloseMenus
+
   Case 'the fence menu while not arranged'
   $sorted = FpAll
   Pf fence set inbox desktopLayout false | Out-Null
@@ -358,5 +404,6 @@ if ($Part -eq 'B') {
 
 Case 'end'
 PfQuit
+if ($FpEdge) { Remove-Item -LiteralPath $FpEdge -Force -ErrorAction SilentlyContinue }
 foreach ($n in $FpNames + $FpExtra) { Remove-Item -LiteralPath (Join-Path $PfDesk $n) -Force -ErrorAction SilentlyContinue }
 Remove-Item C:\pf\resize-want.txt -Force -ErrorAction SilentlyContinue

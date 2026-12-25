@@ -52,7 +52,7 @@ const SYSTEM_CAPTUREEND: u32 = 0x0009;
 /// drag (OLE's clipboard window of the dragging thread): File Explorer, browsers and every
 /// program that drags through OLE end their drags with a release by it.
 const DRAG_CAPTURE_CLASS: &str = "CLIPBRDWNDCLASS";
-use pecofence_platform::winevent::{SYSTEM_MENUPOPUPEND, SYSTEM_MENUPOPUPSTART};
+use pecofence_platform::winevent::{SYSTEM_MENUPOPUPEND, SYSTEM_MENUPOPUPSTART, SYSTEM_MENUSTART};
 /// How long a mouse release over the bare desktop stands for a drop there
 /// (`watch_desktop_drops`): the dropped files show on the desktop well within it.
 pub(super) const DROP_PLACE_FOR: Duration = Duration::from_secs(3);
@@ -93,10 +93,16 @@ pub(super) fn watch_desktop_drops(
     // The window that holds the mouse for a drag of another program that is on.
     let mut dragging: Option<HWND> = None;
     let hook = pecofence_platform::winevent::WinEventHook::install(
-        SYSTEM_MENUPOPUPSTART,
+        SYSTEM_MENUSTART,
         SYSTEM_CAPTUREEND,
         Box::new(move |event, captured| {
             match event {
+                // The desktop's own menu, when it is a classic one, is known by this
+                // (`DesktopAnchor::on_menu_started`).
+                SYSTEM_MENUSTART => {
+                    queue.push(Command::MenuStarted(captured));
+                    return;
+                }
                 SYSTEM_MENUPOPUPSTART => {
                     // A count that never came back to zero (a program ended with its menu
                     // open) starts again.
@@ -205,6 +211,37 @@ impl App {
             return;
         };
         self.transfer_files_into_folder(paths, dest, to, mode);
+    }
+
+    /// Files of another program let go on the folder fence `to` go into its folder. `taken`: the
+    /// places there whose names are taken, asked beforehand of a share (`ask_share_for_drop`).
+    pub(super) fn drop_into_portal(
+        &mut self,
+        paths: Vec<PathBuf>,
+        to: FenceId,
+        mode: TransferMode,
+        taken: Option<&HashSet<PathBuf>>,
+    ) {
+        if let Some(dir) = self.state.portal_path(to) {
+            // Explorer selects what was dropped into a folder window: the folder fence selects
+            // it too, and scrolls to it. A name that is taken in the folder waits for the
+            // answer to Windows' question: skipped, the file there is not the dropped one.
+            let (held, expected): (Vec<PathBuf>, Vec<PathBuf>) = paths
+                .iter()
+                .filter_map(|p| shell::transferred_name(p).map(|n| dir.join(n)))
+                .partition(|p| taken.map_or_else(|| p.exists(), |t| t.contains(p)));
+            if taken.is_none() {
+                self.dropped_files_expected(to, expected, held, &[], None);
+            } else {
+                // (The fence took the keyboard when the files were let go.)
+                let mut pasted = self.paste_started(to, expected);
+                pasted.held = held;
+                self.pasted = Some(pasted);
+            }
+        }
+        let running = self.fileops_running;
+        self.transfer_files_into_portal(paths, to, mode);
+        self.pasted_carried_by_last_op(to, running);
     }
 
     /// Creates Explorer-style `.lnk` shortcuts to `paths` in `dir` (the Link drop effect: Alt or
@@ -355,6 +392,7 @@ impl App {
         to: FenceId,
         landed: Vec<PathBuf>,
         on_desktop: bool,
+        downloads: bool,
         place: Option<crate::commands::DropPlace>,
     ) {
         // Some drops are written only after `Drop` returned (the shortcut to This PC or the
@@ -366,8 +404,22 @@ impl App {
         // the desktop yet, the shortcuts that come next are claimed, see `on_fs_changed`.
         let written = landed.iter().filter(|p| p.exists()).count();
         let claims = on_desktop && written == 0;
-        tracing::info!(%to, landed = landed.len(), written, claims, "shell drop finished");
-        if claims {
+        tracing::info!(%to, landed = landed.len(), written, claims, downloads, "shell drop finished");
+        // The claim of a drop that began ends with it, unless its files are still to come.
+        if self.beside_drop.as_ref().is_some_and(|c| c.downloads) {
+            self.beside_drop = None;
+        }
+        if claims && downloads {
+            // FileZilla starts its download now, WinSCP asks first: whatever comes is claimed.
+            let end = Instant::now() + DROP_CLAIM_MAX;
+            self.beside_drop = Some(super::BesideDrop {
+                fence: to,
+                until: end,
+                end,
+                downloads,
+                claimed: Vec::new(),
+            });
+        } else if claims {
             self.shell_drop_claim = Some((to, Instant::now()));
         }
         if landed.is_empty() {

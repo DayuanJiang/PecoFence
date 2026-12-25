@@ -1,0 +1,15 @@
+{
+  "id": "pickdates",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": {
+    "en": "Pick dates"
+  },
+  "description": {
+    "en": "A test plugin of a light plugin's date and time flyouts (plugin-date.ps1)."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.7",
+  "permissions": {}
+}

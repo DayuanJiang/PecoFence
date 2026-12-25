@@ -300,6 +300,14 @@ fn location(acc: &IAccessible, id: i32) -> Option<ScreenRect> {
     })
 }
 
+/// Where child `id` (from 1) of the control `window` is on screen, by MSAA.
+pub(crate) fn child_location(window: HWND, id: i32) -> Option<ScreenRect> {
+    // SAFETY: plain FFI call; it asks the window's program (WM_GETOBJECT).
+    let acc: IAccessible =
+        unsafe { AccessibleObjectFromWindow(window, OBJID_CLIENT as u32) }.ok()?;
+    location(&acc, id)
+}
+
 /// The MSAA caret object of the focus window (what Chromium keeps for magnifiers).
 fn msaa_caret(window: HWND) -> Option<ScreenRect> {
     // SAFETY: plain FFI call; it asks the window's program (WM_GETOBJECT).

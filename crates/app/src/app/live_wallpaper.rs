@@ -115,6 +115,19 @@ const LIVE_STILL_MS: u32 = 100;
 const LIVE_UNSEEN_MS: u32 = 250;
 /// Which windows cover a monitor is looked up this often at most (`App::covered_monitors`).
 const LIVE_COVER_EVERY: Duration = Duration::from_millis(200);
+/// What keeps a stream closed is looked up again this often while it stays closed, and told
+/// when it is another thing than before (a game that covered, then what covers after it).
+const LIVE_KEPT_CLOSED_EVERY: Duration = Duration::from_secs(5);
+
+/// The control window's timer that looks again at what covers the web plugin pages
+/// (`App::sync_web_occlusion`), while a fence shows one. A change of the front window is
+/// not the only way a fence gets covered or shows again: the window in front is maximised or
+/// put back by its title, or dragged away, the fence itself is moved, a Peek brings the
+/// fences to the front after the front window changed. A page told "covered" while it shows
+/// stood still for the user until the next change of the front window (measured on a test
+/// box in each of these ways, 2026-12-14).
+pub(super) const TIMER_WEB_COVER: usize = 138;
+const WEB_COVER_EVERY_MS: u32 = 1000;
 
 /// Why the streams stand still (bits): the session is locked, the display is off (Windows
 /// goes on composing the desktop then and a session goes on giving frames, so the sessions
@@ -142,6 +155,11 @@ pub(super) fn screen_away(why: u8, away: bool) {
             "who can see the screen changed; live wallpaper streams follow"
         );
     }
+}
+
+/// Nobody sees the screen: the session is locked or the display is off.
+fn nobody_sees() -> bool {
+    SCREEN_AWAY.load(std::sync::atomic::Ordering::Relaxed) & (AWAY_LOCKED | AWAY_DARK) != 0
 }
 
 /// A fence drew something (the draw hook; the draws of live frames do not count): whether
@@ -351,6 +369,9 @@ pub(super) struct LiveNote {
     /// capture, or with `realtime` the picture as it plays.
     pub(super) unreadable: bool,
     pub(super) realtime: bool,
+    /// 动态壁纸实时渲染 is on and no stream runs because Windows does not let this program
+    /// leave the screenshot border out (the Store edition, after a No to Windows' question).
+    pub(super) border_stays: bool,
     /// 动态壁纸实时渲染 is switched off and would work for this wallpaper: the settings line
     /// says so, for the user to find the switch.
     pub(super) offer: bool,
@@ -512,6 +533,7 @@ impl App {
         Some(LiveNote {
             unreadable: self.live_unreadable(live),
             realtime: self.live_streamable(live.hwnd),
+            border_stays: self.live_realtime_wanted() && live_capture::border_stays(),
             offer,
             player,
             key,
@@ -523,7 +545,8 @@ impl App {
     /// the live wallpaper's state, and the card that says why is offered.
     pub(super) fn tell_live_wallpaper(&mut self) {
         let note = self.live_wallpaper_note();
-        let now = (note.as_ref()).map(|n| (n.unreadable, n.realtime, n.offer, n.player));
+        let now =
+            (note.as_ref()).map(|n| (n.unreadable, n.realtime, n.offer, n.player, n.border_stays));
         if now != self.live_told_page {
             tracing::debug!(
                 ?now,
@@ -652,6 +675,9 @@ impl App {
                         tracing::info!(
                             monitor = ?m.rect,
                             class = %class,
+                            // Where the player stands: under a window that covers it nobody
+                            // sees it, although it is there (feedback #393).
+                            layers = %desktop::describe_desktop_windows(),
                             "live wallpaper found; backdrops follow it"
                         );
                         LiveWallpaper {
@@ -937,7 +963,10 @@ impl App {
         self.state.config.settings.live_wallpaper.realtime
             && self.ctx.theme.borrow().liquid_glass
             && !self.live.is_empty()
-            && !self.ctx.stack.software()
+            // For the tests: a virtual machine draws in software, and the stream is the
+            // only way to see there what Windows does with a session (its border).
+            && (!self.ctx.stack.software()
+                || pecofence_core::brand::var_os("PECOFENCE_LIVE_SOFTWARE").is_some())
             && pecofence_core::brand::var_os("PECOFENCE_SOLID").is_none()
     }
 
@@ -953,6 +982,58 @@ impl App {
     /// read its picture and no stream can either.
     fn live_unreadable(&self, live: &LiveWallpaper) -> bool {
         live.blind && !self.live_streamable(live.hwnd)
+    }
+
+    /// A window of another program covers a fence when its rectangle holds the fence's whole
+    /// rectangle (a maximised or full-screen one, or a smaller one that lies over all of it).
+    /// `windows_above` already filters to windows above all fences that are visible, not
+    /// iconic, not cloaked, not click-through. Two windows that cover it together do not count.
+    fn fence_is_covered(fence: &RECT, above: &[RECT]) -> bool {
+        above.iter().any(|c| {
+            c.left <= fence.left
+                && c.top <= fence.top
+                && c.right >= fence.right
+                && c.bottom >= fence.bottom
+        })
+    }
+
+    /// Tells each web plugin page whether the fence showing it is covered by another program's
+    /// window. A covered page keeps its clock running but stops its visual effects, so nothing
+    /// has to catch up when it is uncovered. Called on foreground changes, when a page is
+    /// shown or hidden, when the session is locked or the display goes off, and once a second
+    /// while a fence has a page (`TIMER_WEB_COVER`; never every frame): only real transitions
+    /// are sent to the page (`WebFence::set_occluded` de-duplicates).
+    pub(super) fn sync_web_occlusion(&self) {
+        // Fences that draw a page, with their window and rectangle.
+        let pages: Vec<(HWND, RECT)> = (self.fences.values())
+            .filter_map(|w| {
+                w.web()?;
+                let hwnd = w.hwnd();
+                let rect = window::window_rect(hwnd);
+                Some((hwnd, rect))
+            })
+            .collect();
+        if pages.is_empty() {
+            window::kill_timer(self.control.hwnd(), TIMER_WEB_COVER);
+            return;
+        }
+        window::set_timer(self.control.hwnd(), TIMER_WEB_COVER, WEB_COVER_EVERY_MS);
+        // Behind the lock screen and on a display that is off nobody sees a page.
+        let away = nobody_sees();
+        let fence_hwnds: Vec<HWND> = pages.iter().map(|p| p.0).collect();
+        let above = if away {
+            Vec::new()
+        } else {
+            desktop::windows_above(&fence_hwnds)
+        };
+        for w in self.fences.values() {
+            let Some(web) = w.web() else { continue };
+            let hwnd = w.hwnd();
+            let visible = desktop::is_visible(hwnd) && !desktop::is_cloaked(hwnd);
+            let rect = window::window_rect(hwnd);
+            let covered = away || !visible || Self::fence_is_covered(&rect, &above);
+            web.set_occluded(covered);
+        }
     }
 
     /// The fence windows that are shown and on this virtual desktop, with each its rectangle
@@ -1219,12 +1300,26 @@ impl App {
                 StreamStep::Rest => {}
                 StreamStep::Sleep | StreamStep::Later | StreamStep::Drop => {
                     let class = desktop::class_name(HWND(window as *mut core::ffi::c_void));
+                    let reason = match step {
+                        StreamStep::Later => "no first frame came",
+                        StreamStep::Drop => "its window went or has another size",
+                        _ => "no fence has shown it for a while",
+                    };
+                    // What hides the fences there, when another program's window does: a
+                    // stream that stays closed with the desktop in sight names its cover.
+                    let cover = (players.iter().filter(mine))
+                        .filter(|p| hidden(&p.monitor))
+                        .find_map(|p| cover_of(&self.state.work_areas, &fences, &p.monitor));
+                    let (by, module, _) = cover.unwrap_or_default();
                     tracing::info!(
                         %class,
-                        ?step,
+                        reason,
                         shown = seen,
                         frames = stream.frame.is_some(),
-                        "live wallpaper stream closed"
+                        covered = !by.is_empty(),
+                        by = %by,
+                        %module,
+                        "live wallpaper stream closed (by, module: the window of another program that covers the monitor)"
                     );
                     stream.capturer = None;
                     moved = true;
@@ -1257,6 +1352,38 @@ impl App {
             let retry = self.live_retry.iter().find(|r| r.0 == hwnd);
             let retry_in = retry.map(|r| r.1.saturating_duration_since(now));
             let refused = self.live_refused.contains(&hwnd);
+            // Windows hands the window out, the player is there, and no session runs because
+            // no fence shows a plate over it: the log says once what hides the fences.
+            if known && !refused && !open && !seen && player.root != 0 {
+                let due = (self.live_kept_closed.as_ref())
+                    .is_none_or(|(h, at, _)| *h != hwnd || at.elapsed() >= LIVE_KEPT_CLOSED_EVERY);
+                if due {
+                    let plates = (fences.iter())
+                        .filter(|(_, f, p)| *p && overlap(f, &player.monitor))
+                        .count();
+                    let cover = hidden(&player.monitor)
+                        .then(|| cover_of(&self.state.work_areas, &fences, &player.monitor))
+                        .flatten();
+                    let (by, module, rect) = cover.unwrap_or_default();
+                    let state = format!("{away} {plates} {by} {module} {rect:?}");
+                    let news = kept_closed_news(self.live_kept_closed.as_ref(), hwnd, &state);
+                    self.live_kept_closed = Some((hwnd, now, state));
+                    if news {
+                        tracing::info!(
+                            away,
+                            fences = fences.len(),
+                            plates,
+                            covered = !by.is_empty(),
+                            by = %by,
+                            %module,
+                            ?rect,
+                            "live wallpaper stream stays closed: no fence shows a plate over its player (away: locked or the display off; plates: fences that draw one there; by, module, rect: the window of another program that covers the monitor)"
+                        );
+                    }
+                }
+            } else if self.live_kept_closed.as_ref().is_some_and(|k| k.0 == hwnd) {
+                self.live_kept_closed = None;
+            }
             if !ask_now(seen, known, refused, open, player.root != 0, retry_in) {
                 continue;
             }
@@ -1309,14 +1436,19 @@ impl App {
                     }
                     moved = true;
                 }
-                Err(live_capture::REFUSED) => {
+                Err(reason @ (live_capture::REFUSED | live_capture::BORDER_STAYS)) => {
                     tracing::info!(
                         %class,
+                        reason,
                         "no real-time live wallpaper for this window; not asked again"
                     );
                     self.live_refused.push(hwnd);
                     moved = true;
                 }
+                // Windows' own question about the screenshot border is on the screen (the
+                // Store edition, once): the next tick asks again, and the answer starts the
+                // stream or refuses it.
+                Err(live_capture::ASKING) => {}
                 Err(reason) => {
                     tracing::info!(%class, reason, "live wallpaper stream did not start");
                     self.retry_live_later(hwnd, now);
@@ -1374,6 +1506,31 @@ impl LiveStream {
     }
 }
 
+/// Whether what keeps a stream closed is told now: the first time for this player's window, and
+/// when it is another thing than was told last (`state`: the reason as one text).
+fn kept_closed_news(told: Option<&(isize, Instant, String)>, player: isize, state: &str) -> bool {
+    told.is_none_or(|(window, _, before)| *window != player || before != state)
+}
+
+/// The window of another program that covers the work area of `monitor` whole, above the
+/// fences (`desktop::cover_above`): its class, its program's file name and its rectangle.
+fn cover_of(
+    work_areas: &[pecofence_core::geometry::WorkArea],
+    fences: &[(HWND, RECT, bool)],
+    monitor: &RECT,
+) -> Option<(String, String, RECT)> {
+    let area = (work_areas.iter())
+        .map(|w| RECT {
+            left: w.left,
+            top: w.top,
+            right: w.right,
+            bottom: w.bottom,
+        })
+        .find(|w| overlap(w, monitor))?;
+    let fence_windows: Vec<HWND> = fences.iter().map(|f| f.0).collect();
+    desktop::cover_above(&fence_windows, &area)
+}
+
 /// Whether the rectangles `a` and `b` share an area.
 fn overlap(a: &RECT, b: &RECT) -> bool {
     a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
@@ -1382,6 +1539,51 @@ fn overlap(a: &RECT, b: &RECT) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fence_is_covered_by_one_window_that_holds_all_of_it() {
+        let r = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let fence = r(200, 150, 560, 450);
+        // A maximised window (its frame lies outside the screen), and a small one over all of it.
+        assert!(App::fence_is_covered(&fence, &[r(-8, -8, 1608, 860)]));
+        assert!(App::fence_is_covered(&fence, &[r(150, 100, 650, 520)]));
+        assert!(App::fence_is_covered(&fence, &[r(200, 150, 560, 450)]));
+        // Beside it, over a part of it, and two windows that cover it only together.
+        assert!(!App::fence_is_covered(&fence, &[r(700, 120, 1300, 540)]));
+        assert!(!App::fence_is_covered(&fence, &[r(300, 100, 900, 600)]));
+        let halves = [r(100, 100, 400, 500), r(400, 100, 700, 500)];
+        assert!(!App::fence_is_covered(&fence, &halves));
+        assert!(!App::fence_is_covered(&fence, &[]));
+    }
+
+    #[test]
+    fn what_keeps_a_stream_closed_is_told_once_and_again_when_it_is_another_thing() {
+        let at = Instant::now();
+        let game =
+            "false 3 UnrealWindow game.exe RECT { left: 0, top: 0, right: 3840, bottom: 2160 }";
+        let other =
+            "false 3 SomeOverlay overlay.exe RECT { left: 0, top: 0, right: 3840, bottom: 2160 }";
+        // Nothing told yet: told.
+        assert!(kept_closed_news(None, 7, game));
+        // The same cover at the next look, five seconds later: no second line.
+        let told = (7, at, game.to_string());
+        assert!(!kept_closed_news(Some(&told), 7, game));
+        // The game is gone and another window covers: told (GitHub #327 needs this line).
+        assert!(kept_closed_news(Some(&told), 7, other));
+        // No cover any more and no fence that draws a plate: told too.
+        assert!(kept_closed_news(
+            Some(&told),
+            7,
+            "false 0   RECT { left: 0, top: 0, right: 0, bottom: 0 }"
+        ));
+        // Another player's window (the wallpaper program started anew): told.
+        assert!(kept_closed_news(Some(&told), 9, game));
+    }
 
     #[test]
     fn status_tells_each_monitor_s_live_wallpaper_state() {

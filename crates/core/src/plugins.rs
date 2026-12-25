@@ -3,6 +3,7 @@
 //! addresses of a plugin's files (from the reviewed commit, never from the index) and says what
 //! an update may do. It touches neither the network nor the disk.
 
+use crate::method_schema::MethodSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -47,6 +48,22 @@ pub const MAX_INDEX: usize = 16 * 1024 * 1024;
 /// The first release that knows interface 3: a plugin using what interface 3 brought says
 /// `api: 3` and at least this `minPecoFence` (the plugin repository's checks).
 pub const API3_RELEASE: &str = "0.5.1";
+/// The first release that shows containers (a row's `children`, a `style`): a plugin whose view
+/// has one says at least this `minPecoFence`, so that an older PecoFence refuses the plugin.
+pub const CONTAINERS_RELEASE: &str = "0.5.7";
+
+/// The version a plugin's `minPecoFence` is compared with: this build's. A build made before
+/// its release's version commit still reports the release before (0.5.6 while 0.5.7 is built)
+/// and has what [`CONTAINERS_RELEASE`] names: it counts as that release, so a plugin that
+/// declares it starts there. From the version commit on the two are the same.
+pub fn running_version() -> &'static str {
+    let built = env!("CARGO_PKG_VERSION");
+    if crate::updates::is_newer(CONTAINERS_RELEASE, built) {
+        CONTAINERS_RELEASE
+    } else {
+        built
+    }
+}
 
 /// What a plugin may do with the clipboard: reading and writing are two separate rights.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -461,6 +478,20 @@ pub struct Manifest {
     pub layer: String,
     #[serde(default)]
     pub settings: Vec<Setting>,
+    #[serde(default)]
+    pub methods: Vec<PluginMethod>,
+}
+
+/// What the plugin offers other programs through `pecofence-cli plugin call`: main.js (or the
+/// page of a web plugin) handles it with `pf.methods.handle(name, fn)`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginMethod {
+    pub name: String,
+    pub description: String,
+    pub input_schema: MethodSchema,
+    pub output_schema: MethodSchema,
+    pub mutates: bool,
 }
 
 fn first_api() -> u32 {
@@ -726,10 +757,11 @@ pub fn valid_network_host(host: &str) -> bool {
 
 /// A host of `network` for every name under a domain (interface 3): `*.archive.org` is
 /// `ia800.us.archive.org` and `a.b.archive.org`, not `archive.org` itself. What follows `*.` is an
-/// internet name of two parts or more (no `*.org`), never of this computer or the local network.
+/// internet name of two parts or more (no `*.org`), never of this computer or the local network:
+/// a name under it is asked, so that `*.home.arpa` counts as `x.home.arpa` does.
 pub fn valid_wildcard_host(host: &str) -> bool {
     host.strip_prefix("*.")
-        .is_some_and(|rest| valid_host(rest) && network_local_class(rest).is_none())
+        .is_some_and(|rest| valid_host(rest) && network_local_class(&format!("x.{rest}")).is_none())
 }
 
 /// Whether the `network` host `declared` (a name, an address or a `*.` wildcard) is `host`, a
@@ -863,6 +895,33 @@ pub fn valid_file_name(name: &str) -> bool {
 /// The checks every manifest passes, in `plugin.json` and in the index. An `api` newer than
 /// this PecoFence's passes: its row says 需要更新 PecoFence ([`needs_newer_app`]).
 pub fn check_manifest(m: &Manifest) -> Result<(), String> {
+    let mut names = std::collections::HashSet::new();
+    for method in &m.methods {
+        let name = &method.name;
+        if name.len() > 64
+            || !name.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            || !names.insert(name)
+            || method.description.trim().is_empty()
+        {
+            return Err(format!(
+                "{}: method {name:?}: a name is up to 64 letters, digits, _ or - (a letter first), each once, with a description",
+                m.id
+            ));
+        }
+        // A later interface may check more of JSON Schema than this one.
+        let sides = [
+            ("inputSchema", &method.input_schema),
+            ("outputSchema", &method.output_schema),
+        ];
+        for (side, schema) in sides.iter().filter(|_| m.api <= API) {
+            schema
+                .check()
+                .map_err(|e| format!("{}: method {name}: {side} {e}", m.id))?;
+        }
+    }
     let short = |texts: &BTreeMap<String, String>, max: usize| {
         texts.values().all(|t| t.chars().count() <= max)
     };
@@ -1334,6 +1393,35 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
+    #[test]
+    fn methods_are_checked_and_optional() {
+        let make = |change: fn(&mut serde_json::Value)| {
+            manifest(|m| {
+                m["methods"] = json!([{ "name": "readNote", "description": "Read a note", "mutates": false,
+                    "inputSchema": { "type": "object" }, "outputSchema": { "type": "string" } }]);
+                change(m);
+            })
+        };
+        assert!(manifest(|_| {}).methods.is_empty());
+        check_manifest(&make(|_| {})).unwrap();
+        let bad: [fn(&mut serde_json::Value); 5] = [
+            |m| m["methods"][0]["name"] = json!("read note"),
+            |m| m["methods"][0]["name"] = json!("1st"),
+            |m| m["methods"][0]["description"] = json!(" "),
+            |m| m["methods"] = json!([m["methods"][0], m["methods"][0]]),
+            |m| m["methods"][0]["outputSchema"] = json!({ "pattern": "a" }),
+        ];
+        for change in bad {
+            assert!(check_manifest(&make(change)).is_err());
+        }
+        // What a later interface knows passes: its row says that it needs a newer PecoFence.
+        let later = make(|m| {
+            m["api"] = json!(API + 1);
+            m["methods"][0]["outputSchema"] = json!({ "pattern": "a" });
+        });
+        check_manifest(&later).unwrap();
+    }
+
     /// A PNG's first 24 bytes (signature, IHDR's length and name, width, height) and `rest`.
     fn png(width: u32, height: u32, rest: usize) -> Vec<u8> {
         let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
@@ -1638,6 +1726,7 @@ mod tests {
             "*.local",
             "*.foo.local",
             "*.lan.internal",
+            "*.home.arpa",
             "*.",
             "*.-a.org",
         ] {
@@ -2354,6 +2443,32 @@ mod tests {
         for bad in ["", "my box", "a@b.local", "[fe80::1%3]", "http://", "a..b"] {
             assert_eq!(device_host(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_build_counts_as_the_release_its_newest_plugin_feature_is_named_after() {
+        let running = running_version();
+        // Never less than the build's own version, never less than the containers' release.
+        assert!(!crate::updates::is_newer(
+            env!("CARGO_PKG_VERSION"),
+            running
+        ));
+        assert!(!crate::updates::is_newer(CONTAINERS_RELEASE, running));
+        let declares = |min: &str| manifest(|v| v["minPecoFence"] = min.into());
+        assert!(!needs_newer_app(&declares(CONTAINERS_RELEASE), running));
+        assert!(!needs_newer_app(
+            &declares(env!("CARGO_PKG_VERSION")),
+            running
+        ));
+        // The patch after it is a newer PecoFence.
+        let mut parts: Vec<u32> = running.split('.').map(|p| p.parse().unwrap()).collect();
+        parts[2] += 1;
+        let next = parts
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(".");
+        assert!(needs_newer_app(&declares(&next), running));
     }
 
     #[test]

@@ -130,16 +130,26 @@ $lines = New-Object Collections.Generic.List[string]
 $t0 = (Get-Date).ToUniversalTime().AddHours(-5)
 foreach ($n in 1..3000) {
   $ts = $t0.AddSeconds($n * 5).ToString('yyyy-MM-ddTHH:mm:ss.ffffffZ')
-  if ($n -eq 1200) { $lines.Add("$ts  WARN pecofence::anchor: fences covered by another window hwnd=0x1a2b3c count=4") }
+  if ($n -eq 300) { $lines.Add("$ts  INFO pecofence::shell_host: shell extension loaded module=rarext.dll by=Prewarm in=helper") }
+  elseif ($n -eq 1200) { $lines.Add("$ts  WARN pecofence::anchor: fences covered by another window hwnd=0x1a2b3c count=4") }
   elseif ($n -eq 1500) { $lines.Add("$ts  INFO pecofence::app: display changed monitors=2 layout=extended") }
   else { $lines.Add("$ts  INFO pecofence::app::visuals: item icons loaded n=$n count=12 ms=4 cached=true") }
 }
 $lines.Add("$($t0.AddHours(5).ToString('yyyy-MM-ddTHH:mm:ss.ffffffZ'))  INFO pecofence: process exiting")
 [IO.File]::WriteAllLines((ShareLog), $lines, (New-Object Text.UTF8Encoding($false)))
+# Windows' own switch for a startup entry named PecoFence, as Task Manager's Startup apps leaves
+# it when the entry is switched off there (feedback #355). The record alone: no Run entry is
+# written, so nothing starts at a sign-in.
+$approved = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+if (-not (Test-Path $approved)) { New-Item $approved -Force | Out-Null }
+Set-ItemProperty $approved -Name 'PecoFence' -Type Binary -Value ([byte[]](3, 0, 0, 0) + [BitConverter]::GetBytes([DateTime]::UtcNow.ToFileTimeUtc()))
 PfStart @('sleep 6000', 'feedback-info', 'sleep 3600000')
 $fi = FeedbackInfo 30
+Remove-ItemProperty $approved -Name 'PecoFence' -ErrorAction SilentlyContinue
 $sys = $fi.system
 Log ("system facts: " + ($sys | ConvertTo-Json -Compress))
+$auto = @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match '^\S+\s+INFO pecofence::app::feedback: autostart: the Run entry' })
+Check 'startup: what starts PecoFence at sign-in, with Windows'' own switch for the entry (feedback #355)' ("$($sys.startup)" -match "Run entry none, Windows' switch off" -and $auto.Count -eq 1 -and "$($auto[0])" -match 'this_copy=None windows_on=Some\(false\)') "$($sys.startup) | log lines $($auto.Count)"
 Check 'state: how many fences sit above other windows (feedback #92)' ("$($sys.state)" -match '\d+ above other windows') "$($sys.state)"
 Check 'displays: size, position and scale' ("$($sys.displays)" -match '1600x900 @0,0 100%') "$($sys.displays)"
 Check 'app: installer, ZIP or Store' ("$($sys.app)" -match '\((installer|ZIP|Microsoft Store)') "$($sys.app)"
@@ -150,6 +160,7 @@ $bytes = [Text.Encoding]::UTF8.GetByteCount($log)
 Log ("log excerpt: $bytes bytes; markers: " + (($log -split "`n" | Where-Object { $_ -match '^---' }) -join ' / '))
 Check 'the log goes up to 50 KB (24 KB before)' ($bytes -gt 26 * 1024 -and $bytes -le 50 * 1024 + 256) "$bytes bytes"
 Check 'the run before goes along, since this one just started' ($log -match '--- previous run ---' -and $log -match '--- this run ---') (($log -split "`n" | Where-Object { $_ -match '^---' }) -join ' / ')
+Check 'the menu extension the helper loaded in that run is among the lines kept (feedback #352)' ($log -match 'shell extension loaded module=rarext.dll') "kept: $(($log -split "`n" | Where-Object { $_ -match 'shell extension' }) -join ' / ')"
 Check 'its first lines, and the warning and the display change from the stretch left out' ($log -match ' n=1 count' -and $log -match 'fences covered by another window' -and $log -match 'display changed monitors=2' -and $log -match 'lines left out') "first=$($log -match ' n=1 count') warn=$($log -match 'fences covered') display=$($log -match 'display changed monitors=2')"
 # The run before crashed (its last line a CRASH line): both versions send its log; how much?
 PfQuit

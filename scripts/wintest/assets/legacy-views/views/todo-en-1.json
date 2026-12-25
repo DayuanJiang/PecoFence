@@ -1,0 +1,1 @@
+{"menu":[{"disabled":true,"id":"clear","title":"Delete the tasks that are done"}],"rows":[{"input":{"id":"add","placeholder":"Add a task…","type":"line","value":""}},{"color":"gray","text":"No tasks yet. Click the line above, type, press Enter."}]}

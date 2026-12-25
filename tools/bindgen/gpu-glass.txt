@@ -4,6 +4,7 @@
     ID2D1Device
     ID2D1DeviceContext
     IDXGIDevice
+    IDXGIDevice2
     IDXGIDevice3
     IDXGIAdapter
     DXGI_ADAPTER_DESC

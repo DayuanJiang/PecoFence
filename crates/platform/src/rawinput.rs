@@ -143,6 +143,31 @@ pub fn unregister_keyboard_sink() -> Result<()> {
     unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32).ok() }
 }
 
+/// The window this process's raw keyboard input goes to, when one is registered. Windows keeps
+/// one registration a process for the keyboard: code in the process that registers it again
+/// takes the input away from the window registered before.
+pub fn keyboard_sink() -> Option<HWND> {
+    windows_core::link!("user32.dll" "system" fn GetRegisteredRawInputDevices(devices: *mut RAWINPUTDEVICE, count: *mut u32, size: u32) -> u32);
+    let mut devices = [RAWINPUTDEVICE::default(); 16];
+    let mut count = devices.len() as u32;
+    // SAFETY: the buffer holds `count` entries of the size given.
+    let got = unsafe {
+        GetRegisteredRawInputDevices(
+            devices.as_mut_ptr(),
+            &mut count,
+            size_of::<RAWINPUTDEVICE>() as u32,
+        )
+    };
+    if got == u32::MAX {
+        return None;
+    }
+    (devices.iter().take(got as usize))
+        .find(|d| {
+            d.usUsagePage == HID_USAGE_PAGE_GENERIC.0 && d.usUsage == HID_USAGE_GENERIC_KEYBOARD.0
+        })
+        .map(|d| d.hwndTarget)
+}
+
 /// A key of a `WM_INPUT` keyboard packet: its virtual key and whether it went up.
 pub fn key_from_wm_input(lparam: isize) -> Option<(u16, bool)> {
     let handle = HRAWINPUT(lparam as *mut core::ffi::c_void);

@@ -10,7 +10,7 @@ use pecofence_core::plugins::Permissions;
 use rquickjs::{CaughtError, Context, Ctx, Exception, Function, Object, Persistent, Runtime};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -19,8 +19,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod api;
+pub mod chart;
+pub mod flex;
+pub mod pick;
 pub mod view;
-pub use api::{Host, MAX_ANSWER, Note, perform, refusal, url_host};
+pub use api::{Host, MAX_ANSWER, Note, link_address, perform, refusal, url_host};
 pub use view::{Row, View};
 
 pub const MEMORY_LIMIT: usize = 8 * 1024 * 1024;
@@ -34,8 +37,14 @@ pub const MAX_ANSWER_JSON: usize = 2 * 1024 * 1024;
 /// busy PC counted as the plugin's, and a plugin was stopped for it.
 pub const CALL_LIMIT: Duration = Duration::from_millis(50);
 /// JavaScript time a plugin may use in a second: starts, timers, events, answers and the
-/// Promise jobs they queue, together.
+/// Promise jobs they queue, together. What the user does ([`user_event`]) is counted apart, to
+/// the same amount: such a run starts only while a whole run's time is left of it, and waits
+/// for the next second otherwise ([`Used`]). So the user's doing never stops a plugin, a timer
+/// after a burst of clicks is not cut short, and busy timers leave the clicks their turn.
 pub const BUDGET: Duration = Duration::from_millis(200);
+/// The user's events that may wait for a plugin's time; one that comes when so many wait is
+/// dropped.
+const MAX_WAITING: usize = 64;
 /// `pf.show` takes effect at most 10 times a second: a view that comes sooner waits, and a
 /// later one takes its place.
 const SHOW_GAP: Duration = Duration::from_millis(100);
@@ -55,7 +64,7 @@ pub const ERRORS_TOLD: u32 = 3;
 /// The last view goes into the fence's cache file at most this often (and when it stops).
 const CACHE_GAP: Duration = Duration::from_secs(60);
 /// The events PecoFence sends ([`Command::Event`] takes one of these names).
-pub const EVENTS: [&str; 26] = [
+pub const EVENTS: [&str; 33] = [
     "start",
     "show",
     "hide",
@@ -90,7 +99,53 @@ pub const EVENTS: [&str; 26] = [
     // or the text caret moved ({focus, caret}: rects or null).
     "pointer",
     "focus",
+    // The button was let go on a row or cell that a new view had taken away: the press ends
+    // with this in place of a click.
+    "pointercancel",
+    // An open text box's text as the user types ({id, value, text}): the last one that the
+    // plugin has time for.
+    "input",
+    // A `draggable` row was dragged to another place among its siblings ({id, before}: the id
+    // of the row it stands before now, null at the end).
+    "reorder",
+    // The button went down on, and came up after a press on, a row, a cell, a piece of text or
+    // a step of a drawing with an id ({id, offsetX, offsetY, button, ctrlKey, shiftKey,
+    // altKey}, as the DOM's; `click` carries the same fields); the fence's menu was opened on a
+    // row ({id}).
+    "pointerdown",
+    "pointerup",
+    "contextmenu",
+    // A key went down in a fence that has the keyboard, one PecoFence does not keep for itself
+    // ({key, ctrlKey, shiftKey, altKey, repeat}, as the DOM's).
+    "keydown",
 ];
+
+/// What the user does on the fence: such an event waits for its turn in the plugin's queue,
+/// and starts no run when the plugin has no handler for it.
+fn user_event(name: &str) -> bool {
+    matches!(
+        name,
+        "click"
+            | "dblclick"
+            | "change"
+            | "text"
+            | "submit"
+            | "command"
+            | "drop"
+            | "dragend"
+            | "enter"
+            | "leave"
+            | "wheel"
+            | "pointer"
+            | "pointercancel"
+            | "input"
+            | "reorder"
+            | "pointerdown"
+            | "pointerup"
+            | "contextmenu"
+            | "keydown"
+    )
+}
 /// `enter` and `leave` reach a plugin at most 10 times a second, `wheel` 20 times: what comes
 /// sooner waits, the pointer's last row and the wheel's steps added up.
 const HOVER_GAP: Duration = Duration::from_millis(100);
@@ -124,7 +179,18 @@ pub struct Start {
     pub number: u32,
 }
 
+pub const METHOD_REGISTRY: &str = include_str!("methods.js");
+
 pub enum Command {
+    Method {
+        fence: FenceId,
+        generation: u32,
+        id: String,
+        name: String,
+        args: Value,
+        deadline: Instant,
+        live: std::sync::Weak<()>,
+    },
     Start(Box<Start>),
     /// Shown or hidden: `show` / `hide`, and the timers wait while it is hidden (unless the
     /// plugin runs in the background).
@@ -152,6 +218,7 @@ pub enum Stopped {
 /// What a plugin's runtime sends, with its fence and its [`Start::number`].
 #[derive(Debug, PartialEq)]
 pub enum Output {
+    MethodReply(FenceId, u32, String, Value),
     Show(FenceId, u32, View),
     Stopped(FenceId, u32, Stopped),
     /// `pf.post(data)`, as JSON: for the page of the web plugin whose main.js this is.
@@ -159,6 +226,8 @@ pub enum Output {
     /// An error that escaped a handler of this start (it was logged, the plugin goes on): one
     /// for each of the first [`ERRORS_TOLD`].
     Errored(FenceId, u32),
+    /// The events the plugin has a handler for (`pf.on`), whenever one was added.
+    Listens(FenceId, u32, Vec<String>),
 }
 
 /// What reaches the plugin thread: the app's commands and the answers of the worker threads.
@@ -210,7 +279,52 @@ impl Timer {
     }
 }
 
-/// The pointer's row and the wheel's steps, until they may go to the plugin.
+/// The JavaScript time a plugin used in the second that began at `since`: by the runs of the
+/// user's events, and by all its other runs. Each of the two may come to [`BUDGET`].
+struct Used {
+    since: Instant,
+    events: Duration,
+    others: Duration,
+}
+
+impl Used {
+    fn from(since: Instant) -> Self {
+        Self {
+            since,
+            events: Duration::ZERO,
+            others: Duration::ZERO,
+        }
+    }
+
+    /// A run begins at `now` (a new second, when the last one is over): the time it may take
+    /// at most. A user's event was let in with a whole run's time left ([`Self::has_time`]).
+    fn left(&mut self, now: Instant, user: bool) -> Duration {
+        if now >= self.since + Duration::from_secs(1) {
+            *self = Self::from(now);
+        }
+        match user {
+            true => CALL_LIMIT,
+            false => BUDGET.saturating_sub(self.others),
+        }
+    }
+
+    fn add(&mut self, user: bool, took: Duration) {
+        match user {
+            true => self.events += took,
+            false => self.others += took,
+        }
+    }
+
+    /// Whether a user's event may start a run at `now`: a whole run's time is left of what the
+    /// user's events may use in this second.
+    fn has_time(&self, now: Instant) -> bool {
+        now >= self.since + Duration::from_secs(1)
+            || BUDGET.saturating_sub(self.events) >= CALL_LIMIT
+    }
+}
+
+/// The pointer's row and the wheel's steps, until they may go to the plugin; and the user's
+/// events that wait for the plugin's time.
 #[derive(Default)]
 struct Paced {
     /// The row the plugin was told the pointer is on, and the one it is on now (the row's id).
@@ -220,6 +334,8 @@ struct Paced {
     /// The steps not told yet, by the id of the row or cell.
     wheel: Vec<(Value, i64)>,
     wheel_at: Option<Instant>,
+    /// The user's events in the order they came, until the plugin has time for them.
+    waiting: VecDeque<(&'static str, Value)>,
 }
 
 impl Paced {
@@ -237,6 +353,36 @@ impl Paced {
                 }
             }
         }
+    }
+
+    /// Puts a user's event at the end of the queue; false when the queue is full. The pointer's
+    /// place and an input's value take the place of the same event when that is the last one
+    /// waiting (a slider that is dragged: the plugin gets where it is now), and the wheel's
+    /// steps over one row are added to it.
+    fn queue(&mut self, name: &'static str, data: Value) -> bool {
+        let same = |last: &(&str, Value)| {
+            last.0 == name
+                && match name {
+                    "pointer" => true,
+                    "change" | "wheel" | "input" => {
+                        data.get("id").is_some() && last.1.get("id") == data.get("id")
+                    }
+                    _ => false,
+                }
+        };
+        if let Some(last) = self.waiting.back_mut().filter(|last| same(last)) {
+            let steps = |v: &Value| v.get("steps").and_then(Value::as_i64).unwrap_or(0);
+            let sum = steps(&last.1) + steps(&data);
+            last.1 = data;
+            if name == "wheel" {
+                last.1["steps"] = json!(sum);
+            }
+        } else if self.waiting.len() >= MAX_WAITING {
+            return false;
+        } else {
+            self.waiting.push_back((name, data));
+        }
+        true
     }
 
     /// The events that may go out now: `leave` of the row told before and `enter` of the new
@@ -283,6 +429,7 @@ impl Paced {
 /// What the plugin's calls into `pf` leave for the host.
 #[derive(Default)]
 struct Shared {
+    method_replies: Vec<(String, Option<String>)>,
     timers: Vec<Timer>,
     view: Option<View>,
     /// The JSON of the last view shown, for the cache file.
@@ -295,6 +442,36 @@ struct Shared {
     posts: Vec<String>,
     /// The number of the last drop on the fence: `pf.drop.*` reads its files (the app keeps them).
     last_drop: Option<u64>,
+    /// The events the plugin has a handler for, and how many of them the app was told.
+    listens: Vec<String>,
+    listens_told: usize,
+}
+
+impl Shared {
+    fn queue_method_reply(&mut self, id: String, json: String) -> bool {
+        if self.method_replies.len() >= MAX_POSTS {
+            return false;
+        }
+        let queued: usize = self
+            .method_replies
+            .iter()
+            .filter_map(|(_, body)| body.as_ref())
+            .map(String::len)
+            .sum();
+        // Keep the ID even if the body exceeds the budget so the CLI receives a validation error.
+        let fits = json.len() <= MAX_POST && queued + json.len() <= MAX_POSTED;
+        self.method_replies.push((id, fits.then_some(json)));
+        true
+    }
+}
+
+/// A call of one of the plugin's methods, until the plugin has time for it.
+struct MethodCall {
+    id: String,
+    name: String,
+    args: Value,
+    deadline: Instant,
+    live: std::sync::Weak<()>,
 }
 
 struct Plugin {
@@ -303,7 +480,10 @@ struct Plugin {
     id: String,
     /// The run going on or made last (`call`'s `what`): the log of a stop names it.
     last_run: String,
-    // The context is dropped before its runtime.
+    /// The calls of its methods that wait for its time, in their order.
+    methods: VecDeque<MethodCall>,
+    // The context is dropped before its runtime, and what is kept of it before both.
+    method_dispatch: Option<Persistent<Function<'static>>>,
     ctx: Context,
     rt: Runtime,
     deadline: Rc<Cell<Option<Deadline>>>,
@@ -320,8 +500,7 @@ struct Plugin {
     /// A drop handler runs, of the drop with this number: `pf.launch.add` works only then, and
     /// goes to the app with the number (the app adds that drop's files, not a later one's).
     dropping: Rc<Cell<Option<u64>>>,
-    /// The JavaScript time used in the second that began then.
-    second: (Instant, Duration),
+    used: Used,
     cache: Option<PathBuf>,
     /// When the cache file was last written, and whether a newer view is not in it yet.
     cached: Option<Instant>,
@@ -418,6 +597,8 @@ impl Plugin {
             number: s.number,
             id: s.id.clone(),
             last_run: MAIN.to_string(),
+            methods: VecDeque::new(),
+            method_dispatch: None,
             ctx,
             rt,
             deadline,
@@ -429,7 +610,7 @@ impl Plugin {
             reads_clipboard: p.clipboard.reads(),
             click: Rc::default(),
             dropping: Rc::default(),
-            second: (Instant::now(), Duration::ZERO),
+            used: Used::from(Instant::now()),
             cache,
             cached: None,
             unsaved: false,
@@ -454,13 +635,22 @@ impl Plugin {
                 host.note(fence, note);
             }
         };
+        let mut dispatch = None;
+        let saved = &mut dispatch;
         plugin.call(MAIN, move |ctx| {
             let n = Object::new(ctx.clone())?;
+            let registry: Function = ctx.eval(METHOD_REGISTRY)?;
+            n.set("methodRegistry", registry)?;
+            let answers = shared.clone();
+            n.set("methodReply", Function::new(ctx.clone(), move |id: String, json: String| {
+                answers.borrow_mut().queue_method_reply(id, json)
+            })?)?;
             n.set("lang", s.init["lang"].as_str().unwrap_or_default())?;
             n.set("theme", s.init["theme"].as_str().unwrap_or_default())?;
             n.set("settings", s.init["settings"].to_string())?;
             n.set("fence", s.init["fence"].to_string())?;
             let (to, note_, plugin) = (shared.clone(), note.clone(), id.clone());
+            let (by_user, says) = (click.clone(), host.clone());
             let show = move |json: String| {
                 if noting {
                     note_("show", json!([serde_json::from_str::<Value>(&json).unwrap_or_default()]));
@@ -471,14 +661,31 @@ impl Plugin {
                         for field in dropped {
                             if s.dropped.insert(field.clone()) {
                                 tracing::info!(%fence, plugin, field, "plugin view: a field of the wrong type is left out, the rest shows");
+                                let text = format!("pf.show: {field} has the wrong type and is left out, the rest shows");
+                                says.log(fence, "warn", &text);
                             }
                         }
+                        // The user's action marks the view, and the view that takes the
+                        // place of a marked one that has not gone out yet.
+                        let mut view = view;
+                        view.user = by_user.get() || s.view.as_ref().is_some_and(|v| v.user);
                         (s.view, s.json) = (Some(view), Some(json));
                     }
                     Err(e) => tracing::debug!(error = %e, "plugin view not read"),
                 }
             };
             n.set("show", Function::new(ctx.clone(), show)?)?;
+            let says = host.clone();
+            let log = move |level: String, text: String| says.log(fence, &level, &text);
+            n.set("log", Function::new(ctx.clone(), log)?)?;
+            let to = shared.clone();
+            let listen = move |name: String| {
+                let mut s = to.borrow_mut();
+                if EVENTS.contains(&name.as_str()) && !s.listens.contains(&name) {
+                    s.listens.push(name);
+                }
+            };
+            n.set("listen", Function::new(ctx.clone(), listen)?)?;
             let to = shared.clone();
             let post = move |ctx: Ctx<'_>, json: String| {
                 let mut s = to.borrow_mut();
@@ -576,6 +783,7 @@ impl Plugin {
                 host.note(fence, n);
                 if let Some(why) = refused {
                     tracing::info!(%fence, plugin = id, name, why, "plugin call refused");
+                    host.log(fence, "warn", &format!("pf.{name} refused: {why}"));
                     return Err(Exception::throw_message(&ctx, &why));
                 }
                 let number = NEXT_CALL.fetch_add(1, Ordering::Relaxed);
@@ -597,10 +805,11 @@ impl Plugin {
             };
             n.set("call", Function::new(ctx.clone(), call)?)?;
             ctx.globals().set("__pf", n)?;
-            ctx.eval::<(), _>(include_str!("prelude.js"))?;
+            *saved = Some(Persistent::save(ctx, ctx.eval::<Function, _>(include_str!("prelude.js"))?));
             ctx.eval::<(), _>(s.code)?;
             Ok(())
         })?;
+        plugin.method_dispatch = dispatch;
         plugin.emit("start", None)?;
         if !plugin.shown {
             plugin.emit("hide", None)?;
@@ -619,10 +828,8 @@ impl Plugin {
     ) -> Result<(), Stopped> {
         let begun = Instant::now();
         self.last_run = what.to_string();
-        if begun >= self.second.0 + Duration::from_secs(1) {
-            self.second = (begun, Duration::ZERO);
-        }
-        let left = BUDGET.saturating_sub(self.second.1);
+        let user = user_event(what);
+        let left = self.used.left(begun, user);
         let ran = self.host.thread_time();
         self.deadline.set(Some(match ran {
             Some(ran) => Deadline::Ran(ran + CALL_LIMIT.min(left)),
@@ -656,7 +863,7 @@ impl Plugin {
             (Some(before), Some(now)) => now.saturating_sub(before),
             _ => begun.elapsed(),
         };
-        self.second.1 += took;
+        self.used.add(user, took);
         let noting = self.host.wants_notes();
         let memory = if noting || result.is_err() {
             self.rt.memory_usage().memory_used_size as usize
@@ -697,6 +904,8 @@ impl Plugin {
         } else {
             tracing::debug!(%fence, plugin, run = what, error = message, "plugin error again");
         }
+        let said = format!("an error escaped {what}, the plugin goes on: {message} {at}");
+        self.host.log(fence, "error", &said);
         let what = what.to_string();
         self.host.note(fence, Note::Error { what, message, at });
     }
@@ -709,6 +918,55 @@ impl Plugin {
         })
     }
 
+    /// Event `name` goes to the plugin's handlers, when the plugin is to hear of it.
+    fn deliver(&mut self, name: &'static str, data: Value) -> Result<(), Stopped> {
+        // The clipboard only for a plugin that may read it and runs now; the media session
+        // (the app tells only plugins that may see it) the same.
+        let told = match name {
+            "clipboard" => self.reads_clipboard && self.runs(),
+            "media" | "apps" => self.runs(),
+            // Where the pointer and the focus are: only while the fence shows, `background`
+            // or not.
+            "pointer" | "focus" => self.shown,
+            _ => true,
+        };
+        let fence = self.fence;
+        if !told {
+            tracing::debug!(%fence, name, reads = self.reads_clipboard, runs = self.runs(), "plugin not told of the clipboard or the media session");
+            return Ok(());
+        }
+        let drop = data.get("drop").and_then(Value::as_u64);
+        // `pf.drop.*` reads the last drop with files (a text or a link has none).
+        if name == "drop" && data["files"].as_array().is_some_and(|f| !f.is_empty()) {
+            self.shared.borrow_mut().last_drop = drop;
+        }
+        if user_event(name) && !self.shared.borrow().listens.iter().any(|l| l == name) {
+            tracing::debug!(%fence, name, "plugin has no handler for the event: no run");
+            return Ok(());
+        }
+        let data = (!data.is_null()).then(|| data.to_string());
+        self.click.set(matches!(
+            name,
+            "click" | "dblclick" | "command" | "submit" | "keydown"
+        ));
+        self.dropping.set(drop.filter(|_| name == "drop"));
+        let result = self.emit(name, data);
+        self.click.set(false);
+        self.dropping.set(None);
+        result
+    }
+
+    /// Runs the user's events that wait, in their order, as long as a whole run's time is left
+    /// of theirs in this second; the others wait for the next second.
+    fn drain(&mut self) -> Result<(), Stopped> {
+        while self.used.has_time(Instant::now())
+            && let Some((name, data)) = self.paced.waiting.pop_front()
+        {
+            self.deliver(name, data)?;
+        }
+        Ok(())
+    }
+
     /// A worker's answer to call `number`: its Promise resolves (Ok) or rejects (Err).
     fn done(&mut self, number: u32, result: Result<Value, String>) -> Result<(), Stopped> {
         let Some(name) = self.shared.borrow_mut().calls.remove(&number) else {
@@ -716,6 +974,7 @@ impl Plugin {
         };
         if let Err(why) = &result {
             tracing::info!(fence = %self.fence, name, why, "plugin call failed");
+            (self.host).log(self.fence, "warn", &format!("pf.{name} failed: {why}"));
         }
         let (ok, text) = match result.map(|v| v.to_string()) {
             Ok(text) if js_size(&text) > MAX_ANSWER_JSON => {
@@ -829,10 +1088,56 @@ impl Plugin {
         let s = self.shared.borrow();
         let timers = s.timers.iter().filter(|_| self.runs()).map(|t| t.next);
         let view = s.view.as_ref().and(self.sent).map(|at| at + SHOW_GAP);
-        timers.chain(view).chain(self.paced.next_due()).min()
+        // What still waits found the second used up: its turn comes with the next one, and so
+        // does a method call's.
+        let waiting = !self.paced.waiting.is_empty() || !self.methods.is_empty();
+        let refill = waiting.then(|| self.used.since + Duration::from_secs(1));
+        (timers
+            .chain(view)
+            .chain(self.paced.next_due())
+            .chain(refill))
+        .min()
     }
 
-    /// The pointer's row and the wheel's steps that may go to the plugin now.
+    /// Whether a method call may start now: a whole run's time is left in this second, and
+    /// another one for the plugin's own timers.
+    fn has_time(&self, now: Instant) -> bool {
+        now >= self.used.since + Duration::from_secs(1)
+            || BUDGET.saturating_sub(self.used.others) >= CALL_LIMIT * 2
+    }
+
+    /// Hands the method calls that wait to the plugin, one run each, while it has time: many
+    /// calls one after another do not stop it for being busy, as its user's own events do not.
+    /// A hidden plugin gets them too.
+    fn run_methods(&mut self) -> Result<(), Stopped> {
+        while self.has_time(Instant::now())
+            && let Some(call) = self.methods.pop_front()
+        {
+            let MethodCall {
+                id,
+                name,
+                args,
+                deadline,
+                live,
+            } = call;
+            let waits = move || live.strong_count() > 0 && Instant::now() < deadline;
+            if !waits() {
+                let expired = Some(json!({ "status": "expired" }).to_string());
+                self.shared.borrow_mut().method_replies.push((id, expired));
+                continue;
+            }
+            let Some(dispatch) = self.method_dispatch.clone() else {
+                continue;
+            };
+            self.call("plugin method", move |ctx| {
+                let waits = Function::new(ctx.clone(), waits)?;
+                (dispatch.restore(ctx)?).call((id, name, args.to_string(), waits))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The pointer's row and the wheel's steps that may go to the plugin now: into its queue.
     fn pace(&mut self, now: Instant) -> Result<(), Stopped> {
         if !self.shown {
             // Hidden: what waits is not told, the pointer is over the fence no more.
@@ -842,7 +1147,7 @@ impl Plugin {
         }
         for (name, data) in self.paced.due(now) {
             tracing::debug!(fence = %self.fence, name, %data, "plugin told of the pointer or the wheel");
-            self.emit(name, Some(data.to_string()))?;
+            self.paced.queue(name, data);
         }
         Ok(())
     }
@@ -909,6 +1214,7 @@ pub fn run(rx: Receiver<Command>, host: Arc<dyn Host>, format: Format, out: impl
                         let cached = p.shared.borrow().view.is_none();
                         let cached = cached.then(|| p.cache.as_deref().and_then(cached_view));
                         tracing::info!(%fence, ms = begun.elapsed().as_millis(), used, cached = matches!(cached, Some(Some(_))), "plugin started");
+                        host.log(fence, "info", "the plugin started: main.js ran to its end");
                         if let Some(Some(view)) = cached {
                             out(Output::Show(fence, number, view));
                         }
@@ -934,6 +1240,30 @@ pub fn run(rx: Receiver<Command>, host: Arc<dyn Host>, format: Format, out: impl
                 }
             }
             Ok(Msg::Cmd(Command::Message(..))) => {}
+            Ok(Msg::Cmd(Command::Method {
+                fence,
+                generation,
+                id,
+                name,
+                args,
+                deadline,
+                live,
+            })) => {
+                let mut plugins = plugins.iter_mut();
+                if let Some(p) = plugins.find(|p| p.fence == fence && p.number == generation) {
+                    p.methods.push_back(MethodCall {
+                        id,
+                        name,
+                        args,
+                        deadline,
+                        live,
+                    });
+                } else {
+                    // Not there (any more): the caller does not wait for its time to run out.
+                    let gone = json!({ "status": "gone" });
+                    out(Output::MethodReply(fence, generation, id, gone));
+                }
+            }
             Ok(Msg::Cmd(Command::Event(fence, name, data)))
                 if matches!(name, "enter" | "leave" | "wheel") =>
             {
@@ -951,41 +1281,25 @@ pub fn run(rx: Receiver<Command>, host: Arc<dyn Host>, format: Format, out: impl
                             .filter(|t| t.aligned)
                             .for_each(Timer::arm);
                     }
-                    // The clipboard only for a plugin that may read it and runs now; the
-                    // media session (the app tells only plugins that may see it) the same.
-                    let told = match name {
-                        "clipboard" => p.reads_clipboard && p.runs(),
-                        "media" | "apps" => p.runs(),
-                        // Where the pointer and the focus are: only while the fence shows,
-                        // `background` or not.
-                        "pointer" | "focus" => p.shown,
-                        _ => true,
-                    };
-                    if !told {
-                        tracing::debug!(%fence, name, reads = p.reads_clipboard, runs = p.runs(), "plugin not told of the clipboard or the media session");
-                    }
-                    let drop = data.get("drop").and_then(Value::as_u64);
-                    let files = data["files"].as_array().is_some_and(|f| !f.is_empty());
-                    let data = (!data.is_null()).then(|| data.to_string());
-                    p.click
-                        .set(matches!(name, "click" | "dblclick" | "command" | "submit"));
-                    p.dropping.set(drop.filter(|_| name == "drop"));
-                    // `pf.drop.*` reads the last drop with files (a text or a link has none).
-                    if name == "drop" && files {
-                        p.shared.borrow_mut().last_drop = drop;
-                    }
-                    let result = if told { p.emit(name, data) } else { Ok(()) };
-                    p.click.set(false);
-                    p.dropping.set(None);
-                    if let Err(why) = result {
-                        failed.push((fence, p.number, why));
+                    // What the user did waits for its turn (below); the rest goes now.
+                    if !user_event(name) {
+                        if let Err(why) = p.deliver(name, data) {
+                            failed.push((fence, p.number, why));
+                        }
+                    } else if !p.paced.queue(name, data) {
+                        tracing::info!(%fence, name, waiting = MAX_WAITING, "plugin event dropped: too many of the user's events wait for the plugin's time");
                     }
                 }
             }
         }
         let now = Instant::now();
         for p in &mut plugins {
-            if let Err(why) = p.tick(now).and_then(|_| p.pace(now)) {
+            if let Err(why) = p
+                .tick(now)
+                .and_then(|_| p.pace(now))
+                .and_then(|_| p.drain())
+                .and_then(|_| p.run_methods())
+            {
                 failed.push((p.fence, p.number, why));
             }
         }
@@ -995,6 +1309,17 @@ pub fn run(rx: Receiver<Command>, host: Arc<dyn Host>, format: Format, out: impl
                 (plugins[i].id.clone(), plugins[i].last_run.clone())
             });
             tracing::warn!(%fence, plugin, number, run, ?why, "plugin stopped by PecoFence");
+            let said = match &why {
+                Stopped::TooLong => "one run took more than 50 ms",
+                Stopped::TooBusy => "its runs took more than 200 ms of a second",
+                Stopped::TooMuchMemory => "it used more than 8 MB of memory",
+                Stopped::Error(e) => e,
+            };
+            host.log(
+                fence,
+                "error",
+                &format!("stopped by PecoFence in {run}: {said}"),
+            );
             if let Some(i) = at(fence, &plugins) {
                 plugins.remove(i).save_view(true);
             }
@@ -1005,8 +1330,23 @@ pub fn run(rx: Receiver<Command>, host: Arc<dyn Host>, format: Format, out: impl
                 out(Output::Show(p.fence, p.number, view));
             }
             let posts = std::mem::take(&mut p.shared.borrow_mut().posts);
+            for (id, body) in std::mem::take(&mut p.shared.borrow_mut().method_replies) {
+                let answer = body
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_else(|| json!({"status":"invalid_result"}));
+                out(Output::MethodReply(p.fence, p.number, id, answer));
+            }
             for data in posts {
                 out(Output::Post(p.fence, p.number, data));
+            }
+            let listens = {
+                let mut s = p.shared.borrow_mut();
+                let more = s.listens.len() > s.listens_told;
+                s.listens_told = s.listens.len();
+                more.then(|| s.listens.clone())
+            };
+            if let Some(names) = listens {
+                out(Output::Listens(p.fence, p.number, names));
             }
             while p.errors.1 < p.errors.0.min(ERRORS_TOLD) {
                 p.errors.1 += 1;
@@ -1040,6 +1380,8 @@ mod tests {
         delay: Duration,
         notes: Mutex<Vec<Note>>,
         ticks: Option<std::sync::atomic::AtomicU64>,
+        /// The lines for the plugin's author (`Host::log`), as "level text".
+        said: Mutex<Vec<String>>,
     }
 
     impl Host for Fake {
@@ -1056,6 +1398,10 @@ mod tests {
             self.notes.lock().unwrap().push(note);
         }
 
+        fn log(&self, _: FenceId, level: &str, text: &str) {
+            self.said.lock().unwrap().push(format!("{level} {text}"));
+        }
+
         fn thread_time(&self) -> Option<Duration> {
             let ticks = self.ticks.as_ref()?;
             Some(Duration::from_millis(ticks.fetch_add(1, Ordering::SeqCst)))
@@ -1064,6 +1410,50 @@ mod tests {
 
     fn format(ms: i64, kind: &str) -> String {
         format!("{kind} {ms}")
+    }
+
+    /// What the plugin's author reads (a local plugin's log file): console's lines with their
+    /// arguments joined (an object as JSON, an error with its message), a field of a view left
+    /// out, an error that escaped a timer, the start, and the stop with its reason.
+    #[test]
+    fn the_author_is_told_what_the_plugin_says_and_what_went_wrong() {
+        let host = Arc::new(Fake::default());
+        let code = r#"console.log("a", { b: 1 }, [2], undefined, null);
+            console.error(new Error("bad"));
+            pf.show({ rows: [{ text: "x", bold: "yes" }] });
+            pf.after(1, () => { throw new Error("boom"); });"#;
+        // (A timer waits a second at least.)
+        let wait = vec![Command::Shown(FenceId::nil(), true)];
+        run_with(code, Permissions::default(), host.clone(), true, 1300, wait);
+        let said = host.said.lock().unwrap().join("\n");
+        let wants = [
+            "log a {\"b\":1} [2] undefined null",
+            "error Error: bad",
+            "warn pf.show: ",
+            "info the plugin started",
+            "error an error escaped ",
+            "boom",
+        ];
+        for want in wants {
+            assert!(said.contains(want), "{want} is not in:\n{said}");
+        }
+        // A main.js that declares a console of its own runs with its own.
+        let own = Arc::new(Fake::default());
+        let code = "const console = { log() {} }; console.log(1); pf.show({ rows: [] });";
+        let out = run_with(code, Permissions::default(), own.clone(), true, 50, vec![]);
+        assert!(out.iter().any(|o| matches!(o, Output::Show(..))), "{out:?}");
+        assert!(!own.said.lock().unwrap().join(" ").contains("log 1"));
+        let broken = Arc::new(Fake::default());
+        run_with(
+            "this is (",
+            Permissions::default(),
+            broken.clone(),
+            true,
+            50,
+            vec![],
+        );
+        let said = broken.said.lock().unwrap().join("\n");
+        assert!(said.contains("error stopped by PecoFence in "), "{said}");
     }
 
     /// Runs `code` in a plugin thread for `ms` (after `then` was sent) and returns what came out.
@@ -1112,6 +1502,23 @@ mod tests {
                 Command::Shown(_, s) => Command::Shown(fence, s),
                 Command::Event(_, n, d) => Command::Event(fence, n, d),
                 Command::Message(_, d, w) => Command::Message(fence, d, w),
+                Command::Method {
+                    generation,
+                    id,
+                    name,
+                    args,
+                    deadline,
+                    live,
+                    ..
+                } => Command::Method {
+                    fence,
+                    generation,
+                    id,
+                    name,
+                    args,
+                    deadline,
+                    live,
+                },
                 c => c,
             };
             tx.send(cmd).unwrap();
@@ -1145,6 +1552,114 @@ mod tests {
 
     fn event(name: &'static str) -> Command {
         Command::Event(FenceId::new_v4(), name, json!({ "id": "a" }))
+    }
+
+    #[test]
+    fn concurrent_method_replies_share_the_buffer_budget_and_keep_their_ids() {
+        let mut shared = Shared::default();
+        for i in 0..MAX_POSTED / MAX_POST {
+            assert!(shared.queue_method_reply(i.to_string(), "x".repeat(MAX_POST)));
+        }
+        assert!(shared.queue_method_reply("last".into(), "null".into()));
+        assert_eq!(
+            shared.method_replies.last(),
+            Some(&("last".to_owned(), None))
+        );
+    }
+
+    #[test]
+    fn queued_methods_require_the_same_generation_and_a_live_deadline() {
+        let now = Instant::now();
+        let live = Arc::new(());
+        let call = |generation, id: &str, deadline| Command::Method {
+            live: Arc::downgrade(&live),
+            generation,
+            id: id.into(),
+            name: "count".into(),
+            args: json!({}),
+            fence: FenceId::new_v4(),
+            deadline,
+        };
+        let future = now + Duration::from_secs(20);
+        let out = outputs(
+            "let n=0; pf.methods.handle('count',async()=>++n);",
+            true,
+            1,
+            vec![
+                call(6, "previous", future),
+                call(7, "late", now),
+                call(7, "valid", future),
+                Command::Shown(FenceId::new_v4(), false),
+                call(7, "hidden", future),
+            ],
+        );
+        let replies: Vec<_> = out
+            .iter()
+            .filter_map(|o| match o {
+                Output::MethodReply(_, _, id, result) => Some((id.as_str(), result.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            replies,
+            vec![
+                ("previous", json!({"status":"gone"})),
+                ("late", json!({"status":"expired"})),
+                ("valid", json!({"status":"ok","result":1})),
+                ("hidden", json!({"status":"ok","result":2}))
+            ]
+        );
+    }
+
+    /// Ten calls of 30 ms each, sent at once: more than a plugin may use in a second. They wait
+    /// for their turn and the plugin is not stopped, its own timer goes on.
+    #[test]
+    fn many_method_calls_wait_for_the_plugins_time() {
+        let (tx, rx) = channel();
+        let (out_tx, out_rx) = channel();
+        let host: Arc<dyn Host> = Arc::new(Fake::default());
+        let thread =
+            std::thread::spawn(move || run(rx, host, format, move |o| out_tx.send(o).unwrap()));
+        let fence = FenceId::new_v4();
+        let code = "pf.methods.handle('work', () => { const end = Date.now() + 30; while (Date.now() < end); return 1; });
+            let n = 0; pf.every(1, () => pf.show({ rows: [{ text: 'tick ' + ++n }] }));";
+        let start = Start {
+            fence,
+            code: code.into(),
+            shown: true,
+            number: 7,
+            ..Start::default()
+        };
+        tx.send(Command::Start(Box::new(start))).unwrap();
+        let live = Arc::new(());
+        for i in 0..10 {
+            tx.send(Command::Method {
+                fence,
+                generation: 7,
+                id: i.to_string(),
+                name: "work".into(),
+                args: json!({}),
+                deadline: Instant::now() + Duration::from_secs(30),
+                live: Arc::downgrade(&live),
+            })
+            .unwrap();
+        }
+        let (mut answers, mut ticks) = (Vec::new(), 0);
+        while answers.len() < 10 || ticks == 0 {
+            match out_rx.recv_timeout(Duration::from_secs(20)).unwrap() {
+                Output::MethodReply(_, _, id, answer) => {
+                    assert_eq!(answer["status"], "ok");
+                    answers.push(id);
+                }
+                Output::Show(..) => ticks += 1,
+                Output::Stopped(_, _, why) => panic!("stopped: {why:?}"),
+                _ => {}
+            }
+        }
+        let sent: Vec<String> = (0..10).map(|i| i.to_string()).collect();
+        assert_eq!(answers, sent);
+        tx.send(Command::Quit).unwrap();
+        thread.join().unwrap();
     }
 
     /// Interface 3: main.js may have 512 KB. Dense code of that size (11,000 small functions with
@@ -1186,10 +1701,12 @@ mod tests {
         let numbers: Vec<u32> = (out.iter())
             .map(|o| match o {
                 Output::Show(_, n, _) | Output::Post(_, n, _) | Output::Stopped(_, n, _) => *n,
-                Output::Errored(_, n) => *n,
+                Output::Errored(_, n) | Output::Listens(_, n, _) => *n,
+                Output::MethodReply(_, n, ..) => *n,
             })
             .collect();
-        assert_eq!(numbers, [7, 7, 7], "{out:?}");
+        // The view, the post, the handler it has, and the stop.
+        assert_eq!(numbers, [7, 7, 7, 7], "{out:?}");
     }
 
     #[test]
@@ -1521,21 +2038,220 @@ mod tests {
             stop.is_none() && one.is_some_and(|ms| (5..=40).contains(&ms)),
             "{stop:?} {runs:?}"
         );
-        // One after the other, the runs pass the 200 ms: the plugin is stopped in the click
-        // that does, and the runs before it had their time.
-        let (stop, runs) = run(40, 0);
-        println!("clicks one after the other: the runs cost {runs:?} ms of the host's time");
-        let budget = BUDGET.as_millis() as u64;
-        let before: u64 = runs[..runs.len() - 1].iter().map(|r| r.1).sum();
-        assert_eq!(stop, Some(Stopped::TooBusy), "{runs:?}");
-        assert!(
-            before <= budget && before + runs[runs.len() - 1].1 > budget,
-            "{runs:?}"
-        );
-        assert!(clicks(&runs) < 40, "{runs:?}");
+        // Ten a second, the clicks would pass the 200 ms: they no longer stop the plugin. A
+        // click starts while 50 ms are left of the user's 200 in the second (eight of them),
+        // the others in the next second, and all twelve have their run.
+        let (stop, runs) = run(12, 100);
+        println!("clicks ten a second: the runs cost {runs:?} ms of the host's time");
+        assert!(stop.is_none() && clicks(&runs) == 12, "{stop:?} {runs:?}");
+        // Timers that pass the 200 ms stop it as before: twelve of about 20 ms each second.
+        let timers = "for (let i = 0; i < 12; i++) pf.every(1, () => { let x = 0; for (let i = 0; i < 100000; i++) x += i; });";
+        let host = Arc::new(Fake {
+            ticks: Some(Default::default()),
+            ..Default::default()
+        });
+        let out = run_with(timers, Permissions::default(), host, true, 1300, vec![]);
+        assert_eq!(stop_of(&out), Some(Stopped::TooBusy));
         // Spread over seconds (at most three in one), the same clicks are fine.
         let (stop, runs) = run(4, 400);
         assert!(stop.is_none() && clicks(&runs) == 4, "{stop:?} {runs:?}");
+    }
+
+    #[test]
+    fn the_users_events_have_time_of_their_own_and_wait_for_the_next_second() {
+        let (t0, ms) = (Instant::now(), Duration::from_millis);
+        let mut used = Used::from(t0);
+        // Events of 30 ms one after the other: six start (the sixth with just 50 ms left), the
+        // seventh waits.
+        let mut ran = 0;
+        while used.has_time(t0) {
+            assert_eq!(used.left(t0, true), CALL_LIMIT);
+            used.add(true, ms(30));
+            ran += 1;
+        }
+        assert_eq!((ran, used.events), (6, ms(180)));
+        // A timer after them has all of its own time: it is not cut short for the clicks.
+        assert_eq!(used.left(t0 + ms(500), false), BUDGET);
+        used.add(false, ms(190));
+        assert_eq!(used.left(t0 + ms(600), false), ms(10));
+        assert!(!used.has_time(t0 + ms(999)));
+        // The next second: the events that waited have their turn, and timers that use nearly
+        // all of their time leave it to them.
+        assert!(used.has_time(t0 + ms(1000)));
+        assert_eq!(used.left(t0 + ms(1000), false), BUDGET);
+        used.add(false, ms(190));
+        assert!(used.has_time(t0 + ms(1001)));
+        assert_eq!(used.left(t0 + ms(1001), true), CALL_LIMIT);
+    }
+
+    #[test]
+    fn the_queue_keeps_the_order_the_last_place_of_a_slider_and_the_sum_of_the_wheel() {
+        let mut p = Paced::default();
+        let (click, change) = (
+            json!({ "id": "a" }),
+            |id: &str, v: f64| json!({ "id": id, "value": v }),
+        );
+        assert!(p.queue("click", click.clone()));
+        for v in [0.1, 0.2, 0.3] {
+            p.queue("change", change("vol", v));
+        }
+        p.queue("change", change("bass", 0.5));
+        p.queue("change", change("vol", 0.4));
+        for x in [1, 2, 3] {
+            p.queue("pointer", json!({ "x": x }));
+        }
+        p.queue("click", click.clone());
+        p.queue("click", click.clone());
+        for steps in [2, -1, 3] {
+            p.queue("wheel", json!({ "id": "list", "steps": steps }));
+        }
+        p.queue("wheel", json!({ "id": "other", "steps": 1 }));
+        let got: Vec<(&str, Value)> = p.waiting.iter().cloned().collect();
+        let want = [
+            ("click", click.clone()),
+            ("change", change("vol", 0.3)),
+            ("change", change("bass", 0.5)),
+            ("change", change("vol", 0.4)),
+            ("pointer", json!({ "x": 3 })),
+            ("click", click.clone()),
+            ("click", click.clone()),
+            ("wheel", json!({ "id": "list", "steps": 4 })),
+            ("wheel", json!({ "id": "other", "steps": 1 })),
+        ];
+        assert_eq!(got, want);
+        // A full queue takes no more.
+        let mut p = Paced::default();
+        for i in 0..MAX_WAITING {
+            assert!(p.queue("click", json!({ "id": i })));
+        }
+        assert!(!p.queue("click", click));
+        assert_eq!(p.waiting.len(), MAX_WAITING);
+    }
+
+    #[test]
+    fn sustained_clicks_with_a_slow_handler_beside_timers_do_not_stop_the_plugin() {
+        // 14 clicks, ten a second, each about 30 ms of the host's time (300 ms a second, of the
+        // 200 the user's events may use), beside four timers of about 20 ms each second.
+        let code = r#"
+            const burn = (n) => { let x = 0; for (let i = 0; i < n; i++) x += i; };
+            let ticks = 0;
+            const seen = [];
+            for (let i = 0; i < 4; i++) pf.every(1, () => { burn(100000); ticks++; });
+            pf.on('click', (e) => {
+                burn(150000);
+                seen.push(e.id);
+                pf.show({ rows: [{ text: seen.join(',') + ' ticks ' + ticks }] });
+            });
+        "#;
+        let host = Arc::new(Fake {
+            ticks: Some(Default::default()),
+            ..Default::default()
+        });
+        let click = |i: u32| Command::Event(FenceId::new_v4(), "click", json!({ "id": i }));
+        // Then two seconds for the clicks that wait (a fence that shows is shown: nothing).
+        let rest = (0..20).map(|_| Command::Shown(FenceId::new_v4(), true));
+        let then = (0..14).map(click).chain(rest).collect();
+        let out = run_with(code, Permissions::default(), host.clone(), true, 100, then);
+        let last = texts(&out).last().cloned().unwrap_or_default();
+        assert_eq!(stop_of(&out), None, "{last}");
+        // Every click had its run, in the order they came, and the timers went on.
+        let order: Vec<String> = (0..14).map(|i| i.to_string()).collect();
+        assert!(
+            last.starts_with(&format!("{} ticks ", order.join(","))),
+            "{last}"
+        );
+        let ticks: u32 = last
+            .rsplit(' ')
+            .next()
+            .unwrap_or_default()
+            .parse()
+            .unwrap_or(0);
+        assert!(ticks >= 4, "{last}");
+        // No click's run began with less than a run's time left of the user's 200 ms.
+        let notes = host.notes.lock().unwrap();
+        let runs = notes.iter().filter_map(|n| match n {
+            Note::Ran { what, ms, .. } if what == "click" => Some(*ms),
+            _ => None,
+        });
+        let runs: Vec<f64> = runs.collect();
+        assert!(
+            runs.len() == 14 && runs.iter().all(|ms| *ms < 50.0),
+            "{runs:?}"
+        );
+    }
+
+    #[test]
+    fn a_view_made_by_the_users_action_carries_its_mark() {
+        let code = "const show = (t) => pf.show({ rows: [{ text: t }] });
+            pf.on('start', () => show('start')); pf.on('click', () => show('click'));
+            pf.on('settings', () => show('settings')); pf.every(1, () => show('timer'));";
+        let views = |then: Vec<Command>, ms: u64| -> Vec<(String, bool)> {
+            let out = outputs(code, true, ms, then);
+            let shown = out.iter().filter_map(|o| match o {
+                Output::Show(_, _, v) => Some((v.rows[0].text.clone(), v.user)),
+                _ => None,
+            });
+            shown.collect()
+        };
+        let mark = |name: &str, user: bool| (name.to_string(), user);
+        // A click's view has the mark; the start's and a timer's have none.
+        let seen = views(vec![event("click"), event("click")], 600);
+        assert_eq!(
+            seen[..2],
+            [mark("start", false), mark("click", true)],
+            "{seen:?}"
+        );
+        assert!(seen.contains(&mark("timer", false)), "{seen:?}");
+        // A view of another run that takes the place of the click's view before that went
+        // out (views go out at most ten a second) keeps the mark.
+        let seen = views(vec![event("click"), event("settings")], 30);
+        assert_eq!(seen, [mark("start", false), mark("settings", true)]);
+    }
+
+    #[test]
+    fn the_text_typed_into_a_box_waits_as_one_event_ahead_of_its_close() {
+        let mut p = Paced::default();
+        let typed = |text: &str| json!({ "id": "q", "value": text, "text": text });
+        for text in ["h", "he", "hel"] {
+            p.queue("input", typed(text));
+        }
+        p.queue("text", typed("hel"));
+        p.queue("input", json!({ "id": "other", "value": "x" }));
+        let got: Vec<(&str, Value)> = p.waiting.iter().cloned().collect();
+        let other = json!({ "id": "other", "value": "x" });
+        assert_eq!(
+            got,
+            [
+                ("input", typed("hel")),
+                ("text", typed("hel")),
+                ("input", other)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_event_without_a_handler_starts_no_run_and_the_app_hears_of_the_handlers() {
+        let code = "pf.on('pointercancel', () => pf.show({ rows: [{ text: 'cancelled' }] }));             pf.on('click', () => {}); pf.on('click', () => {}); pf.on('no such event', () => {});";
+        let host = Arc::new(Fake {
+            ticks: Some(Default::default()),
+            ..Default::default()
+        });
+        let then = vec![event("dblclick"), event("pointercancel")];
+        let out = run_with(code, Permissions::default(), host.clone(), true, 30, then);
+        assert_eq!(texts(&out), ["cancelled"]);
+        let listens = out.iter().find_map(|o| match o {
+            Output::Listens(_, _, names) => Some(names.clone()),
+            _ => None,
+        });
+        let names = ["pointercancel", "click"].map(String::from).to_vec();
+        assert_eq!(listens, Some(names));
+        let notes = host.notes.lock().unwrap();
+        let ran = |name: &str| {
+            notes
+                .iter()
+                .any(|n| matches!(n, Note::Ran { what, .. } if what == name))
+        };
+        assert!(ran("pointercancel") && !ran("dblclick"));
     }
 
     /// The time a run may take is the thread's own: a run that took long on the clock while
@@ -1845,12 +2561,13 @@ mod tests {
         ] {
             assert!(text.contains(want), "{want:?} not in {text}");
         }
-        // The menu: entries with an id and a title or separators, at most 8, one line of 40.
+        // The menu: entries with an id and a title or separators (at most 64: all eleven of
+        // this one, where PecoFence 0.5.6 kept eight), one line of 40.
         let Some(Output::Show(_, _, view)) = out.iter().rfind(|o| matches!(o, Output::Show(..)))
         else {
             panic!("no view");
         };
-        assert_eq!(view.menu.len(), view::MAX_MENU);
+        assert_eq!(view.menu.len(), 11);
         assert_eq!(view.menu[0].title, "Add a program…");
         assert!(view.menu[1].separator && view.menu[2].id == "m0");
         assert_eq!(view.menu[2].title.chars().count(), 40);

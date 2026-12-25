@@ -84,8 +84,6 @@ struct Session {
     edit: edit::EditControl,
     fence: FenceId,
     queue: CommandQueue,
-    /// The popup's top-left corner on screen (px).
-    origin: (i32, i32),
     /// The end of the selection that stays put while the other moves (UTF-16 units, line
     /// breaks counted as `\n`).
     anchor: Cell<usize>,
@@ -227,7 +225,6 @@ pub fn open(
             edit: ctl,
             fence,
             queue,
-            origin: (x, y),
             anchor: Cell::new(0),
             told: RefCell::new(None),
             caret_on: Cell::new(true),
@@ -413,7 +410,9 @@ pub fn place_caret(fence: FenceId, x: i32, top: i32) {
     let to = ACTIVE.with(|a| {
         let a = a.borrow();
         let s = a.as_ref()?;
-        let to = (x - s.origin.0 - cx, top - s.origin.1 - cy);
+        // (It has gone along with its fence: `settle_typed_boxes`.)
+        let popup = window::window_rect(s.window.hwnd());
+        let to = (x - popup.left - cx, top - popup.top - cy);
         (s.placed.replace(to) != to).then_some(to)
     });
     if let Some((x, y)) = to {
@@ -784,6 +783,11 @@ fn word_back_from(text: &str, at: usize) -> usize {
     } else {
         at.saturating_sub(usize::from(line > 0))
     }
+}
+
+/// The window of the open editor.
+pub fn popup() -> Option<HWND> {
+    ACTIVE.with(|a| a.try_borrow().ok()?.as_ref().map(|s| s.window.hwnd()))
 }
 
 /// Closes the editor (if open); `commit` hands its text to the App.

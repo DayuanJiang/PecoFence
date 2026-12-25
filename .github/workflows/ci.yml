@@ -9,6 +9,22 @@ on:
   pull_request:
 
 jobs:
+  # The checks that need no Windows: the first answer, minutes before the Windows jobs. The tests
+  # of the settings page and of the two services run only here.
+  quick:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Quick checks
+        run: python scripts/check.py --no-clippy --ui
+
   build:
     runs-on: windows-latest
     steps:
@@ -31,12 +47,16 @@ jobs:
           git diff --exit-code -- crates/platform/src/bindings.rs crates/platform/src/store_bindings.rs crates/render/src/comp.rs crates/render/src/gpu_bindings.rs
       - name: Translation coverage
         run: python scripts/check-locales.py
+      - name: Manual translations
+        run: python scripts/manual_i18n.py --check
       - name: README translations
         run: python scripts/check-readme-translations.py
       - name: Website builds
         run: python scripts/build-site.py --out .cache/site-check
       - name: Website plugin copy check
         run: python scripts/test-site-plugins.py
+      - name: Website update file check
+        run: python scripts/test-site-update.py
       - name: Test (core)
         run: cargo test --workspace
       - name: Release build

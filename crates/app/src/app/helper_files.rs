@@ -5,7 +5,7 @@
 //! move, delete, recycle or rename with a folder among its sources, and for the Recycle Bin
 //! emptied; the rules of the wait are those of `crate::shell_shot`.
 
-use crate::shell_shot::{self, Came, Shot, Shots};
+use crate::shell_shot::{self, Came, Quiet, Shot, Shots};
 use pecofence_ipc::shell::{self, FilesRequest, Line};
 use pecofence_platform::shell::{self as winshell, FilesDone};
 use pecofence_platform::{Error, HWND, desktop, window};
@@ -13,11 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-/// An operation that shows no window of Windows at all.
-const SILENT_LIMIT: Duration = Duration::from_secs(30);
-/// From the moment the last window of the process went to its last line.
-const CANCEL_LIMIT: Duration = Duration::from_secs(10);
-/// How often the wait looks at its limits.
+/// How often the wait looks at its limits ([`Quiet`]).
 const LOOK: Duration = Duration::from_millis(250);
 
 static SHOTS: OnceLock<Shots> = OnceLock::new();
@@ -123,8 +119,7 @@ enum Wait {
 
 fn wait(shot: &mut Shot, verb: &str, fence: isize, asked_at: Instant) -> Wait {
     let mut made = Vec::new();
-    // When a window of the process was last seen on screen.
-    let mut window_at: Option<Instant> = None;
+    let mut quiet = Quiet::new();
     loop {
         let pid = shot.pid();
         match shot.next(Some(LOOK)) {
@@ -187,21 +182,10 @@ fn wait(shot: &mut Shot, verb: &str, fence: isize, asked_at: Instant) -> Wait {
                 return Wait::Lost("the helper process ended without its answer");
             }
             Came::Late => {
-                if has_window(pid).is_some() {
-                    window_at = Some(Instant::now());
-                    continue;
+                if let Some(why) = quiet.look(pid) {
+                    shot.end(why);
+                    return Wait::Lost(why);
                 }
-                let why = match window_at {
-                    None if asked_at.elapsed() >= SILENT_LIMIT => {
-                        "no window and no answer for 30 s"
-                    }
-                    Some(at) if at.elapsed() >= CANCEL_LIMIT => {
-                        "no answer for 10 s after its window went"
-                    }
-                    _ => continue,
-                };
-                shot.end(why);
-                return Wait::Lost(why);
             }
         }
     }

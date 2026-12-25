@@ -170,13 +170,13 @@ Shot 'draw'
 Case 'input: a one-line box, English and Chinese'
 Page 'input'
 ClickHit 'View' 2 | Out-Null
-$box = WaitWin 'PecoFence.Rename' 5
-Check 'a click opens the one-line box' ($box -ne [IntPtr]::Zero) "box=$box"
+$box = OwnBox 'View' 5
+Check 'a click opens the one-line box, on the fence itself' ($box -eq '2' -and @([W]::Tops('PecoFence.Rename')).Count -eq 0) "the open box's row: '$box'"
 Shot 'input-open'
 [G]::Type('hello'); Start-Sleep -Milliseconds 300; [G]::Press(0x0D); Start-Sleep -Milliseconds 800
 Check 'Enter sends text and the row shows it' ((WaitOut $script:View 'event: text q hello') -and (FenceOut $script:View) -match 'typed: hello') (Ev $script:View)
 ClickHit 'View' 2 | Out-Null
-WaitWin 'PecoFence.Rename' 5 | Out-Null
+OwnBox 'View' 5 | Out-Null
 [L]::Ime('00000804'); Start-Sleep -Milliseconds 1500
 if ([L]::Layout() -notlike '*0804') { Chord 0x5B 0x20; Start-Sleep -Milliseconds 1500 }
 Log "layout in the box: $([L]::Layout())"
@@ -189,14 +189,26 @@ Shot 'input-composing'
 $typed = @((FenceOut $script:View) -split "`n" | Where-Object { $_ -like 'typed:*' })[0]
 Check 'Chinese typed with Microsoft Pinyin reaches the plugin' ($typed -match '[一-鿿]') "$typed layout=$([L]::Layout())"
 ClickHit 'View' 2 | Out-Null
-WaitWin 'PecoFence.Rename' 5 | Out-Null
+OwnBox 'View' 5 | Out-Null
 [G]::Type('xyz'); Start-Sleep -Milliseconds 300; [G]::Press(0x1B); Start-Sleep -Milliseconds 800
-Check 'Esc closes the box and sends nothing' ((FenceOut $script:View) -notmatch 'xyz' -and (WaitGoneWin 'PecoFence.Rename' 3)) (Ev $script:View)
+Check 'Esc closes the box and sends nothing' ((FenceOut $script:View) -notmatch 'xyz' -and (NoOwnBox 'View' 3)) (Ev $script:View)
 $p = HitPt 'View' 2
-[G]::Click($p[0], $p[1]); WaitWin 'PecoFence.Rename' 5 | Out-Null
+[G]::Click($p[0], $p[1]); OwnBox 'View' 5 | Out-Null
 [G]::Type('abc'); Start-Sleep -Milliseconds 300
 DeskClick; Start-Sleep -Milliseconds 900
 Check 'a click elsewhere sends the text too' (WaitOut $script:View 'event: text q abc') (Ev $script:View)
+# A click on another box of the fence hands the open box's text to the plugin, then opens that
+# box. (0.5.6 and earlier closed the open box without its text: begin_rename_at ended the
+# editor as Esc does.)
+$p = HitPt 'View' 2
+[G]::Click($p[0], $p[1]); OwnBox 'View' 5 | Out-Null
+[G]::Type('def'); Start-Sleep -Milliseconds 300
+$p2 = HitPt 'View' 4
+[G]::Click($p2[0], $p2[1]); Start-Sleep -Milliseconds 900
+$kept = WaitOut $script:View 'typed: def' 5
+$open2 = (OwnBox 'View' 3) -eq '4'
+Check 'a click on another box of the fence sends the open box''s text and opens that box' ($kept -and $open2) "typed row: $(@((FenceOut $script:View) -split "`n" | Where-Object { $_ -like 'typed:*' })[0]); the other box open: $open2"
+[G]::Press(0x1B); Start-Sleep -Milliseconds 700
 Shot 'input'
 
 Case 'list: the wheel under pinned rows'

@@ -9,6 +9,8 @@ mod mouse_move;
 mod nc;
 mod timers;
 
+pub(crate) use mouse_move::found_file_drag_out;
+
 /// Grants the fence the focus session (SetForegroundWindow) and reconciles the optimistic
 /// accent the click already painted: a WS_EX_NOACTIVATE tool window the system refuses to
 /// activate never receives WM_ACTIVATE, so without this check its selection would stay in
@@ -28,11 +30,14 @@ pub(super) fn focus_session(view: &RefCell<Option<FenceViewState>>, hwnd: HWND) 
     if peeking {
         // The dimmer passes the keys on to this fence instead.
         crate::peek::set_key_fence(hwnd);
-        // The search box has the keyboard (a Peek by double Ctrl opens with it, feedback #240)
-        // and the user pressed a button here: the keys leave the box for the dimmer. Not for a
-        // fence that takes the keys without a press (hover select, Tab): typing goes on.
+        // The search box has the keyboard (a Peek opens with it, feedback #240) and the user
+        // pressed a button here: the keys leave the box for the dimmer. A fence that takes the
+        // keys without a press (hover select, Tab) gets them only from an empty box: with text
+        // in it typing goes on.
         const VK_RBUTTON: u32 = 0x02;
-        let pressed = window::key_down(msg::VK_LBUTTON) || window::key_down(VK_RBUTTON);
+        let pressed = window::key_down(msg::VK_LBUTTON)
+            || window::key_down(VK_RBUTTON)
+            || crate::peek_search::is_blank();
         // The same when no window has the keyboard: this Peek began while the Start menu was in
         // front, which kept the keyboard from the dimmer, and the press has just closed it
         // (`anchor::follow_shell_flyout`).
@@ -251,23 +256,23 @@ pub(super) fn put_back(view: &ViewCell, hwnd: HWND, rect: RECT) {
 }
 
 /// Arms the hover expand of the rolled fence under the pointer, or keeps it armed. The first
-/// wait (「展开快慢」) counts from the moment the pointer came to the title row, as it always
+/// wait (「悬停等待时间」) counts from the moment the pointer came to the title row, as it always
 /// did. The short wait that follows once a hover has opened a rolled fence counts only while
 /// the pointer rests, as Windows' own hover does: it begins again when the pointer has left
 /// the hover rectangle (`SPI_GETMOUSEHOVERWIDTH` / `HEIGHT`, 4 x 4 px unless changed) around
 /// the place it began at. Counted from the pointer's arrival, a pointer on its way to another
 /// fence opened every rolled fence it crossed: it is 60 to 90 ms on a 36 px title row at 400
 /// to 600 px a second, and the short wait is 50 ms (GitHub #307).
-pub(super) fn arm_peek_open(h: &HandlerCtx, hwnd: HWND) {
+pub(super) fn arm_peek_open(h: &HandlerCtx, hwnd: HWND, docked: bool) {
     let pt = window::cursor_pos();
     if !h.peek_armed.replace(true) {
-        let (ms, quick) = h.behavior.peek_open_wait();
-        h.peek_rest.set(quick.then_some((pt, ms, 0)));
+        let (ms, quick) = h.behavior.peek_open_wait(hwnd, docked);
+        h.peek_rest.set(quick.then(|| (pt, ms, 0, Instant::now())));
         window::set_timer(hwnd, TIMER_PEEK_OPEN, ms);
-    } else if let Some((at, ms, again)) = h.peek_rest.get() {
+    } else if let Some((at, ms, again, _)) = h.peek_rest.get() {
         let (w, tall) = pecofence_platform::sysparams::mouse_hover_rect();
         if (pt.x - at.x).abs() * 2 > w || (pt.y - at.y).abs() * 2 > tall {
-            h.peek_rest.set(Some((pt, ms, again + 1)));
+            h.peek_rest.set(Some((pt, ms, again + 1, Instant::now())));
             window::set_timer(hwnd, TIMER_PEEK_OPEN, ms);
         }
     }
@@ -276,7 +281,7 @@ pub(super) fn arm_peek_open(h: &HandlerCtx, hwnd: HWND) {
 /// The pointer left the fence while the short wait was still running (`arm_peek_open`): the
 /// log says that it went over the title row without resting.
 pub(super) fn note_peek_passed(h: &HandlerCtx) {
-    if let Some((_, ms, again)) = h.peek_rest.take()
+    if let Some((_, ms, again, _)) = h.peek_rest.take()
         && again > 0
     {
         tracing::debug!(
@@ -291,6 +296,7 @@ pub(super) fn note_peek_passed(h: &HandlerCtx) {
 /// capture. One instance is moved into the boxed closure; every per-message function receives
 /// it as `h`.
 pub(super) struct HandlerCtx {
+    pub(super) high_surrogate: Cell<Option<u16>>,
     pub(super) fence_id: FenceId,
     pub(super) view: ViewCell,
     pub(super) anchor: AnchorCell,
@@ -301,9 +307,9 @@ pub(super) struct HandlerCtx {
     /// True while TIMER_PEEK_OPEN is armed: WM_NCMOUSEMOVE must not keep restarting it.
     pub(super) peek_armed: Cell<bool>,
     /// While the armed wait is the short one, which counts only while the pointer rests
-    /// (`arm_peek_open`): where the pointer was when the wait began, the wait in ms, and how
-    /// often it began again.
-    pub(super) peek_rest: Cell<Option<(pecofence_platform::POINT, u32, u32)>>,
+    /// (`arm_peek_open`): where the pointer was when the wait began, the wait in ms, how
+    /// often it began again, and when it did last.
+    pub(super) peek_rest: Cell<Option<(pecofence_platform::POINT, u32, u32, Instant)>>,
     /// True between WM_ENTERMENULOOP and WM_EXITMENULOOP: one of our own context menus is
     /// up (TrackPopupMenuEx with this window as owner pumps WM_TIMER to us meanwhile). A
     /// hover peek stays expanded under its own popup and no new peek arms.
@@ -357,6 +363,7 @@ impl FenceWindow {
         view: Rc<RefCell<Option<FenceViewState>>>,
     ) -> MessageHandler {
         let ctx = HandlerCtx {
+            high_surrogate: Cell::new(None),
             fence_id,
             view,
             anchor: fctx.anchor.clone(),
@@ -426,6 +433,26 @@ impl FenceWindow {
                         tracing::debug!(?hwnd, message, "a press in a fence ends the note editor");
                         h.queue.push(Command::EndNoteEdit);
                     }
+                    // The same for a plugin's box that another fence types in.
+                    if super::box_edit::any_open()
+                        && (h.view.try_borrow().ok())
+                            .is_some_and(|g| g.as_ref().is_some_and(|v| v.box_edit.is_none()))
+                    {
+                        h.queue.push(Command::EndPluginBox);
+                    }
+                    // The same for the text box over a script's or a plugin's row: its text
+                    // counts, as when the focus goes elsewhere.
+                    if matches!(
+                        crate::rename::active_target(),
+                        Some(crate::rename::RenameTarget::PluginLine(..))
+                    ) {
+                        tracing::debug!(
+                            ?hwnd,
+                            message,
+                            "a press in a fence ends the open text box"
+                        );
+                        h.queue.push(Command::EndItemRename { commit: true });
+                    }
                     // A press in the fence ends the wait of an earlier Delete for its icons
                     // to go (`UserDelete`): what leaves the fence later moves no focus.
                     if let Ok(mut guard) = h.view.try_borrow_mut()
@@ -438,6 +465,11 @@ impl FenceWindow {
                     return Some(done);
                 }
                 if let Some(done) = super::web::on_mouse(h, hwnd, message, wparam, lparam) {
+                    return Some(done);
+                }
+                // A box that is typed in on the fence takes the keys, the input method's
+                // messages and the presses first.
+                if let Some(done) = super::box_edit::on_message(h, hwnd, message, wparam, lparam) {
                     return Some(done);
                 }
                 match message {
@@ -464,6 +496,20 @@ impl FenceWindow {
                     msg::WM_NCMOUSELEAVE => nc::on_ncmouseleave(h, hwnd, wparam, lparam),
                     msg::WM_ACTIVATE => keyboard::on_activate(h, hwnd, wparam, lparam),
                     msg::WM_KILLFOCUS => keyboard::on_killfocus(h, hwnd, wparam, lparam),
+                    // A docked fence that still slides: its icons do not show where they answer.
+                    msg::WM_LBUTTONDOWN
+                    | msg::WM_LBUTTONDBLCLK
+                    | msg::WM_RBUTTONDOWN
+                    | msg::WM_NCLBUTTONDOWN
+                    | msg::WM_NCLBUTTONDBLCLK
+                        if (h.view.try_borrow()).is_ok_and(|v| {
+                            v.as_ref().is_some_and(|v| {
+                                !v.strip_shows() && v.dock_hidden(Instant::now()) > 0.03
+                            })
+                        }) =>
+                    {
+                        Some(0)
+                    }
                     msg::WM_NCLBUTTONDOWN => nc::on_nclbuttondown(h, hwnd, wparam, lparam),
                     WM_NCLBUTTONUP => nc::on_nclbuttonup(h, hwnd, wparam, lparam),
                     msg::WM_NCLBUTTONDBLCLK => nc::on_nclbuttondblclk(h, hwnd, wparam, lparam),
@@ -484,7 +530,7 @@ impl FenceWindow {
                             || wparam == crate::web_plugin::TIMER_WEB_READY
                             || wparam == crate::web_plugin::TIMER_WEB_INPUT =>
                     {
-                        super::web::on_timer(h, wparam)
+                        super::web::on_timer(h, hwnd, wparam)
                     }
                     msg::WM_KEYDOWN => keyboard::on_keydown(h, hwnd, wparam, lparam),
                     msg::WM_CHAR => keyboard::on_char(h, hwnd, wparam, lparam),
@@ -496,6 +542,8 @@ impl FenceWindow {
                     }
                     msg::WM_RBUTTONUP => mouse::on_rbuttonup(h, hwnd, wparam, lparam),
                     msg::WM_MOUSEWHEEL => mouse::on_mousewheel(h, hwnd, wparam, lparam),
+                    mouse::WM_MOUSEHWHEEL => mouse::on_mousehwheel(h, hwnd, wparam, lparam),
+                    msg::WM_MBUTTONDOWN | mouse::WM_NCMBUTTONDOWN => mouse::on_mbuttondown(h, hwnd),
                     mouse::WM_XBUTTONDOWN => Some(1),
                     mouse::WM_XBUTTONUP => mouse::on_xbuttonup(h, hwnd, wparam, lparam),
                     msg::WM_SIZE => nc::on_size(h, hwnd, wparam, lparam),
@@ -503,11 +551,19 @@ impl FenceWindow {
                         super::web::on_moved(h);
                         nc::on_move(h, hwnd, wparam, lparam)
                     }
+                    msg::WM_WINDOWPOSCHANGED => {
+                        // SAFETY: lparam is the WINDOWPOS of the message being processed.
+                        if unsafe { window::windowpos_order_changed(lparam) } {
+                            dock::stack_stand_in(&h.view, hwnd);
+                        }
+                        None
+                    }
                     msg::WM_SHOWWINDOW => misc::on_showwindow(h, hwnd, wparam, lparam),
                     WM_APP_SET_VISIBLE => misc::on_app_set_visible(h, hwnd, wparam, lparam),
                     WM_APP_UNMINIMIZE => misc::on_app_unminimize(h, hwnd),
                     WM_APP_TAB_SWAP_DONE => misc::on_app_tab_swap_done(h, hwnd, wparam, lparam),
                     WM_APP_TAB_RAIL => misc::on_app_tab_rail(h, hwnd, wparam, lparam),
+                    WM_APP_DOCK_HAND_OVER => dock::on_hand_over(h),
                     WM_APP_DESKTOP_SHAPE => misc::on_app_desktop_shape(h, hwnd, wparam, lparam),
                     WM_APP_FADE_DONE => misc::on_app_fade_done(h, hwnd, wparam, lparam),
                     WM_APP_ZOOM_PRESS => timers::on_zoom_press(h, hwnd, lparam),
@@ -533,6 +589,9 @@ impl FenceWindow {
                     }
                     msg::WM_TIMER if wparam == TIMER_TIP_HIDE => {
                         timers::on_timer_tip_hide(h, hwnd, wparam, lparam)
+                    }
+                    msg::WM_TIMER if wparam == TIMER_REORDER => {
+                        timers::on_timer_reorder(h, hwnd, wparam, lparam)
                     }
                     msg::WM_TIMER if wparam == TIMER_SCROLL_REPEAT => {
                         timers::on_timer_scroll_repeat(h, hwnd, wparam, lparam)

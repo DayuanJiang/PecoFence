@@ -28,8 +28,8 @@ pub(super) enum TipTarget {
     Up,
     /// The Task View glyph of a single title: the desktops the fence shows on.
     Desktops,
-    /// A script fence's clickable row and cell (cell 0 for a plain row).
-    ScriptRow(usize, usize),
+    /// A script fence's row or cell: the tip follows it when the view changes under it.
+    ScriptRow(super::ScriptTarget),
     /// A filter tag too narrow for all of the filter.
     FilterTag,
     /// The lock glyph of a locked fence: how to unlock it.
@@ -40,6 +40,8 @@ pub(super) enum TipTarget {
     Title,
     /// The arrow at the right of the title: what a click on it does (收起 / 展开).
     Chevron,
+    /// The view button beside the arrow: the view a click on it switches to.
+    ViewButton,
     /// A smart fence's count capsule with a "+": of how many files it shows the newest.
     Count,
 }
@@ -224,6 +226,14 @@ impl FenceViewState {
                 })
                 .to_string(),
             ),
+            TipTarget::ViewButton => Some(
+                pecofence_core::i18n::text(if self.layout == ViewLayout::Icons {
+                    "切换到列表"
+                } else {
+                    "切换到图标"
+                })
+                .to_string(),
+            ),
             TipTarget::Lock => {
                 Some(pecofence_core::i18n::text("已锁定位置和大小，右键可解除锁定").to_string())
             }
@@ -240,11 +250,22 @@ impl FenceViewState {
                     .collect::<Vec<_>>()
                     .join("  ")
             }),
-            TipTarget::ScriptRow(i, c) => {
-                let row = self.script.as_ref()?.rows.get(i)?;
+            TipTarget::ScriptRow(t) => {
+                let (i, c) = self.script_resolve(&t)?;
+                let rows = &self.script.as_ref()?.rows;
+                let row = rows.get(i)?;
+                // A step of the row's drawing that takes the pointer shows its own tip.
+                let step = c.checked_sub(row.cells.len() + row.spans.len() + 1);
+                if let Some(shape) = step.and_then(|k| row.canvas.as_ref()?.draw.get(k)) {
+                    return shape.tip.clone().filter(|t| !t.is_empty());
+                }
                 match row.cells.get(c) {
                     Some(cell) => cell.tip.clone(),
-                    None => row.tip.clone(),
+                    // A row of a container without a tip shows its container's.
+                    None => rows
+                        .get(super::row_up(rows, i, |r| r.tip.is_some())?)?
+                        .tip
+                        .clone(),
                 }
             }
             TipTarget::Tab(i) => {
@@ -320,10 +341,11 @@ impl FenceViewState {
                 // Namespace items (Recycle Bin, ...) have neither a size nor a date.
                 if !pecofence_platform::shell::is_namespace_path(&it.path) {
                     if !it.is_folder {
-                        s.push_str(&pecofence_core::i18n::format(
-                            "\n大小: {0}",
-                            &[fileinfo::format_size_kb(it.size, false).to_string()],
-                        ));
+                        // As File Explorer's tip: by its magnitude (the 大小 column is in KB).
+                        let size = fileinfo::format_size(it.size).unwrap_or_else(|| {
+                            pecofence_core::i18n::format("{0} 字节", &[it.size.to_string()])
+                        });
+                        s.push_str(&pecofence_core::i18n::format("\n大小: {0}", &[size]));
                     }
                     s.push_str(&pecofence_core::i18n::format(
                         "\n修改日期: {0}",
@@ -337,7 +359,37 @@ impl FenceViewState {
 
     pub(super) fn show_tip(&mut self) {
         let (x, y, above) = pointer_tip_place(self.scale());
+        // A plugin's button with a control under it: the tip stands over the button (under
+        // the pointer it lay on that control). A place with no room below sends it there.
+        if let Some(bottom) = self.tip_over_button() {
+            return self.show_tip_at(x, i32::MAX / 2, bottom);
+        }
         self.show_tip_at(x, y, above);
+    }
+
+    /// The tip's target is a plugin's button, and another part of the view starts where the
+    /// tip would lie under the pointer (within 44 DIPs under the button, beside or under
+    /// it): where the tip's bottom edge goes instead, 6 DIPs over the button (screen px).
+    fn tip_over_button(&self) -> Option<i32> {
+        let Some(TipTarget::ScriptRow(t)) = self.tip_target else {
+            return None;
+        };
+        let (i, c) = self.script_resolve(&t)?;
+        self.script.as_ref()?.rows.get(i)?.cells.get(c)?.button?;
+        let records = &self.script_painted;
+        let at = (records.items.iter()).position(|p| self.script_pair(p) == (i, c))?;
+        let own = records.shown(at)?;
+        let under = (0..records.items.len())
+            .filter(|k| self.script_pair(&records.items[*k]).0 != i)
+            .filter_map(|k| records.shown(k))
+            .any(|r| {
+                r.top >= own.bottom - 1.0
+                    && r.top < own.bottom + 44.0
+                    && r.right > own.left
+                    && r.left < own.right + 160.0
+            });
+        let top = window::window_rect(self.hwnd).top + self.content_y;
+        under.then(|| top + ((own.top - 6.0) * self.scale()).round() as i32)
     }
 
     /// Keyboard focus (arrow keys, type-to-select, the Peek search's current match) moved to

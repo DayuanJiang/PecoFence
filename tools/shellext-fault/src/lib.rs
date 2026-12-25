@@ -3,7 +3,9 @@
 //! another program does inside PecoFence (GitHub #167, #178).
 //!
 //! Beside the DLL:
-//!   calls.log  one line per call: time, host program, process and thread id, entry point
+//!   calls.log  one line per call: time, host program, process and thread id, entry point;
+//!              QueryContextMenu's line also has the menu's flags and `windows=` with the
+//!              version Windows tells an extension in that host (GetVersionExW)
 //!   fault.txt  `<entry> [<wait ms>]`: that entry point waits and then reads from an address
 //!              that is never mapped (an access violation), only inside pecofence.exe and its
 //!              helper pecofence-shell.exe;
@@ -45,6 +47,9 @@
 //!              Windows' 「共享」 and Defender's entry have theirs)
 //!   invoke-info.txt  (any content) InvokeCommand also writes a line `InvokeInfo` with what
 //!              the host passed: size, flags, window class, directory, show command, point
+//!   refuse.txt  (any content) the copy hook refuses every copy and move of a folder and
+//!              writes the destination into this file, as FileZilla's and WinSCP's do to
+//!              learn where a drag ended
 //!   command.txt  how the menu command (below) answers when Windows asks for its state
 //!              without leave to be slow: `refuse-fast` fails (as the packaged command of
 //!              an archiver does to stay out of Explorer's classic menu), `pending-fast`
@@ -67,7 +72,9 @@
 //! (dllhost.exe). Its row is `PF command test`; every question for its state is a line
 //! `CommandState` in calls.log, a click on the row a line `CommandInvoke`. Only a packaged
 //! command is asked without leave to be slow: one under a `shell\<verb>` key with
-//! `ExplorerCommandHandler` is asked with leave whatever the menu's flags.
+//! `ExplorerCommandHandler` is asked with leave whatever the menu's flags. The class answers
+//! to every other first group ({xxxxxxxx-51B6-4E0C-9C55-70F5C0F3A167}), so that the steps can
+//! register several such programs, each with a process of its own.
 
 #![allow(non_snake_case, clippy::missing_safety_doc)]
 
@@ -144,6 +151,7 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetModuleFileNameW(module: isize, buffer: *mut u16, size: u32) -> u32;
+    fn GetVersionExW(info: *mut u32) -> i32;
     fn GetCurrentThreadId() -> u32;
     fn LoadLibraryW(name: *const u16) -> isize;
     fn FreeLibrary(module: isize) -> i32;
@@ -738,7 +746,16 @@ unsafe extern "system" fn query_menu(
     _last: u32,
     flags: u32,
 ) -> Hresult {
-    enter("QueryContextMenu", &format!("flags={flags:#x}"));
+    // `windows`: the version Windows tells this process (GetVersionExW): the real one only in
+    // a program whose manifest names that Windows as supported, else 6.2.9200.
+    let mut v = [0u32; 69];
+    v[0] = 276;
+    // SAFETY: an OSVERSIONINFOW of the size its first field says.
+    unsafe { GetVersionExW(v.as_mut_ptr()) };
+    enter(
+        "QueryContextMenu",
+        &format!("flags={flags:#x} windows={}.{}.{}", v[1], v[2], v[3]),
+    );
     const CMF_DEFAULTONLY: u32 = 1;
     const MF_BYPOSITION: u32 = 0x400;
     if flags & CMF_DEFAULTONLY != 0 {
@@ -989,12 +1006,23 @@ unsafe extern "system" fn copy(
     _flags: u32,
     _src: *const u16,
     _: u32,
-    _dest: *const u16,
+    dest: *const u16,
     _: u32,
 ) -> u32 {
     enter("CopyCallback", &format!("func={func}"));
     const IDYES: u32 = 6;
-    IDYES
+    const IDNO: u32 = 7;
+    let refuse = folder().join("refuse.txt");
+    if !refuse.exists() || dest.is_null() {
+        return IDYES;
+    }
+    // SAFETY: the shell passes a string that ends with a zero.
+    let dest = unsafe {
+        let len = (0..).take_while(|&i| *dest.add(i) != 0).count();
+        String::from_utf16_lossy(std::slice::from_raw_parts(dest, len))
+    };
+    let _ = std::fs::write(refuse, dest);
+    IDNO
 }
 
 unsafe extern "system" fn command_factory_query(
@@ -1171,7 +1199,8 @@ pub unsafe extern "system" fn DllGetClassObject(
 ) -> Hresult {
     // SAFETY: COM hands valid pointers.
     unsafe {
-        if *clsid == CLSID_COMMAND {
+        let command = Guid(CLSID_COMMAND.0, (*clsid).1, (*clsid).2, (*clsid).3);
+        if *clsid != CLSID_FAULT && command == CLSID_COMMAND {
             log("DllGetClassObject", "the menu command");
             return command_factory_query(std::ptr::null_mut(), iid, out);
         }

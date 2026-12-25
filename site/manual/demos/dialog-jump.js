@@ -36,7 +36,7 @@
         [0, 600, 400], [0.4, 600, 400],
         [1.55, 690, 150], [2.25, 690, 150],                 // click File Explorer
         [2.75, 150, 290], [3.5, 150, 290],                  // click back on the dialog
-        [4.75, 720, 287], [5.6, 720, 287],                  // press the folder fence (its title row)
+        [4.75, 664, 288], [5.6, 664, 288],                  // press the folder fence (its title row)
         [6.4, 610, 410], [D, 610, 410],
     ];
     const CLICKS = [{ t: CLICK_EXP }, { t: CLICK_DLG }, { t: CLICK_FENCE }];

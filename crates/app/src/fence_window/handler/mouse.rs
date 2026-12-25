@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// The desktop tests (debug builds): a turn of the wheel over a plugin's row waits
+/// `PECOFENCE_TEST_WHEEL_HOLD_MS` before it is handed to the app, so that a view the plugin
+/// shows meanwhile is there first (plugin-combos.ps1).
+fn test_hold_wheel() {
+    #[cfg(debug_assertions)]
+    {
+        static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let ms = *MS.get_or_init(|| {
+            let ms = std::env::var("PECOFENCE_TEST_WHEEL_HOLD_MS");
+            ms.ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+        });
+        if ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
+}
+
 // The cursor is decided here, before each mouse message (Explorer's header
 // shows IDC_SIZEWE the moment the pointer is over a divider and keeps it):
 // DefWindowProc would otherwise reset the class arrow first and the move
@@ -127,7 +144,7 @@ pub(super) fn on_mouseleave(
             if v.rolled_up || v.peeking {
                 h.behavior.note_rolled_title_pointer(false);
             }
-            v.lift_peek_block("the pointer left the fence");
+            v.pointer_off("the pointer left the fence");
             // The pointer went away from the point of its last move: a move back to that very
             // point is a move again and arms the tip. (A menu that opened under a resting
             // pointer leaves it where it was: the move that follows its closing stays none.)
@@ -156,11 +173,13 @@ pub(super) fn on_mouseleave(
         v.note_tab_strip_pointer(false);
         let chrome_changed = std::mem::take(&mut v.up_hovered)
             | std::mem::take(&mut v.chevron_hovered)
+            | std::mem::take(&mut v.view_hovered)
             | v.tab_hover.take().is_some();
         // Leaving the bar starts the 0.5 s contract delay, not an
         // instant collapse.
         v.set_scrollbar_pointer(None);
-        if let Some(cmd) = v.plugin_hover_moved(v.script_hover, None) {
+        let node = v.script_node.take();
+        if let Some(cmd) = v.plugin_hover_moved(node, None) {
             h.queue.push(cmd);
         }
         let content_changed = v.header_hover.take().is_some()
@@ -316,7 +335,7 @@ pub(super) fn on_lbuttondown(
         // strip the up button is the shown tab's folder glyph, pressed as part of its tab below.
         let up = v.up_button_at(x, y);
         let tab_up = up && v.title_row_strip();
-        if (up && !tab_up) || v.chevron_at(x, y) {
+        if (up && !tab_up) || v.chevron_at(x, y) || v.view_button_at(x, y) {
             // A press on the chevron is about to toggle the roll-up: a
             // pending hover-peek must not fire under it.
             window::kill_timer(hwnd, TIMER_PEEK_OPEN);
@@ -354,6 +373,15 @@ pub(super) fn on_lbuttondown(
                 pointer_x,
             });
             v.tab_settle = None;
+            // A locked fence keeps its tabs where they are: the drag this press may become is
+            // one the lock refuses (`note_lock_drag`, `on_mousemove`).
+            if v.locked {
+                let pt = window::client_to_screen(hwnd, pecofence_platform::POINT { x, y });
+                v.lock_press = Some(LockPress {
+                    at: (pt.x, pt.y),
+                    leave_only: false,
+                });
+            }
             // On the up button the press is the button's (up on a release); a drag from it
             // still moves the tab (`on_mousemove`).
             v.pressed = Some(if tab_up {
@@ -376,7 +404,7 @@ pub(super) fn on_lbuttondown(
             queue.push(Command::RaiseFence(hwnd));
             return Some(0);
         }
-        let in_content = !v.rolled_up && y >= v.content_y && x >= v.content_x;
+        let in_content = !v.rolled_up && y >= v.content_y && x >= v.content_x && !v.in_row_below(y);
         if let Some(col) = v.divider_hit(x, y) {
             let start_w = v.column_width(col);
             let (cw, _) = v.content_size_px();
@@ -418,6 +446,20 @@ pub(super) fn on_lbuttondown(
             queue.push(Command::RaiseFence(hwnd));
             return Some(0);
         }
+        // The thumb of a plugin's region that scrolls by itself: held, it moves the region's
+        // content with the pointer.
+        if let Some((at, cx, cy, sideways)) = v.region_at(x, y, true) {
+            let r = v.script_regions[at];
+            let grab = match sideways {
+                true => cx - r.thumb_x.map_or(cx, |t| t.left),
+                false => cy - r.thumb.map_or(cy, |t| t.top),
+            };
+            v.region_drag = Some((r.row, grab, sideways));
+            drop(guard);
+            window::set_capture(hwnd);
+            queue.push(Command::RaiseFence(hwnd));
+            return Some(0);
+        }
         // A slider of a script's row of cells: the script gets the position at once, and the
         // pointer keeps moving it until the release.
         if let Some(cmd) = v.script_slider_press(x, y) {
@@ -430,8 +472,20 @@ pub(super) fn on_lbuttondown(
         }
         // A note's check box, a script fence's clickable row or button: pressed look now, the
         // action on a release over it.
-        if v.press_tool_at(x, y, false).is_some() {
+        if let Some(pressed) = v.press_tool_at(x, y, false) {
+            // A plugin hears the press on its row, cell, piece or drawn shape.
+            if let PressTarget::ScriptRow(t) = pressed
+                && let Some(cmd) = v.plugin_pointer(t, false, (x, y))
+            {
+                queue.push(cmd);
+            }
+            // A plugin that hears the keys: a press on its fence gives the fence the keyboard,
+            // as a click on a file fence does.
+            let keys = v.script.as_ref().is_some_and(|s| s.keys);
             drop(guard);
+            if keys {
+                focus_session(view, hwnd);
+            }
             window::set_capture(hwnd);
             queue.push(Command::RaiseFence(hwnd));
             return Some(0);
@@ -589,6 +643,11 @@ pub(super) fn on_lbuttonup(
     let fence_id = h.fence_id;
     let x = msg::lo_i16(lparam);
     let y = msg::hi_i16(lparam);
+    // The thumb of a plugin's region let go.
+    if (view.borrow_mut().as_mut()).is_some_and(|v| v.region_drag.take().is_some()) {
+        window::release_capture();
+        return Some(0);
+    }
     // A slider of a script fence let go: its last position.
     let slider_up = view
         .borrow_mut()
@@ -749,10 +808,48 @@ pub(super) fn on_lbuttonup(
         )) => {
             need_content = true;
         }
-        Some((PressTarget::Tab(_) | PressTarget::Up | PressTarget::Chevron, _)) => {
+        Some((
+            PressTarget::Tab(_) | PressTarget::Up | PressTarget::Chevron | PressTarget::View,
+            _,
+        )) => {
             need_chrome = true;
         }
         None => {}
+    }
+    // A row that was dragged among its siblings: let go at a gap, it goes there; anywhere else
+    // nothing moves. It is no click either way.
+    let reorder = v.reorder.take();
+    let press = match (press, reorder) {
+        (Some((PressTarget::ScriptRow(target), _)), Some((gap, _))) => {
+            if let Some(gap) = gap {
+                let before = gap.before.map(|row| {
+                    let cells = (v.script.as_ref().and_then(|s| s.rows.get(row)))
+                        .map_or(0, |r| r.cells.len());
+                    v.script_target(row, cells)
+                });
+                queue.push(Command::PluginReorder {
+                    fence: v.active,
+                    target,
+                    before,
+                });
+            }
+            Some((PressTarget::ScriptRow(target), false))
+        }
+        (press, _) => press,
+    };
+    // A plugin's row or cell that a new view took away, let go with the pointer off where it
+    // was: the press is cancelled (let go in place, the app finds it gone in its own rows).
+    if let Some((PressTarget::ScriptRow(t), false)) = press
+        && v.script_resolve(&t).is_none()
+    {
+        queue.push(Command::ScriptPressCancelled { fence: v.active });
+    }
+    // A plugin hears the release after a press on its row, cell, piece or drawn shape, also
+    // off it (the DOM's `pointerup`); the click, if it is one, follows.
+    if let Some((PressTarget::ScriptRow(t), _)) = press
+        && let Some(cmd) = v.plugin_pointer(t, true, (x as i32, y as i32))
+    {
+        queue.push(cmd);
     }
     // Release-fired controls act only when released over the same control.
     if let Some((p, true)) = press {
@@ -773,14 +870,30 @@ pub(super) fn on_lbuttonup(
                 line,
                 start,
             }),
-            PressTarget::ScriptRow(row, cell) => queue.push(Command::ScriptRowClicked {
+            PressTarget::ScriptRow(target) => queue.push(Command::ScriptRowClicked {
                 fence: v.active,
-                row,
-                cell,
+                target,
                 fraction: None,
                 dragging: false,
                 double: false,
             }),
+            // The view button, if it is still there under the release (a tab switched by a
+            // hover, a roll or a rename begun meanwhile takes it away): the tab that shows
+            // goes to the other view.
+            PressTarget::View => {
+                let there = v.view_button_at(x as i32, y as i32);
+                tracing::info!(
+                    fence = %v.active,
+                    there,
+                    list = v.layout != pecofence_core::ViewLayout::Icons,
+                    "view button clicked (there: still under the release; list: the view it leaves is a list or details)"
+                );
+                if there {
+                    let p = window::cursor_pos();
+                    v.view_click = Some(((p.x, p.y), Instant::now()));
+                    queue.push(Command::ToggleView(v.active));
+                }
+            }
             // Also while a roll is still in flight: the toggle goes against the state it is
             // rolling to (`is_rolled`), so the roll turns round.
             PressTarget::Chevron => {
@@ -896,6 +1009,7 @@ pub(super) fn on_capturechanged(
     if let Some(v) = guard.as_mut() {
         v.drag = None;
         v.slider_drag = None;
+        v.region_drag = None;
         v.click_pending = None;
         v.rbutton_press = None;
         // A note press that lost the capture is no click, and a dragged to-do goes back. A
@@ -990,7 +1104,7 @@ pub(super) fn on_lbuttondblclk(
         // click of a double-click is swallowed, whether or not the roll
         // animation from the first is still running (with animations off it
         // would otherwise toggle straight back).
-        if v.chevron_at(x, y) {
+        if v.chevron_at(x, y) || v.view_button_at(x, y) || v.view_click_again(x, y) {
             return Some(0);
         }
         // A script row or cell with a `dblaction=` sends it on the second click; a slider of a
@@ -999,18 +1113,36 @@ pub(super) fn on_lbuttondblclk(
             .script_double_click(x, y)
             .or_else(|| v.script_slider_press(x, y))
         {
+            // A plugin hears the second press and its release before the double-click, as
+            // the DOM tells them (down, up, click, down, up, dblclick). The release is told
+            // with the press: the double-click acts at the press, as it did.
+            let pointer = match &cmd {
+                Command::ScriptRowClicked {
+                    target,
+                    double: true,
+                    ..
+                } => [false, true].map(|up| v.plugin_pointer(*target, up, (x, y))),
+                _ => [None, None],
+            };
             let capture = v.slider_drag.is_some();
             let _ = v.redraw_content();
             drop(guard);
             if capture {
                 window::set_capture(hwnd);
             }
+            pointer.into_iter().flatten().for_each(|p| queue.push(p));
             queue.push(cmd);
             return Some(0);
         }
         // In a note the second click is another press: a check box ticks back. So it is on a
-        // button of a script's row of cells: rapid clicks on Next all count.
-        if v.press_tool_at(x, y, true).is_some() {
+        // button of a script's row of cells (rapid clicks on Next all count) and on every row
+        // of a plugin that has no handler for `dblclick`.
+        if let Some(pressed) = v.press_tool_at(x, y, true) {
+            if let PressTarget::ScriptRow(t) = pressed
+                && let Some(cmd) = v.plugin_pointer(t, false, (x, y))
+            {
+                queue.push(cmd);
+            }
             drop(guard);
             window::set_capture(hwnd);
             return Some(0);
@@ -1093,6 +1225,7 @@ pub(super) fn on_lbuttondblclk(
             && !v.rolled_up
             && x >= v.content_x
             && y >= v.content_y
+            && !v.in_row_below(y)
             && !v.header_band_hit(x, y)
         {
             // A double-click on empty space in a subfolder goes up one level, as the up button,
@@ -1130,9 +1263,33 @@ pub(super) fn on_rbuttondown(
     }
     if window::get_capture() != hwnd {
         if let Some(v) = view.borrow_mut().as_mut() {
-            v.rbutton_press = Some((msg::lo_i16(lparam), msg::hi_i16(lparam)));
+            let (x, y) = (msg::lo_i16(lparam), msg::hi_i16(lparam));
+            v.rbutton_press = Some((x, y));
             v.tab_hover_quick = false;
             h.behavior.roll_quick.set(false);
+            // An icon: the helper builds its menu while the button is held. For the icons the
+            // release will show it for (`on_rbuttonup`): the selection, or this one.
+            let no_icon = v.header_band_hit(x, y) || v.tab_at(x, y).is_some();
+            if let Some(i) = v.hit_item(x, y).filter(|_| !no_icon) {
+                let lead = v.items[i].id;
+                let selected = v.selected.contains(&i);
+                let pt = window::cursor_pos();
+                queue.push(Command::ItemMenuPressed {
+                    items: if selected {
+                        v.selected_ids()
+                    } else {
+                        vec![lead]
+                    },
+                    lead,
+                    x: pt.x,
+                    y: pt.y,
+                });
+            }
+        }
+        // 允许栅栏重叠: the fence whose menu is asked for is the one in front, as after a
+        // left press (its menu's 展开 would open it under another fence).
+        if h.behavior.allow_overlap.get() {
+            queue.push(Command::RaiseFence(hwnd));
         }
         window::set_capture(hwnd);
         return Some(0);
@@ -1236,6 +1393,29 @@ pub(super) fn on_rbuttonup(
 
 pub(super) const WM_XBUTTONDOWN: u32 = 0x020B;
 pub(super) const WM_XBUTTONUP: u32 = 0x020C;
+pub(super) const WM_NCMBUTTONDOWN: u32 = 0x00A7;
+
+/// The middle button pressed in a fence, in its content, on its title row or on an edge
+/// (GitHub #325): the zoom of `fence_window/zoom.rs`, and a second press puts the fence
+/// back. Nothing else in a fence takes this button; where the zoom is refused the press goes
+/// on to Windows as before, which does nothing with it.
+pub(super) fn on_mbuttondown(h: &HandlerCtx, hwnd: HWND) -> Option<isize> {
+    let mut guard = h.view.borrow_mut();
+    let v = guard.as_mut()?;
+    let enabled = v.behavior.zoom_enabled.get();
+    if !v.zoom_by_middle_button() {
+        tracing::debug!(fence = %h.fence_id, enabled, "middle button in a fence: no zoom here");
+        return None;
+    }
+    tracing::debug!(fence = %h.fence_id, enabled, zoomed = v.zoom_open(), "middle button in a fence: the zoom turns");
+    v.cancel_pending_rename();
+    v.hide_tip_now("middle press");
+    v.zoom_toggle(hwnd, Instant::now());
+    drop(guard);
+    // Above the other fences, where the first press of a double-click puts it.
+    h.queue.push(Command::RaiseFence(hwnd));
+    Some(0)
+}
 
 /// The mouse's back and forward buttons (feedback #116): back goes up a folder as Backspace
 /// does, forward goes into the folder the last back left. Handled (TRUE) either way, so the
@@ -1382,6 +1562,30 @@ pub(super) fn note_edit_mouse(
     }
 }
 
+/// Windows' sideways wheel (a tilt wheel, two fingers moved sideways on a touchpad).
+pub(super) const WM_MOUSEHWHEEL: u32 = 0x020E;
+
+/// The sideways wheel moves a plugin's region that scrolls sideways under the pointer, three
+/// lines a notch, to the right for a turn to the right; at its end the region it stands in.
+pub(super) fn on_mousehwheel(
+    h: &HandlerCtx,
+    hwnd: HWND,
+    wparam: usize,
+    lparam: isize,
+) -> Option<isize> {
+    let delta = msg::hi_u16(wparam) as u16 as i16 as i32;
+    let at = pecofence_platform::POINT {
+        x: msg::lo_i16(lparam),
+        y: msg::hi_i16(lparam),
+    };
+    let pt = window::screen_to_client(hwnd, at);
+    let mut guard = h.view.borrow_mut();
+    let v = guard.as_mut()?;
+    let moved = v.region_wheel(pt.x, pt.y, true, delta as f32 / msg::WHEEL_DELTA as f32);
+    tracing::debug!(fence = %v.active, delta, moved, "sideways wheel over the fence");
+    moved.then_some(0)
+}
+
 pub(super) fn on_mousewheel(
     h: &HandlerCtx,
     hwnd: HWND,
@@ -1442,11 +1646,13 @@ pub(super) fn on_mousewheel(
         let over_title = if v.tabs_on_rail() {
             pt.x >= 0 && pt.x < v.content_x && pt.y >= 0 && pt.y < v.chrome_panel.size_px().1
         } else {
-            pt.y >= 0 && pt.y < v.row_h_px()
+            v.title_row_at(pt.x, pt.y)
         };
         let lbutton = wparam & msg::MK_LBUTTON as usize != 0;
-        if v.tabs.len() > 1 && over_title && !lbutton && !v.title_renaming && v.roll_anim.is_none()
-        {
+        // The wheel switches no tab away under typing (the name box, a note's editor, a
+        // plugin's text box).
+        let typing = v.title_renaming || v.note_edit.is_some() || v.box_edit.is_some();
+        if v.tabs.len() > 1 && over_title && !lbutton && !typing && v.roll_anim.is_none() {
             v.wheel_tab_accum += delta;
             let notches = v.wheel_tab_accum / msg::WHEEL_DELTA;
             v.wheel_tab_accum -= notches * msg::WHEEL_DELTA;
@@ -1481,17 +1687,29 @@ pub(super) fn on_mousewheel(
             let steps = accum.1 / msg::WHEEL_DELTA;
             accum.1 -= steps * msg::WHEEL_DELTA;
             if steps != 0 {
-                let fence = v.active;
+                let (fence, target) = (v.active, v.script_target(row, cell));
+                test_hold_wheel();
                 queue.push(Command::PluginWheel {
                     fence,
-                    row,
-                    cell,
+                    target,
                     steps,
                 });
             }
             return Some(0);
         }
         v.wheel_plugin_accum = (None, 0);
+        // Over a region that scrolls by itself the wheel is the region's, three lines a notch,
+        // until the region is at its end that way; then it is the region's that it stands in,
+        // and at last the fence's. With Shift the wheel moves a region sideways.
+        let sideways = wparam & msg::MK_SHIFT as usize != 0;
+        if v.region_wheel(
+            pt.x,
+            pt.y,
+            sideways,
+            -(delta as f32) / msg::WHEEL_DELTA as f32,
+        ) {
+            return Some(0);
+        }
         // Windows "lines per notch" (SPI_GETWHEELSCROLLLINES) rows in
         // List / Details, one grid row in Icons, a viewport when set to
         // "one screen at a time". Whole notches (|delta| >= 120) glide

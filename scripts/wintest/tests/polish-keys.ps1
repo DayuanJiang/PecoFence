@@ -4,7 +4,8 @@
 #   D  after Delete the icon that followed takes the selection and the focus, from the key and
 #      from the item menu (C7 / UX3)
 #   H  after icons slide, the hover fill is on the icon under the resting pointer (C1)
-#   F  F2 with several icons selected renames the focused one (UX10)
+#   F  F2 with several icons selected opens the name box on the focused one and names all of them,
+#      numbered, that one first (0.5.7, feedback #392; up to 0.5.6 only the focused one, UX10)
 #   E  Esc in a filtered folder fence clears the filter first, the selection on the next press (S4)
 #   V  a rename that sorts the icon out of view: the fence scrolls to it (C9)
 #   N  a Delete that removes nothing (No in Windows' question, the Recycle Bin icon) leaves no
@@ -226,7 +227,7 @@ if ($Part -match 'H') {
 }
 
 if ($Part -match 'F') {
-  Case 'F F2 with several icons selected renames the focused one'
+  Case 'F F2 with several icons selected names all of them, the focused one first'
   ClearFences | Out-Null
   $fn = @('pk f1 草稿.txt', 'pk f2 清单.txt', 'pk f3 备忘.txt')
   PkFence 'PkF' '300,200,420,170' $fn
@@ -249,7 +250,8 @@ if ($Part -match 'F') {
     [G]::Press(0x0D); Start-Sleep -Milliseconds 2000
   }
   $now = (@(Get-ChildItem -LiteralPath $PfDesk | Where-Object { $_.Name -like 'pk f*' } | ForEach-Object { $_.Name } | Sort-Object) -join ' | ')
-  Check 'F only the focused file got the new name' ($now -eq 'pk f1 草稿.txt | pk f3 备忘.txt | pk f9 改好了.txt') "files: [$now]"
+  $w = DumpOf 'PkF'
+  Check 'F all three got the new name, numbered, the focused one first' ($now -eq 'pk f9 改好了 (1).txt | pk f9 改好了 (2).txt | pk f9 改好了 (3).txt' -and (PkFocusOf $w) -like 'pk f9 改好了 (1)*' -and (PkSelOf $w) -eq '3') "files: [$now] focused=[$(PkFocusOf $w)] selected=$(PkSelOf $w)"
   PkStop
 }
 

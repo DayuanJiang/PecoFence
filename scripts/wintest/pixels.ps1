@@ -136,6 +136,73 @@ public static class Px {
   }
 }
 '@
+# The pictures Windows really showed, one after the other (desktop duplication): start, do something, stop, and they
+# are in [Shown]::Got with their times (ShownStart, ShownStop below: in [Px]::Frames). [Px]::Burst reads the screen again and again (BitBlt), and every such read
+# makes Windows take over what has changed about the windows at that moment: a change that is being made is torn far
+# more often than for somebody who only looks at the screen.
+Add-Type -ReferencedAssemblies System.Drawing @'
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Drawing; using System.Drawing.Imaging;
+using System.Runtime.InteropServices; using System.Threading;
+public static class Shown {
+  [DllImport("dxgi.dll")] static extern int CreateDXGIFactory1(ref Guid iid, out IntPtr f);
+  [DllImport("d3d11.dll")] static extern int D3D11CreateDevice(IntPtr ad, int type, IntPtr sw, uint flags, IntPtr levels, uint n, uint sdk, out IntPtr dev, IntPtr level, out IntPtr ctx);
+  delegate int Get(IntPtr t, uint i, out IntPtr o);
+  delegate int Dup(IntPtr t, IntPtr dev, out IntPtr o);
+  delegate int Next(IntPtr t, uint ms, byte[] info, out IntPtr o);
+  delegate int Plain(IntPtr t);
+  delegate int MakeTex(IntPtr t, int[] desc, IntPtr init, out IntPtr o);
+  delegate void Copy(IntPtr t, IntPtr dst, uint sub, uint x, uint y, uint z, IntPtr src, uint ssub, int[] box);
+  delegate int MapIt(IntPtr t, IntPtr res, uint sub, int how, uint flags, out Mapped m);
+  delegate void Unmap(IntPtr t, IntPtr res, uint sub);
+  [StructLayout(LayoutKind.Sequential)] struct Mapped { public IntPtr p; public int row, depth; }
+  static T V<T>(IntPtr o, int i) { return (T)(object)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(Marshal.ReadIntPtr(o), i * IntPtr.Size), typeof(T)); }
+  static void Ok(int hr, string what) { if (hr < 0) throw new Exception(what + " 0x" + hr.ToString("X8")); }
+  static IntPtr As(IntPtr o, string iid) { Guid g = new Guid(iid); IntPtr r; Ok(Marshal.QueryInterface(o, ref g, out r), "interface"); return r; }
+  static Thread worker; static volatile bool on, ready; static string error;
+  public static List<Bitmap> Got = new List<Bitmap>(); public static List<long> Times = new List<long>();
+  public static void Start(int x, int y, int w, int h) {
+    foreach (var f in Got) f.Dispose(); Got = new List<Bitmap>(); Times = new List<long>(); error = null; ready = false; on = true;
+    worker = new Thread(() => { try { Run(x, y, w, h); } catch (Exception e) { error = e.Message; ready = true; } }); worker.IsBackground = true; worker.Start();
+    while (!ready) Thread.Sleep(5);
+    if (error != null) throw new Exception("no shown pictures: " + error);
+  }
+  public static void Stop() { on = false; worker.Join(); if (error != null) throw new Exception("shown pictures: " + error); }
+  static void Run(int x, int y, int w, int h) {
+    Guid ff = new Guid("770aae78-f26f-4dba-a829-253c83d1b387"); IntPtr fac, ad, op, dev, ctx, dup, tex;
+    Ok(CreateDXGIFactory1(ref ff, out fac), "factory"); Ok(V<Get>(fac, 7)(fac, 0, out ad), "adapter"); Ok(V<Get>(ad, 7)(ad, 0, out op), "output");
+    Ok(D3D11CreateDevice(ad, 0, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, out dev, IntPtr.Zero, out ctx), "device");
+    IntPtr op1 = As(op, "00cddea8-939b-4b83-a340-a685226666cc"); Ok(V<Dup>(op1, 22)(op1, dev, out dup), "duplication");
+    // width, height, mips, array, BGRA, samples, quality, staging, bind, read by the processor, misc
+    Ok(V<MakeTex>(dev, 5)(dev, new int[] { w, h, 1, 1, 87, 1, 0, 3, 0, 0x20000, 0 }, IntPtr.Zero, out tex), "texture");
+    var next = V<Next>(dup, 8); var release = V<Plain>(dup, 14); var copy = V<Copy>(ctx, 46); var map = V<MapIt>(ctx, 14); var unmap = V<Unmap>(ctx, 15);
+    var box = new int[] { x, y, 0, x + w, y + h, 1 }; var info = new byte[48]; long t0 = Stopwatch.GetTimestamp();
+    try {
+      while (on) {
+        IntPtr res; int hr = next(dup, 20, info, out res);
+        if (hr == unchecked((int)0x887A0027)) { ready = true; continue; }
+        Ok(hr, "next picture"); long at = BitConverter.ToInt64(info, 0);
+        // One without a time brings the pointer alone, or nothing yet (the first).
+        ready = true;
+        if (at != 0) {
+          IntPtr src = As(res, "6f15aaf2-d208-4e89-9ab4-489535d34f9c"); copy(ctx, tex, 0, 0, 0, 0, src, 0, box); Marshal.Release(src);
+          Mapped m; Ok(map(ctx, tex, 0, 1, 0, out m), "map"); var b = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+          var d = b.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb); var line = new int[w];
+          for (int r = 0; r < h; r++) { Marshal.Copy(m.p + r * m.row, line, 0, w); for (int c = 0; c < w; c++) line[c] |= unchecked((int)0xFF000000); Marshal.Copy(line, 0, d.Scan0 + r * d.Stride, w); }
+          b.UnlockBits(d); unmap(ctx, tex, 0); Got.Add(b); Times.Add(Math.Max(0, (at - t0) * 1000 / Stopwatch.Frequency));
+        }
+        Marshal.Release(res); release(dup);
+      }
+    } finally { foreach (var o in new IntPtr[] { tex, dup, op1, op, ad, fac, ctx, dev }) Marshal.Release(o); }
+  }
+}
+'@
+
+# The pictures shown from here to ShownStop <ms>, in [Px]::Frames and [Px]::Times; the first is the screen as it was.
+function ShownStart($x, $y, $w, $h) { $script:ShownBefore = [Px]::Grab($x, $y, $w, $h); [Shown]::Start($x, $y, $w, $h) }
+function ShownStop([int]$ms) {
+  Start-Sleep -Milliseconds $ms; [Shown]::Stop()
+  [Shown]::Got.Insert(0, $script:ShownBefore); [Shown]::Times.Insert(0, 0); [Px]::Frames = [Shown]::Got; [Px]::Times = [Shown]::Times
+}
 function Crop($name, $x, $y, $w, $h) { $b = [Px]::Grab($x, $y, $w, $h); $b.Save("$PfShots\$name.png"); Log "crop $name"; return $b }
 
 # A plain grey wallpaper, so pixel reads see only the fences.

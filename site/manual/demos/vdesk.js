@@ -134,5 +134,5 @@
         drawPointer(r.ptr, t, p, { clicks: CLICKS, chips: CHIPS, at });
     }
 
-    PM.register('vdesk', { duration: D, poster: 6.4, build, render });
+    PM.register('vdesk', { duration: D, poster: 3.9, build, render });
 })();

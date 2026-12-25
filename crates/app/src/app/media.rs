@@ -113,6 +113,8 @@ fn watch(
         sessions.is_some()
     };
     let (mut watching, mut last) = (false, now.lock().ok().and_then(|n| n.clone()));
+    // Reads that failed in a row.
+    let mut unread = 0_u32;
     loop {
         let ask = if watching {
             rx.recv_timeout(READ_EVERY)
@@ -137,18 +139,37 @@ fn watch(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        if !watching || !manager(&mut sessions) {
+        if !watching {
             continue;
         }
-        let Some(s) = sessions.as_mut() else {
-            continue;
-        };
-        let read = match s.current(last.as_ref()) {
-            Ok(read) => read,
-            Err(e) => {
-                tracing::debug!(error = %e, "media session not read this time: its manager is made again on the next read");
-                sessions = None;
+        // What plays, or why that is not known: the read failed, or there is no manager to ask.
+        let read = if manager(&mut sessions) {
+            let Some(s) = sessions.as_mut() else {
                 continue;
+            };
+            s.current(last.as_ref()).map_err(|e| {
+                tracing::debug!(error = %e, "media session not read this time: its manager is made again on the next read");
+                e.to_string()
+            })
+        } else {
+            Err("no media session manager".to_string())
+        };
+        let read = match read {
+            Ok(read) => {
+                unread = 0;
+                read
+            }
+            Err(e) => {
+                sessions = None;
+                unread += 1;
+                // One failed read may be a late answer: what shows stays. After a second one in
+                // a row nothing is known to play, and the song of a session that may have ended
+                // must not stay in a fence.
+                if unread != 2 {
+                    continue;
+                }
+                tracing::info!(error = %e, "media session: not read twice in a row, plugins see nothing playing until a read works");
+                None
             }
         };
         if !alike(&read, &last) {

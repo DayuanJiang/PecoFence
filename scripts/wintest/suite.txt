@@ -15,6 +15,10 @@
 # name             min where  build   file                           options
 matrix             5   ec2    release 186-matrix.ps1
 search             2   ec2    release 186-search.ps1
+# Feedback #361, #323: 「双击 Ctrl」 that opens nothing says why. Two presses that make no double tap (the second too late, one held too long, a key between) and a double tap over a full-screen window each write one info line with the rule and its numbers, at most six a minute; the line at the next change of the setting counts keys, presses, taps, double taps and refused tries and says whether the raw keyboard input still comes to PecoFence. The released 0.5.6 writes none of these lines.
+double-ctrl-said   2   ec2    release fb361-double-ctrl-said.ps1
+# Feedback #329 point 2: what another process held when PecoFence asked for it is asked for again (3 s later, then after twice the pause, up to once in 5 minutes): the chosen Peek shortcut held at the start comes back and opens a Peek, with every combination held the first one let go is taken, and the command line answers once the pipe's name is let go. On 0.5.6 the fallback and the missing command line stay until the next start.
+held-retry         2   ec2    release fb329-held-retry.ps1
 dialog-jump        2   ec2    release 186-dialog.ps1
 edge-cases         1   ec2    release 186-edge.ps1
 tool-fences        2   ec2    release 186-tools.ps1
@@ -29,6 +33,15 @@ tools-030          2   ec2    debug   030-tools.ps1
 everything-15      2   manual debug   030-everything15.ps1
 tabs               4   ec2    release holdout-tabs.ps1
 tabs-compact       2   ec2    release tabs-column-compact.ps1
+# GitHub #344 (pull request #351): with 收起时缩到标题的宽度 on, a rolled-up fence at the right of the screen keeps its right edge, one at the left or in the middle its left edge. A: every step of the roll-up, the opening under the pointer, 向上展开 on the taskbar, a column of names of different lengths, the arrow and a double click, in both styles; B: the row dragged to nine places from the left to the right, opened and rolled up, and a restart; C: a longer name, the switch, the command line, Ctrl+Z (also while the fence opens under the pointer), two rows dragged together, a fence dragged while the pointer holds it open, tabs in a column on the left.
+compact-side-A     3   ec2    release gh344-compact-side.ps1         --var Part=A
+compact-side-B     3   ec2    release gh344-compact-side.ps1         --var Part=B
+compact-side-C     2   ec2    release gh344-compact-side.ps1         --var Part=C
+compact-side-fast  2   ec2    release gh344-compact-side.ps1         --var Part=C --var Speed=fast
+compact-side-instant 2 ec2    release gh344-compact-side.ps1         --var Part=C --var Speed=instant
+# D: the right end of such a fence in every frame on the screen while it rolls up and opens, also with the first six pictures left out (the picture stands on the window's right edge).
+compact-side-D     2   ec2    release gh344-compact-side.ps1         --var Part=D
+compact-side-150   4   resize release free-placement.ps1             --part A --steps gh344-compact-side.ps1 --var Scale=150
 # Feedback #221: a rolled strip that scrolls takes the item count's room; tabs that fit keep it.
 fb221-rolled-tabs  1   ec2    release fb221-rolled-tabs.ps1
 users-day          4   signed release holdout-day.ps1                --extra @installers
@@ -40,10 +53,23 @@ config-undo        4   ec2    release config-and-undo.ps1
 watchdog           5   ec2    release watchdog-restart.ps1
 # A crash dump that never finishes: the watchdog ends PecoFence after 15 s and starts it again.
 watchdog-dump      2   ec2    debug   watchdog-dump-stuck.ps1
+# Feedback #328, #276: the watchdog's own log (pecofence[.name].watchdog.log beside PecoFence's): its start, PecoFence's end with the exit code, started again or the rule that said no, the desktop icons; a log over 64 KB keeps its newer half; a problem report's log begins with its last lines. PecoFence is ended with Task Manager's exit code and with a crash's. 0.5.6 writes no such file.
+watchdog-log       2   ec2    release watchdog-log.ps1
+# The shareable log of a long run: it stopped for the rest of the run at 2 MB (feedback #320 and #337 came 41 and 9.5 hours after their logs ended). With the size set to 20 KB (PECOFENCE_SHARE_LOG_BYTES): the full file becomes the previous log, the run goes on in a new file whose first line names what filled the old one, and the 反馈 form's log holds the newest line, with the part before under its own heading.
+share-log-goes-on  2   ec2    release share-log-goes-on.ps1
+# Facts of the PC in the log and in the 反馈 form's system block: where Windows sends the wheel (feedback #347), the Desktop folder's integrity label (feedback #363), the count of fully transparent fences and the one line when the pointer is over one (feedback #327), a delete's outcome with the place of its files (feedback #345). The steps set Windows' wheel setting and the Desktop folder's label and put both back.
+pc-facts           1   ec2    release pc-facts.ps1
+# Feedback #347: the wheel over a fence, a File Explorer window and a Notepad that is not in front, for Windows' three wheel settings and five windows in front: a fence scrolls without a click exactly when another desktop program's window does (it sets Windows' wheel setting and puts it back).
+wheel-routing      2   ec2    release fb347-wheel-routing.ps1
+# A light plugin is told its fence's size at every change (it kept the old pf.fence size after the command line's fence move, a restored snapshot, Ctrl+Z, a title row set to 不显示): the plugin of assets\sp-size shows the size it was last told and the count of its resize events. 7 of 13 checks fail on the build before.
+plugin-size-told   1   ec2    release plugin-size-told.ps1
 desktop-input-A    2   ec2    release desktop-clicks-and-focus.ps1   --var Part=A
 desktop-input-B    3   ec2    release desktop-clicks-and-focus.ps1   --var Part=B
 desktop-input-C    3   ec2    release desktop-clicks-and-focus.ps1   --var Part=C
 showdesk-nofocus   1   ec2    release show-desktop-window-without-focus.ps1
+# GitHub #339: a program started from a fence while the desktop is shown, whose window comes
+# seconds later (a stand-in program and Microsoft Edge), with and without one more press on a fence.
+showdesk-late-window 5 ec2    release gh339-late-window.ps1
 # Feedback #254: another program minimizes the fences; each one restores itself.
 fence-minimized    1   ec2    release fb254-fence-minimized.ps1
 # Feedback #266: the fences that float while the desktop is shown stay under the taskbar (one that
@@ -61,12 +87,32 @@ showdesk-marquee-left 2 ec2   release stress-marquee.ps1             --var Part=
 # A command that keeps the UI thread over a second is written down with its stack (the watch a
 # user has: no PECOFENCE_HANG_MS, so the guard is off for this line).
 slow-command-stack 1 ec2    release slow-command-stack.ps1         --var GuardMs=0
-# Feedback #294: inside a folder shown in a fence the menu ticks the order really used (by name),
-# 手动 is greyed, and a refused drag says why.
+# Feedback #294, GitHub #326: a folder opened in a 手动 fence starts by name and the menu ticks that; 手动 can be
+# chosen for a folder (opened in a fence, a folder fence), a drag then puts the files in an order, an
+# outside rename keeps the place and Ctrl+Z puts the order back; a refused drag in another order says why.
 folder-sort-menu   1   ec2    release fb294-folder-sort-menu.ps1
+# Feedback #217, point 2: 升序 and 降序 in 排序方式 in place of 倒序: which one is ticked and how the icons stand,
+# the usual direction of a newly chosen order, the command line's reverse, a restart, a loose icon's menu.
+sort-direction     2   ec2    release sort-direction.ps1
+# GitHub #326: the order by hand inside a folder: 手动 chosen in a folder shown by size keeps the order on
+# screen, a drag, a new file after the others, a restart, a save by rename, a file that goes and comes back,
+# another order and 手动 again.
+folder-manual-order 2  ec2    release gh326-folder-manual-order.ps1
 # Feedback #316 and #318: the strips outside a fence's edges do not stay above the other programs'
 # windows after the fences floated there (show desktop, a Peek, a docked fence's hover).
 strips-over-programs 5 ec2    release fb318-strips-over-programs.ps1
+# GitHub #329: a fence that stands above the window in front outside a Peek, show desktop or a
+# docked fence's hover is named in the log by the second check that finds it, and when it is over.
+fence-over-front   2   ec2    release gh329-fence-over-front.ps1
+# GitHub #273: a folder window (of a process of its own) that comes late after one more press on a
+# fence is refused the foreground and shown under the fences: they go under it at once.
+folder-behind      2   ec2    release gh273-folder-behind.ps1
+# Feedback #356: Windows 10 puts the icons' window above every window for a few ms when the desktop
+# is activated; a check of the anchor that falls into it begins no show desktop (0.5.6: the fences
+# were always on top until another window came to the front). 100 clicks on the desktop with the
+# anchor's check running throughout, the Peek opened and closed, Win+D still taken at once
+# (manual: a box of the Windows 10 kind, Server 2022 or 2019; on Server 2025 nothing is raised).
+desktop-pass       5   manual release fb356-desktop-pass.ps1         --var Fresh=1
 # Feedback #310: a rectangle that is a row or a column of icons offers a fence of the smallest size.
 offer-rectangle    2   ec2    release fb310-offer-rectangle.ps1
 showdesk-dblclick  1   vm     release owner-showdesktop-dblclick.ps1
@@ -82,26 +128,56 @@ wallpaper-decode   2   ec2    release wallpaper-decode.ps1
 glass-device-lost  2   ec2    debug   glass-device-lost.ps1
 # Liquid Glass and the idle rebuild of the graphics device (2026-12-07, where the two changes above and idle-rebuild-held met): the device made ahead waits while the wallpaper's full pictures are decoded on a worker thread, then goes in; two rebuilds asked for by the test script, each a swap of about 15 ms with no window message of 50 ms.
 glass-idle-rebuild 2   ec2    release glass-idle-rebuild.ps1
-# The wallpaper read (feedback #313, #317; round 2026-12-07): the file the picture was set from is gone (Explorer is not asked while it is, so the backdrop is not built again at every check and the desktop keeps its picture, also when Explorer's record of it was off at the start), and Explorer names no monitor with a rectangle (PECOFENCE_TEST_NO_MONITOR_RECT: the monitors Windows lists are used). G3, G4, G6 and M2 fail on 0.5.5 on a box of Windows 11's generation.
-wallpaper-read     4   ec2    release wallpaper-read.ps1
+# The shadows of white texts at rest: those of names scrolled away are dropped.
+shadows-at-rest    1   ec2    release shadows-at-rest.ps1
+# The wallpaper read (feedback #313, #317; round 2026-12-07): the file the picture was set from is gone (Explorer is not asked while it is, so the backdrop is not built again at every check and the desktop keeps its picture, also when Explorer's record of it was off at the start), and Explorer names no monitor with a rectangle (PECOFENCE_TEST_NO_MONITOR_RECT: the monitors Windows lists are used). G3, G4, G6 and M2 fail on 0.5.5 on a box of Windows 11's generation. Round 2026-12-20, found while looking for #313's white fences: another picture saved over the wallpaper's file without Windows being told (Windows keeps showing its copy, and so do the fences now; R2, R3 and R4 fail on the code before, on builds 17763 and 26100), a file Windows cannot show (the fences follow the desktop's solid colour; W2 and W3 fail on 0.5.6 and on the code before), and the backdrop's brightness beside that of Explorer's own desktop window in the log and in the feedback form's theme line (C; on a desktop of Windows 11 24H2 whose wallpaper layer nobody split off, the window is Progman, which has no redirection bitmap: C1 and C2 failed there on the first form of the check; C3: a black desktop is read as black).
+wallpaper-read     7   ec2    release wallpaper-read.ps1
+# The picture in a fence lies where the desktop's own lies: 填充 with a picture taller than the screen's shape (Explorer cuts a third of the rows that do not fit at the top, PecoFence took the middle: every line twice in a 更透明 Liquid Glass fence), a square one, a wider one, 跨区 on the one monitor (three checks fail on 0.5.6 on builds 17763 and 26100, a fourth on 26100).
+wallpaper-fill-place 2 ec2    release wallpaper-fill-place.ps1
 # The same on Windows 10 with two monitors (feedback #315): there Explorer does it only when it started with two or more monitors, so the steps start it again with both there. Manual: the box needs a second monitor (the steps file's header says how). 0.5.1 and 0.5.5 fail the check marked (new) on builds 17763 and 19045.
 wallpaper-two-mon  3   manual release wallpaper-two-monitors.ps1     --var Left=1 --var Restart=1
+# Explorer started again while PecoFence runs: with nothing changed no fence moves and nothing is laid out, and with a taskbar that hides itself now (or no longer) the fences follow within 3 s. Windows sends no word of that work area: until 0.5.6 the fences stayed where they were. The manual line: a taskbar at the left, which only the Windows 10 kind (Server 2022) has.
+explorer-taskbar   2   ec2    release explorer-restart-taskbar.ps1
+explorer-taskbar-side 2 manual release explorer-restart-taskbar.ps1  --var Part=PHS
 # The reading thread keeps one IDesktopWallpaper object for all its reads (found with feedback #315; a new one at every check made Explorer read its pictures again): changes are still followed (position, colour, picture), Explorer started again or away for 12 s (one new object, one log line), a start while Explorer is away, a picture file that is no picture any more (on build 26100 the fences changed colour at every check and the desktop was plain after the end). E1, E3 and, on build 26100, N1 to N3 fail on the code before. The lock line disconnects the box's RDP session, so it is run by hand.
 wallpaper-kept     3   ec2    release wallpaper-kept-object.ps1
 wallpaper-kept-lock 2  manual release wallpaper-kept-object.ps1      --var Part=L
 explorer-drop      2   ec2    release explorer-busy.ps1              --var Part=drop
+# Feedback #381 (0.5.6): the folder dragged out of a File Explorer window's address bar. It offers move, copy and link and prefers the link; a fence took it for a move and answered "moved", the address bar put the folder into the Recycle Bin and nothing came into the fence. Now a shortcut on an icon fence and in a folder fence's folder, as on File Explorer's desktop; with Shift the folder is moved and nothing is recycled; a file out of the window's list still moves; a drive out of This PC becomes a shortcut as well (0.5.6 began a copy of the drive). 24 checks, 12 fail on 0.5.6.
+address-bar-drag   2   ec2    release fb381-address-bar-drag.ps1
+# Feedback #379 and #343 (0.5.6): the folder picker of 在此显示文件夹 with a file manager that stands in for Windows' Open, Save and Select folder dialogs (rustyfiles' setting registers its DLL as the server of Windows' two dialog classes for the user; the dialog is then a window of rustyfiles). PecoFence looked for a dialog window of its own helper process, found none in five seconds, ended the helper, which closed the picker, and said 文件对话框意外关闭了. The steps register rustyfiles' dialog DLL, open the picker from a fence's menu, see it stand, pick a folder in it, close a second one, and see Windows' own dialog come again without the registration (manual: the steps download rustyfiles' portable build, 66 MB; 6 of 15 checks fail on 0.5.6).
+foreign-dialog     2   manual release fb379-foreign-dialog.ps1
+# Feedback #380 and #345 (0.5.6, the Store edition): an icon that only administrators may change (a program's shortcut on the Public Desktop) is deleted and renamed from a fence. Windows' step for an administrator's permission ends with 0x80040154 in a process with a Store package's identity; the Store edition has File Explorer make the operation. The steps run the build as a loose package with the Store's identity, or as the portable edition (manual: pf must be an administrator whom UAC asks, the two files are made as Administrator before the job, and uac.sh answers the UAC prompt with alt+y: the steps file's header; as a package 6 of 15 checks fail on 0.5.6).
+store-admin        2   manual release fb380-store-admin.ps1           --extra packaging/msix --devmode --var Pack=1
+store-admin-portable 2 manual release fb380-store-admin.ps1
 explorer-quit      2   ec2    release explorer-busy.ps1              --var Part=quit
+explorer-late      2   ec2    release explorer-busy.ps1              --var Part=late
 explorer-icons     3   ec2    release explorer-busy.ps1              --var Part=icons
 # Round 2026-12-08: Windows' icons shown: a press on the desktop, a rectangle's release and a double-click each asked Explorer on the UI thread (up to 200 ms each while its desktop thread was busy); with Explorer at rest, slow and stopped the UI thread's longest message stays under 60 ms, the buttons come and the fences hide when Explorer answers (5 of 19 checks fail on the program before).
 explorer-select    2   ec2    release explorer-busy.ps1              --var Part=select
 free-placement     2   ec2    release free-placement.ps1             --var Part=A
 free-place-size    3   resize release free-placement.ps1             --part B
+# An icon dragged out of a fence (icons, a list, details) onto the desktop: with Windows' own icons shown it stands where Windows puts an icon of its own dragged there, with 自由摆放 in the cell under the pointer.
+drag-out-place     5   ec2    release drag-out-place.ps1
 free-place-scale   3   resize release free-placement.ps1             --part C
+# The first start after the scale was changed since the sign-in: each icon in its column and row of Windows' desktop, with the scale alone changed, with the size of the screen, and one after the other. The second line: two monitors of different scales (a console box with two virtual monitors, see the header).
+icon-grid-scale    5   resize release free-placement.ps1             --part S --steps icon-grid-scale.ps1
+icon-grid-monitors 1   manual release icon-grid-scale.ps1            --var Part=M
 first-run-layout   1   ec2    release first-run-layout.ps1
+# Feedback #368, #325: a first start takes the icon size the Windows desktop had. Windows' desktop is set to 大图标 and Explorer ended and started again (it saves the size when it ends): the first start has 默认图标大小 96 and its fences and 「桌面」 show 96; the next start of that configuration keeps 96 with the desktop back at 48; 57 in the saved value becomes 56; no saved value gives 48. Four checks fail on a build without the change (48 each time). The steps put 中等图标 back.
+first-run-icon-size 3  ec2    release fb368-first-run-icon-size.ps1
+# The same at 150 % (a session of 2400x1350): the saved value is the same number at every scale.
+first-run-icon-size-150 4 resize release free-placement.ps1          --part C --steps fb368-first-run-icon-size.ps1 --var Scale=150
 fence-menus        2   ec2    release fence-menu-and-tips.ps1        --var Part=M
 tips               2   ec2    release fence-menu-and-tips.ps1        --var Part=T
 tips-chinese       2   ec2    release fence-menu-and-tips.ps1        --var Part=TZ
 tips-off           2   ec2    release fence-menu-and-tips.ps1        --var Part=S
+# Feedback #339: the card 「栅栏已隐藏」 the first time a double-click on the bare desktop hides the fences. It comes with that hide and leaves when the fences show again (a second double-click, the command line); once ever (a second hide, a hide after the next start); not with 功能提示 off; not for a hide from the command line; 「知道了」 closes it and the fences stay hidden; over a first-start tip it takes the tip's place and the tip is back after it. Seven checks fail on a build without the change (no card).
+hide-tip           4   ec2    release fb339-hide-tip.ps1
+# Its title in each of the eleven languages.
+hide-tip-lang      3   ec2    release fb339-hide-tip.ps1             --var Part=L
+# The checks at 150 % (a session of 2400x1350).
+hide-tip-150       5   resize release free-placement.ps1             --part ABCDEF --steps fb339-hide-tip.ps1 --var Scale=150
 tips-switch        2   ec2    debug   fence-menu-and-tips.ps1        --var Part=P
 menus-foreground   5   ec2    release menus-foreground.ps1
 frame-pacing       2   ec2    release frame-pacing.ps1
@@ -110,6 +186,9 @@ rolled-AB          4   ec2    release rolled-fences.ps1              --var Part=
 rolled-CD          3   ec2    release rolled-fences.ps1              --var Part=CD
 # Stress round 2026-11-27 (拖动栅栏换位置, 点击收起或展开栅栏): one part per finding, see the file's header.
 stress-fence       7   ec2    release stress-fence.ps1
+# The arrow clicked twice under a resting pointer and Ctrl+Z while a fence opens, at the default speed (快) and at 瞬间: the roll-up is over before the fences around it have moved, the opening before the fence is back at its place.
+stress-fence-fast  2   ec2    release stress-fence.ps1               --var Part=c03c04 --var Speed=fast
+stress-fence-instant 2 ec2    release stress-fence.ps1               --var Part=c03c04 --var Speed=instant
 # Native resize hit tests stay off during expansion and return when the fence lands.
 roll-resize-hit    1   ec2    release roll-resize-hit.ps1
 # The real mouse: a hover peek after its top edge was dragged (#262), a press while it opens.
@@ -147,6 +226,8 @@ web-plugin-A       2   ec2    debug   web-plugin.ps1                 --var Part=
 web-plugin-C       3   ec2    debug   web-plugin.ps1                 --var Part=C
 web-plugin-L       2   ec2    debug   web-plugin.ps1                 --var Part=L
 web-plugin-V       1   ec2    debug   web-plugin.ps1                 --var Part=V
+# PR #336: a web plugin's page is told when another program's window covers its fence and when it shows again (the event occluded), also without a change of the front window: the window in front maximised and put back by its title, a Peek over it, the fence moved, the window dragged away, a window over a part of the fence (6 of 15 checks fail on the pull request's head).
+plugin-covered     1   ec2    release plugin-covered.ps1
 # Web plugins' browser permissions (interface 3): screen picker, camera, microphone, location,
 # notifications, WebRTC, inline code by hash; a decision is not kept in the profile.
 web-perms-U        1   ec2    debug   plugin-web-perms.ps1           --var Part=U --var Api=3
@@ -157,10 +238,51 @@ plugin-migrate     3   ec2    release plugin-migrate.ps1
 plugin-view        3   ec2    debug   plugin-view.ps1
 plugin-launcher    5   ec2    debug   plugin-launcher.ps1
 plugin-seeing      4   ec2    debug   plugin-seeing.ps1
+# A light plugin's main.js is read off the UI thread: its open is kept waiting 1.5 s (assets\hold-open.ps1), the plugin fence is made, PecoFence answers a command meanwhile and the plugin starts when the file is in; no stall at the end check. On 0.5.6 the UI thread stands as long as the hold.
+plugin-start-held  1   ec2    release plugin-start-held.ps1
+# A web plugin's own files are read off the UI thread: the open of its index.html is kept waiting 1.5 s (assets\hold-open.ps1), the fence is made, PecoFence answers a command while the page's request waits, and the page loads when the file is in; no stall at the end check. On 0.5.6 the UI thread stands as long as the hold.
+plugin-file-held   1   ec2    release plugin-file-held.ps1
 # pf.caret through UI Automation text patterns (PR #288): Explorer's address box, Windows Terminal, the search box of Settings; the caret follows the typing, also after a rest.
 plugin-caret-text  3   ec2    debug   plugin-caret-text.ps1
 plugin-media       2   ec2    debug   plugin-media.ps1
+# The media session of a stand-in player (assets/media-standin.ps1): a player in front that has published nothing shows without texts and with its buttons, and the song of the session before does not stay, also after that session ended (0.5.0 to 0.5.6 kept it for good); an artist without a title, a title, a pause, the end.
+plugin-media-standin 1 ec2    release plugin-media-standin.ps1
 plugin-ui          3   ec2    debug   plugin-ui.ps1
+# Containers in a light plugin's view (CSS flexbox, PecoFence 0.5.7): 19 kinds of row (three rows of cells among them) in a column container against the same rows at top level, pixel for pixel at 100 %, at two widths in four looks; a card with a button, a text box, a to-do and a blurred text: clicks, tips, the menu, hover "event", the box typed in where it stands and while the fence is made narrower (the popup closes with its text there), the view without the box, the two lines of a container that cannot be shown.
+plugin-flex-rows   3   ec2    debug   plugin-flex-rows.ps1
+plugin-flex        3   ec2    debug   plugin-flex.ps1                --var Part=demo
+# The combinations no single part of the light view owns (it grows with the parts): a press follows its row, cell and text box to their new place when the view changes under the pointer; a click while the view changes ten times a second; a press on a row that a new view takes away is cancelled (pointercancel); wheel turns that a 30 ms handler cannot keep up with do not stop the plugin; colours with alpha in a row, a cell and a drawing.
+plugin-combos      3   ec2    debug   plugin-combos.ps1
+# The inputs of a light plugin's view (it grows with them): a drop-down's menu under its field, new views while it is open, a choice, a choice that cannot be chosen, Esc, a drop-down in a card, the menu in dark mode. A box's text while it is typed on the fence itself (input, text, a paste, several lines, autofocus), a number box (its keys also while another plugin fence shows new views), a check box, a slider, radio buttons, a colour. A date and a time: Windows' picker over the field, its calendar by the keyboard and the mouse, typed digits, Esc, no date.
+plugin-inputs      3   ec2    debug   plugin-inputs.ps1
+# A check box drawn as a switch (HTML's checkbox with "switch"): drawn before its text, a click turns it on and off and sends what a check box sends, the track is filled when it is on, a disabled one takes no click.
+plugin-switch      1   ec2    debug   plugin-switch.ps1
+# A light plugin's boxes with an input method (Microsoft Pinyin; the pf user's language list gets zh-Hans-CN for the run): a syllable is composed in the box and the plugin hears no input meanwhile, Space puts the word in as one input with the Chinese text, the plugin's new views come while a second word is composed (the composition stays, the box keeps its text), Enter right after a commit (input, then text); in a box at top level and in one inside a container, typed in on the fence itself, and the first two once more in the popup as it opens while a screen reader runs. A box whose input method is hung fails the second check: box.sh ime-reset.
+plugin-input-ime   2   ec2    debug   plugin-input-ime.ps1
+# The flyouts of a light plugin's date and time inputs, which PecoFence draws after WinUI: a day by the pointer and by the keys, the year and decade views, the arrows, the wheel, min and max, the clear button, a field without a value; the time's columns by the region's clock, typed digits, a column's arrow buttons and their repeat, the tick and the cross; what leaving sends (nothing); while a flyout is open: new views, the input moved, removed, retyped, without its id, a value the plugin supplied, a restart held, a text box open at the click, another window, a display change, Peek, a session's end; Windows' picker for a screen reader; the regions zh-CN, ja-JP, th-TH, the user's own first day and clock; a field at the screen's edges and the largest text. The second line: Microsoft Pinyin in Chinese mode starts no word in a flyout
+plugin-date        7   ec2    debug   plugin-date.ps1
+plugin-date-ime    2   ec2    debug   plugin-date.ps1               --var Part=ime
+# A light plugin's boxes typed in on the fence itself (the setting tools.ownEditor, on by default): no popup window, the keys, the plugin's events, the ways a box closes with its text, the system caret, Microsoft Pinyin composing in the row's own text; with the setting off the popup as before.
+plugin-editor      2   ec2    debug   plugin-editor.ps1
+# The rest of them: a box of several lines (line breaks, Up and Down by the drawn lines, a wrapped line's end, scrolling, the wheel), a number box, the clipboard and its limits, undo and redo, word stops, whole characters, the pointer (double click, a third press, a drag that scrolls, the I-beam, the box's menu), a view that moves or drops the box's row, a press in a fence that takes no keyboard, and the cases that take the popup (a screen reader, the text cursor indicator).
+plugin-editor-keys 4   ec2    debug   plugin-editor-keys.ps1
+# A letter typed into such a box shows at once: 240 letters, each timed from its key to the first picture of the box that differs, none over 50 ms; the plugin shows its view again at every key and every second, and the letters whose plugin view comes late (PecoFence lets a plugin's view through ten times a second) must be as quick as the others.
+plugin-editor-typing 3 ec2    release plugin-editor-typing.ps1
+# The events of a light plugin's view (it grows with them): rows put in order by dragging (a row dragged down, up and to the end, the line that shows the gap, new views during the drag, a release outside, Esc, a plain click, a row that is dragged out); a piece of a text that takes a click (the hand pointer, a click on it and beside it, a piece on two lines, an address that opens and one that is not declared) and the text styles by their pixels.
+plugin-events      3   ec2    debug   plugin-events.ps1
+# SVG's shapes in a light plugin's canvas: a dashed ring that starts at 3 o'clock, a text with its middle in the ring, a polygon, a path with a hole by the even-odd rule, a canvas of 200 paths drawn again every second. Groups: a group cut to a circle, one cut by inset() over it, a faded group, a group's transform, a group in a group, a click on the half that shows of a circle in a group that is moved and cut; the frames of the 200 paths with 96 of them in 8 groups that are a layer each against the same paths without groups. Charts by Chart.js's configuration: four bars as tall as their values, a filled line with axes and a legend, two stacked datasets.
+plugin-canvas      3   ec2    debug   plugin-canvas.ps1
+# The keys a light plugin hears (the DOM's keydown): named keys, letters, Shift+1, Ctrl+A, a held key; the keys PecoFence keeps (Tab, Ctrl+F, F5); a box that is typed in on the fence keeps its own keys; Microsoft Pinyin (plain letters in the fence, Chinese in the box).
+plugin-keys        4   ec2    debug   plugin-keys.ps1
+# A CSS grid in a light plugin's view: two lines of seven equal columns, a badge placed by hand over the first day (it takes the click there), a box with aspectRatio.
+plugin-grid        3   ec2    debug   plugin-grid.ps1
+# Regions that scroll by themselves in a light plugin's view and overflow hidden: the wheel, the areas after it, a click, the place over new views, the end, a shorter view, the thumb, a box that is typed in (it goes with its row, keeps the keyboard out of view and comes back at a letter or a caret key, also in the fence's own rows; the popup closes with its text), a region that follows its end, a container that cuts and one that does not. A region in a region: Shift and the wheel and Windows' sideways wheel move the inner one sideways, the wheel is passed on to the outer one.
+plugin-scroll      4   ec2    debug   plugin-scroll.ps1
+# Manual: the three examples (the Translator, the calendar, the cards of plugin pull request #53) need copies of their plugins beside the kit (--extra <folder>, the steps file's header); the recorded views of the store's 20 light plugins are compared with pixels-diff.sh against runs of the build before a change (a view with a text sized to the fence counts as within one level there: the script's header; its test is pixels-diff-test.sh).
+plugin-flex-examples 3 manual debug   plugin-flex.ps1                --var Part=examples
+legacy-pixels      4   manual debug   legacy-pixels.ps1
+# The store's light plugins in a fence 360 px wide: how tall each one's content is, against the same steps' file of the released version (heights-before.tsv in the --extra folder beside the plugins' folders): none is taller. Manual: it needs the plugins of PecoFence-plugins and the network.
+store-heights      8   manual release store-plugin-heights.ps1
 # The pictures of the plugin cards (the index's screenshot.png) against a local feed: which pictures show and which are refused and why, the kept files, a second opening with the feed stopped, a picture that changes while the page is open, a changed kept file, the settings window closed during a job, the details by mouse and keyboard.
 plugin-pictures    4   ec2    debug   plugin-pictures.ps1
 # A plugin's Chinese picture (screenshot.zh.png, the entry's pictures.zh): a Chinese interface shows it, the others screenshot.png, a plugin with one of the two shows that one; a language switch with the page open; both kept in the folder.
@@ -171,8 +293,14 @@ plugin-http-save   1   ec2    release plugin-http-save.ps1
 plugin-folders     3   ec2    debug   plugin-folders.ps1
 # Local web plugins (pull request #300 in its small form): Settings › 小工具 › 加载本地插件… under the store's cards: a folder loaded, the question, an edit, a changed permission, refusals, a registration without an approval, 移除, a folder put into plugins by hand.
 plugin-local-load  4   ec2    debug   plugin-local-load.ps1
+# A light plugin from a local folder (0.5.7): loaded with the question of a local web plugin; a saved main.js shows in the fence within three seconds, also one saved by rename (main.js.tmp moved over it, a replace with a backup); a broken one says why in the fence and in the log and runs again at the next save; console, an escaped error and a field left out are in local-plugin-logs\<id>.log, which the fence menu opens; a plugin.json that asks for no more is taken, one that asks for more stops the plugin until it is loaded again; restore at the start; the same id as a store plugin; 移除.
+plugin-local-light 3   ec2    debug   plugin-local-light.ps1
 # The first WebView2 environment of a run (round 2026-12-07): Settings asked for with the start and a web plugin fence there at the start; a worker thread reads and loads WebView2's library before the UI thread asks, the ask takes under 50 ms, one copy of the library is in the process. For the state "the box has just started": restart the box, then --var Plain=0 (the steps' header).
 web-library-load   2   ec2    debug   web-library-load.ps1
+# PecoFence started again while its browser of before is still there for a second: it waits for that browser's end before it asks for its own (after an update WebView2 refused one, 0x8007139F).
+browser-of-before  1   ec2    release browser-of-before.ps1
+# The page of a web plugin fence at 40 starts: within 3 s each time (in 24 of 190 it came 5.3 s late: the browser waited for Edge's lists of trackers, now off).
+web-start-wait     4   ec2    release web-start-wait.ps1
 # Web plugins that play media (pull request #302): pf.folder.url (a 6 MB file whole and by Range), pf.folder.pickFile (the dialog's title, read or read and write), streams, mediakeys, a network host written *.wikipedia.org, the User-Agent of pf.http. Needs the internet.
 plugin-media-files 2   ec2    debug   plugin-media-files.ps1
 # The offline part of the steps above alone (pull request #312): a page shows local pictures with pf.folder.url (jpg, png, webp; the folder grant of each fence, a file outside the grant refused, the address asked for again after a reload, a path from the clipboard). Needs no internet.
@@ -180,13 +308,27 @@ plugin-image-previews 1 ec2   debug   plugin-media-files.ps1          --var Part
 plugin-drag        5   ec2    debug   plugin-drag.ps1
 plugin-drag-mon    3   manual debug   plugin-drag-monitors.ps1
 plugin-lan         2   ec2    debug   plugin-lan.ps1                 --var Lan=self
+# What a plugin offers other programs (pecofence-cli plugin list, describe, call; pull request #316), a light and a web plugin: errors, calls that wait, rolled-up, hidden and suspended fences, a handler that never comes back.
+plugin-methods     2   ec2    release plugin-methods.ps1
 # Plugin interface 3, lifted limits (L8 to L11): 127.0.0.1 and localhost in network, refused
 # ports for any host, a 1.5 MB answer, folders any with the Mark of the Web, batch files and
 # scripts with their arguments as text, no program from the web or the picked folder.
 plugin-limits3     2   ec2    release plugin-limits3.ps1
-plugin-media-store 1   manual debug   plugin-media-store.ps1 --extra packaging/msix
+plugin-media-store 1   manual debug   plugin-media-store.ps1 --extra packaging/msix --devmode
 plugins-six        3   manual debug   plugins-six.ps1
 smart-filter       1   ec2    release smart-filter.ps1
+# PR #333 (GitHub #332): Ctrl+F and the menu row 筛选… filter an ordinary fence too (pinyin initials, a part of a name, no filter in other fences, Enter keeps it, Esc clears it), typing without Ctrl+F filters from the first letter, the matches of a fence in manual order change places by a drag, and an icon of another fence let go between two matches stands between them.
+fence-search       1   ec2    release instant-fence-search.ps1
+# Typing in a fence without Ctrl+F (PR #333). A: the keys in the filter box and with the icons, no file goes by a Delete in the box, the same letter again goes to the next name. B: leaving the fence ends the filter, what comes into a filtered fence is seen, a rolled-up fence opened by the pointer, tabs, a folder fence, notes, the desktop's icons, a Peek. ime: Microsoft Pinyin from the first letter.
+typing-filter-A    2   ec2    release typing-filter.ps1              --var Part=A
+typing-filter-B    2   ec2    release typing-filter.ps1              --var Part=B
+typing-filter-ime  1   ec2    release typing-filter.ps1              --var Part=C
+# 筛选 in a fence without a title row (tabs at the left, 显示标题栏 off): the box and the tag have a row of their own, the tabs stand still, the icons start under it; another tab, rolled up, details, 自动高度, opened upward, a narrow fence, more tabs than fit; the caption of a filtered tab along the top; what the command line does to the fence under its box.
+left-tabs-filter   4   ec2    release left-tabs-filter.ps1           --var Part=KTGCRX
+left-tabs-filter-150 5 resize release free-placement.ps1             --part KTCRX --steps left-tabs-filter.ps1 --var Scale=150
+left-tabs-filter-ime 1 ec2    release left-tabs-filter.ps1           --var Part=I
+# The name box of a fence and of an icon and a note's editor while the command line moves, rolls up, deletes or hides their fence: the box goes along, or ends with its text.
+typed-boxes-follow 3   ec2    release typed-boxes-follow.ps1
 smart-fallback     2   ec2    release smart-fallback.ps1
 smart-idle-log     1   ec2    release smart-idle-log.ps1
 smart-perf         1   ec2    release smart-perf.ps1
@@ -199,7 +341,12 @@ editor-list-keys   1   ec2    debug   editor-enter-in-list.ps1
 vd-switch          2   ec2    release vd-switch.ps1
 vd-desktops        2   ec2    release vd-desktops.ps1
 vd-ui              2   ec2    release vd-ui.ps1
+# Virtual desktops with a picture each: the check that follows a switch for the wallpaper takes the
+# current desktop from the thread that keeps it read (no registry read on the UI thread).
+vd-wallpapers      1   ec2    release vd-wallpapers.ps1
 vd-win10           2   vm     release vd-win10.ps1
+# GitHub #275: 预览桌面 (Win+逗号) 时保持栅栏可见. Off, a desktop peek takes every fence with the windows; on, each kind of fence stays with its shadow, one made later and after a restart too; between two virtual desktops the fences are then missing from the animation and stand there at its end.
+keep-in-peek       2   ec2    release keep-in-peek.ps1
 peek-search-menu   3   manual release fb-peek-rclick.ps1             --var Part=hdtk
 peek-menu-clips    1   manual release fb-peek-rclick-rec.ps1
 tool-text-notes    3   ec2    release fb-tool-text-size.ps1          --var Part=N
@@ -241,10 +388,29 @@ polish-undo-C      1   ec2    debug   polish-undo.ps1                --var Part=
 rename-listing     1   ec2    debug   rename-during-listing.ps1
 polish-undo-D      1   ec2    release polish-undo.ps1                --var Part=D
 polish-undo-E      1   ec2    release polish-undo.ps1                --var Part=E
+# Delete and Ctrl+Z on the desktop and in a fence after 新建 in the desktop's own menu, once the desktop icons were shown again (Explorer lost track of the new file's name edit; fails on 0.5.6). Explorer is started again at every case.
+undo-after-new     7   ec2    release undo-after-new.ps1
 polish-rename      1   ec2    release polish-rename.ps1
-# GitHub #314: what 新建 makes has its name in edit at once, by every way and in every place: a fence's own menu and Ctrl+Shift+N (a plain fence, a folder fence), and the desktop's own menu (「桌面」 arranged like the desktop with and without 自由摆放, a plain 「桌面」, a rule that takes the file into a fence, one that is rolled up); Enter or a click elsewhere keeps the typed name and the item is selected, Esc keeps the default name; the menu's 粘贴 opens no box, nor does an empty file another program writes to the desktop after the menu's own item, after a click on a fence, or after another program's window came to the front.
-new-rename         4   ec2    release gh314-new-rename.ps1
+# What stands on the screen for a single frame while something changes: a fence's old name after its name box, a menu as its frame alone, the settings of 栅栏 empty beside the list. Every picture of the screen is looked at.
+first-pictures     5   ec2    debug   first-pictures.ps1
+# 「新建栅栏」 in the desktop's own right-click menu (feedback #359): a portable copy without a test instance's name.
+desktop-menu-fence 1   ec2    release desktop-menu-new-fence.ps1
+desktop-menu-fence-150 3 resize release free-placement.ps1           --part A --steps desktop-menu-new-fence.ps1 --var Scale=150
+# F2 and 重命名 on several selected icons (feedback #392), against what File Explorer gives.
+multi-rename       2   ec2    release multi-rename.ps1
+multi-rename-150   4   resize release free-placement.ps1             --part A --steps multi-rename.ps1 --var Scale=150
+multi-rename-public 1  manual release multi-rename.ps1               --var Part=P
+# GitHub #314: what 新建 makes has its name in edit at once, by every way and in every place: a fence's own menu and Ctrl+Shift+N (a plain fence, a folder fence), and the desktop's own menu (「桌面」 arranged like the desktop with and without 自由摆放, a plain 「桌面」, a rule that takes the file into a fence, one that is rolled up); Enter or a click elsewhere keeps the typed name and the item is selected, Esc keeps the default name; the menu's 粘贴 opens no box, nor does an empty file another program writes to the desktop after the menu's own item, after a click on a fence, or after another program's window came to the front. Part H (GitHub #341): the desktop's menu after a right-click where one of Windows' own (hidden) icons stands while another program's window is in front, a click Windows takes without bringing the desktop to the front: the new folder that a rule files has its name box and keeps the typed name in its fence, a zipped folder goes under the click, and the right-click after a menu closed with Esc is noticed too (10 checks fail on 0.5.6).
+new-rename         5   ec2    release gh314-new-rename.ps1
+# The empty window that Explorer keeps of Windows 11's desktop menu comes to the front when a window over it closes (a new fence's name box, a Peek, another program): PecoFence sees no menu then, and the fence, or after a Peek the desktop, has the keyboard.
+desktop-menu-window 2  ec2    release desktop-menu-window.ps1
+# The same part with Windows 11's old desktop menu switched back on (a registry value of pf and a restart of Explorer, both undone at the end): the menu is a classic one, no window comes to the front with it, and it is known by the menu that starts in the desktop's window. Manual because it restarts Explorer on the box.
+new-rename-classic-menu 2 manual release gh314-new-rename.ps1        --var Part=H --var Classic=1
+# Feedback #225 ("无法创建文件夹 文件系统错误（16389）"): Windows 11's desktop menu makes what its 新建 makes inside the icon that is selected among Windows' own desktop icons when the menu opens, and the hidden icon list keeps a selection for good (a file let go on the bare desktop from File Explorer is selected by Explorer). A file and a folder dragged from a File Explorer window onto the bare desktop, then the desktop menu's New > Folder: the folder is made on the desktop, no "Unable to create folder" box, not inside the folder let go there; a selection made through the view is gone within 2 s; with Windows' icons shown their selection stays. 6 of the 10 checks fail on 0.5.6.
+hidden-selection   2   ec2    release fb225-hidden-selection.ps1
 rename-in-use-207  1   ec2    release 207-rename-in-use.ps1
+# Feedback #351: Enter in an icon's name box while Windows keeps the rename waiting (an oplock holds the file's next open 7 s, as an antivirus or another program's hold does): the fences answer the command line meanwhile, no hang record is written, and the icon has its new name when the hold ends; for a desktop icon in a fence, a file of a folder fence and the rename back by Ctrl+Z. 11 of 20 checks fail on 0.5.6, where the UI thread stood inside MoveFileExW for the whole hold.
+rename-held        1   ec2    release fb351-rename-held.ps1
 polish-drop        2   ec2    release polish-drop.ps1
 stress-dndin       3   ec2    release stress-dndin.ps1
 drag-room          3   ec2    release drag-room.ps1
@@ -259,10 +425,27 @@ polish-push-room   2   ec2    release polish-fence-motion.ps1        --var Part=
 polish-drop-glide  1   ec2    release polish-fence-motion.ps1        --var Part=C
 stack-expand-207   2   ec2    release 207-stack-expand.ps1
 tab-fit-208        1   ec2    release 208-tab-fit.ps1
+# Feedback #286 point 7: six tabs in a fence 280 DIPs wide. The title row keeps 24 DIPs before the chevron that move the fence (a real drag from there moves it and tears no tab off), a click on a tab still shows it, the tab shown is whole before the handle, and two tabs that fit in a wide fence stand where they stood. Three checks fail on a build without the change (no caption before the chevron; the drag tears a tab off).
+tab-row-handle     2   ec2    release fb286-tab-row-handle.ps1
+# The same at 150 % (a session of 2400x1350).
+tab-row-handle-150 3   resize release free-placement.ps1             --part C --steps fb286-tab-row-handle.ps1 --var Scale=150
+# Feedback #385: 标签页颜色 on 「跟随色调」 is the window's 色调 for every tab, also when it is chosen on another tab's page; a tab's own colour and the tint a fence brings into the window stay. Tabs along the top, and in a left column.
+tab-colour         1   ec2    release fb385-tab-colour.ps1
+tab-colour-left    1   ec2    release fb385-tab-colour.ps1           --var Bar=left
 polish-lock-edges  2   ec2    release polish-lock-edges.ps1
+# Feedback #143 point 1: 「锁定位置和大小」 also holds the tabs. Not locked, a drag along the row moves a tab and a drag down tears it off, as before; locked, both leave the tabs where they are and the pressed tab is the one shown, and the tab menu's entry still splits a tab out. The tab of a tool, the fence rolled up, the tabs in a column on the left and another fence dropped on the locked fence's title too. Eight checks fail on a build without the change (the drags reorder and tear off in a locked fence too).
+locked-tabs        2   ec2    release fb143-locked-tabs.ps1
+# The same at 150 % (a session of 2400x1350).
+locked-tabs-150    3   resize release free-placement.ps1             --part C --steps fb143-locked-tabs.ps1 --var Scale=150
 polish-metrics     2   ec2    release polish-metrics.ps1
 polish-quit-name   1   ec2    release polish-quit-namebox.ps1
+# PecoFence is asked to close (what Windows sends at the end of the session, or when an installer or a package update wants it closed) while a box that takes typing is open: a fence title's name box, an icon's name box, a light plugin's one-line box, box of several lines and number box (typed in on the fence itself, and as the popup with tools.ownEditor off), date picker and colour dialog, a note's editor, a fence's filter box. It ends within 5 s with exit code 0 (with the filter box, 0.4.0 to 0.5.6 stayed for 90 s without a window, ended with 0xC0000409 and the watchdog started it again; the builds of 0.5.7 did the same with every name box and plugin box).
+quit-open-box      3   ec2    release quit-open-box.ps1
+# PecoFence quits (as an installer asks, as the end of the session asks, by the tray, by the tray with Settings open) while two scripts that keep running, a timed run and a plugin's program still run: every window goes within 0.7 s, the thread of the windows never stands still, the script that tidies up hears of it at once, nothing is left, the process ends within 1.5 s, and PecoFence started again meanwhile comes (12 of 36 checks failed on 0.5.6: the thread slept for the scripts' second, with Settings on screen for 1.6 s).
+quit-scripts       2   ec2    release quit-scripts.ps1
 polish-peek        3   ec2    release polish-peek.ps1
+# The same fade and every way a Peek ends, with the search box that comes with a Peek by default.
+polish-peek-box    3   ec2    release polish-peek.ps1                --var Part=AB --var PeekBox=1
 polish-ink-AD      3   ec2    release polish-ink.ps1                 --var Part=AD
 polish-ink-BC      4   ec2    release polish-ink.ps1                 --var Part=BC
 polish-tool-place  2   ec2    release polish-tool-place.ps1
@@ -282,6 +465,8 @@ owner-settings-open 2  ec2    release owner-settings-host.ps1        --var Part=
 owner-settings-page 2  ec2    debug   owner-settings-host.ps1        --var Part=RDK
 issues-settings    2   ec2    debug   issues-settings.ps1
 owner-settings-ui  1   ec2    debug   owner-settings-ui.ps1
+# Small wishes of 0.5.7: the fence picker of Settings marks a fence hidden while empty (feedback #376); 关于 has the link 更新内容, which opens the running version's release page (feedback #281); the tip of an icon writes the size by its magnitude (feedback #262); a marker file beside the program makes a copy portable (feedback #326).
+wishes-a1          1   ec2    debug   wishes-a1.ps1
 owner-editor-A     2   ec2    debug   owner-smart-editor.ps1         --var Part=A
 owner-editor-B     2   ec2    debug   owner-smart-editor.ps1         --var Part=B
 shellext-delete    2   ec2    release shellext-fault.ps1             --extra @shellext --var Part=D
@@ -296,6 +481,8 @@ issues-conflict    5   ec2    release issues-crash.ps1               --var Part=
 shellext-load      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=A
 shellext-hang      2   ec2    release shellext-fault.ps1             --extra @shellext --var Part=H
 dialogs-helper     4   ec2    release dialogs-helper.ps1             --extra @shellext
+# Windows' boxes shown by the helper (delete a folder, replace, empty the bin, 属性, the folder picker, a paste out of a zip) are dark when Windows' mode for apps is, as Explorer's are (GitHub #359).
+dark-dialogs       2   ec2    release dark-dialogs.ps1
 shellext-stall     2   ec2    debug   shellext-fault.ps1             --extra @shellext --var Part=S
 # Feedback #251 (0.5.1): the log splits the wait for an icon's menu into its parts and says when the menu was on screen (a test extension that takes 0.4 s shows in both); Windows' menu object of the last icon menu is kept as File Explorer keeps the selected icon's, so a folder's menu 8 s later does not wait for Windows' helper processes again (parts T and K fail on 0.5.3). Part L: released after five minutes. Part R measures a box with real programs' extensions.
 menu-wait          2   ec2    release 251-menu-wait.ps1              --extra @shellext
@@ -310,17 +497,42 @@ submenu-kept-real  1   manual release 275-submenu-kept.ps1           --var Part=
 # Mail of 2026-12-01 (Open in Directory Opus): a chosen entry of Windows or of another program gets the icon's folder as Explorer gives its own: %W in an entry's command line and the working directory of the program it starts, also of a script run with 使用 PowerShell 运行 (five checks fail on 0.5.4); %1 %L %V %I, a DDE entry and Windows' own entries as before. Part O: Directory Opus installed.
 icon-menu-verbs    1   ec2    release icon-menu-verbs.ps1            --extra @shellext
 icon-menu-verbs-opus 3 manual release icon-menu-verbs.ps1            --var Part=O
+# GitHub #322: 固定到“开始” in the menu of a shortcut in a fence. Windows runs it for Explorer alone (0x80070005 for every other program, also through Explorer's automation object); PecoFence's notice says where it works.
+gh322-pin-start    1   ec2    release gh322-pin-start.ps1
 # 2026-12-08: 「使用 Microsoft Defender 扫描...」 was in 0.5.5's icon menu and missing from the menu the shell helper builds (Defender's extension adds its row only when it finds the menu's window: at its site, or as the thread's active window), and no line saw it. The menus on screen of a text file, a shortcut, a folder, a picture, two files, the fence's background and the bare desktop, with their submenus, are read row by row from the last release and from this build in one job and compared; the kit's test extension has a row that needs the menu's window. suite.sh fetches the last release (last-release.sh) into the @shellext folder.
 menu-rows          4   ec2    release menu-rows.ps1                  --extra @shellext
 # The same on the box with the twelve real programs (tests/real-programs.sh <box> install): their rows against the last release's too. Manual, as real-programs.
 menu-rows-programs 6   manual release menu-rows.ps1                  --extra @shellext
-# The same with dark menus in 菜单样式 Windows 11 at 150 %, as on the owner's PC, where two pictures were drawn differently (2026-12-08: 「共享」 dark grey on the dark menu, the cloud of the second 「移动到 OneDrive」 larger): Windows makes a row's picture for the mode of the process it is in, and a picture that is not made for the scale shows whether it is drawn at its own size.
+# The menu of an icon in Windows 11's look (菜单样式 Windows 11, GitHub #180, #345, #354, feedback #144, #251): its rows are the last release's by name, state and submenus.
+menu-rows-w11      4   ec2    release menu-rows.ps1                  --extra @shellext --var Style=windows11
+# Its button row 剪切 复制 重命名 共享 删除: the button under the pointer is the highlighted one at 75 places, a press by mouse, right button, touch and pen on its icon and on its label runs its own command and no other, the letters and the arrow keys, a submenu open over the row, at the bottom of a menu that comes up over the icon; plain rows with a screen reader and in a menu taller than the screen; Windows' text size.
+icon-menu-w11      4   ec2    release icon-menu-w11.ps1
+icon-menu-w11-150  6   resize release free-placement.ps1             --steps icon-menu-w11.ps1 --var Scale=150
+# Where the menu comes up on two monitors of different scales. Manual: a console box with two virtual monitors.
+icon-menu-monitors 3   manual release icon-menu-monitors.ps1
+# Every column of pixels of the button row under a finger, every fourth under the mouse, with the row at the top and at the bottom: the button seen there in the picture is the command that runs (a debug build notes the command and carries none out).
+icon-menu-columns  5   ec2    debug   icon-menu-w11.ps1              --var Columns=1
+icon-menu-columns-125 7 resize debug  free-placement.ps1             --steps icon-menu-w11.ps1 --var Columns=1 --var Scale=125
+icon-menu-columns-150 8 resize debug  free-placement.ps1             --steps icon-menu-w11.ps1 --var Columns=1 --var Scale=150
+icon-menu-columns-175 9 resize debug  free-placement.ps1             --steps icon-menu-w11.ps1 --var Columns=1 --var Scale=175
+icon-menu-columns-200 10 resize debug free-placement.ps1             --steps icon-menu-w11.ps1 --var Columns=1 --var Scale=200
+# Its icons are File Explorer's own files. Without their folder, or with one file and one that is no picture, the other rows have the icon font's grey glyph and work as before, and the log says how many files there were.
+icon-menu-no-files 1   ec2    debug   icon-menu-no-files.ps1
+# The menu of an icon as a screen reader reads it, through UI Automation's COM interface as Narrator does: the menu announces itself, every row has its name, shortcut and state, the focus is told as it moves, submenus open, an invoked entry does its own work. With the buttons, with Windows' flag for a screen reader (the buttons are rows then) and with the compact menu Windows draws.
+icon-menu-narrator 2   ec2    release icon-menu-narrator.ps1
+icon-menu-narrator-rows 2 ec2 release icon-menu-narrator.ps1         --var Reader=1
+icon-menu-narrator-compact 2 ec2 release icon-menu-narrator.ps1      --var Style=compact
+# The same with dark menus in 菜单样式 Windows 11 at 150 %, as on the owner's PC, where two pictures were drawn differently (2026-12-08: 「共享」 dark grey on the dark menu, the cloud of the second 「移动到 OneDrive」 larger): Windows makes a row's picture for the mode of the process it is in, and a picture that is not made for the scale shows whether it is drawn at its own size. Since 0.5.7 the Windows 11 style has an arrangement of its own (by name), so the pictures are compared in the compact menu (-compact).
+menu-rows-dark-150-compact 6 resize release free-placement.ps1       --steps menu-rows.ps1 --extra @shellext --var Scale=150 --var Dark=1 --var Style=compact
 menu-rows-dark-150 6   resize release free-placement.ps1             --steps menu-rows.ps1 --extra @shellext --var Scale=150 --var Dark=1 --var Style=windows11
+# Feedback #372 (0.5.6: 「檔案右鍵清單沒有全部出現」, no log, no contact). The shell helper tells the menu extensions the Windows the PC runs: without a manifest entry for Windows 10 they were told version 6.2 (Windows 8) and took their choices for an old Windows (WinRAR: four rows in the icon menu where File Explorer's has one submenu); the kit's test extension writes the version it is told. And the log says how big a menu was: `item menu built` has the rows of Windows' part that are in the menu and all rows, `popup menu closed` the rows, the rows outside the menu's window (a menu taller than the screen), its height and the screen's, each equal to what the menu on screen measures. All three checks fail on the released 0.5.6.
+menu-said          1   ec2    release fb372-menu-said.ps1            --extra @shellext
 # The window the menu names to the extensions has the scale of the monitor the menu opens on, as the fence had in the last release. Manual: two monitors at different scales (the steps file's head).
 menu-window-scale  1   manual release menu-window-scale.ps1          --extra @shellext
 menu-window-scale-keys 1 manual release menu-window-scale.ps1        --extra @shellext --var Keys=1
 # After feedback #275 (0.5.5): the menu of an icon is built with the flag File Explorer builds its classic menu with (CMF_ASYNCVERBSTATE), so a packaged program's command that refuses the quick question for its state has no row (Bandizip's packaged 「Bandizip」 row, which is for the Windows 11 menu), and one that answers late no longer holds the menu: its row is grey until the answer and then enabled or gone. The test command is the test extension's second class as a loose package (needs developer mode: --devmode); Explorer's own classic menu is asked first (3 of 6 checks per menu style and 2 more fail on 0.5.5: 8 of 25).
-packaged-command   3   ec2    release packaged-command.ps1           --extra @shellext --devmode
+packaged-command   4   ec2    release packaged-command.ps1           --extra @shellext --devmode
+packaged-command-first 2 ec2  release packaged-command.ps1           --extra @shellext --devmode --var Part=F
 # Feedback #269 (0.5.2): a program's handler for its own kind of file that faults is not called by the start; the menu built in the background is for one file.
 shellext-kind      1   ec2    release shellext-fault.ps1             --extra @shellext --var Part=K
 # The shell helper (pecofence-shell.exe) alone, driven through its pipes: ready with the protocol version, a request and its answer, a line that is no request, the end when its input closes, the single-shot mode's exit code.
@@ -345,6 +557,10 @@ shell-files-K      2   ec2    release shell-files.ps1                --var Part=
 shell-files-P      2   ec2    release shell-files.ps1                --var Part=P
 shell-files-F      3   ec2    release shell-files.ps1                --extra @shellext --var Part=F
 shell-files-T      3   ec2    release shell-files.ps1                --var Part=T
+# GitHub #355: 清空回收站 with 30,000 entries in the bin: Windows reads them all for more than 10 s without a window after its question, and the helper goes on until the bin is empty (0.5.6 ended it after 10 s: 4 of 8 checks fail there); the full bin is known without Windows counting it; a folder of 20,000 files deleted for good.
+big-bin            5   ec2    release gh355-big-bin.ps1
+# Feedback #394: a file dragged out of 7-Zip or FileZilla is gone when the drop returns: it lands in the fence, the folder fence and the folder it was dropped on (0.5.6: none of the first six).
+temp-drag          2   ec2    release fb394-temp-drag.ps1            --extra @shellext
 shell-drop-A       2   ec2    release shell-drop.ps1                 --var Part=A
 shell-drop-F       1   ec2    release shell-drop.ps1                 --var Part=F
 shell-drop-Z       2   ec2    release shell-drop.ps1                 --var Part=Z
@@ -365,6 +581,12 @@ owner-script-rows  2   ec2    release owner-script-rows.ps1          --extra scr
 script-pictures    2   ec2    release script-pictures.ps1
 script-cells       1   ec2    release pr223-cells.ps1
 script-cell-gate   1   ec2    release pr223-cell-gate.ps1
+# Text boxes in a script fence (GitHub #308): a row or a cell with `input=`; a new text by Enter and by a click elsewhere, nothing after Esc or for the same text, two boxes in one row, quotes, signs, Chinese and a long text there and back, screens printed while a box is open; the theme and size notices of a streaming script, the hidden footer and its return after a failure, a script that ends after every run.
+script-inputs      2   ec2    release script-inputs.ps1
+script-inputs-150  4   resize release free-placement.ps1             --part A --steps script-inputs.ps1 --var Scale=150
+# The same box typed in on the fence itself, as a light plugin's (0.5.7): the text selected at the opening, Ctrl+Z, a double-click on a word, the clipboard, the arrow keys with Shift, Tab, the right-click menu, Esc; what ends it with its text (a press in another fence, on the second box, on a button, another tab); the popup, while a screen reader runs and in a Peek. The input method: plugin-input-ime.
+script-box-edit    2   ec2    release script-box-edit.ps1
+script-box-edit-150 4  resize release free-placement.ps1             --part A --steps script-box-edit.ps1 --var Scale=150
 plugin-api         2   ec2    release plugin-api.ps1
 owner-hover-tabs   2   ec2    release owner-small.ps1                --var Part=HT
 owner-right-drag   2   ec2    release owner-small.ps1                --var Part=RD
@@ -397,15 +619,29 @@ o2-fence-life      4   ec2    release owner2-ux-fence-life.ps1
 o2-items           4   ec2    release owner2-ux-items.ps1
 o2-popups          5   ec2    release owner2-ux-popups.ps1
 o2-tools           4   ec2    release owner2-ux-tools.ps1
-o2-settings        3   vm     debug   owner2-ux-settings.ps1
-o2-looks           5   vm     release owner2-ux-looks.ps1
+o2-settings        2   ec2    debug   owner2-ux-settings.ps1
+o2-looks           3   ec2    release owner2-ux-looks.ps1
 # Owner round 2026-11-12, third batch (UI, UX and motion leftovers): one steps file per group.
 o3-chrome          4   ec2    release owner3-ux3-chrome.ps1
 o3-chrome-scale    3   resize release free-placement.ps1             --steps owner3-ux3-chrome-scale.ps1
 # PR #295, 「悬停展开时显示在窗口前面」: the drawer in front of an ordinary window, below a pinned one (also when that one is the lowest of the topmost band), the keyboard stays, the icon menu above it.
 hover-front        1   ec2    release hover-front.ps1
-# The option's row in 栅栏选项: only for a fence docked at the top; it comes with 停靠 and with the mouse, goes when the fence is dragged away or opened for good, the value stays.
+# The option's row in 栅栏选项: there for every fence (0.5.6: only for one docked at the top); its switch sets the chosen fence, and the row stays when the fence is rolled up or docked.
 hover-front-row    1   ec2    debug   hover-front-row.ps1
+# GitHub #342, feedback #143: the switch works for every rolled-up fence that a hover opens, wherever it stands (0.5.6: only docked at the top). A rolled fence in the middle of the screen under another program's window: off, it opens behind the window; on, in front of it with the keyboard left where it was, and back under the window when the pointer leaves; with 点击展开 the pointer alone raises nothing; a window that fills the screen keeps the pointer from the fence (3 of 14 checks fail on 0.5.6). The manual line: the window over the fence runs as administrator (pf must be an administrator whom UAC does not ask: uac.sh admin-on).
+hover-front-any    2   ec2    release hover-front-any.ps1
+hover-front-any-150 3  resize release free-placement.ps1             --part ABCF --steps hover-front-any.ps1 --var Scale=150
+hover-front-any-admin 1 manual release hover-front-any.ps1           --var Part=E
+# 停靠到屏幕两侧 (feedback #192, #98, #297, GitHub #353): the strip with the name at the edge, hover, click, drags along and off the edge with Ctrl+Z, files, tabs, several at one edge and from one strip to the next, a maximised window over the edge, 自动高度, 速览, restarts, a snapshot, 收起时缩到标题的宽度, show desktop, virtual desktops, a hiding taskbar, the two times of docked fences at the default (0.1 s each) and at other values, and that a pointer that passes over the strips (in sight or under a window) opens nothing; the icons of a docked fence at its first opening after a start. 0.5.6 has none of it. The manual line: a console box with two virtual monitors.
+side-dock          13  ec2    debug   side-dock.ps1
+# Two commands about a docked fence one right after the other (a script; a layout restored within a tenth of a second) give what they give with a pause between them.
+dock-at-once       4   ec2    release dock-at-once.ps1
+side-dock-150      13  resize debug   free-placement.ps1             --part ABCDEFGIJKLPR --steps side-dock.ps1 --var Scale=150
+side-dock-screens  3   resize debug   free-placement.ps1             --part H --steps side-dock.ps1
+side-dock-monitors 2   manual debug   side-dock-monitors.ps1
+# The same on a box of the Windows 10 kind (Windows Server 2022), where side-dock.ps1 and side-dock-monitors.ps1 pass too: the taskbar dragged to each side of the screen, one at the left that hides itself, and (--var Part=M, a console box with two virtual monitors) a change of resolution or scale, at which Windows moves the windows itself.
+side-dock-win10    2   manual debug   side-dock-win10.ps1
+side-dock-win10-M  2   manual debug   side-dock-win10.ps1            --var Part=M
 o3-icons-A         2   ec2    release owner3-ux3-icons.ps1           --var Part=A
 o3-icons-B         2   ec2    release owner3-ux3-icons.ps1           --var Part=B
 o3-icons-C         1   ec2    release owner3-ux3-icons.ps1           --var Part=C
@@ -456,6 +692,12 @@ o6-livewall-page   3   ec2    debug   owner6-livewall.ps1            --var Part=
 o6-livewall-card   3   ec2    release owner6-livewall.ps1            --var Part=C
 # Feedback #265 (0.5.2): Windows.Graphics.Capture is asked only from Windows 11 26H2 on, and with the real-time switch off only for the settings page's line; before that build nothing of it is loaded.
 live-capture-gate  2   ec2    release live-capture-gate.ps1
+# GitHub #327: a window of another program through which the desktop shows (layered and not opaque as a whole, or cut to a region that leaves the fence out) covers no fence: the stream of the real-time live wallpaper and a web plugin's page go on under it. Read through a web plugin's page (a box has no stream); 9 of 25 checks fail on next-0.5.7 before the change.
+see-through-cover  1   ec2    release gh327-see-through-cover.ps1
+# GitHub #327 on a real stream (a Hyper-V guest of build 26300; PECOFENCE_LIVE_SOFTWARE=1 lets a stream run without a graphics card): the stream goes on for 16 s under a per-pixel layered window, a colour-keyed one, one with a hole over the fence and a half-transparent one, closes under an opaque one and opens again when that one goes. 4 of 12 checks fail on next-0.5.7 before the change (the stream closes after 10 s and the log names the window).
+see-through-stream 4   manual release gh327-see-through-stream.ps1
+# Feedback #346: the Store edition drew a yellow line along the monitor's edges with 动态壁纸实时渲染 on: Windows' capture border, which a packaged program may leave out only after the user said yes to Windows' own question. The portable program streams without a line; the build as a loose package brings the question, runs no stream behind it, and streams without a line after Yes and at the next start. Manual: a Hyper-V guest of build 26300 or later with developer mode (hyperv/run-hyperv.sh --vm PF-Win11-4 --devmode --extra packaging/msix tests/fb346-capture-border.ps1); the EC2 boxes are build 26100, where no stream is asked for.
+capture-border     3   manual release fb346-capture-border.ps1       --extra packaging/msix --devmode
 # Bing Wallpaper's desktop widget in the wallpaper layer is no live wallpaper; players under it are (#247).
 wallpaper-overlay  4   ec2    release wallpaper-overlay.ps1
 o8-pane-tint       2   ec2    release owner8-pane-tint.ps1
@@ -469,6 +711,12 @@ o6-align-page      3   ec2    debug   owner6-align.ps1               --var Part=
 # Feedback #208: 显示标题栏 不显示 and 字体 (Malgun Gothic, Microsoft YaHei, Georgia, a missing font, 默认).
 fb208-title-font   4   ec2    release fb208-title-font.ps1
 fb208-title-page   2   ec2    debug   fb208-title-font.ps1           --var Part=P
+# 图标名称字号 (feedback #239, #391): 标准 changes no pixel; 小, 大 and 特大 in icons with 1 to 3 name lines, list, details, a fence of a fixed height and 「桌面」 arranged like the desktop: the size of the names, the heights with 自动高度, the name box, a restart, back to 标准; on top of Windows' own icon font at 18 px and of a theme file's labelFontSize.
+name-size          2   ec2    release name-size.ps1
+name-size-150      3   resize release free-placement.ps1             --part A --steps name-size.ps1 --var Scale=150
+# The names over a wallpaper that is bright and dark (feedback #396, #382, #348, GitHub #64): one text colour for the fence that reads on the hardest part, a soft dark shadow under white names where the wallpaper is bright, dark names without a line; Liquid Glass, Fluent, a fully transparent fence, 文字颜色 by hand, a theme file's textHalo, a fence moved across.
+name-shadow        2   ec2    release name-shadow.ps1
+name-shadow-150    3   resize release free-placement.ps1             --part GF --steps name-shadow.ps1 --var Scale=150
 # GitHub #283: 「不显示」 leaves the open fence without a title row: it stands one gap under the fence above it.
 gh283-hidden-title 3  ec2    release gh283-hidden-title.ps1
 # GitHub #269 item 1: a left tab column that rests at the bottom edge (向上展开, 标题对齐 → 靠右) keeps its rows in place.
@@ -483,6 +731,12 @@ usage-gaps         4   ec2    release usage-gaps.ps1
 monitor-sets-move  6   manual release monitor-sets-move.ps1
 # Feedback #319: what is arranged on the notebook's screen while an external monitor of another scale is connected stays when the monitor goes and when it is back, and the other way round (two virtual monitors on a console box: see the file).
 fb319-monitor-sets 2   manual release fb319-monitor-sets.ps1
+# GitHub #340: the screen goes from 2560 x 1440 at 125 % to 1920 x 1080 at 100 % and back, as a remote tool takes it, while files come into the folders of two auto-height folder fences. Windows 10 and Windows Server 2022 move and resize the fence windows themselves at the change; a rect saved before PecoFence has placed the fences for the new screen went into the old screen's layout on 0.5.6 (back, the fences stayed four fifths as wide and moved). Its last case, on every Windows: back from 1280 x 800 an auto-height fence is as tall as its rows (0.5.6 saved it as short as the room it had on the smaller screen). Manual: a console box of the Windows 10 kind with one virtual monitor (see the file).
+mode-change-settle 3   manual release gh340-mode-change-settle.ps1
+# Feedback #80: a monitor turned to portrait that went black while a second fence was dragged onto it (three monitors, RTX 5080; not reproduced on a box, which draws by software). 20 fences, four dragged by real mouse input from the primary monitor onto the right portrait one, the second dragged away again: at each step the right monitor keeps its brightness in a grab of the whole virtual screen, no window of PecoFence is as large as a monitor, Explorer's desktop windows stay as they were; and the log's line of each monitor says how far Windows turns it (rotation=90) and each drag onto another monitor has a line (the three checks that fail on 0.5.6). Manual: a console box with three virtual monitors, two of them turned, set by hyperv/vdd-monitors.ps1 (see the file).
+portrait-drag      2   manual release fb80-portrait-drag.ps1
+# Feedback #164: a folder opened from a fence on the monitor that is not the primary one opens its window on the fence's monitor (a double-click, Enter, the menu's Open, again after the window was closed on the primary monitor, a folder fence's 在资源管理器中打开文件夹), as Windows' own desktop icon there does (two virtual monitors on a console box: see the file).
+open-monitor       1   manual release fb164-open-monitor.ps1
 # Feedback #207, #203: a new file after a right-click on the second monitor's desktop while 「桌面」 is a fence (arranged like the desktop it stays loose there: loose-areas below); icons dragged between a fence and 「桌面」, recorded (two monitors in a Hyper-V guest, or a console box with --var Console=1: see the file).
 monitors-1122      3   manual release issues1122-monitors.ps1
 # Feedback #283, #285: the loose icons of 像桌面一样排列 on the other monitors. Each other monitor has a loose area of its own, a fence 「桌面 2」 arranged like the desktop there: an icon let go on its empty desktop stays in that cell, the desktop menu's 新建 and 粘贴 there stand under the click, icons moved by hand, selected with a rectangle (also one over icons of both monitors: Ctrl+C, Delete, Ctrl+Z), dragged back and into a fence, several at once, a file of a folder fence, Ctrl+Z, the area emptied and used again, 像桌面一样排列 and 自由摆放 off and on, the double-click that hides, Win+D, Peek, a restart, sorting, a second area on one monitor, Windows' own icons shown, a scale change, the monitor unplugged and back, the area's fence deleted, the title in Chinese. Manual: a box whose user is on the console session with two virtual monitors (the steps file's head; --var Place=left or above for the second monitor's other places). 0.5.5 fails the first three.
@@ -495,10 +749,13 @@ undo-page          2   ec2    debug   undo-notices.ps1               --var Part=
 dialog-jump-dopus  2   manual release dialog-jump-dopus.ps1
 # 对话框跳转 in old-style Open / Save dialogs without an address bar (#263, feedback #227; tools/old-dialog shows them) beside the modern dialog: back from Explorer, Ctrl+G, a folder fence, a search result, the offer card; the typed file name stays, nothing is opened or saved.
 dialog-jump-old    4   ec2    release dialog-jump-old.ps1            --extra @shellext
+# 对话框跳转 in the file dialog Autodesk's programs draw themselves (GitHub #263: "Select File" of AutoCAD, AutoCAD LT and DWG TrueView; Explorer's file list between controls of their own, the file name box is the edit of combo box 13006): back from Explorer, a typed file name that stays, Ctrl+G, a press on a folder fence; nothing is opened. Then the save kind of that dialog (plot to a PDF file), which writes the file when a folder is typed and OK pressed: left alone, nothing is written (its four checks marked (new) fail on the first fix, 4c5f051f, which wrote the plot). Manual: DWG TrueView has to be installed on the box first (the file's header). On 0.5.6 six of its twenty checks fail.
+dialog-jump-autodesk 2 manual release dialog-jump-autodesk.ps1
 # A snapshot restore and an import put a fence with auto height back where they have it.
 restore-autoheight 1   ec2    release restore-auto-height.ps1
 # Issues round 2026-11-20: a Peek drop into an Explorer name clash, new icons under a desktop right-click, 自定义… by mouse.
 i1120-peek-drop    2   ec2    release issues1120-peek.ps1           --var Part=AB
+i1120-drop-box     1   ec2    release issues1120-peek.ps1           --var Part=A --var PeekBox=1
 i1120-peek-key     1   ec2    debug   issues1120-peek.ps1           --var Part=C
 # GitHub #241: processor time at rest and with a moving pointer; the busy line in the log; the reporter layout at 200 % (manual: needs a 200 % session, WINTEST_SCALE=200).
 cpu-rest           2   ec2    release 241-cpu.ps1
@@ -506,6 +763,9 @@ busy-line          3   ec2    release 241-busy-line.ps1
 busy-line-low      3   ec2    release 241-busy-line.ps1              --var Part=low
 shell-notices      4   ec2    release 270-shell-notices.ps1
 paste-missing-file 2   ec2    release 270-paste-missing-file.ps1
+# A paste of a file of a server that does not answer: the fences go on, a second Ctrl+V is no second paste, a notice says that it failed (22 s without an answer of any fence up to 0.5.6). paste-share: the same with a share on the box and one on another computer that goes silent (the steps' header).
+paste-dead-share   1   ec2    release paste-share.ps1
+paste-share        10  manual release paste-share.ps1                --var Part=DLSFG
 cpu-layout         2   manual release 241-cpu-layout.ps1
 # GitHub #251: processor time per thread in the reporter layout (manual: a measurement to compare a Server 2022 box, --var Part=left, with Server 2025; --var Part=pointer: a resting pointer that keeps reporting).
 cpu-threads        9   manual release 251-cpu-threads.ps1
@@ -513,12 +773,21 @@ cpu-threads        9   manual release 251-cpu-threads.ps1
 zoom-ZTF           2   ec2    release pr245-zoom.ps1                --var Part=ZTF
 zoom-R             2   ec2    release pr245-zoom.ps1                --var Part=R
 zoom-GP            3   ec2    release pr245-zoom.ps1                --var Part=GP
+# GitHub #325: a press of the middle button anywhere in a fence that shows icons zooms it, also on an icon (not opened), on the title row and on empty space, and a second press puts it back; nothing with 双击空白处放大栅栏 off, in a rolled fence, a tool fence, during a Peek; a web plugin's page keeps the button (on 0.5.6 the button does nothing in a fence).
+zoom-M             2   ec2    release pr245-zoom.ps1                --var Part=M
 # GitHub #269: fully transparent empty fences hide the idle invitation in every layout.
 empty-fence-hint   1   ec2    release empty-fence-hint.ps1
+# GitHub #298 (feedback #304): the rolled-up row of a fully transparent fence is transparent too: the title on the wallpaper at rest, the glass under the pointer (also with 鼠标移入时保持透明), another opacity as before, a roll by a double-click with the pointer on the row (five checks fail on 0.5.6).
+rolled-clear       1   ec2    release gh298-rolled-clear.ps1
+# Feedback #327: 全透明 picked in the fence options is see-through at once: the ring of the fence Settings edits no longer holds its plate; a fence selected on the desktop still shows it (two checks fail on 0.5.5 and 0.5.6).
+options-clear      1   ec2    release fb327-options-clear.ps1
 # Plugins in the Store edition: a test-signed package and the portable exe in one Hyper-V guest (manual: see the header of tests/msix-plugins.ps1).
 msix-plugins       6   manual debug   msix-plugins.ps1
 # The same steps on any EC2 box: the build's files as a loose package under the Store's identity (developer mode by run.sh --devmode, the startup task taken out of the manifest, so nothing starts at sign-in). Since 0.5.6 the packaged program's configuration, plugins and plugin data are in the real %APPDATA%\PecoFence. Manual: from the repository's root, for --extra.
 msix-plugins-loose 4   manual debug   msix-plugins.ps1               --extra packaging/msix --devmode --var Loose=1
+# The Store edition installed on another drive and a shortcut to a program under that drive's Users\<name>\AppData, which no process of the package sees (GitHub #244): its icon (read from a copy a process outside the package makes), its open, its 属性 and three entries of its menu (run by Explorer's own process), beside the same program outside that folder. Manual: the rig first, once, as Administrator (assets/store-drive-rig.ps1: a D: partition, makeappx and signtool, a Store package's layout without its startup task, a test certificate); the steps pack and install the build under test and remove the package at the end. --var Admin=1 adds 以管理员身份运行 (uac.sh admin-on before, admin-off after). A fourth shortcut points to a program there that is really gone: Explorer's box comes and PecoFence goes on answering while it is up. On 0.5.6 eight of its twenty-two checks fail, nine of the twenty-four with Admin=1.
+store-other-drive  3   manual release store-other-drive.ps1
+store-other-drive-admin 3 manual release store-other-drive.ps1         --var Admin=1
 # Plugin interface 3 and PecoFence 0.5.0: the feed of assets/index3-feed (index.json with stand-ins, index-3.json); this build reads index-3.json, takes pf-keep down and updates pf-big with its 2 MB file; with index.json only it updates nothing from a stand-in. index3-old runs it with 0.5.0 (manual: --bin of the 0.5.0 release).
 plugin-index3      2   ec2    release plugin-index3.ps1             --var Part=new
 index3-fallback    2   ec2    release plugin-index3.ps1             --var Part=fallback
@@ -531,8 +800,8 @@ index3-old         2   manual release plugin-index3.ps1             --var Part=o
 # Round 2026-11-27: the wheel over a note that is a plugin's (feedback #233) and over one without a plugin, in every state; the Peek's shortcuts for a clicked file under every way of opening it (feedback #240); a key right after Delete (Windows' hidden progress window took it, Esc ended PecoFence).
 fb-note-wheel      1   ec2    release fb-note-wheel.ps1
 fb-note-wheel-old  1   ec2    release fb-note-wheel.ps1              --var Kind=builtin
-fb-peek-keys-A     3   ec2    release fb-peek-keys.ps1               --var Part=h,ht,d
-fb-peek-keys-B     2   ec2    release fb-peek-keys.ps1               --var Part=dt,da
+fb-peek-keys-A     3   ec2    release fb-peek-keys.ps1               --var Part=h,ht,s
+fb-peek-keys-B     3   ec2    release fb-peek-keys.ps1               --var Part=d,dt,da
 fb-peek-keys-ime   1   ec2    release fb-peek-keys-ime.ps1
 delete-then-key    1   ec2    release delete-then-key.ps1
 # Round 2026-11-27. The rectangle drawn on the desktop: its wash and its border in every frame of a drag in four directions (feedback #216).
@@ -546,6 +815,12 @@ stress-marquee-D   4   ec2    release stress-marquee.ps1             --var Part=
 sort-chevron       2   ec2    release fb217-sort-chevron.ps1
 # List and details views: a click and a drag on the icon, the name, another column's text and the empty parts of a row (feedback #218).
 row-blank          2   ec2    release fb218-row-blank.ps1
+# Feedback #279 point 1, #291: in the icons view a drag that begins on the empty part of an icon's cell (beside the icon, beside or under the name's own text, above the icon) draws a selection rectangle, and a drag from the icon and from the name drags the file; a click selects the icon at each of the six places. What counts as the icon is the icon with 4 DIPs around it and the name's own text. Four drags and the log line fail on a build without the change, where every drag dragged the file.
+cell-blank-drag    2   ec2    release fb291-cell-blank-drag.ps1
+# The same at 150 % (a session of 2400x1350).
+cell-blank-drag-150 3  resize release free-placement.ps1             --part C --steps fb291-cell-blank-drag.ps1 --var Scale=150
+# The same with the fence's 图标间距 at its largest (32, a cell of 112 x 120 DIPs): the room beside the icon, 28 DIPs at each side, begins a rectangle too.
+cell-blank-drag-wide 2 ec2    release fb291-cell-blank-drag.ps1      --var Spacing=32
 # GitHub #318: two presses on a folder in a fence, 250 and 700 ms apart and 0, 3 and 8 px apart, on the name, the icon and the blank part of a row (the name and the icon of a cell), unselected and selected before. Within the double-click time the folder opens up to the distance at which a drag begins (Windows itself reports a double-click only within 4 x 4 px, so 0.5.5 opened the name box or did nothing at 3 px); farther away nothing happens and no name box opens; after the double-click time the second click on the name opens the name box.
 dblclick-list      3   ec2    release gh318-double-click.ps1         --var Want=1 --var View=list --var Gaps=250,700 --var Offs=0,3,8
 dblclick-icons     2   ec2    release gh318-double-click.ps1         --var Want=1 --var View=icons --var Gaps=250,700 --var Offs=0,3,8
@@ -572,6 +847,14 @@ fileop-key-away    2   ec2    release fileop-then-key.ps1            --var Op=aw
 usage-blend        1   ec2    release usage-blend.ps1
 # 主题风格 (usage statistics, feedback #234): the four ready-made themes are cards and one click applies each; the list of theme files under 「用主题文件自己做一个」, the starter file, the old example files; 纯色 covers a busy wallpaper in light and dark mode.
 theme-cards        2   ec2    debug   theme-cards.ps1                --extra ui/themes
+# GitHub #310: 栅栏圆角 is 8 px by default, and a size gives every fence such corners, 0 square ones (the corner pixels of an open fence, a
+# fence with tabs and a rolled fence over a black wallpaper) in both styles and colour modes, over a
+# theme file's radius, on a zoomed fence and after a restart; 跟随主题 is the look as before. The
+# second line is the same at 150 %.
+fence-corners      2   ec2    release gh310-square-corners.ps1
+fence-corners-150  3   resize release free-placement.ps1             --part C --steps gh310-square-corners.ps1 --var Scale=150
+# The same setting on the Settings page with the real mouse: every row of the list, the slider of 自定义 dragged from 8 to 28 and back, and what the page shows after a restart with 12, 28, 8, 0 and 跟随主题.
+corner-setting     2   ec2    debug   corner-setting.ps1
 # The cards in the corner (round 2026-11-27): the what's-new card after an update, the Store
 # edition's rating card after an item was opened (PECOFENCE_RATING_PROMPT=now) and its row on
 # the 关于 page. cards-old-releases runs real older releases first: --extra <dir> with
@@ -606,6 +889,8 @@ uac-prompt-held    3   uac    release 284-uac-prompt.ps1            --var Held=2
 open-off-ui        4   uac    release open-off-ui.ps1
 # Feedback #296 (0.5.4): an icon opens from a fence as Windows itself opens the file (a kind with one program, with two and no pick, with none, a shortcut), and the log names the kind of file.
 fb296-open-kinds   1   ec2    release fb296-open-with.ps1
+# Feedback #161 (0.2.5, Store edition: Windows' box 「…\OneDrive\桌面\六级词汇.docx 找不到应用程序」) and #363: a kind whose registered program file is gone opens Windows' "Open with" window from a fence as it does from File Explorer (a fence ended in Windows' box "Application not found", with nothing to pick), and an open that ends in a box of Windows says in the log what Windows makes of the file (its security zone, the setting for starting programs from it, the mark of a download, the kind's program).
+open-program-gone  1   ec2    release fb161-program-gone.ps1
 # An icon that is opened stays still (the dip of 0.5.2 to 0.5.4 is gone): by a double-click, Enter, in the list and details views, by Windows' single click.
 st-launch-still    1   ec2    release stress-launch.ps1              --var Part=P
 stress-menus       5   ec2    release stress-menus.ps1
@@ -628,6 +913,7 @@ st-scroll-held     1   ec2    release stress-scroll.ps1              --var Part=
 st-scroll-end      1   ec2    release stress-scroll.ps1              --var Part=E
 st-scroll-bar      1   ec2    release stress-scroll.ps1              --var Part=B
 st-scroll-glide    1   ec2    release stress-scroll.ps1              --var Part=G --var N=150 --var Style=liquidGlass
+st-glide-details   1   ec2    release stress-scroll.ps1              --var Part=G --var N=150 --var Style=liquidGlass --var View=details --var Wall=dark
 st-scroll-name     3   ec2    release stress-scroll.ps1              --var Part=U
 st-scroll-rows     2   ec2    release stress-scroll.ps1              --var Part=R --var Wall=photo
 st-scroll-full     1   ec2    release stress-scroll.ps1              --var Part=F --var Style=liquidGlass
@@ -692,7 +978,7 @@ menu-style-switch  2   ec2    debug   menu-style-switch.ps1
 menu-default       3   ec2    release menu-default.ps1
 # 设置窗口的说明文字: the rows' lines of text are tips of info marks (real pointer and keyboard, 简体中文 and Deutsch, light and dark).
 settings-info-tips 5   ec2    debug   settings-info-tips.ps1
-# 栅栏间距 in Settings (GitHub #269 item 4, PR #289): 1 px and 2 px in the list, a gap that is no preset shows as itself by its size, fences rest 1, 2 and 5 px apart.
+# 栅栏间距 in Settings (GitHub #269 item 4, PR #289; GitHub #310): 1 px and 2 px in the list, a gap that is no preset shows as itself by its size, the last entry 自定义… turns the list into a number box (20 and Enter, Esc, a number over the range and Tab), fences rest 1, 2 and 5 px apart.
 settings-gap       1   ec2    debug   settings-gap.ps1
 # Feedback #252 (with #168, GitHub #187): the wallpaper stayed black after WPS Office opened a file while Windows' icons are hidden (WPS's two 0x052C messages to Progman hide Explorer's wallpaper layer); PecoFence asks Explorer for the layer again. Manual: a Windows Server 2019 or 2022 box with pf on the console session (no RDP), see the steps file's header (parts A, B and W fail on 0.5.3).
 fb252-wallpaper    4   manual release fb252-wps-wallpaper-layer.ps1
@@ -706,7 +992,7 @@ round1201-meeting  2   ec2    release round1201-meeting.ps1
 round1201-meeting-share 3 manual release round1201-meeting.ps1          --var Part=S
 # Feedback #290: a program installed again with another icon (stand-ins built in the steps: the program file replaced, its shortcut written again, uninstalled and installed, an .ico the shortcut names replaced, a program on the desktop itself) shows the new icon in the fence when the shortcut is written and, at the latest, when Windows' desktop shows it after the installer's SHCNE_ASSOCCHANGED; the icon of a program that was not replaced is not read again (on e91a7171 the old icons stay until PecoFence is started again).
 new-icon           1   ec2    release fb290-new-icon.ps1
-# Feedback #270: a window of another program inside Explorer's desktop window, above the icon view, takes the right-click on the empty desktop (no Windows menu) while a left press still counts as the bare desktop; the log names that window once per class (the three log checks fail on 0.5.4).
+# Feedback #270: a window of another program inside Explorer's desktop window, above the icon view, takes the right-click on the empty desktop (no Windows menu) while a left press still counts as the bare desktop; the log names that window once per class (the three log checks fail on 0.5.4). A stand-in that takes no message: the line says answers=false (its two checks fail on the build before this change).
 fb270-foreign-win  1   ec2    release fb270-foreign-desktop-window.ps1
 # GitHub #301: started without APPDATA in its environment, PecoFence reads and saves %APPDATA%\PecoFence (the folder Windows names) and leaves nothing in the temporary folder (on 0.5.5 the configuration went to %TEMP%\PecoFence); part L the same without LOCALAPPDATA for the log, the icon marker and the settings window's browser profile. Part N (debug build): Windows names no folder either: default fences, a notice, one ERROR line, nothing saved, the saved configuration untouched.
 gh301-no-appdata   2   ec2    release gh301-no-appdata.ps1           --var Part=AL
@@ -735,8 +1021,18 @@ config-one-place-cards-2  5   manual release config-one-place.ps1           --va
 start-menu-press   2   ec2    release start-menu-press.ps1
 # Round 2026-12-07: a Peek opened with a key (its shortcut, Ctrl twice) while the Start menu, Search, the notification center or Quick settings is in front: that window closes and the Peek has the keyboard (Esc closes the Peek, typed letters are in the search box); the press with nothing clicked on a box just signed in, Notepad in front as the control, the shortcut's keys held, the tray menu and Settings with the Start menu open (18 of 41 checks fail on the program before). On Windows 11 preview build 26300 the session's first Start menu keeps the keyboard after it has closed: the case checks that state (the Start menu closed, the shortcut closes the Peek, a click on a fence gives it the keyboard) and runs once more.
 peek-shell-front   3   ec2    release peek-shell-front.ps1
+# 打开速览时显示搜索框 (linux.do 3135080): a configuration without the setting has it on; off, the box comes with the first letter; on, a Peek by the shortcut and by the command line opens with the empty box, which has the keyboard; Esc, the shortcut again and a click beside end it. While nothing is typed the arrows and Tab go into the fences (also in the empty box of double Ctrl) and the box stays; a letter goes into it; pinyin is composed in it from the first letter.
+peek-search-shown  2   ec2    release peek-search-shown.ps1
+# Where that box stands on crowded desktops: a fence in the upper middle, a row along the top and two fences under it, fences over the whole screen, loose icons of 「桌面」 up to the middle; at 100 %, at 150 % (1920 x 1080) and on 1366 x 768. It covers nothing wherever the steps find room for it themselves; on a full screen it stands in the upper middle.
+peek-box-place     3   ec2    release peek-box-place.ps1
+peek-box-place-150 4   resize release free-placement.ps1             --part NURFL --steps peek-box-place.ps1 --var Size=1920x1080@150
+peek-box-place-768 4   resize release free-placement.ps1             --part NURFL --steps peek-box-place.ps1 --var Size=1366x768
+# The same on a second monitor of another scale. Manual: two monitors on a console session (the steps file's head).
+peek-box-mon2      1   manual release peek-box-mon2.ps1
 # Feedback #306: another program that answers Ctrl twice as well (Listary 6.3, its launcher's default hot key). Its window takes the foreground about 30 ms after the Peek began: the Peek ends, as in 0.5.5, and is never left on under that window; a request for the foreground that Windows refuses leaves the Peek its keyboard; the shareable log names the window (a WPF class has ';'). Manual: Listary must be installed on the box (the file's header).
 peek-listary       2   manual release peek-listary.ps1
+# GitHub #323: with 双击桌面空白处隐藏或显示栅栏 off, a double-click on the bare desktop goes on to Windows' hidden icon view, where other programs listen for it (Listary's menu: 0 of 3 on 0.5.6, with the view hidden by Windows' own switch too). The file under a hidden icon of Windows is not opened, the view does not keep the mouse; with the switch on the fences hide and nothing is handed on; with Windows' icons shown Explorer gets the double-click itself. Manual: Listary must be installed on the box.
+gh323-desktop-dblclick 2 manual release gh323-desktop-double-click.ps1
 # Real programs' extensions (the lead's word of 2026-12-06: part of every release test). A box of its own with twelve real programs (assets/real-programs/installers.txt; tests/real-programs.sh <box> install puts them there in six minutes and removes them again). real-programs: the menus of nine kinds of icon row by row with every submenu, one entry of each program run once, the pages of 属性, and no module of theirs in pecofence.exe; run it with the last release as --bin too and compare the two runs with real-programs-compare.py (2026-12-06, 0.5.6's candidate against the build before the shell helper: 95 menus, 1,055 rows, no difference). real-programs-ops: one operation at a time, which of them brings another program's code into pecofence.exe (today: a copy, move or delete of a folder and Peek's search rows; any other fails the line). Manual: the installs need an administrator.
 real-programs      8   manual release real-programs.ps1
 real-programs-ops  8   manual release real-programs-ops.ps1
@@ -755,6 +1051,11 @@ text-font-other    1   ec2    debug   text-font-held.ps1             --var Part=
 start-stages       6   ec2    release start-stages.ps1
 # A start by the Store edition's sign-in task comes before the shell (the task runs 0.3 to 0.8 s after the sign-in): with --autostart the start waits for Explorer's desktop with no window of its own, however long, and the fences, the tray icon, the wallpaper and the hidden Windows icons come one to two seconds after it; no message box, one process. In a running session the steps let Explorer leave, start the build with --autostart and start Explorer again after 8 s and after 70 s: no task, no sign-in, no package. The code before fails 10 of the 24 checks (four fences on a bare screen 0.8 s after the start, 18 and 48 lines of a start without the desktop, the hide of the Windows icons given up with Explorer away for 70 s). A hide of the Windows icons that was sent and only missed its own two short waits (100 ms for Explorer's answer, 30 ms for its marker file) right after Explorer's start is no failure: the log says "hide is on its way" and the icons are hidden a moment later; the warning "desktop icons not hidden yet" is written only when the hide could not be sent, and counts as a sign.
 start-before-shell 3   ec2    release start-before-shell.ps1
+# A second start while PecoFence runs: without an argument it opens the running copy's settings window (not in that copy's first 30 s), with --open-settings alone at once, with any other argument nothing; a first start with --open-settings opens the settings window. The Store edition's second Start menu entry (PecoFence Settings = pecofence.exe --open-settings) as a loose package without its startup task (manual: it registers a package; run.sh --devmode --extra packaging/msix).
+second-start-settings 2 ec2  release second-start-settings.ps1
+store-second-entry 3   manual release store-second-entry.ps1         --extra packaging/msix --devmode
+# 「新建栅栏」 in Windows' desktop menu, the Store edition (feedback #359): the package's own command, a loose package without its startup task. The row on the desktop (Windows 11's menu, the classic one, Shift+F10), none in folder windows, in another program's file dialog, with the switch off and while PecoFence does not run; the language, a forced end, the uninstall. Before Windows 11 22H2: no row and no switch in Settings (manual: it registers a package).
+store-desktop-menu 4   manual release store-desktop-menu.ps1         --extra packaging/msix --devmode
 # The name under an icon is the one Explorer shows, for 24 odd kinds of item however they arrive (there at a first start, alone, with 23 others, by a rename; on the desktop and in a folder fence), with Explorer's hide-extensions setting on and off: 386 names with the share, which an Administrator makes before the job (New-SmbShare -Name pfnb; without it the share's rows are left out). On the build before the desktop's listing left the UI thread 9 names differ, all ending in dots.
 names-shown        7   ec2    release names-shown.ps1
 # A folder fence on the root of a share takes a change at once (round 2026-12-07: 50 to 56 s on 0.5.5, since the folder of a changed file, \\server\share\, was never the fence's \\server\share; Explorer 1.1 to 1.6 s): one new file, a rename, a delete and 24 new files within 3 s each, beside a fence on a subfolder and an Explorer window. Manual: an Administrator makes the share \\localhost\pfnb before the job (the command is at the head of share-fence.ps1). share-fence-slow: every listing of the share takes 3 s longer; the icon comes that much later and the fences answer meanwhile.
@@ -764,8 +1065,10 @@ share-fence-slow   1   manual debug   share-fence.ps1                --var Part=
 settings-close-early 3 ec2    release settings-close-early.ps1
 # 59 real clicks of 40 ms on the close box right after Settings appeared, the pointer still afterwards (round 2026-12-07: the rest of the 0.5.5 stall, 3 of 354 clicks of a pointer that arrives 10 ms before the press).
 settings-close-click 3 ec2    release settings-close-click.ps1
-# A browser process that gives no answer (round 2026-12-07): every msedgewebview2.exe suspended for 20 s while Settings is set up, closed, minimized, a fence's menu is asked for, the page is clicked, the smart fence editor is set up and closed, a web plugin fence is set up and deleted, and at a quit: the fences answer again within 6.5 s, the page comes again, the quit takes under 1.5 s; suspended for 3 s: nothing is ended.
-browser-silent     7   ec2    release browser-silent.ps1
+# A browser process that gives no answer (round 2026-12-07): every msedgewebview2.exe suspended for 20 s while Settings is set up, closed, minimized, a fence's menu is asked for, the page is clicked, the smart fence editor is set up and closed, a web plugin fence is set up and deleted, and at a quit: the fences answer again within 6.5 s, the page comes again, the quit takes under 1.5 s; suspended for 3 s: nothing is ended; suspended for 6 s while Settings is set up and the browser's window is not inside it yet: nothing is ended and the page comes (3 checks failed on 0.5.6; a round that finds the UI thread waiting or the window inside already passes with the browser ended).
+browser-silent     8   ec2    release browser-silent.ps1
+# Settings or the smart fence editor closed or minimized while every browser process is suspended for 3 s, and what comes next: a right-click on an icon has its menu within a second, opened again the page has the keyboard, the editor's cancel button waits for nothing, the next close tells the page to finish an edit, a browser that is ended is not started again for a closed window, and PecoFence ends in 0.2 s while an open waits in a box of Windows. The build before (404d36951) fails 9 checks.
+browser-silent-next 3  ec2    release browser-silent-next.ps1
 # Settings closed while its page loads, opened again at once and its close box clicked (round 2026-12-07, a Hyper-V guest whose browser started slowly: 1 of 59 clicks of settings-close-click): the click did nothing, the window stayed until it was closed once more (10 of 10 before the fix).
 settings-close-reopen 2 ec2   release settings-close-reopen.ps1
 # Round 2026-12-07, Hyper-V guests only (hyperv/run-hyperv.sh; the command is in each file's header). A real end of the session with Windows' icons hidden by PecoFence: sign-out, restart, sign-out while Explorer takes in 1,500 new files; the icons are back after signing in again.
@@ -795,3 +1098,78 @@ text-keys          1   ec2    release text-keys.ps1
 drag-tab           1   ec2    release drag-tab.ps1
 # Round 2026-12-08: a starter that gives PecoFence a pipe for stderr and does not read it (a launcher, a script). Every log line was also written there by the thread that logged it, and the start stopped after the first 4 KB of lines; now nothing goes to stderr while there is a log file.
 stderr-unread      1   ec2    release stderr-unread.ps1
+# GitHub #324: a corner card (the update card, what is new, a tip) and the offer after a rectangle are drawn on the colour mode's opaque ground with the theme's text colours; the ready-made midnight of 0.5.6 had white text and left that ground alone, so in light mode the card was white on white (1.18 : 1; midnight has its own dark ground since pull request #337). The what's-new card in six looks and both modes, and the update card with its two buttons in midnight and light mode: and the offer's plain button: the text has 4.5 : 1 or more against its ground (three checks fail on the released 0.5.6).
+card-ink           4   ec2    release fb324-card-ink.ps1             --var Part=WUO
+# GitHub #330: a download onto the desktop is filed by the rules when it is done. The steps make the files of a download in the order Chrome, Edge, Yandex Browser and Firefox made them on a test box (a .tmp, the name of the download in flight, the final name; Firefox: a .part beside the empty file of the final name), then rename files that are no download (one put into a fence by hand and one renamed in PecoFence keep their fence), then the renames to another extension that another program makes (a file the rules filed, a download under a temporary name PecoFence does not know, a .tmp renamed after 70 s: each goes to the fence the rule for the new name names; on 0.5.6 they stayed). On 0.5.6 Yandex Browser's "Unconfirmed 82135.~" stood in 「桌面」 and the finished file stayed there.
+download-rename    4   ec2    release gh330-download-rename.ps1
+# The rule condition 「从网上下载的文件」; the second line runs the last release (--bin with its folder).
+web-downloads      1   ec2    release web-downloads.ps1
+web-downloads-old  1   manual release web-downloads.ps1              --var Part=O
+# GitHub #185: the icon of a file in a cloud folder carries File Explorer's mark (a cloud: only online, a green tick: on this PC, a white tick on green: always kept). Two cloud folders made through Windows' Cloud Files API without an account, one shown as a folder fence and pf's Desktop itself: what each of seven files carries (item list's cloud), the pixels of the marks, a smart fence over the folder, attrib +P and -P, a file the cloud folder takes later, a file that is only online brought here by a double-click in the fence; pictures of the three views and three icon sizes.
+cloud-marks        2   ec2    release gh185-cloud-marks.ps1
+# GitHub #310: 允许栅栏重叠 (snapping.allowOverlap, off by default). Off: a fence let go on another moves to free room. On: it stays and is in front; a press, a right press and Tab bring a fence up; a restart keeps places and order; a merge needs a title row in sight; a hover-open still slides the fence below away and an open fence pushes none; 自动高度 stops above the fence below; an edge dragged by hand goes past a neighbour; Win+D, the Peek and a restored snapshot keep the stack. Off again: the fences part, and Ctrl+Z puts back the ones moved for good. On once more: a restart of Explorer keeps the order and the places.
+allow-overlap      3   ec2    release gh310-allow-overlap.ps1
+# The same at 150 % (a session of 2400x1350): every place and length of the steps times 1.5.
+allow-overlap-150  4   resize release free-placement.ps1             --part A --steps gh310-allow-overlap.ps1 --var Scale=150
+# The merge target under a fence opened over another one, with the switch off (0.5.6 fails it: the dropped fence became a tab of the covered fence).
+allow-overlap-merge 1  ec2    release gh310-allow-overlap.ps1        --var Part=M
+# The fence picked in Settings › 栅栏 comes in front: the way to reach a fence that lies wholly under another.
+allow-overlap-page 1   ec2    debug   gh310-allow-overlap.ps1        --var Part=P
+# GitHub #310 item 5: the view button of a fence's title row (a small button beside the roll arrow, shown while the pointer is over the fence, that switches the fence between icons and a list; its place is kept in every fence of icons, so that nothing moves when it comes). The pointer brings it, a click makes the list and the next one icons, a double-click counts once, 详细信息 goes to icons; a long name, tabs that fill the row and a name aligned at the right or centred end before it; it changes the tab that shows; none in a fence one icon wide, in a rolled-up fence, in a note (also as a tab: no tab moves), with 隐藏数量和箭头; a locked fence has it before its lock and a press that becomes a drag moves the fence; tabs in a left column have it beside the column's arrow; a folder fence and a title row at the bottom have it; a rolled-up fence that a click or a double-click on its title opens with the pointer where the button stands has it once the pointer has moved, so the next click there is the title's and rolls the fence up.
+view-button        4   ec2    release view-button.ps1
+view-button-150    5   resize release free-placement.ps1             --part ABCDEFGHKLP --steps view-button.ps1 --var Scale=150
+# The same in the dark Liquid Glass look, with one more check: the button's lens goes once drawing has rested (a fence at rest kept it until its next frames).
+view-button-glass  4   ec2    release view-button.ps1                --var Style=liquidGlass --var Dark=1 --var Wall=dark
+# Feedback #378: three rolled fences with 向上展开 in a column on the taskbar. Each opens upward in full (the command line, the pointer resting on its row, a click on its arrow) and the fences above it go up out of its way, none past the work area; the middle one opens where the open lowest one holds it; a fence without the option opens downward over a rolled one with it; all are back at the roll-up and the saved places are the same. 10 of the 25 checks fail on 0.5.6 (the lowest opened 2 px).
+upward-column      2   ec2    release fb378-upward-column.ps1
+# The same at 125 % (a session of 2000x1125): every place and length of the steps times 1.25.
+upward-column-125  3   resize release free-placement.ps1             --part A --steps fb378-upward-column.ps1 --var Scale=125
+# The owner's decision of 2026-12-21 (feedback #286, #297): the title row of a fence with 向上展开 stays at the bottom. A rolled fence on the taskbar is opened by the pointer and rolls back (frames of both: the title is in its row in every one), a click on its arrow and a second one in place, a double click and a drag on the row at the bottom, no room above (row at the top), the switch on an open fence both ways and over a restart, 悬停显示, tabs, a tab dragged out, auto height, and the opening with the pictures of its first eight steps left out. 24 of its 37 checks are marked (new): they fail on 0.5.6.
+title-bottom       3   ec2    release title-bottom.ps1
+title-bottom-150   4   resize release free-placement.ps1             --part A --steps title-bottom.ps1 --var Scale=150
+# 展开动画快慢 (feedback #280): at 快 (the default) and 普通 a fence opens in 167 and 333 ms and rolls up in half of that, at 瞬间 in one step, timed in the app's log: under the pointer, by a click on the title and on the arrow, by the command line, with tabs and with 向上展开; the wait before a hover opens it stays the same; the fence below keeps its gap on the way, at 瞬间 it is at its place at once and no picture is on the way; with Windows' animation effects off it is open at once.
+roll-speed         3   ec2    release roll-speed.ps1
+roll-speed-150     4   resize release free-placement.ps1             --part DTNIO --steps roll-speed.ps1 --var Scale=150
+# What changes together is on screen in one picture, read from the pictures Windows really showed, while every change is made to begin right before a refresh: a fence that opens in one step and the fence it pushes, the same with a row as wide as its title, a fence whose title row stays at the bottom, and a title-wide row at the right of the screen.
+one-picture        4   ec2    release one-picture.ps1
+# Feedback #377: 为空时自动隐藏 on a group of tabs. The group's window goes while every tab is empty and has the option and is back where it stood, with every tab, with the first icon; a tab without the option keeps it; a fence of its own as before. 3 of the 17 checks fail on 0.5.6.
+empty-tab-group    1   ec2    release fb377-empty-tab-group.ps1
+# Feedback #384: the Store edition and a program that asks for administrator rights together with uiAccess (Lenovo Legion Toolkit 2.36 and later), which Windows refuses to a process with a package identity: its box "The request is not supported". Three signed test programs (both, administrator rights only, uiAccess only) are opened from a fence of the build under test, run as a Store package; the one that asks for both is opened by Explorer's own process, and 以管理员身份运行 of the two with uiAccess goes the same way. Manual: the Store rig first (assets/store-drive-rig.ps1), and pf an administrator whom UAC does not ask (uac.sh admin-on). 6 of the 17 checks fail on 0.5.6.
+store-admin-uiaccess 2 manual release fb384-store-admin-uiaccess.ps1
+# The same with UAC asking (uac.sh approval-on, and "uac.sh answer <box> alt+y 900" on the dev box): every prompt comes to the front and gets its Yes (a prompt that waits in the taskbar gets no key, and its program does not start).
+store-admin-uiaccess-ask 3 manual release fb384-store-admin-uiaccess.ps1 --var Ask=1
+# Tool and plugin fences as tabs (0.5.7; feedback #331, #247): a note, a clock, a script fence and a light plugin merged with fences of icons by a drag (a tool onto icons, icons onto a tool, a tool onto a tool) and by the command line; each tab by a click, Ctrl+Tab and the wheel; what a hidden light plugin is told, also the text colour that changed meanwhile; typing in a note that is a tab; a tab torn off and a tool tab deleted, each undone by Ctrl+Z; the tab menu of a tool; 小工具 off and on; drops while a tool is shown; rolled up; 自动高度; a restart; a snapshot; the configuration exported and imported; 向上展开; a folder fence and a smart fence with a note; the tabs in a column on the left. 44 of the 69 checks that run on the build before fail there.
+tool-tabs          8   ec2    release tool-tabs.ps1
+tool-tabs-150      9   resize release free-placement.ps1             --part A --steps tool-tabs.ps1 --var Scale=150
+# Web plugins as tabs: the page of a hidden tab is kept and is the same page when its tab shows again, it is suspended after 30 s, three pages in one window, three tabs clicked quickly, two fences of one plugin, a tab torn off, a tab deleted, 小工具 off and on, a restart, and the memory of two hidden web tabs against the same two fences alone and rolled up.
+tool-tabs-web      10  ec2    debug   tool-tabs.ps1                  --var Run=W
+tool-tabs-web-150  11  resize debug   free-placement.ps1             --part A --steps tool-tabs.ps1 --var Run=W --var Scale=150
+# Manual: the group of tool tabs in the released 0.5.6 and back in this build (--extra <folder with the files of the 0.5.6 portable zip>): 0.5.6 starts with the configuration and logs no error, and the group is whole again afterwards.
+tool-tabs-056      3   manual release tool-tabs.ps1                  --var Run=D
+# Manual: every plugin of the store as a tab (--extra <the folder plugins of PecoFence-plugins>; some of them use the network): each is merged into a fence of icons, five to a window, and each tab shows its plugin by a click and by Ctrl+Tab.
+tool-tabs-store    6   manual release tool-tabs.ps1                  --var Run=S
+# Settings › 栅栏: the fences as a list beside the settings, and several fences edited together (built on the batch editing of pull request #334): a click edits one fence, a check box adds a fence (a tab with its window), the bar, 不同设置, one change for every edited fence and its 撤销 (sizes and places too, a rolled fence with 向上展开), 所有栅栏, fences deleted meanwhile, the keyboard, the drop-down of a narrow window, 30 fences with the filter. On a build before the list the checks from A3 on fail.
+fence-page-batch   6   ec2    debug   fence-page-batch.ps1
+# GitHub #350: the lists of Settings opened with the mouse at their arrow: short and long presses, a hand that moves a little, the window behind another one, the processor busy, the program sending its state meanwhile. Every press leaves the list open (the report's fault was not seen here).
+settings-lists     4   ec2    debug   gh350-drop-down.ps1
+# The same at 150 %.
+fence-page-batch-150 7 resize debug   free-placement.ps1             --part C --steps fence-page-batch.ps1 --var Scale=150
+# 新栅栏也用这些设置 (feedback #286 point 1, #293, #279 point 2): the look and layout of one fence are kept for the fences made later. The row on Settings › 栅栏 over CDP, every way a fence is made, a tab torn off, 默认图标大小, a restart, an export and an import, several fences edited together, 恢复默认. A build before it has no such row (A2 on fail).
+new-fences         4   ec2    debug   fb286-new-fences.ps1
+# The same at 150 % (a session of 2400x1350).
+new-fences-150     5   resize debug   free-placement.ps1             --part A --steps fb286-new-fences.ps1 --var Scale=150
+# The kept settings in the released 0.5.6 and back: run.sh --extra <the files of its portable zip>, debug build.
+new-fences-056     2   manual debug   fb286-new-fences.ps1           --var Part=O
+# GitHub #269 point 5, #310 point 3: 栅栏间距 0.5 px is one screen pixel at every scale: dragged beside, under and to the screen's edge, made with --right-of, after a restart, pushed; a gap of 1 is two pixels at 150 %.
+one-pixel-gap      2   ec2    release gh269-one-pixel-gap.ps1
+one-pixel-gap-150  3   resize release free-placement.ps1             --part A --steps gh269-one-pixel-gap.ps1 --var Scale=150
+# The setting in the released 0.5.6 (run.sh --extra <the files of its portable zip>): it reads the file as a gap of 1, and refuses one with gapPx 0.5.
+one-pixel-gap-056  1   manual release gh269-one-pixel-gap.ps1        --var Part=O
+# Feedback #306 point 1: a file is dragged straight out of the Peek's search list, onto a folder window under the box, another fence and the desktop, from a fence, a folder fence and the whole computer; Esc and a drop on the taskbar; a row opens at the release; the box is away during any drag of a Peek. Needs Everything. A build before it opens the row at the press (A1 on fail).
+search-drag        4   ec2    release fb306-search-drag.ps1
+search-drag-ctrl   4   ec2    release fb306-search-drag.ps1          --var Open=ctrl
+search-drag-box    4   ec2    release fb306-search-drag.ps1          --var PeekBox=1
+search-drag-150    5   resize release free-placement.ps1             --part A --steps fb306-search-drag.ps1 --var Scale=150
+# The mouse goes through the tip beside the pointer (up to 0.5.6 a press on an icon that the tip of its neighbour covered went to the tip and did nothing): click, right-click, double-click, drag, wheel and a finger's tap on an icon under a tip that is on screen and under one that is fading out. The tips of a title, a tab, a docked fence, the icon menu and a Peek let the mouse through too.
+tip-clicks         1   ec2    release tip-clicks.ps1
+tip-clicks-150     3   resize release free-placement.ps1             --part A --steps tip-clicks.ps1 --var Scale=150

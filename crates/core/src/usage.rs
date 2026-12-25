@@ -235,6 +235,8 @@ const REPORTED_SETTINGS: &[&str] = &[
     "menuColor",
     "menuStyle",
     "themeStyle",
+    "fenceCorners",
+    "labelSize",
     "labelColor",
     "titleAlign",
     "tabBar",
@@ -243,6 +245,9 @@ const REPORTED_SETTINGS: &[&str] = &[
     "rollUp.hoverPeek",
     "rollUp.clickToExpand",
     "rollUp.hoverSpeed",
+    "rollUp.rollSpeed",
+    "rollUp.dockWaitMs",
+    "rollUp.dockSlideMs",
     "rollUp.titleOnHover",
     "rollUp.hideInactiveScrollbar",
     "rollUp.pushNeighbors",
@@ -255,6 +260,8 @@ const REPORTED_SETTINGS: &[&str] = &[
     "keepIconsHidden",
     "hideInboxWhenIconsShown",
     "offerNewFence",
+    "desktopMenuNewFence",
+    "keepInDesktopPeek",
     "perDesktopFences",
     "featureTips",
     "undoNotices",
@@ -265,13 +272,16 @@ const REPORTED_SETTINGS: &[&str] = &[
     "liveWallpaper.fps",
     "snapping.enabled",
     "snapping.gapPx",
+    "snapping.onePixelGap",
     "snapping.sizeToCells",
     "snapping.guideLines",
+    "snapping.allowOverlap",
     "zorder",
     "autostart",
     "peek.enabled",
     "peek.dim",
     "peek.doubleCtrl",
+    "peek.showSearch",
     "icons.tintStrength",
     "icons.chameleon",
     "icons.shortcutArrows",
@@ -280,6 +290,7 @@ const REPORTED_SETTINGS: &[&str] = &[
     "tools.dialogJump",
     "tools.allowSystem",
     "tools.everything",
+    "tools.ownEditor",
     "rules.keepUpdated",
     "rules.unmatched",
 ];
@@ -287,6 +298,7 @@ const REPORTED_SETTINGS: &[&str] = &[
 /// `"unset"` (and for `customTheme` the name of a ready-made theme, `"builtin:warm"`).
 const SET_OR_UNSET: &[&str] = &[
     "customTheme",
+    "newFences",
     "font",
     "peek.customHotkey",
     "windowsDesktopHotkey",
@@ -462,6 +474,13 @@ mod tests {
             desktop_path: Some(text.into()),
             ..Settings::default()
         };
+        // 新栅栏也用这些设置 keeps the name of the fence they came from.
+        settings.new_fences = Some(crate::NewFences {
+            from: text.into(),
+            view: Default::default(),
+            appearance: Default::default(),
+            icon_size_before: 48,
+        });
         settings.quick_hide.wallpaper_engine_class_whitelist = vec![text.into()];
         settings.peek.custom_hotkey = Some(text.into());
         settings.icons.tint_rgb = Some([1, 2, 3]);

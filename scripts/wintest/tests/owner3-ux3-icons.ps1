@@ -246,12 +246,19 @@ if ($Part -eq 'E') {
   if ($Rec) { RecStart 'rec-delete' -X 0 -Y 0 -W 960 -H 520 -Fps 30; RecMark '删除一个装着 2 个图标的栅栏'; Start-Sleep -Milliseconds 500 }
   # The bare desktop between the loose icons' first column and the fence, read as often as the
   # screen can be read while the fence is deleted (the command line returns too late for that,
-  # so it runs beside the reads).
+  # so it runs beside the reads). Down to the taskbar: the two icons go back to rows 1 and 3, or
+  # to rows 5 and 7 when Windows had the test's files in its own icon view before PecoFence
+  # started (a start that took over a second), and the way to those passes below y 440.
+  # Every read is held against the desktop as it was before the command line started: the
+  # first read of the burst can come when the icons are already on their way.
+  $before = [Px]::Grab(88, 0, 432, 840)
   Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'fence delete 工作文件' -WindowStyle Hidden | Out-Null
-  [Px]::Burst(88, 0, 432, 440, 1500, 0)
+  [Px]::Burst(88, 0, 432, 840, 1500, 0)
   $n = [Px]::Frames.Count
-  $reads = @(for ($i = 1; $i -lt $n; $i++) { , @([Px]::Times[$i], [Px]::Diff([Px]::Frames[0], [Px]::Frames[$i], 0, 431, 0, 439)) })
-  $crossing = @($reads | Where-Object { $_[1] -ge 0.3 })
+  $reads = @(for ($i = 0; $i -lt $n; $i++) { , @([Px]::Times[$i], [Px]::Diff($before, [Px]::Frames[$i], 0, 431, 0, 839)) })
+  $crossing = @($reads | Where-Object { $_[1] -ge 0.15 })
+  # The desktop before and the last read, kept when they differ: the pictures say what stayed.
+  if ($reads[-1][1] -ge 0.05) { $before.Save("$PfShots\E-before.png"); [Px]::Frames[$n - 1].Save("$PfShots\E-last-read.png") }
   if ($Rec) { RecStop }
   $back = UxWait { (UxCell 'b.fpx') -and (UxCell '图.fpx') } 5
   $glides = @(PfLogAll | Where-Object { $_ -match 'dropped icon glides from where it was let go to its cell' -and $_ -match 'name=(b|图)(\.fpx)? ' })
@@ -261,7 +268,7 @@ if ($Part -eq 'E') {
   Check 'the icons are seen on their way across the desktop between the fence and their places' ($crossing.Count -ge 1) "$($crossing.Count) of $($reads.Count) reads show something there; (ms:mean brightness change) $(($crossing | Select-Object -First 8 | ForEach-Object { '{0}:{1:N2}' -f $_[0], $_[1] }) -join ' ')"
   Start-Sleep -Milliseconds 600
   $way = [W]::RootClassAt(360, 280)
-  Check 'afterwards the desktop between them is bare again' ($way -ne 'PecoFence.Fence' -and $reads[-1][1] -lt 0.1) "window there: $way; last read $('{0:N2}' -f $reads[-1][1])"
+  Check 'afterwards the desktop between them is bare again' ($way -ne 'PecoFence.Fence' -and $reads[-1][1] -lt 0.05) "window there: $way; last read $('{0:N2}' -f $reads[-1][1])"
   UxEnd
 }
 
@@ -311,11 +318,13 @@ if ($Part -eq 'G') {
   if ($Rec) { RecStart 'rec-sort' -X 0 -Y 0 -W 760 -H 620 -Fps 30; RecMark '把「桌面」按名称排序'; Start-Sleep -Milliseconds 400 }
   # The desktop right of the first column, read as often as the screen can be read while the
   # sort runs (the command line returns too late for that, so it runs beside the reads): the
-  # two icons leave their places; on their way they show elsewhere in it.
+  # two icons leave their places; on their way they show elsewhere in it. Every read is held
+  # against the desktop as it was before the command line started.
+  $atRest = [Px]::Grab(88, 0, 640, 620)
   Start-Process "$PfApp\pecofence-cli.exe" -ArgumentList 'fence set inbox sort name' -WindowStyle Hidden | Out-Null
   [Px]::Burst(88, 0, 640, 620, 1500, 0)
   $n = [Px]::Frames.Count
-  $reads = @(for ($i = 1; $i -lt $n; $i++) { , @([Px]::Times[$i], [Px]::Diff([Px]::Frames[0], [Px]::Frames[$i], 0, 639, 0, 619)) })
+  $reads = @(for ($i = 0; $i -lt $n; $i++) { , @([Px]::Times[$i], [Px]::Diff($atRest, [Px]::Frames[$i], 0, 639, 0, 619)) })
   $final = $reads[-1][1]
   $onWay = @($reads | Where-Object { $final -gt 0.05 -and $_[1] -gt 1.2 * $final })
   $changed = @($reads | Where-Object { $_[1] -gt 0.02 }) | Select-Object -First 9

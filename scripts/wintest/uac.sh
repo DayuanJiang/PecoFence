@@ -17,6 +17,12 @@
 #                            it with the prompt already up). For a file uac-end-*.txt consent.exe
 #                            is ended as Administrator: a prompt that waits minimized in the
 #                            taskbar gets no key, and pf may not end it.
+#                            For a file uac-host-*.txt the elevated host in which Windows makes
+#                            the administrator step of a file operation is ended as Administrator
+#                            (DllHost.exe /Processid:{3AD05575-8857-4850-9277-11B85BDB8E09}) and
+#                            the file is removed: the steps wait for that. The host stays alive
+#                            after a step, and while it lives a later step in a Store package
+#                            works where it fails alone (tests/fb380-store-admin.ps1).
 set -uo pipefail
 KIT=$(cd "$(dirname "$0")" && pwd)
 CONF=${WINTEST_CONF:-$HOME/.config/pecofence-wintest}
@@ -46,7 +52,7 @@ case "${1:-}" in
     key=${3:?key}; end=$(( $(date +%s) + ${4:-300} )); seen=
     ip=$(awk -v b="$box" '$1 == b {print $3}' "$CONF/boxes")
     while [ "$(date +%s)" -lt "$end" ]; do
-      now=$("$KIT/box.sh" ssh "$box" 'Get-ChildItem C:\pf\run\uac-wait-*.txt, C:\pf\run\uac-now-*.txt, C:\pf\run\uac-end-*.txt -Name -ErrorAction SilentlyContinue' 2>/dev/null | tr -d '\r' | tr '\n' ' ')
+      now=$("$KIT/box.sh" ssh "$box" 'Get-ChildItem C:\pf\run\uac-wait-*.txt, C:\pf\run\uac-now-*.txt, C:\pf\run\uac-end-*.txt, C:\pf\run\uac-host-*.txt -Name -ErrorAction SilentlyContinue' 2>/dev/null | tr -d '\r' | tr '\n' ' ')
       # A file that is gone is forgotten: the next run's file of that name gets its key too.
       keep=; for f in $seen; do case " $now " in *" $f "*) keep="$keep $f" ;; esac; done; seen=$keep
       for f in $now; do
@@ -56,6 +62,9 @@ case "${1:-}" in
           uac-end-*)
             "$KIT/box.sh" ssh "$box" 'Stop-Process -Name consent -Force -ErrorAction SilentlyContinue' >/dev/null 2>&1
             echo "$f: consent.exe ended"; continue ;;
+          uac-host-*)
+            "$KIT/box.sh" ssh "$box" 'Get-CimInstance Win32_Process | Where-Object { $_.Name -eq "dllhost.exe" -and $_.CommandLine -match "3AD05575-8857-4850-9277-11B85BDB8E09" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }; Remove-Item C:\pf\run\uac-host-*.txt -Force' >/dev/null 2>&1
+            echo "$f: the elevated host of Windows' file operations ended"; continue ;;
           uac-wait-*) sleep 4 ;;
         esac
         # The X display of the box's RDP client, from the client's own environment.

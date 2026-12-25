@@ -25,8 +25,8 @@
     const DBL = [1.25, 1.42], CHEV_CLICK = 7.85;
     const at = t => pathAt(t, PATH);
 
-    // Roll transitions [start, target (1 = rolled), seconds]: up 167 ms, down 333 ms (slowed a
-    // little so the motion reads).
+    // Roll transitions [start, target (1 = rolled), seconds]: at 展开动画快慢 普通 up 167 ms, down
+    // 333 ms (slowed a little so the motion reads; 快, the default, takes half of that).
     const hoverIn = firstWhen(3.2, 4.6, t => inside(at(t), TITLE));
     const hoverOpen = hoverIn + HOVER_DELAY;
     const leave = firstWhen(5.6, 6.9, t => !inside(at(t), F0));
@@ -75,6 +75,9 @@
         const roll = rollAt(t);
         placeFence(r.F, F0.x, F0.y, F0.w, lerp(F0.h, ROLLED_H, roll));
         r.F.body.style.opacity = 1 - roll;
+
+        // no view button from the roll-up until the pointer moves in the fence kept open again
+        r.F.still = t >= DBL[1] && t < 8.6;
 
         // title row: hover pill, rolled count, chevron (always shown while rolled or rolling)
         const hover = spanFade(t, r.titleHover);

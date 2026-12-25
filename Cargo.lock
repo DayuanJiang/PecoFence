@@ -59,6 +59,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
+name = "autocfg"
+version = "1.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
+
+[[package]]
 name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -252,6 +264,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "euclid"
+version = "0.22.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1a05365e3b1c6d1650318537c7460c6923f1abdd272ad6842baa2b509957a06"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "fiat-crypto"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -354,6 +375,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kurbo"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b60dfc32f652b926df6192e55525b16d186c69d47876c3ead4da5cc9f8450e2"
+dependencies = [
+ "arrayvec",
+ "euclid",
+ "polycool",
+ "smallvec",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -393,6 +426,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "num-traits"
+version = "0.2.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
+dependencies = [
+ "autocfg",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -406,7 +448,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "pecofence"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "pecofence-core",
  "pecofence-ipc",
@@ -424,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "pecofence-cli"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "clap",
  "pecofence-core",
@@ -437,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "pecofence-core"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "ed25519-dalek",
  "pinyin",
@@ -449,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "pecofence-ipc"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "base64",
  "pecofence-core",
@@ -460,8 +502,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pecofence-menu"
+version = "0.5.7"
+dependencies = [
+ "windows-core",
+]
+
+[[package]]
 name = "pecofence-platform"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "pecofence-core",
  "pecofence-ipc",
@@ -475,29 +524,34 @@ dependencies = [
 
 [[package]]
 name = "pecofence-plugin-check"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
+ "kurbo",
  "pecofence-core",
  "pecofence-plugin-host",
+ "serde",
  "serde_json",
+ "strsim",
 ]
 
 [[package]]
 name = "pecofence-plugin-host"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "pecofence-core",
  "rquickjs",
  "serde",
  "serde_json",
+ "taffy",
  "tracing",
 ]
 
 [[package]]
 name = "pecofence-render"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "bezier_easing",
+ "kurbo",
  "pecofence-core",
  "pecofence-platform",
  "pecofence-plugin-host",
@@ -513,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "pecofence-shell"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "pecofence-ipc",
  "pecofence-platform",
@@ -523,7 +577,7 @@ dependencies = [
 
 [[package]]
 name = "pecofence-watchdog"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "pecofence-core",
  "pecofence-platform",
@@ -540,6 +594,15 @@ name = "pinyin"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e225f595052d9c46045755be4b8d7950b6d9f3c33e0c0b74ba58f11bbfa8c64b"
+
+[[package]]
+name = "polycool"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50596ddc09eb5ad5f75cacd40209568e66df71baf86e1499a0e99c4cff12a5a6"
+dependencies = [
+ "arrayvec",
+]
 
 [[package]]
 name = "proc-macro2"
@@ -622,6 +685,12 @@ checksum = "cee271d0eeba64f0915b846cb7ae02e16faf3dfdffdca91731101d9d30fe3423"
 dependencies = [
  "cc",
 ]
+
+[[package]]
+name = "rustc-hash"
+version = "2.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
 
 [[package]]
 name = "rustc_version"
@@ -776,6 +845,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
+name = "slotmap"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdd58c3c93c3d278ca835519292445cb4b0d4dc59ccfdf7ceadaab3f8aeb4038"
+dependencies = [
+ "version_check",
+]
+
+[[package]]
 name = "smallvec"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -813,6 +891,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "taffy"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0540afe6467b1fe9ac55f748212d517f3ae349e77c00aaafb3e57095576c2c8b"
+dependencies = [
+ "rustc-hash",
+ "serde",
+ "slotmap",
+ "smallvec",
 ]
 
 [[package]]
@@ -933,6 +1023,12 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
+name = "version_check"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "wasm-bindgen"

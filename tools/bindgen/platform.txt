@@ -294,6 +294,12 @@
 
     // ---- layered windows (shadow window)
     SetLayeredWindowAttributes
+    GetLayeredWindowAttributes
+    GetWindowRgnBox
+    SetWindowRgn
+    CreateRectRgn
+    CombineRgn
+    RGN_OR
     UpdateLayeredWindow
     UpdateWindow
     LWA_ALPHA
@@ -431,6 +437,7 @@
     // ---- CLI named pipe (pecofence-cli IPC)
     CreateNamedPipeW
     ConnectNamedPipe
+    PeekNamedPipe
     DisconnectNamedPipe
     FlushFileBuffers
     PIPE_ACCESS_DUPLEX
@@ -981,6 +988,22 @@
     D2D_RECT_F
     D2D1_ANTIALIAS_MODE_ALIASED
 
+    // ---- the icons of File Explorer's own menu, SVG files of Windows (windows_icons.rs)
+    D2D1CreateFactory
+    D2D1_FACTORY_TYPE_SINGLE_THREADED
+    ID2D1Factory
+    ID2D1DCRenderTarget
+    ID2D1DeviceContext5
+    ID2D1SvgDocument
+    D2D1_RENDER_TARGET_PROPERTIES
+    D2D1_RENDER_TARGET_TYPE_SOFTWARE
+    D2D1_PIXEL_FORMAT
+    D2D1_ALPHA_MODE_PREMULTIPLIED
+    DXGI_FORMAT_B8G8R8A8_UNORM
+    D2D_SIZE_F
+    IStream
+    SHCreateMemStream
+
     // ---- Peek overlay
     VK_SPACE
     GetKeyboardLayout
@@ -1037,6 +1060,31 @@
     INITCOMMONCONTROLSEX
     InitCommonControlsEx
     ICC_BAR_CLASSES
+    // ---- Windows' date and time picker (datepick.rs)
+    ICC_DATE_CLASSES
+    DATETIMEPICK_CLASSW
+    DTS_UPDOWN
+    DTS_SHOWNONE
+    DTS_TIMEFORMAT
+    DTS_SHORTDATECENTURYFORMAT
+    DTM_GETSYSTEMTIME
+    DTM_SETSYSTEMTIME
+    DTM_SETRANGE
+    DTM_SETFORMATW
+    DTM_GETMONTHCAL
+    DTN_DATETIMECHANGE
+    DTN_DROPDOWN
+    DTN_CLOSEUP
+    GDT_VALID
+    GDT_NONE
+    GDTR_MIN
+    GDTR_MAX
+    NMHDR
+    NM_KILLFOCUS
+    WM_NOTIFY
+    WM_GETFONT
+    GetLocaleInfoEx
+    LOCALE_SSHORTTIME
     SPI_GETMOUSEHOVERTIME
     SPI_GETMOUSEHOVERWIDTH
     SPI_GETMOUSEHOVERHEIGHT
@@ -1092,6 +1140,18 @@
     WM_SETTEXT
     IShellWindows
     ShellWindows
+    IShellFolderViewDual
+    IShellDispatch
+    IShellDispatch2
+    Folder
+    FolderItem
+    FolderItems
+    FolderItems2
+    FolderItems3
+    SWC_DESKTOP
+    SWFO_NEEDDISPATCH
+    SVGIO_BACKGROUND
+    VT_BSTR
     IServiceProvider
     IShellBrowser
     IShellView

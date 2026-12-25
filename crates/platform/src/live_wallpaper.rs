@@ -116,11 +116,20 @@ pub fn capture<T>(
     hwnd: HWND,
     read: impl FnOnce(&[u8], u32, u32) -> T,
 ) -> Result<(RECT, T), &'static str> {
-    windows_core::link!("user32.dll" "system" fn PrintWindow(hwnd: HWND, hdc: HDC, flags: u32) -> windows_core::BOOL);
-    const PW_RENDERFULLCONTENT: u32 = 2;
     if crate::desktop::ex_style(hwnd) & WS_EX_NOREDIRECTIONBITMAP as u32 != 0 {
         return Err(NOT_REDIRECTED);
     }
+    print_window(hwnd, read)
+}
+
+/// [`capture`] without its refusal of a window that has no redirection bitmap: for Explorer's
+/// own desktop window ([`explorer_wallpaper_brightness`]), which PrintWindow does read.
+fn print_window<T>(
+    hwnd: HWND,
+    read: impl FnOnce(&[u8], u32, u32) -> T,
+) -> Result<(RECT, T), &'static str> {
+    windows_core::link!("user32.dll" "system" fn PrintWindow(hwnd: HWND, hdc: HDC, flags: u32) -> windows_core::BOOL);
+    const PW_RENDERFULLCONTENT: u32 = 2;
     let rect = window_rect(hwnd);
     let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
     if w <= 0 || h <= 0 {
@@ -177,6 +186,57 @@ pub fn capture<T>(
         let _ = DeleteDC(dc);
         Ok((rect, pixels.ok_or("PrintWindow failed")?))
     }
+}
+
+/// Mean brightness (0 to 255) of BGRA pixels, from about 4096 of them.
+pub fn mean_brightness(bgra: &[u8]) -> u32 {
+    let every = (bgra.len() / 4 / 4096).max(1);
+    let (mut sum, mut count) = (0u64, 0u64);
+    for px in bgra.as_chunks::<4>().0.iter().step_by(every) {
+        sum += (px[0] as u64 * 29 + px[1] as u64 * 150 + px[2] as u64 * 77) >> 8;
+        count += 1;
+    }
+    (sum / count.max(1)) as u32
+}
+
+/// Whether any of about 4096 of the BGRA pixels has a byte that is not zero: PrintWindow
+/// leaves a picture it did not draw as it was made, all zero, and writes the alpha of one it
+/// drew (a black wallpaper comes back with alpha 255).
+fn drew_something(bgra: &[u8]) -> bool {
+    let every = (bgra.len() / 4 / 4096).max(1);
+    (bgra.as_chunks::<4>().0.iter().step_by(every)).any(|px| px != &[0; 4])
+}
+
+/// [`mean_brightness`] of what Explorer's own desktop window shows, as PrintWindow reads it,
+/// and which window that was. The fences' backdrop is built from the wallpaper's file, so the
+/// two tell whether the fences got the picture the desktop shows (feedback #313: white fences,
+/// and the log could not say whether the desktop was white). The window: Explorer's wallpaper
+/// layer once the icon view has left Progman (Windows 10 and Windows 11 up to 23H2), else the
+/// `WorkerW` inside Progman (Windows 11 24H2 after a program asked for the wallpaper layer),
+/// else Progman with the icons on it. Progman of Windows 11 24H2 has no redirection bitmap, and
+/// on a desktop nobody split it is the only window with the wallpaper: PrintWindow reads it
+/// all the same (13 ms at 1600x900), so it is read without [`capture`]'s refusal, which is
+/// for the windows of wallpaper players. Measured on builds 17763 and 26100, the latter with
+/// the wallpaper layer split off and not. An error says why there are no pixels. Waits like
+/// `capture`: call it off the UI thread.
+pub fn explorer_wallpaper_brightness() -> Result<(u32, &'static str), &'static str> {
+    let progman = shell_window();
+    let inside = next_child(Some(progman), None, Some("WorkerW"));
+    let (hwnd, what) = match crate::desktop::wallpaper_layer() {
+        Some(layer) => (layer, "wallpaper layer"),
+        None if !inside.0.is_null() => (inside, "WorkerW in Progman"),
+        None => (progman, "Progman"),
+    };
+    if hwnd.0.is_null() {
+        return Err("no desktop window");
+    }
+    let (_, (brightness, drawn)) = print_window(hwnd, |bgra, _, _| {
+        (mean_brightness(bgra), drew_something(bgra))
+    })?;
+    if !drawn {
+        return Err("PrintWindow drew nothing");
+    }
+    Ok((brightness, what))
 }
 
 #[cfg(test)]

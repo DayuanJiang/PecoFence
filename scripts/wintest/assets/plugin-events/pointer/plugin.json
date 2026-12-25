@@ -1,0 +1,15 @@
+{
+  "id": "pointer",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": {
+    "en": "Pointer"
+  },
+  "description": {
+    "en": "A test plugin of where a click fell, press and release, and the right-click event (plugin-events.ps1)."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.7",
+  "permissions": {}
+}

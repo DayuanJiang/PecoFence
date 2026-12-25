@@ -151,6 +151,12 @@ New-Item -ItemType Directory -Force "$PfApp\config\plugins\mine", "$PfApp\config
 Set-Content "$PfApp\config\plugins\mine\main.js" 'my plugin'
 Set-Content "$PfApp\config\themes\mine.json" '{ "my": "theme" }'
 Set-Content "$PfApp\my notes.txt" 'mine'
+# Two scripts that keep running (assets/quit-scripts): the old version ends them, one after it
+# removed its file, and only then the new version starts them.
+$qs = "$PfRun\qs"; New-Item -ItemType Directory -Force $qs | Out-Null
+foreach ($n in 'tidy', 'deaf') { Pf fence create --script "C:\pf\kit\assets\quit-scripts\$n.ps1" --title $n --rect "$(if ($n -eq 'tidy') { 40 } else { 360 }),40,300,160" | Out-Null }
+for ($i = 0; $i -lt 60 -and @(Get-ChildItem "$qs\*.pid" -ErrorAction SilentlyContinue).Count -lt 2; $i++) { Start-Sleep -Milliseconds 250 }
+$oldDeaf = "$(Get-Content "$qs\deaf.pid" -ErrorAction SilentlyContinue)"
 Pf settings set autoCheckUpdates true | Out-Null
 $oldDog = @(Get-Process pecofence-watchdog -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
 $card = WaitLine 'update card shown' 25
@@ -188,6 +194,10 @@ $cfg = Get-Content "$PfApp\config\config.json" -Raw
 Check 'the portable configuration, its plugin and theme and the user''s file are as they were' ($st.configPath -like "$PfApp\config\*" -and $cfg -match 'featureTips' -and $cfg -notmatch 'never bring' -and "$(Get-Content "$PfApp\config\plugins\mine\main.js")" -eq 'my plugin' -and "$(Get-Content "$PfApp\config\themes\mine.json")" -eq '{ "my": "theme" }' -and "$(Get-Content "$PfApp\my notes.txt")" -eq 'mine') "config at $($st.configPath), $($cfg.Length) chars"
 $dog = @(Get-Process pecofence-watchdog -ErrorAction SilentlyContinue)
 Check 'the new version runs with the new watchdog, the old one is gone' ($dog.Count -ge 1 -and @($dog | Where-Object { $oldDog -contains $_.Id }).Count -eq 0 -and @($dog | Where-Object { $_.Path -and $_.Path -ne "$PfApp\pecofence-watchdog.exe" }).Count -eq 0) "old: $($oldDog -join ',') now: $(($dog | ForEach-Object { "$($_.Id) $($_.Path)" }) -join ' | ')"
+for ($i = 0; $i -lt 40 -and "$(Get-Content "$qs\deaf.pid")" -eq $oldDeaf; $i++) { Start-Sleep -Milliseconds 250 }
+$steps = (Get-Content "$qs\tidy.log" -ErrorAction SilentlyContinue) -join ' '; $newDeaf = "$(Get-Content "$qs\deaf.pid")"
+Check '(new) the old version''s scripts ended, the one with a file after it removed it, before the new version started them again' ($steps -match '^start \d+ asked removed start \d+$' -and $newDeaf -ne $oldDeaf -and -not (Get-Process -Id $oldDeaf -ErrorAction SilentlyContinue)) "tidy: $steps | deaf: $oldDeaf -> $newDeaf"
+foreach ($n in 'tidy', 'deaf') { Pf fence delete $n | Out-Null }
 $stay = WaitLine 'update: the old version.s files stay until this one is confirmed' 10
 Check 'the old version''s files stay while the new version has not run for its minute' ($stay -and $kept -eq 'this version' -and $keptExe) "$stay | .update-old\README.md: $kept"
 Check 'after that minute they are removed, with the lock file' (Confirmed) "left: $(UpdateFolders) | $(Since 'this version is confirmed')"

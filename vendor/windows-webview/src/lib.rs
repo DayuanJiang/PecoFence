@@ -50,7 +50,7 @@ pub use event::{
 pub use media::{NotificationReceivedArgs, ScreenCaptureStartingArgs};
 pub use options::{EnvironmentOptions, ScrollBarStyle};
 pub use profile::{PreferredColorScheme, Profile};
-pub use protocol::{WebResourceRequest, WebResourceResponse};
+pub use protocol::{LaterResponse, WebResourceRequest, WebResourceResponse};
 #[cfg(feature = "reactor")]
 pub use reactor::{webview, webview_result};
 pub use script::ScriptId;

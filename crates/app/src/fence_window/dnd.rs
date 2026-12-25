@@ -16,9 +16,18 @@ pub(super) struct InternalDrag {
     /// Each item's centre less the press point (screen px): where the icons land when they
     /// are dropped on a 「桌面」 that places them freely (自由摆放).
     pub(super) offsets: Vec<(ItemId, (i32, i32))>,
+    /// Dragged out of a list: an icon goes to the cell under the pointer (`landing`).
+    pub(super) rows: bool,
     /// The drag picture is the icons themselves, each at its own place (`render_drag_image`
     /// answered); false = the shell's stack with the count badge, under the pointer.
     pub(super) in_place: bool,
+}
+
+/// Where an icon dragged onto the desktop lands (screen px, its centre): as far from the pointer
+/// as when the drag began, or, out of a list, at the pointer: the centre of a row is anywhere, half
+/// the width of its fence away.
+pub(super) fn landing(cursor: (i32, i32), by: (i32, i32), rows: bool) -> (i32, i32) {
+    (cursor.0 + if rows { 0 } else { by.0 }, cursor.1 + by.1)
 }
 
 thread_local! {
@@ -139,9 +148,12 @@ fn dropped_paths(data: &IDataObject, internal: bool) -> Vec<PathBuf> {
         .collect()
 }
 
-/// How many of the dragged paths are files and how many folders (for the log).
+/// How many of the dragged paths are files and how many folders (for the log). What is on a
+/// share counts as a file: the share is not asked, it may not answer.
 fn item_kinds(paths: &[PathBuf]) -> (usize, usize) {
-    let folders = paths.iter().filter(|p| p.is_dir()).count();
+    let folders = (paths.iter())
+        .filter(|p| !crate::state::on_share(p) && p.is_dir())
+        .count();
     (paths.len() - folders, folders)
 }
 
@@ -197,8 +209,21 @@ pub(super) fn note_default_drop_effect() {
 /// or Ctrl+Shift link; without a key the user's `DefaultDropEffect` when Windows has one)
 /// clipped to what the source allows, so a COPY|LINK-only source (a zip folder, a browser's
 /// download shelf) gets Copy for a plain drag instead of a Move it never offered.
-pub(super) fn effect_for(key_state: u32, allowed: u32, same_volume: bool) -> DropEffect {
-    let desired = dragdrop::file_drag_effect(key_state, same_volume, USER_DEFAULT_EFFECT.get());
+///
+/// `preferred`: the effect the source names as the one it would like (`Preferred DropEffect`).
+/// Without a key held it decides, as in Explorer: the folder dragged out of an Explorer
+/// window's address bar becomes a shortcut where a file of the same volume is moved.
+pub(super) fn effect_for(
+    key_state: u32,
+    allowed: u32,
+    same_volume: bool,
+    preferred: Option<DropEffect>,
+) -> DropEffect {
+    let keys = dragdrop::MK_CONTROL | dragdrop::MK_SHIFT | dragdrop::MK_ALT;
+    let desired = match preferred.filter(|_| key_state & keys == 0) {
+        Some(preferred) => preferred,
+        None => dragdrop::file_drag_effect(key_state, same_volume, USER_DEFAULT_EFFECT.get()),
+    };
     dragdrop::resolve(desired, allowed)
 }
 
@@ -209,11 +234,12 @@ pub(super) fn folder_effect(
     key_state: u32,
     allowed: u32,
     same_volume: bool,
+    preferred: Option<DropEffect>,
 ) -> DropEffect {
     if folder.is_some_and(pecofence_platform::shell::is_recycle_bin_path) {
         dragdrop::resolve(DropEffect::Move, allowed)
     } else {
-        effect_for(key_state, allowed, same_volume)
+        effect_for(key_state, allowed, same_volume, preferred)
     }
 }
 
@@ -489,6 +515,13 @@ pub(super) struct FenceDropHandler {
     /// The drag holds real files or folders (`CF_HDROP` paths): dropped on a program or its
     /// shortcut, they open with it, as on the Windows desktop (#198).
     pub(super) path_drag: bool,
+    /// The effect another program's drag would like best (`dragdrop::preferred_effect`, read
+    /// at DragEnter); none for a drag of PecoFence's own icons.
+    pub(super) preferred: Option<DropEffect>,
+    /// A drive is among the dragged paths (`C:\` out of This PC, which offers copy and link):
+    /// only a shortcut is made of it, as on File Explorer's desktop. A copy was the whole
+    /// drive into the desktop folder.
+    pub(super) drive: bool,
     /// Cache both accepted and rejected shortcuts for this hover (no repeated disk/COM
     /// lookup at mouse-message rate). Dropping the target balances its DragEnter.
     pub(super) shortcut_hover: Option<(PathBuf, Option<dragdrop::ShortcutDropTarget>)>,
@@ -565,7 +598,7 @@ impl FenceDropHandler {
                 let guard = self.view.try_borrow().ok()?;
                 let v = guard.as_ref().filter(|v| !v.takes_no_drops())?;
                 let rect = window::window_rect(v.hwnd);
-                let i = v.drop_onto_item(pt.x - rect.left, pt.y - rect.top, internal.is_some())?;
+                let i = v.drop_onto_item(pt.x - rect.left, pt.y - rect.top, internal.as_ref())?;
                 let item = v.items.get(i)?;
                 // A shortcut, a program file itself (a portable app's .exe), or a compressed
                 // folder (.zip), which takes what is dropped on it.
@@ -665,6 +698,16 @@ impl FenceDropHandler {
         })
     }
 
+    /// The effects a drag of another program's files may have here: what its source allows,
+    /// and for a drive the link alone.
+    fn files_allowed(&self, allowed: u32) -> u32 {
+        if self.drive {
+            allowed & DropEffect::Link.to_raw()
+        } else {
+            allowed
+        }
+    }
+
     /// Resolves the target under `pt`, updates the highlights and returns the effect to report
     /// (plus the badge text for it). `allowed` is the source's effect mask.
     pub(super) fn feedback(
@@ -735,14 +778,19 @@ impl FenceDropHandler {
             };
         }
         // A tool fence (便签, 时钟) holds no items and a smart fence shows a search: nothing
-        // drops on them.
-        if v.takes_no_drops() {
+        // drops on them. Beside a tool, the pill of another tab still takes the drag for its
+        // own fence (`drop_for_other_tab`): the drop need not wait for the tab to switch.
+        let internal = Self::internal();
+        if v.takes_no_drops() && !v.drop_for_other_tab(pt.x, pt.y, internal.as_ref()) {
+            // The drag came off such a pill: its highlight goes.
+            if v.drop_tab.is_some() {
+                v.apply_drop_feedback(None);
+            }
             return Feedback {
                 hwnd: v.hwnd,
                 ..none
             };
         }
-        let internal = Self::internal();
         let mut spot = v.drop_spot_at(pt.x, pt.y, internal.as_ref());
         if internal.is_none() && self.kind != DropKind::None {
             // What another program brings (files, a link, a picture of a web page) lands
@@ -777,10 +825,10 @@ impl FenceDropHandler {
                 if spot.self_drop {
                     // Same-folder drag: Explorer shows "not allowed" too.
                     DropEffect::None
-                } else if internal.is_some() && v.drop_folder(&spot).is_none() {
-                    // Fence membership has no copy / link; only a folder target (a folder
-                    // item, or a portal's folder) honours the modifiers (our own source offers
-                    // every effect, so no clipping needed).
+                } else if internal.is_some()
+                    && (spot.insert.is_some() || v.drop_folder(&spot).is_none())
+                {
+                    // Rearranging icons or changing fence membership honours no modifiers.
                     DropEffect::Move
                 } else {
                     let folder = spot
@@ -790,7 +838,9 @@ impl FenceDropHandler {
                     let dest = v.drop_folder(&spot).or_else(|| self.desktop.clone());
                     let same =
                         dragdrop::same_volume(self.source_volume.as_deref(), dest.as_deref());
-                    folder_effect(folder, key_state, allowed, same)
+                    let preferred = self.preferred.filter(|_| internal.is_none());
+                    let allowed = self.files_allowed(allowed);
+                    folder_effect(folder, key_state, allowed, same, preferred)
                 }
             }
         };
@@ -969,6 +1019,11 @@ impl DropHandler for FenceDropHandler {
         );
         self.path_drag =
             self.kind == DropKind::Files && hdrop.as_ref().is_some_and(|paths| !paths.is_empty());
+        self.preferred = (!internal)
+            .then(|| dragdrop::preferred_effect(data))
+            .flatten();
+        self.drive =
+            !internal && (hdrop.iter().flatten()).any(|p| p.parent().is_none() && p.has_root());
         // A plugin fence: what it takes of the drag (`Files` with files, `Url` with only a text
         // or a link), or nothing.
         let plugin = self
@@ -1153,7 +1208,15 @@ impl DropHandler for FenceDropHandler {
         }
         // Resolve the target and clear the highlights under one borrow.
         let resolved = self.view.try_borrow_mut().ok().and_then(|mut g| {
-            g.as_mut().filter(|v| !v.takes_no_drops()).map(|v| {
+            // Beside a tool, a drop on the pill of another tab lands in that tab.
+            let takes = |v: &&mut FenceViewState| {
+                let on_tab = v.drop_for_other_tab(pt.x, pt.y, internal.as_ref());
+                if on_tab {
+                    tracing::info!(fence = %v.active, ?kind, internal = internal.is_some(), "drop on the pill of another tab while the fence shows a tool: it goes to that tab");
+                }
+                !v.takes_no_drops() || on_tab
+            };
+            g.as_mut().filter(takes).map(|v| {
                 let mut spot = v.drop_spot_at(pt.x, pt.y, internal.as_ref());
                 if internal.is_none() && kind != DropKind::None {
                     spot.insert = v.external_insertion(&spot, pt.x, pt.y);
@@ -1201,6 +1264,7 @@ impl DropHandler for FenceDropHandler {
                 h.drop(data, pt, effect);
             }
         };
+        let mut moves_itself = false;
         let effect = 'resolve: {
             let Some((spot, active, tab_fence, folder, hwnd, dest, free, let_go)) = resolved else {
                 break 'resolve DropEffect::None;
@@ -1227,6 +1291,19 @@ impl DropHandler for FenceDropHandler {
                 );
                 break 'resolve DropEffect::None;
             }
+            let bin =
+                (folder.as_deref()).is_some_and(pecofence_platform::shell::is_recycle_bin_path);
+            // 7-Zip, FileZilla, WinSCP: what they drag is gone when this call returns, too
+            // early for a copy of our own.
+            let ends_with_drop = internal.is_none()
+                && matches!(kind, DropKind::Files | DropKind::Shell)
+                && !bin
+                && dragdrop::files_end_with_drop(data);
+            let kind = if ends_with_drop {
+                DropKind::Shell
+            } else {
+                kind
+            };
             match kind {
                 DropKind::None => DropEffect::None,
                 DropKind::Url => {
@@ -1261,12 +1338,7 @@ impl DropHandler for FenceDropHandler {
                     effect
                 }
                 DropKind::Shell => {
-                    let (Some(dest), false) = (
-                        dest,
-                        folder
-                            .as_deref()
-                            .is_some_and(pecofence_platform::shell::is_recycle_bin_path),
-                    ) else {
+                    let (Some(dest), false) = (dest, bin) else {
                         break 'resolve DropEffect::None;
                     };
                     // What the shell puts on the desktop for a virtual fence is filed into it:
@@ -1278,6 +1350,18 @@ impl DropHandler for FenceDropHandler {
                     } else {
                         Vec::new()
                     };
+                    let report = |landed, downloads| Command::ShellDrop {
+                        to,
+                        landed,
+                        on_desktop,
+                        downloads,
+                        place: Some(place),
+                    };
+                    if ends_with_drop {
+                        // PecoFence sees the files while the shell still moves them: they show
+                        // in this fence at once, not first where the rules put a new file.
+                        self.queue.push(report(Vec::new(), true));
+                    }
                     // The image goes before the shell's progress / conflict / menu UI.
                     drop_image(shell_effect(key_state, allowed));
                     let effect = dragdrop::shell_folder_drop(
@@ -1289,16 +1373,13 @@ impl DropHandler for FenceDropHandler {
                     });
                     tracing::info!(?effect, folder = %dest.display(), "drop handed to the shell");
                     tracing::debug!(?names, "shell drop: the names its source described");
-                    if effect != DropEffect::None {
-                        let landed = before
-                            .map(|b| shell_drop_landed(&dest, &b, &dir_entries(&dest), &names))
-                            .unwrap_or_default();
-                        self.queue.push(Command::ShellDrop {
-                            to,
-                            landed,
-                            on_desktop,
-                            place: Some(place),
-                        });
+                    let landed = before
+                        .map(|b| shell_drop_landed(&dest, &b, &dir_entries(&dest), &names))
+                        .unwrap_or_default();
+                    // Files the shell moved itself are reported as no effect.
+                    if effect != DropEffect::None || ends_with_drop {
+                        let downloads = ends_with_drop && effect != DropEffect::None;
+                        self.queue.push(report(landed, downloads));
                     }
                     effect
                 }
@@ -1314,7 +1395,7 @@ impl DropHandler for FenceDropHandler {
                         // every effect, so `allowed` never clips them).
                         let paths = filter_folder_paths(d.paths, &folder);
                         let mut effect =
-                            folder_effect(Some(&folder), key_state, allowed, same_volume);
+                            folder_effect(Some(&folder), key_state, allowed, same_volume, None);
                         if right && effect != DropEffect::None && !paths.is_empty() {
                             drop_image(effect);
                             effect =
@@ -1340,8 +1421,9 @@ impl DropHandler for FenceDropHandler {
                             centres: d
                                 .offsets
                                 .iter()
-                                .map(|(id, (dx, dy))| (*id, (pt.x + dx, pt.y + dy)))
+                                .map(|(id, by)| (*id, landing((pt.x, pt.y), *by, d.rows)))
                                 .collect(),
+                            picture_dy: 0,
                             bare: false,
                         };
                         self.queue.push(Command::MoveItemsToInbox {
@@ -1380,7 +1462,7 @@ impl DropHandler for FenceDropHandler {
                         // The target is a portal, a folder: the modifiers decide (Ctrl copies,
                         // Alt links) as for a drop onto a folder item.
                         let paths = filter_folder_paths(d.paths, &dest);
-                        let mut effect = folder_effect(None, key_state, allowed, same_volume);
+                        let mut effect = folder_effect(None, key_state, allowed, same_volume, None);
                         if right && effect != DropEffect::None && !paths.is_empty() {
                             drop_image(effect);
                             effect = right_drop_into_folder(hwnd, pt, effect, None, allowed);
@@ -1411,8 +1493,15 @@ impl DropHandler for FenceDropHandler {
                     if paths.is_empty() {
                         break 'resolve DropEffect::None;
                     }
-                    let mut effect =
-                        folder_effect(folder.as_deref(), key_state, allowed, same_volume);
+                    let preferred = self.preferred;
+                    let allowed = self.files_allowed(allowed);
+                    let mut effect = folder_effect(
+                        folder.as_deref(),
+                        key_state,
+                        allowed,
+                        same_volume,
+                        preferred,
+                    );
                     if effect == DropEffect::None {
                         // The source offers nothing we can do with files (LINK-only, say).
                         break 'resolve DropEffect::None;
@@ -1451,6 +1540,8 @@ impl DropHandler for FenceDropHandler {
                             tracing::info!(
                                 files = paths.len(),
                                 ?mode,
+                                allowed,
+                                preferred = preferred.map_or(0, DropEffect::to_raw),
                                 index = place.at.map_or(-1, |i| i as i64),
                                 glide = place.from.is_some(),
                                 "files of another program let go on a fence"
@@ -1463,11 +1554,18 @@ impl DropHandler for FenceDropHandler {
                             })
                         }
                     }
+                    // PecoFence moves the files itself: the source is told so, in the two
+                    // ways the shell knows (`tell_target_moves`), and must not finish a move
+                    // of its own.
+                    moves_itself = effect == DropEffect::Move;
                     effect
                 }
             }
         };
         drop_image(effect);
+        if moves_itself {
+            dragdrop::tell_target_moves(data);
+        }
         let spent = drop_started.elapsed();
         if spent > Duration::from_millis(8) {
             tracing::info!(
@@ -1476,7 +1574,11 @@ impl DropHandler for FenceDropHandler {
                 "slow Drop handler"
             );
         }
-        effect
+        if moves_itself {
+            DropEffect::None
+        } else {
+            effect
+        }
     }
 }
 
@@ -1599,7 +1701,12 @@ impl FenceViewState {
     /// it). None on a tab pill, on a folder or program that takes them, in a sorted or folder
     /// fence and on a 「桌面」 that places its icons freely: there they go after the others.
     pub(super) fn external_insertion(&self, spot: &DropSpot, sx: i32, sy: i32) -> Option<usize> {
-        if spot.tab.is_some() || spot.folder.is_some() || spot.self_drop || self.places_freely() {
+        if self.is_portal
+            || spot.tab.is_some()
+            || spot.folder.is_some()
+            || spot.self_drop
+            || self.places_freely()
+        {
             return None;
         }
         let r = window::window_rect(self.hwnd);
@@ -1713,8 +1820,7 @@ impl FenceViewState {
         gliding > 0
     }
 
-    /// Insertion index for reordering at a client-pixel point: only in a 手动-sorted virtual
-    /// fence and only inside the item area.
+    /// Insertion index for reordering at a client-pixel point inside a 手动 fence's item area.
     pub(super) fn insertion_at(&self, x_px: i32, y_px: i32) -> Option<usize> {
         if !self.takes_insertion(x_px, y_px) {
             return None;
@@ -1748,19 +1854,17 @@ impl FenceViewState {
         ))
     }
 
-    /// A folder item under a client-pixel point that is not one of `exclude` (the items being
-    /// dragged): Explorer moves dropped files into it. The Recycle Bin item counts too (a drop
-    /// on it recycles), and so does a shortcut to a local folder (`item_drop_folder`).
-    pub(super) fn folder_drop_target(
+    /// A folder item under a client-pixel point, excluding any icons being dragged. The
+    /// Recycle Bin and a shortcut to a local folder count too (`item_drop_folder`).
+    fn folder_drop_target(
         &self,
         x_px: i32,
         y_px: i32,
-        exclude: &[ItemId],
-        internal: bool,
+        internal: Option<&InternalDrag>,
     ) -> Option<usize> {
         let i = self.drop_onto_item(x_px, y_px, internal)?;
         let it = self.items.get(i)?;
-        if exclude.contains(&it.id) {
+        if internal.is_some_and(|d| d.items.contains(&it.id)) {
             return None;
         }
         self.item_drop_folder(i).map(|_| i)
@@ -1772,11 +1876,21 @@ impl FenceViewState {
     /// in the order (手动), or into the fence where its sorting puts them. With the whole cell
     /// taking them, a fence of program shortcuts could hardly be reordered, and nothing could
     /// be moved into a full sorted one: every drop opened the dragged file with the program
-    /// under it (feedback #162, then the same for sorted fences). A folder fence and the
-    /// freely placed 「桌面」 keep the whole cell.
-    pub(super) fn drop_onto_item(&self, x_px: i32, y_px: i32, internal: bool) -> Option<usize> {
+    /// under it (feedback #162, then the same for sorted fences). Files being reordered
+    /// within their folder use the icon too. Other drops into folders use the whole cell.
+    fn drop_onto_item(
+        &self,
+        x_px: i32,
+        y_px: i32,
+        internal: Option<&InternalDrag>,
+    ) -> Option<usize> {
         let i = self.hit_item(x_px, y_px)?;
-        if !internal || self.places_freely() || self.is_portal {
+        let Some(d) = internal else {
+            return Some(i);
+        };
+        if self.places_freely()
+            || self.is_portal && (d.from != self.active || self.sort != SortMode::Manual)
+        {
             return Some(i);
         }
         self.on_item_icon(i, x_px, y_px).then_some(i)
@@ -1816,13 +1930,13 @@ impl FenceViewState {
         if spot.tab.is_some() {
             return spot;
         }
-        let exclude: &[ItemId] = internal.map(|d| d.items.as_slice()).unwrap_or(&[]);
-        spot.folder = self.folder_drop_target(cx, cy, exclude, internal.is_some());
+        spot.folder = self.folder_drop_target(cx, cy, internal);
         if spot.folder.is_some() {
             return spot;
         }
         if let Some(d) = internal
             && !self.places_freely()
+            && (!self.is_portal || d.from == self.active)
         {
             match self.room_insertion(cx, cy, d) {
                 Some(i) => spot.insert = Some(i),
@@ -1833,6 +1947,23 @@ impl FenceViewState {
             }
         }
         spot
+    }
+
+    /// The fence shown is a tool, which takes no drop, and the drag at screen point (sx, sy)
+    /// is on the pill of another tab that takes drops: the drop is for that tab's fence
+    /// (`drop_spot_at` gives the tab alone there: no folder, no place among icons). Not while
+    /// a plugin that takes drops is shown: that drag was read for the plugin when it came in.
+    pub(super) fn drop_for_other_tab(
+        &self,
+        sx: i32,
+        sy: i32,
+        internal: Option<&InternalDrag>,
+    ) -> bool {
+        self.shows_tool()
+            && self.plugin_drop.is_none()
+            && (self.drop_spot_at(sx, sy, internal).tab)
+                .and_then(|i| self.tabs.get(i))
+                .is_some_and(|t| t.id != self.active)
     }
 
     /// Shows the highlights for a drag target (`None` = drag left / dropped).
@@ -1852,16 +1983,15 @@ impl FenceViewState {
         !self.bare() && !self.rolled_up && self.group_spans().is_empty()
     }
 
-    /// Is a client-pixel point in the item area of a 手动-sorted virtual fence, where dragged
-    /// icons can be put between the others?
+    /// Is a client-pixel point in a 手动 fence's item area, where icons can be reordered?
     fn takes_insertion(&self, x_px: i32, y_px: i32) -> bool {
-        if self.rolled_up || self.sort != SortMode::Manual || self.is_portal {
+        if self.rolled_up || self.sort != SortMode::Manual {
             return false;
         }
         let title_h = self.content_y;
         let (cw, ch) = self.content_size_px();
         let x_px = x_px - self.content_x;
-        x_px >= 0 && x_px < cw && y_px >= title_h && y_px < title_h + ch
+        x_px >= 0 && x_px < cw && y_px >= title_h && y_px < title_h + ch && !self.in_row_below(y_px)
     }
 
     /// The icons of drag `d` that stand in this fence: their indices, ascending. None when
@@ -2191,7 +2321,7 @@ impl FenceViewState {
 
     /// A drag is over the pill of tab `tab` (None: over no pill, or the drag is gone). Resting
     /// on the pill of a tab that is not shown brings that tab up after the hover delay of
-    /// 「展开快慢」, as the taskbar brings a window up and a browser a tab, so that what is dragged
+    /// 「悬停等待时间」, as the taskbar brings a window up and a browser a tab, so that what is dragged
     /// can be let go at a place in it: on a program or a folder there, or between its icons
     /// (feedback #321, #213, #286). A drop on the pill itself lands in that tab as before.
     /// The pointer moving to another pill starts the wait again.
@@ -2225,7 +2355,8 @@ impl FenceViewState {
         {
             // A rolled fence is one title-bar target: any position within it keeps the dwell.
             self.drag_peek_armed = true;
-            window::set_timer(self.hwnd, TIMER_DRAG_PEEK, self.behavior.hover_open_ms());
+            let ms = self.behavior.open_wait_ms(self.dock.is_some());
+            window::set_timer(self.hwnd, TIMER_DRAG_PEEK, ms);
         }
     }
 
@@ -2368,6 +2499,7 @@ impl FenceViewState {
                             drop_target: 0.0,
                             alpha: 1.0,
                             icon_alpha: 1.0,
+                            cloud: item.cloud,
                             full_label: None,
                             label_inset: super::render::label_inset(item.label_wide),
                         }
@@ -2395,6 +2527,7 @@ impl FenceViewState {
                     corner_mark: None,
                     // A picture drawn once, for the drag: no kept pictures of names for it.
                     names_as_text: true,
+                    gliding: false,
                 };
                 rt.draw(|session| {
                     session.set_transform(&transform);
@@ -2435,6 +2568,7 @@ impl FenceViewState {
                             drop_target: 0.0,
                             alpha: 1.0,
                             icon_alpha: 1.0,
+                            cloud: item.cloud,
                         }
                     })
                     .collect();
@@ -2464,25 +2598,13 @@ impl FenceViewState {
                     insert_caret: None,
                     insert_caret_alpha: 0.0,
                     selection_inactive: 0.0,
-                    // No glass behind a drag image.
-                    origin_x: 0.0,
-                    origin_y: 0.0,
                     rows_bottom: f32::INFINITY,
                     plates_right: f32::INFINITY,
+                    gliding: false,
                 };
                 rt.draw(|session| {
                     session.set_transform(&transform);
-                    chrome.draw_rows(
-                        session,
-                        None,
-                        &theme,
-                        scale,
-                        &mut bitmaps,
-                        bw,
-                        bh,
-                        &draw,
-                        None,
-                    )
+                    chrome.draw_rows(session, None, &theme, scale, &mut bitmaps, bw, bh, &draw)
                 })
             }
         };

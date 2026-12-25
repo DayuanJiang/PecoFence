@@ -89,8 +89,15 @@ fn link_options(out_dir: &Path) {
     // for it; the Store package lists it as an Application of its own (its execution alias),
     // and the Windows App Certification Kit warns about an Application that neither says so
     // in its manifest nor calls the DPI-awareness functions, as pecofence.exe does at its start.
+    // The helper also names Windows 10 as a Windows it is made for (the entry covers
+    // Windows 11). Without it Windows tells whoever asks in that process, the menu extensions
+    // of other programs, that it is version 6.2 (Windows 8), and an extension that asks takes
+    // its choices for an old Windows: WinRAR put four rows into the icon menu where File
+    // Explorer's menu has one submenu (feedback #372).
+    let helper = APP_MANIFEST.replace("</assembly>", &format!("{SUPPORTED_OS}</assembly>"));
     let embedded = match package.as_str() {
-        "pecofence" | "pecofence-shell" => Some(APP_MANIFEST),
+        "pecofence" => Some(APP_MANIFEST),
+        "pecofence-shell" => Some(helper.as_str()),
         "pecofence-cli" => Some(CLI_MANIFEST),
         _ => None,
     };
@@ -118,6 +125,14 @@ const APP_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="y
     </asmv3:windowsSettings>
   </asmv3:application>
 </assembly>
+"#;
+
+/// Windows 10 and 11, as File Explorer's own manifest names them.
+const SUPPORTED_OS: &str = r#"  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
 "#;
 
 const CLI_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

@@ -22,7 +22,8 @@ pub struct MonitorWallpaper {
     /// Monitor rectangle in virtual-screen coordinates.
     pub rect: RECT,
     /// Image path, if a picture wallpaper is set for this monitor: Windows' own copy of the
-    /// picture when the file it was set from is gone.
+    /// picture when the file it was set from is gone, or when another picture was saved over
+    /// that file and Windows was not told.
     pub path: Option<PathBuf>,
 }
 
@@ -96,6 +97,129 @@ fn session_id() -> Option<u32> {
 }
 
 const DESKTOPS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops";
+
+/// Explorer's own key. Both places of the current virtual desktop are under it: `VirtualDesktops`
+/// (Windows 11) and `SessionInfo\<id>\VirtualDesktops` (Windows 10).
+const EXPLORER_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer";
+
+/// What the follower read last ([`follow_desktops`]): the current virtual desktop, and the
+/// desktops in Task View order with their names ([`desktop_id`], [`virtual_desktops`]).
+#[derive(Default, PartialEq)]
+struct DesktopsKept {
+    current: Option<[u8; 16]>,
+    listed: Vec<(String, Option<String>)>,
+}
+
+impl DesktopsKept {
+    /// Keeps a new reading; whether it is another one than the one kept.
+    fn take(&mut self, now: DesktopsKept) -> bool {
+        let other = *self != now;
+        *self = now;
+        other
+    }
+}
+
+static DESKTOPS_KEPT: std::sync::Mutex<DesktopsKept> = std::sync::Mutex::new(DesktopsKept {
+    current: None,
+    listed: Vec::new(),
+});
+/// Called by the follower after a reading that is another one ([`on_desktops_read`]).
+static DESKTOPS_READ: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(None);
+/// How many polls take the kept values ten times a second ([`desktops_polled`]).
+static DESKTOPS_POLLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The reading kept; the first call reads the registry itself and starts the follower.
+fn desktops_kept() -> std::sync::MutexGuard<'static, DesktopsKept> {
+    follow_desktops();
+    DESKTOPS_KEPT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// [`desktop_id`] without a registry read: the follower's last reading. For the UI thread: a
+/// registry read there waits for as long as Windows holds the registry's lock, which its own
+/// maintenance tasks do for over half a second (2026-12-11: the registry backup and the
+/// inventory of the telemetry service, on a test PC a quarter of an hour after its start).
+pub fn desktop_id_kept() -> Option<[u8; 16]> {
+    desktops_kept().current
+}
+
+/// [`virtual_desktops`] without a registry read, like [`desktop_id_kept`].
+pub fn virtual_desktops_kept() -> Vec<(String, Option<String>)> {
+    desktops_kept().listed.clone()
+}
+
+/// `told` is called on the follower's thread after each reading that is another one.
+pub fn on_desktops_read(told: impl Fn() + Send + 'static) {
+    *DESKTOPS_READ.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(told));
+}
+
+/// A poll that takes the kept values every 100 ms starts (`on`) or stops. Only the Store
+/// edition's follower needs to know: it reads as often while one runs.
+pub fn desktops_polled(on: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if on {
+        DESKTOPS_POLLS.fetch_add(1, Relaxed);
+    } else {
+        DESKTOPS_POLLS.fetch_sub(1, Relaxed);
+    }
+}
+
+/// One reading on the follower's thread.
+fn read_desktops() {
+    let now = DesktopsKept {
+        current: desktop_id(),
+        listed: virtual_desktops(),
+    };
+    let other = (DESKTOPS_KEPT.lock().unwrap_or_else(|e| e.into_inner())).take(now);
+    if other {
+        tracing::debug!("virtual desktops: another reading off the UI thread");
+        if let Some(told) = (DESKTOPS_READ.lock().unwrap_or_else(|e| e.into_inner())).as_ref() {
+            told();
+        }
+    }
+}
+
+/// Reads the virtual desktops once on the calling thread and from then on off it, for
+/// [`desktop_id_kept`] and [`virtual_desktops_kept`]: a thread reads them again whenever a
+/// value under Explorer's key changes. The Store edition gets no registry notifications (see
+/// [`watch_changes`]): there the thread reads four times a second, as the UI thread's
+/// foreground poll did before, and ten times while a poll of the UI thread takes the values
+/// that often. Once per process.
+fn follow_desktops() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        (DESKTOPS_KEPT.lock().unwrap_or_else(|e| e.into_inner())).take(DesktopsKept {
+            current: desktop_id(),
+            listed: virtual_desktops(),
+        });
+        let packaged = crate::process::is_packaged();
+        let started = if packaged {
+            (std::thread::Builder::new().name("pecofence-desktops".into()))
+                .stack_size(64 * 1024)
+                .spawn(|| {
+                    loop {
+                        let polled = DESKTOPS_POLLS.load(std::sync::atomic::Ordering::Relaxed) > 0;
+                        let wait = if polled { 100 } else { 250 };
+                        std::thread::sleep(std::time::Duration::from_millis(wait));
+                        read_desktops();
+                    }
+                })
+                .is_ok()
+        } else {
+            watch_registry_key(EXPLORER_KEY, true, "pecofence-desktops", read_desktops).is_ok()
+        };
+        // Not started: the values kept stay those of the start, and a switch of the desktop is
+        // seen by the foreground change alone.
+        tracing::info!(
+            started,
+            way = if packaged {
+                "a read every 250 ms, every 100 ms while a poll takes the values"
+            } else {
+                "registry notifications"
+            },
+            "virtual desktops: read off the UI thread from here on"
+        );
+    });
+}
 
 /// Reads a registry value of `kind` (RRF_RT_*) into a byte buffer.
 fn registry_value(key: &str, value: &str, kind: u32) -> Option<Vec<u8>> {
@@ -177,7 +301,7 @@ pub fn desktop_key(id: &[u8; 16]) -> String {
 /// The virtual desktops' [`desktop_key`]s in Task View order. Empty while there is only one
 /// desktop: Explorer writes the list with the second one. An Explorer detail like
 /// [`desktop_id`]; one registry read.
-pub fn virtual_desktop_keys() -> Vec<String> {
+fn virtual_desktop_keys() -> Vec<String> {
     const RRF_RT_REG_BINARY: u32 = 0x08;
     registry_value(DESKTOPS_KEY, "VirtualDesktopIDs", RRF_RT_REG_BINARY)
         .map(|ids| ids.as_chunks::<16>().0.iter().map(guid_string).collect())
@@ -224,8 +348,11 @@ fn utf16_path(data: &[u8]) -> Option<PathBuf> {
 /// desktop keeps showing that copy. `Themes\TranscodedWallpaper` is the picture of all
 /// monitors, `Themes\Transcoded_000`, `_001` … one per monitor when they show different
 /// pictures; `Control Panel\Desktop\TranscodedImageCache` (`_000` …) records each copy's
-/// source path, in UTF-16 from byte 24.
-fn windows_copy(path: &Path) -> Option<PathBuf> {
+/// source: the file's size from byte 4, the time it was last written from byte 16, its path
+/// in UTF-16 from byte 24 (`CTranscodedImage::Init` in shell32.dll writes them). With the
+/// copy: whether `path` is still the file Windows copied, by that size and time.
+fn windows_copy(path: &Path) -> Option<(PathBuf, bool)> {
+    use std::os::windows::fs::MetadataExt;
     const RRF_RT_REG_BINARY: u32 = 0x08;
     let themes = PathBuf::from(std::env::var_os("APPDATA")?).join(r"Microsoft\Windows\Themes");
     let wanted = path.to_string_lossy();
@@ -238,11 +365,46 @@ fn windows_copy(path: &Path) -> Option<PathBuf> {
         };
         let data = registry_value(r"Control Panel\Desktop", &value, RRF_RT_REG_BINARY)?;
         let source = utf16_path(data.get(24..)?)?;
-        source
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&wanted)
-            .then(|| entry.path())
+        if !source.to_string_lossy().eq_ignore_ascii_case(&wanted) {
+            return None;
+        }
+        let copied = (
+            u32::from_le_bytes(data[4..8].try_into().ok()?),
+            u64::from_le_bytes(data[16..24].try_into().ok()?),
+        );
+        let same = std::fs::metadata(path)
+            .is_ok_and(|meta| (meta.file_size() as u32, meta.last_write_time()) == copied);
+        Some((entry.path(), same))
     })
+}
+
+/// The file the desktop shows for the picture `path`, and whether that is Windows' copy
+/// because another picture was saved over `path` since. Windows shows the copy it made when
+/// the picture was set and reads the file again only when a program sets the wallpaper again
+/// (`CTranscodedImage::Init` compares the file's size and time with its record then; at
+/// Explorer's start the same path is enough for it to keep the copy). So a file that is
+/// gone, or that was replaced in place without Windows being told (saved over, written anew
+/// by a program that makes the picture, synchronised from another PC), leaves the desktop on
+/// the copy: the fences got the new file's picture over a desktop that showed the old one
+/// (feedback #313's log fits: white fences, `backdrops ready` and no warning; measured on
+/// builds 17763 at a start and 26100 at the 5 s check).
+///
+/// Windows' own pictures under `%SystemRoot%\Web` are left as they are: for its default
+/// picture Windows copies the file made for the screen's size (`img0_1920x1200.jpg`), so the
+/// record has that file's size and time, and nobody saves over those.
+fn shown_file(path: PathBuf) -> (PathBuf, bool) {
+    let windows_own = std::env::var_os("SystemRoot").is_some_and(|root| {
+        let web = PathBuf::from(root)
+            .join("Web")
+            .to_string_lossy()
+            .to_lowercase();
+        path.to_string_lossy().to_lowercase().starts_with(&web)
+    });
+    match windows_copy(&path) {
+        Some((copy, _)) if !path.is_file() => (copy, false),
+        Some((copy, false)) if !windows_own && is_picture(&copy) => (copy, true),
+        _ => (path, false),
+    }
 }
 
 /// The virtual desktop `hwnd` is on, `None` when Explorer does not say (the desktop itself,
@@ -312,6 +474,11 @@ pub fn watch_changes(on_change: impl Fn() + Send + 'static) -> Result<()> {
     ] {
         let callback = on_change.clone();
         match watch_registry_key(path, subtree, name, move || {
+            note_signal(if subtree {
+                Signal::DesktopsKey
+            } else {
+                Signal::DesktopKey
+            });
             if let Ok(callback) = callback.lock() {
                 callback();
             }
@@ -432,12 +599,7 @@ fn watch_registry_key(
                     )
                 };
                 if st.0 == 0 {
-                    tracing::debug!(?key, "wallpaper registry change received");
-                    note_signal(if subtree {
-                        Signal::DesktopsKey
-                    } else {
-                        Signal::DesktopKey
-                    });
+                    tracing::trace!(?key, "registry change received");
                     on_change();
                     continue;
                 }
@@ -520,19 +682,25 @@ fn background_setting() -> [u8; 3] {
 
 /// The picture Windows shows for `set_from`: the file itself, or Windows' own copy of it once
 /// the file is gone or is no picture any more (the copy whose record names the file, else the
-/// copy of the one picture all monitors share; a copy that is itself no picture is left out).
-fn shown_picture(set_from: &Path) -> PathBuf {
+/// copy of the one picture all monitors share; a copy that is itself no picture is left out),
+/// or once another picture was saved over the file ([`shown_file`], which the flag says).
+/// None when Windows has no picture to show either: the desktop is then its solid colour. A
+/// program can name a file Windows cannot show (`SystemParametersInfo` takes a WebP, HEIC or
+/// AVIF picture on a Windows without that codec, and Windows' copy is then empty); 0.5.6
+/// tried to decode that file at every check and left the fences in the theme's solid fill.
+fn shown_picture(set_from: &Path) -> Option<(PathBuf, bool)> {
     if is_picture(set_from) {
-        return set_from.to_path_buf();
+        return Some(shown_file(set_from.to_path_buf()));
     }
     windows_copy(set_from)
+        .map(|(copy, _)| copy)
         .filter(|copy| is_picture(copy))
         .or_else(|| {
             let shared = PathBuf::from(std::env::var_os("APPDATA")?)
                 .join(r"Microsoft\Windows\Themes\TranscodedWallpaper");
             is_picture(&shared).then_some(shared)
         })
-        .unwrap_or_else(|| set_from.to_path_buf())
+        .map(|copy| (copy, false))
 }
 
 /// Explorer's record of the picture, put back on once in a run while the picture's file is gone
@@ -583,17 +751,24 @@ pub fn picture_back_in() -> Option<std::time::Duration> {
 }
 
 /// One entry per monitor Windows shows a desktop on, each with the one picture of the setting:
-/// the wallpaper without Explorer's word on the monitors.
-fn monitors_of_windows(set_from: Option<&Path>) -> Vec<MonitorWallpaper> {
-    let picture = set_from.map(shown_picture);
-    crate::monitors::enumerate()
+/// the wallpaper without Explorer's word on the monitors. With them: how many show Windows'
+/// copy because another picture was saved over the setting's file ([`shown_file`]).
+fn monitors_of_windows(set_from: Option<&Path>) -> (Vec<MonitorWallpaper>, u32) {
+    let (picture, replaced) = set_from.and_then(shown_picture).unzip();
+    let monitors: Vec<MonitorWallpaper> = crate::monitors::enumerate()
         .into_iter()
         .map(|monitor| MonitorWallpaper {
             monitor_id: monitor.device_name,
             rect: monitor.bounds,
             path: picture.clone(),
         })
-        .collect()
+        .collect();
+    let replaced = if replaced == Some(true) {
+        monitors.len() as u32
+    } else {
+        0
+    };
+    (monitors, replaced)
 }
 
 /// What a read was built from: one log line whenever it is not what the read before was built
@@ -608,11 +783,13 @@ struct ReadFacts {
     with_rectangle: u32,
     /// The first error of a rectangle, 0 for none.
     rect_error: i32,
-    /// The monitors of the snapshot, those with a picture, and the pictures that are Windows'
-    /// copies of a file that is gone.
+    /// The monitors of the snapshot, those with a picture, the pictures that are Windows'
+    /// copies (of a file that is gone, or that another picture was saved over), and of those
+    /// the second kind ([`shown_file`]).
     monitors: u32,
     pictures: u32,
     windows_copies: u32,
+    replaced: u32,
 }
 
 fn note_read(snapshot: &WallpaperSnapshot, facts: ReadFacts) {
@@ -632,6 +809,7 @@ fn note_read(snapshot: &WallpaperSnapshot, facts: ReadFacts) {
         monitors = facts.monitors,
         pictures = facts.pictures,
         windows_copies = facts.windows_copies,
+        replaced = facts.replaced,
         background = ?snapshot.background,
         position = ?snapshot.position,
         "wallpaper read: what it was built from (logged when it changes)"
@@ -679,6 +857,9 @@ fn count_pictures(monitors: &[MonitorWallpaper]) -> (u32, u32) {
 /// - Explorer lists no monitor with a rectangle (feedback #317: every read for 21 hours, on a
 ///   PC with one monitor). There was nothing to build a backdrop from, and the fences stood in
 ///   the theme's solid colour.
+///
+/// And whoever names the picture, the file the fences get is the one the desktop shows:
+/// Windows' copy when the file was replaced in place since Windows copied it ([`shown_file`]).
 pub fn query() -> Result<WallpaperSnapshot> {
     ExplorerObject::default().query()
 }
@@ -706,9 +887,15 @@ impl ExplorerObject {
         let set_from = picture_setting();
         // A file that is gone, or that is there and is no picture any more (overwritten in
         // place): Explorer cannot load either, and that is when a new object turns its record
-        // over.
-        if let Some(gone) = set_from.as_deref().filter(|picture| !is_picture(picture)) {
-            if gone.is_file() {
+        // over. A file that is another picture than the one Windows copied ([`shown_file`])
+        // is not asked about either: for a new object build 26100 reads the file, and the
+        // desktop then changes its picture the next time Explorer draws it, at some later
+        // moment, because PecoFence started.
+        let as_set = |picture: &Path| is_picture(picture) && !shown_file(picture.into()).1;
+        if let Some(gone) = set_from.as_deref().filter(|picture| !as_set(picture)) {
+            if is_picture(gone) {
+                // Replaced: the read's log line says so.
+            } else if gone.is_file() {
                 // No object at all here, not even to put the record back: for a new object
                 // Explorer reads the file again, finds no picture in it and gives up its own
                 // copy too (build 26100: two objects at a start, and the desktop was plain
@@ -735,10 +922,11 @@ impl ExplorerObject {
                     );
                 });
             }
+            let (monitors, replaced) = monitors_of_windows(Some(gone));
             let snapshot = WallpaperSnapshot {
                 position: position_setting(),
                 background: background_setting(),
-                monitors: monitors_of_windows(Some(gone)),
+                monitors,
             };
             let (pictures, windows_copies) = count_pictures(&snapshot.monitors);
             note_read(
@@ -751,6 +939,7 @@ impl ExplorerObject {
                     monitors: snapshot.monitors.len() as u32,
                     pictures,
                     windows_copies,
+                    replaced,
                 },
             );
             return Ok(snapshot);
@@ -810,7 +999,7 @@ fn read_explorer(dw: &IDesktopWallpaper, set_from: Option<&Path>) -> Result<Wall
 
         let count = dw.GetMonitorDevicePathCount()?;
         let mut monitors = Vec::with_capacity(count as usize);
-        let (mut with_rectangle, mut rect_error) = (0u32, 0i32);
+        let (mut with_rectangle, mut rect_error, mut replaced) = (0u32, 0i32, 0u32);
         // For the desktop tests: the read goes as if Explorer gave no monitor a rectangle,
         // the state of feedback #317, which no test box could be brought into.
         let no_rectangle = std::env::var_os("PECOFENCE_TEST_NO_MONITOR_RECT").is_some();
@@ -837,12 +1026,9 @@ fn read_explorer(dw: &IDesktopWallpaper, set_from: Option<&Path>) -> Result<Wall
                 with_rectangle += 1;
                 let path = take_string(dw.GetWallpaper(PCWSTR(id_w.as_ptr()))?);
                 (!path.is_empty()).then(|| {
-                    let path = PathBuf::from(path);
-                    if path.is_file() {
-                        path
-                    } else {
-                        windows_copy(&path).unwrap_or(path)
-                    }
+                    let (shown, other) = shown_file(PathBuf::from(path));
+                    replaced += other as u32;
+                    shown
                 })
             } else {
                 None
@@ -856,7 +1042,7 @@ fn read_explorer(dw: &IDesktopWallpaper, set_from: Option<&Path>) -> Result<Wall
         if with_rectangle == 0 {
             // The monitors Windows lists, with the picture of the setting (the same on every
             // monitor: which picture goes where is Explorer's word too).
-            monitors = monitors_of_windows(set_from);
+            (monitors, replaced) = monitors_of_windows(set_from);
         }
         let snapshot = WallpaperSnapshot {
             position,
@@ -874,6 +1060,7 @@ fn read_explorer(dw: &IDesktopWallpaper, set_from: Option<&Path>) -> Result<Wall
                 monitors: snapshot.monitors.len() as u32,
                 pictures,
                 windows_copies,
+                replaced,
             },
         );
         Ok(snapshot)
@@ -1159,6 +1346,78 @@ o\such.png"
             delivered,
             "real registry writes did not wake the wallpaper watcher"
         );
+    }
+
+    #[test]
+    fn the_desktops_kept_tell_another_reading_once() {
+        let reading = |current: Option<u8>, names: &[Option<&str>]| DesktopsKept {
+            current: current.map(|b| [b; 16]),
+            listed: (names.iter().enumerate())
+                .map(|(i, n)| (format!("{{{i}}}"), n.map(str::to_string)))
+                .collect(),
+        };
+        let mut kept = DesktopsKept::default();
+        // One desktop: Windows names no current one and lists none.
+        assert!(!kept.take(reading(None, &[])));
+        // The second desktop is made.
+        assert!(kept.take(reading(Some(1), &[None, None])));
+        // Other values of Explorer's key change: the same reading is no news.
+        assert!(!kept.take(reading(Some(1), &[None, None])));
+        // A switch, a rename, a third desktop, back to one: each is told once.
+        assert!(kept.take(reading(Some(2), &[None, None])));
+        assert!(kept.take(reading(Some(2), &[None, Some("Work")])));
+        assert!(!kept.take(reading(Some(2), &[None, Some("Work")])));
+        assert!(kept.take(reading(Some(2), &[None, Some("Work"), None])));
+        assert!(kept.take(reading(None, &[])));
+        assert!(kept.current.is_none() && kept.listed.is_empty());
+    }
+
+    #[test]
+    fn a_watch_on_a_key_hears_a_value_three_keys_below() {
+        use std::{sync::mpsc, time::Duration};
+        use windows_sys::Win32::System::Registry as registry;
+        // As the current desktop of Windows 10 lies below Explorer's key:
+        // SessionInfo\<id>\VirtualDesktops, value CurrentVirtualDesktop.
+        let path = format!(r"Software\PecoFenceDesktopIdTest-{}", std::process::id());
+        let below = to_wide(&format!(r"{path}\SessionInfo\1\VirtualDesktops"));
+        let value = to_wide("CurrentVirtualDesktop");
+        let mut key = core::ptr::null_mut();
+        unsafe {
+            assert_eq!(
+                registry::RegCreateKeyW(registry::HKEY_CURRENT_USER, below.as_ptr(), &mut key),
+                0
+            );
+        }
+        let (send, receive) = mpsc::channel();
+        watch_registry_key(&path, true, "desktop-id-test", move || {
+            let _ = send.send(());
+        })
+        .unwrap();
+        let mut delivered = false;
+        for version in 0..20u8 {
+            unsafe {
+                assert_eq!(
+                    registry::RegSetValueExW(
+                        key,
+                        value.as_ptr(),
+                        0,
+                        registry::REG_BINARY,
+                        [version; 16].as_ptr(),
+                        16,
+                    ),
+                    0
+                );
+            }
+            if receive.recv_timeout(Duration::from_millis(50)).is_ok() {
+                delivered = true;
+                break;
+            }
+        }
+        unsafe {
+            registry::RegCloseKey(key);
+            registry::RegDeleteTreeW(registry::HKEY_CURRENT_USER, to_wide(&path).as_ptr());
+        }
+        assert!(delivered, "a write three keys below did not wake the watch");
     }
 
     #[test]

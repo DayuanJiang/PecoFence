@@ -42,6 +42,10 @@ while [ $# -gt 0 ]; do
     *) sed -n '2,22p' "$0"; exit 2 ;;
   esac
 done
+# Another name would go to run-hyperv.sh as a guest's, that is to the maintainer's own PC.
+for b in ${BOXES//,/ }; do
+  [[ "$b" == ec2-* ]] || { echo "--boxes takes names that begin with ec2-, not '$b' (a Hyper-V guest: --vm)" >&2; exit 2; }
+done
 mkdir -p "$OUT"
 T0=$(date +%s)
 

@@ -38,6 +38,8 @@ for ($i = 0; $i -lt 6; $i++) { $S += @('roll RollMe', 'sleep 1200', 'unroll Roll
 for ($i = 0; $i -lt 6; $i++) { $S += @('peek', 'sleep 1500', 'end-peek', 'sleep 1500') }
 $S += @('dump end', 'sleep 3600000')
 PfStart -Script $S
+# 普通: the steps look at a fence on its way, and it is there for twice as long as with 快, the default.
+Pf settings set rollUp.rollSpeed normal | Out-Null
 Pf fence create --title RollMe --rect '20,40,370,380' | Out-Null
 Pf fence create --portal "$FxData\pa" --rect '410,40,370,380' | Out-Null
 Pf fence create --portal "$FxData\pb" --rect '800,40,370,380' | Out-Null
@@ -65,6 +67,7 @@ for ($i = 0; $i -lt 4; $i++) { $S += @('unroll PushTop', 'sleep 1500', 'roll Pus
 $S += @('dump end', 'sleep 3600000')
 PfFresh
 PfStart -Script $S
+Pf settings set rollUp.rollSpeed normal | Out-Null
 Pf fence create --title PushTop --rect '520,80,440,300' | Out-Null
 Pf fence create --title PushMid --rect '520,400,440,200' | Out-Null
 Pf fence create --title PushLow --rect '520,620,440,200' | Out-Null

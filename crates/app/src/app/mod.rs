@@ -4,11 +4,11 @@ use crate::anchor::{self, AnchorCell, DesktopAnchor, ShowDesktopBehavior, ZMode}
 use crate::commands::{
     Command, CommandQueue, TransferMode, WM_APP_AFTER_SAVE, WM_APP_COMMAND, WM_APP_DEVICE_AHEAD,
     WM_APP_DIALOG_OFFER, WM_APP_EVERYTHING_SETUP, WM_APP_FRAME, WM_APP_FS_CHANGED,
-    WM_APP_ICONS_SELECTED, WM_APP_LIVE_WALLPAPER, WM_APP_NAME_BOX_SHOWN, WM_APP_NAMES_LISTED,
-    WM_APP_PEEK_FOCUSED, WM_APP_PREWARM_DONE, WM_APP_SAVE_FAILED, WM_APP_SAVE_WRITTEN,
-    WM_APP_SCRIPT_DONE, WM_APP_SHELL_CHANGED, WM_APP_SHELL_HOST, WM_APP_SMART_FS,
-    WM_APP_SMART_READ, WM_APP_STARTUP_BACKDROPS, WM_APP_STARTUP_TASK, WM_APP_THEMES_CHANGED,
-    WM_APP_TRAY, WM_APP_WALLPAPER, WM_APP_WALLPAPER_READ,
+    WM_APP_ICONS_SELECTED, WM_APP_LIVE_WALLPAPER, WM_APP_NAME_BOX_SHOWN, WM_APP_NAME_DRAWN,
+    WM_APP_NAMES_LISTED, WM_APP_PEEK_FOCUSED, WM_APP_PREWARM_DONE, WM_APP_SAVE_FAILED,
+    WM_APP_SAVE_WRITTEN, WM_APP_SCRIPT_DONE, WM_APP_SHELL_CHANGED, WM_APP_SHELL_HOST,
+    WM_APP_SMART_FS, WM_APP_SMART_READ, WM_APP_STARTUP_BACKDROPS, WM_APP_STARTUP_TASK,
+    WM_APP_THEMES_CHANGED, WM_APP_TRAY, WM_APP_WALLPAPER, WM_APP_WALLPAPER_READ,
 };
 use crate::fence_window::{
     BackdropMode, BackdropSets, Behavior, FenceContext, FenceWindow, ItemView, SearchMarks, TabView,
@@ -57,9 +57,12 @@ use std::time::{Duration, Instant};
 use windows_core::Result;
 
 mod arrange;
+mod boxes;
 mod busy;
 mod desktop_import;
+mod desktop_menu;
 mod dnd;
+mod dock;
 mod everything_setup;
 mod ext_rule;
 mod feedback;
@@ -69,6 +72,7 @@ mod fileops;
 mod filter;
 mod found_layout;
 mod group;
+mod group_rename;
 mod helper_drop;
 mod helper_files;
 mod ipc;
@@ -87,6 +91,9 @@ mod menus;
 mod migrate;
 mod motion;
 mod peek;
+mod pick;
+pub(crate) use pick::Look as FlyoutLook;
+mod plugin_methods;
 mod plugins;
 mod portals;
 mod push;
@@ -105,6 +112,7 @@ mod tools;
 mod undo;
 mod updates;
 pub(crate) use items::wait_for_opens;
+pub(crate) use tools::EndingScripts;
 pub(crate) use updates::{confirm_zip_update, finish_zip_update};
 mod usage;
 mod vdesktops;
@@ -148,6 +156,9 @@ const TIMER_HOUSEKEEPING: usize = 42;
 const TIMER_ICONS: usize = 43;
 const TIMER_WALLPAPER: usize = 44;
 const TIMER_WORKAREA: usize = 45;
+/// Explorer was started again: looks at the work areas once its new taskbar has its place, and
+/// a second time for one that takes it late. Windows sends no word when they are other ones.
+const TIMER_TASKBAR_BACK: [usize; 2] = [188, 189];
 /// After a display change the fences wait this long for the monitors to settle (plugging,
 /// unplugging and a monitor waking pass through in-between sets) before they are laid out.
 const DISPLAY_SETTLE_MS: u32 = 1000;
@@ -161,12 +172,15 @@ const TIMER_PEEK_FOCUS_RETRY: usize = 49;
 /// The longest the Peek's covered fences wait for the frame clock before they are raised
 /// (`App::peek_raise_overdue`).
 const TIMER_PEEK_RAISE: usize = 79;
+/// Another look whether a program fills the screen (`App::show_dock_edges`).
+const TIMER_DOCK_EDGES: usize = 187;
 /// The Peek has shown: its search box is made ahead of the first letter (`prepare_peek_search`).
 const TIMER_PEEK_SEARCH_READY: usize = 132;
 /// Low-frequency safety net for changes that did not produce a wallpaper notification.
 const TIMER_WALLPAPER_POLL: usize = 50;
 /// `events.subscribe` diff tick while at least one CLI stream is open (see `ipc.rs`).
 const TIMER_IPC_EVENTS: usize = 53;
+const TIMER_PLUGIN_METHODS: usize = 140;
 /// Read only the 16-byte desktop identity, never images/COM, while otherwise idle.
 const TIMER_DESKTOP_ID: usize = 51;
 /// Pushed back by every panel draw (`GPU_TRIM`): due once drawing has been quiet this long,
@@ -246,6 +260,8 @@ const TIMER_THEMES: usize = 66;
 const TIMER_SCRIPT_DONE: usize = 67;
 /// An icon's name box is on screen (`WM_APP_NAME_BOX_SHOWN`): taken up once the App is free.
 const TIMER_NAME_BOX_SHOWN: usize = 137;
+/// An icon's new name takes long to come (`App::name_awaited`).
+const TIMER_NAME_AWAITED: usize = 188;
 /// `WM_APP_AFTER_SAVE` handled; retried while the App is borrowed.
 const TIMER_AFTER_SAVE: usize = 103;
 /// `WM_APP_SAVE_WRITTEN` handled; retried while the App is borrowed.
@@ -254,6 +270,9 @@ const TIMER_SAVE_WRITTEN: usize = 104;
 const TIMER_SCRIPT_QUIET: usize = 131;
 /// Peek: the one late look at the window in front (`peek_keyboard_left`).
 const TIMER_PEEK_FRONT: usize = 173;
+/// `retry_held`: the chosen Peek shortcut and the command line's pipe, which something else
+/// held when they were asked for, are asked for again.
+const TIMER_HELD_RETRY: usize = 181;
 /// Search box: the typing pause before Everything is asked is over.
 const TIMER_EVERYTHING: usize = 68;
 /// 搜索整台电脑: Everything was installed or started; the settings card asks again.
@@ -309,6 +328,9 @@ const TIMER_WINDOWS_DESKTOP_FADE: usize = 87;
 /// How long the fences stay after File Explorer was asked for its icons, at 退出 and for
 /// 「临时显示 Windows 桌面」.
 const ICONS_BACK_HOLD_MS: u32 = 400;
+/// The desktop icons show again, with Windows' own menu for one: Explorer's name edit is ended
+/// a moment later (one shot; `App::end_lost_name_edit`).
+const TIMER_NAME_EDIT: usize = 174;
 /// Looks whether Explorer has answered the show or hide of its desktop icons that something
 /// waits for (`App::after_icons_answer`), every 30 ms until it has.
 const TIMER_ICONS_ANSWER: usize = 171;
@@ -444,6 +466,9 @@ struct BesideDrop {
     until: Instant,
     /// Never longer than this (`dnd::DROP_CLAIM_MAX` after the drop).
     end: Instant,
+    /// A program downloads the files after a drop on the fence itself (`Command::ShellDrop`):
+    /// taken until `end`, one long file after another, and not selected.
+    downloads: bool,
     /// The files taken so far.
     claimed: Vec<PathBuf>,
 }
@@ -521,6 +546,8 @@ pub struct Args {
     pub exit_after_ms: Option<u32>,
     pub dump_stats: bool,
     pub open_settings: bool,
+    /// Started by 「新建栅栏」 of Windows' desktop menu (`second_start::NEW_FENCE_ARG`).
+    pub new_fence: bool,
     /// `--portal <folder>`: create (or reveal) a folder-portal fence for this folder at start.
     pub portal: Option<String>,
     /// `--test-script <file>`: drive the app from a script (see `testscript.rs`).
@@ -570,10 +597,15 @@ pub struct App {
     /// `dnd::DROP_PLACE_FOR` after a drop that was only heard); taken by the first icons
     /// placed.
     desktop_menu_at: Option<(Instant, POINT)>,
+    /// The entry PecoFence has in Windows' desktop menu now (`sync_desktop_menu_entry`).
+    desktop_menu_entry: Option<desktop_menu::DesktopMenuEntry>,
     /// Until when the wait for what the desktop menu's 新建 makes stands, whose name box is
     /// due: from a right-click on the bare desktop until the first new desktop items or
     /// another program's window in front (`name_what_the_desktop_menu_made`, GitHub #314).
     name_after_menu: Option<Instant>,
+    /// The desktop's menu was open while the desktop icons were hidden: Explorer may keep the
+    /// name edit of a new file for the moment they show (`end_lost_name_edit`).
+    name_edit_waits: bool,
     /// An item the desktop menu's 新建 made in 「桌面」 with free places (its fence, since
     /// when): its name box opens once its cell is placed (`name_what_the_desktop_menu_made`).
     name_box_due: Option<(FenceId, ItemId, Instant)>,
@@ -603,8 +635,14 @@ pub struct App {
     portal_watchers: HashMap<FenceId, (PathBuf, DirWatcher)>,
     /// 智能栅栏: each smart fence's last run and folder watcher.
     smart: smart::SmartState,
+    /// What the open name box or note's editor stood on after the last batch of commands
+    /// (`settle_typed_boxes`).
+    box_over: Option<boxes::Seat>,
     /// 筛选: the text each filtered fence is filtered by (runtime only).
     fence_filters: HashMap<FenceId, String>,
+    /// The fence whose filter was typed into it without Ctrl+F: that one goes when the user
+    /// leaves the fence (`watch_typed_filter`).
+    typed_filter: Option<FenceId>,
     /// Per fence, the folders an up (Backspace, the back button) left, newest last: the
     /// forward button goes back into them. Any other navigation forgets them.
     portal_forward: HashMap<FenceId, Vec<PathBuf>>,
@@ -655,12 +693,17 @@ pub struct App {
     ipc_pending: PendingQueue,
     /// The named-pipe listener; `None` when the pipe name was unavailable.
     _ipc: Option<IpcServer>,
+    /// The pipe's name, for a later try when another process had it at the start.
+    ipc_pipe: Option<String>,
+    /// The pause before the next `retry_held`, 0 while none is due.
+    held_retry_ms: u32,
     /// Warnings the CLI handler being run has queued for its reply (see `ipc.rs`).
     ipc_warnings: Vec<String>,
     /// What the reply of the request being handled still needs from the disk (`ipc::DiskPart`).
     ipc_disk: Option<ipc::DiskPart>,
     /// Open `events.subscribe` streams and the last tick's state they are diffed against.
     ipc_subscribers: Vec<ipc::IpcSubscriber>,
+    plugin_calls: HashMap<String, plugin_methods::PendingMethod>,
     ipc_event_state: Option<ipc::EventState>,
     /// `PECOFENCE_INSTANCE` of this process (reported by `status.get`).
     instance: Option<String>,
@@ -733,7 +776,7 @@ pub struct App {
     /// (fence, extension), for the rule tip (`welcome.rs`).
     tip_drags: HashMap<(FenceId, String), u32>,
     /// The fence Settings › 「栅栏」 is editing, which wears the selection ring (`group.rs`).
-    settings_ring: Option<FenceId>,
+    settings_ring: Vec<FenceId>,
     web_env: Option<WebEnvironment>,
     /// WebView2's library, which a worker thread loads before the first environment is asked
     /// for (`web_library_loaded`): None not asked yet, false being loaded, true done.
@@ -746,6 +789,8 @@ pub struct App {
     /// 智能栅栏编辑器: its window class and the editor while it is open (one at a time).
     editor_class: WindowClass,
     smart_editor: Option<smart_editor::SmartEditor>,
+    /// Editors closed while the browser gives no answer, until their windows are gone.
+    hosts_going: Vec<SettingsHost>,
     theme_mode: ThemeMode,
     /// The user's accent palette at the last visual refresh (None = built-in default look).
     accent: Option<systheme::AccentPalette>,
@@ -842,6 +887,9 @@ pub struct App {
     peek_passed_over: Option<Instant>,
     /// The Peek shows this fence window alone (a plugin command's shortcut, `launch.rs`).
     peek_only: Option<HWND>,
+    /// The plugin fence whose shortcut opened that Peek, or took it over last: the same
+    /// shortcut again ends the Peek, the shortcut of another plugin tab of the window does not.
+    peek_plugin: Option<FenceId>,
     /// The search list (rows, Everything's answer, a dialog waiting behind the Peek).
     search: search::SearchState,
     /// 「安装 Everything」 is running winget.
@@ -892,6 +940,14 @@ pub struct App {
     /// The auto-height fence whose window is as tall as a room for dragged icons made it
     /// (`follow_drop_room`): that height is not in the layout.
     drop_room_height: Option<FenceId>,
+    /// `set_fence_dock` sent these fences on their way (`dock_arrived`, `end_docking`). The layout
+    /// has them where they land; a layout that replaces it empties this.
+    docking: HashSet<FenceId>,
+    /// Fences dragged off the side edge they were docked at: which edge, the open rect there and
+    /// whether they were rolled up, for Ctrl+Z.
+    undocked: HashMap<FenceId, (pecofence_core::HorizontalAnchor, RECT, bool)>,
+    /// What notices the pointer at the edge over the strip of a docked fence (`dock.rs`).
+    dock_edges: HashMap<FenceId, (RECT, crate::edge_strip::EdgeStrip)>,
     /// Animation runs and slow commands since the last `activity` line; see `log_memory`.
     activity: Activity,
     /// GitHub #241: the processor time of the last minute, for the busy line (`check_busy`).
@@ -940,6 +996,9 @@ pub struct App {
     live_serial: u64,
     live_shown: Vec<isize>,
     live_covers: Option<(Instant, Vec<RECT>)>,
+    /// A stream that stays closed with its player there: the player's window, when the reason
+    /// was looked up last, and the reason as told (`tick_live_streams`).
+    live_kept_closed: Option<(isize, Instant, String)>,
     /// The worker of a given-up capture that has not returned yet (one at most).
     live_abandoned: Option<std::thread::JoinHandle<()>>,
     /// The card that says why Liquid Glass fences are frosted panes over a live wallpaper
@@ -947,7 +1006,7 @@ pub struct App {
     /// once), why it last did not show, and what the settings page was last told.
     live_card_told: Option<Vec<String>>,
     live_card_waits: &'static str,
-    live_told_page: Option<(bool, bool, bool, Option<&'static str>)>,
+    live_told_page: Option<(bool, bool, bool, Option<&'static str>, bool)>,
     /// Whether Windows.Graphics.Capture hands out the live wallpaper window last asked about
     /// (`live_wallpaper_note`).
     live_offer: Cell<Option<(isize, bool)>>,
@@ -983,6 +1042,9 @@ pub struct App {
     /// that moment: any later clipboard change (Explorer pasted, something else was copied)
     /// clears the dimming.
     cut_items: HashSet<ItemId>,
+    /// The icon whose name box has closed and whose file is getting its new name: the icon stays
+    /// without a name until then (`show_awaited_name`).
+    name_awaited: Option<ItemId>,
     /// The item and the name of the last Enter in a name box that was held back for a changed
     /// extension (`name_box_problem`): the same Enter again goes ahead. Forgotten when the box
     /// closes.
@@ -1017,11 +1079,15 @@ pub struct App {
     /// The Windows entry that runs in the helper is one of a special icon (回收站, 此电脑):
     /// the desktop is listed again when it has returned.
     shell_resync: bool,
+    /// The verb of the Windows entry that runs in the helper (`start_pin_refused`).
+    shell_verb_run: Option<String>,
     cut_clip_seq: u32,
     /// A paste of cut files is still being moved by a worker thread: the serial of that file
     /// operation and the clipboard sequence number at the paste. The clipboard is emptied when
     /// the move succeeds, unless something else was put on it meanwhile (see `paste_into`).
     cut_paste: Option<(u64, u32)>,
+    /// Pastes that wait for a share (`ask_share_for_paste`).
+    paste_waits: Vec<items::PasteWait>,
     /// 自由摆放 with no saved cells: Windows' own icon places, read once (#204).
     windows_places: desktop_import::WindowsPlaces,
 }
@@ -1080,6 +1146,10 @@ fn explorer_elevated() -> &'static str {
     }
 }
 
+/// The Desktop folder's integrity label (`shell::integrity_label`), once a thread has read it
+/// at the start: for the problem report.
+pub(super) static DESKTOP_LABEL: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
 /// Re-reads whether virtual desktops keep different pictures. The 100 ms desktop poll (and the
 /// foreground signal) only run while they do: a switch cannot change the wallpaper otherwise.
 fn sync_desktops_differ(control: HWND, differ: &Cell<bool>) {
@@ -1087,6 +1157,7 @@ fn sync_desktops_differ(control: HWND, differ: &Cell<bool>) {
     // Starts false with no poll running.
     if differ.replace(now) != now {
         tracing::debug!(desktops_differ = now, "virtual desktop wallpapers");
+        wallpaper::desktops_polled(now);
         if now {
             window::set_coalescable_timer(control, TIMER_DESKTOP_ID, 100, 25);
         } else {
@@ -1107,6 +1178,8 @@ fn log_start_state(state: &AppState) {
         hover_peek = s.roll_up.hover_peek,
         snapping = s.snapping.enabled,
         offer_new_fence = s.offer_new_fence,
+        desktop_menu_new_fence = s.desktop_menu_new_fence,
+        keep_in_desktop_peek = s.keep_in_desktop_peek,
         per_desktop_fences = s.per_desktop_fences,
         feature_tips = s.feature_tips,
         undo_notices = s.undo_notices,
@@ -1114,6 +1187,10 @@ fn log_start_state(state: &AppState) {
         custom_theme = s.custom_theme.is_some(),
         icon_size = s.icon_size,
         autostart = s.autostart,
+        // 自动隐藏滚动条: off, a fence's scroll bar always shows; on, it goes 2 s after the
+        // pointer left (feedback #286: 「滚动条在鼠标离开栅栏后不能自动隐藏」, the report did not
+        // say which).
+        hide_scrollbar = s.roll_up.hide_inactive_scrollbar,
         // The Desktop folder seen at the last run is kept once one run saved it; it does not
         // say that the desktop moved.
         desktop_path_saved = s.desktop_path.is_some(),
@@ -1121,6 +1198,24 @@ fn log_start_state(state: &AppState) {
         rules_follow = state.config.rules.keep_updated,
         "settings at start"
     );
+    // Two facts of this PC that reports turned on and the reporter had to be asked for.
+    let what = sysparams::wheel_goes_to();
+    tracing::info!(
+        what,
+        "Windows sends the wheel to (what): to the window with the keyboard, a fence scrolls only after a click on it"
+    );
+    std::thread::spawn(|| {
+        let Some(dir) = shell::user_desktop() else {
+            return;
+        };
+        let what = shell::integrity_label(&dir);
+        let _ = DESKTOP_LABEL.set(what);
+        tracing::info!(
+            what,
+            place = shell::path_place(&dir),
+            "desktop folder: its integrity label (what); labelled low, Windows takes its files for files from the internet and asks or refuses at every open"
+        );
+    });
     let fences = state.fences();
     let count =
         |test: &dyn Fn(&pecofence_core::Fence) -> bool| fences.iter().filter(|f| test(f)).count();
@@ -1187,6 +1282,7 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::DesktopCellsPlaced { .. }
             | Command::DesktopIconsAtRest
             | Command::NewDesktopIconsAt { .. }
+            | Command::MenuStarted(_)
             | Command::BeginFenceRename(_)
             | Command::EndItemRename { .. }
             | Command::RenameItemEnter { .. }
@@ -1197,13 +1293,19 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::ResumeHoverFront(_)
             | Command::EndHoverRaise(_)
             | Command::EndHoverFront(_)
+            | Command::DockEdgeRested(_)
+            | Command::DockedShown
             | Command::ZoomEnded(_)
             | Command::DropRoomResized(_)
+            | Command::FirstRowsDrawn(..)
             | Command::PortalPointerIn(_)
             | Command::PointerLeftFence(_)
             | Command::LaunchItems { .. }
             | Command::EndItemSelection { .. }
             | Command::EndNoteEdit
+            | Command::EndPluginBox
+            | Command::PluginBoxMenu { .. }
+            | Command::ItemMenuPressed { .. }
             | Command::CardKeysBack
             | Command::ClearFenceSelection
             | Command::PeekDragStarted
@@ -1237,6 +1339,17 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::HostBrowserGone(_)
             // One for every row of a plugin fence the pointer goes onto or off.
             | Command::PluginHover { .. }
+            // Queued by the fence's own drawing when its width changed under an open text box.
+            | Command::PluginLineMoved { .. }
+            // A press on a plugin's row that a new view took away: nothing was done.
+            | Command::ScriptPressCancelled { .. }
+            // One for every key typed into a plugin's text box.
+            | Command::PluginLineTyped { .. }
+            // A row of a plugin's view dragged to another place: the plugin's own matter.
+            | Command::PluginReorder { .. }
+            | Command::PluginPointer { .. }
+            | Command::PluginKey { .. }
+            | Command::PluginContextMenu { .. }
             // One for every frame while the 「新建栅栏」 button fades away by itself.
             | Command::MarqueeOffer(crate::marquee_offer::OfferEvent::Fading(_))
             // Many during one drag or one turn of the wheel.
@@ -1246,6 +1359,10 @@ fn not_recorded(cmd: &Command) -> bool {
             | Command::PluginWheel { .. }
             // One for every typed character or move of the caret in a note.
             | Command::PeekSearchType(_)
+            | Command::TypeFenceFilter(..)
+            | Command::FilterKeyToFence(..)
+            | Command::AcceptFenceFilter(_)
+            | Command::WatchTypedFilter
             | Command::PeekSearchChanged
             | Command::FenceFilterText { .. }
             | Command::EditorMessage(_)
@@ -1363,10 +1480,17 @@ impl App {
             None if state.first_run => "new",
             None => "config.json",
         };
+        // A portable copy: by the flag, or by the marker file beside the program.
+        let portable_by = match crate::state::portable_marker() {
+            _ if std::env::args().any(|a| a == "--portable") => "flag",
+            Some(marker) => marker,
+            None => "-",
+        };
         tracing::info!(
             path = %state.config_path().display(),
             storage = state.storage_kind(),
             folder_from = state.folder_from.as_str(),
+            portable_by,
             source,
             schema = state.config.schema_version,
             first_run = state.first_run,
@@ -1405,6 +1529,7 @@ impl App {
             state.config.settings.theme_style,
             custom_theme.as_ref(),
             accent.as_ref(),
+            state.config.settings.fence_corners,
         );
         // Decoded on a worker while the rest of startup runs; in place before the first fence.
         let start_wake = sync::StartWake::default();
@@ -1455,7 +1580,7 @@ impl App {
             let display_signals = Cell::new((0u32, 0u32));
             // This lives outside App so nested/modal loops cannot lose a wallpaper signal.
             let wallpaper_schedule = Rc::new(Cell::new(RefreshSchedule::default()));
-            let last_desktop_id = Cell::new(wallpaper::desktop_id());
+            let last_desktop_id = Cell::new(wallpaper::desktop_id_kept());
             let desktops_differ = desktops_differ.clone();
             let session_anchor = session_anchor.clone();
             // Waits for the saver thread when a menu or dialog holds the App at the end of
@@ -1491,11 +1616,27 @@ impl App {
                     match message {
                         WM_APP_COMMAND => {
                             if let Ok(mut guard) = cell.try_borrow_mut() {
-                                let paste = guard.as_mut().and_then(|app| {
+                                let (paste, popup) = guard.as_mut().map_or((None, None), |app| {
                                     app.process_commands();
-                                    app.take_shell_paste()
+                                    (app.take_shell_paste(), app.take_plugin_popup())
                                 });
                                 drop(guard);
+                                // A plugin's drop-down runs with the App free as well: the
+                                // plugin's new views are shown while its menu is open.
+                                if let Some(mut job) = popup {
+                                    let chosen = job.run();
+                                    match cell.try_borrow_mut() {
+                                        Ok(mut guard) => {
+                                            if let Some(app) = guard.as_mut() {
+                                                app.finish_plugin_popup(job, chosen);
+                                            }
+                                        }
+                                        Err(_) => tracing::warn!(
+                                            ?chosen,
+                                            "a plugin's drop-down closed while the App is busy: its choice is lost"
+                                        ),
+                                    }
+                                }
                                 // The shell's paste runs with the App free: its progress and
                                 // name-conflict dialogs are a modal loop, in which hotkeys,
                                 // timers and the fences' messages need the App.
@@ -1629,6 +1770,10 @@ impl App {
                             window::set_timer(hwnd, TIMER_NAME_BOX_SHOWN, 1);
                             Some(0)
                         }
+                        WM_APP_NAME_DRAWN => {
+                            crate::rename::close_leaving();
+                            Some(0)
+                        }
                         WM_APP_AFTER_SAVE => {
                             window::set_timer(hwnd, TIMER_AFTER_SAVE, 1);
                             Some(0)
@@ -1758,15 +1903,23 @@ impl App {
                         }
                         // Peek's 「双击 Ctrl」 (raw keyboard input, only listened to).
                         msg::WM_INPUT => {
-                            if crate::double_ctrl::on_input(lparam)
-                                && let Ok(mut guard) = cell.try_borrow_mut()
-                                && let Some(app) = guard.as_mut()
-                            {
-                                pecofence_core::usage::event_with("hotkey", "double_ctrl");
-                                // During a start that waits for its reads: kept as a hotkey.
-                                let kept = (msg::WM_HOTKEY, HOTKEY_DOUBLE_CTRL_KEPT as usize, 0);
-                                if !app.start_keeps(kept.0, kept.1, kept.2) {
-                                    app.search_by_double_ctrl();
+                            if crate::double_ctrl::on_input(lparam) {
+                                if let Ok(mut guard) = cell.try_borrow_mut()
+                                    && let Some(app) = guard.as_mut()
+                                {
+                                    pecofence_core::usage::event_with("hotkey", "double_ctrl");
+                                    // During a start that waits for its reads: kept as a hotkey.
+                                    let kept =
+                                        (msg::WM_HOTKEY, HOTKEY_DOUBLE_CTRL_KEPT as usize, 0);
+                                    if !app.start_keeps(kept.0, kept.1, kept.2) {
+                                        app.search_by_double_ctrl();
+                                    }
+                                } else {
+                                    // A menu or a dialog of PecoFence's own runs its loop.
+                                    crate::double_ctrl::refused(
+                                        "PecoFence is inside a menu or a dialog of its own",
+                                        0,
+                                    );
                                 }
                             }
                             None
@@ -1951,6 +2104,14 @@ impl App {
                                         app.check_undone_delete();
                                     }
                                 }
+                                TIMER_NAME_EDIT => {
+                                    if let Ok(mut guard) = cell.try_borrow_mut()
+                                        && let Some(app) = guard.as_mut()
+                                    {
+                                        window::kill_timer(hwnd, TIMER_NAME_EDIT);
+                                        app.end_lost_name_edit();
+                                    }
+                                }
                                 TIMER_QUIT_FADE => {
                                     if let Ok(mut guard) = cell.try_borrow_mut()
                                         && let Some(app) = guard.as_mut()
@@ -2015,11 +2176,13 @@ impl App {
                                 | TIMER_THEMES
                                 | TIMER_SCRIPT_DONE
                                 | TIMER_NAME_BOX_SHOWN
+                                | TIMER_NAME_AWAITED
                                 | TIMER_AFTER_SAVE
                                 | TIMER_SAVE_WRITTEN
                                 | TIMER_SCRIPT_QUIET
                                 | TIMER_EVERYTHING
                                 | TIMER_PEEK_FRONT
+                                | TIMER_HELD_RETRY
                                 | TIMER_EVERYTHING_STATUS
                                 | TIMER_EVERYTHING_SETUP
                                 | TIMER_DIALOG_OFFER
@@ -2035,9 +2198,11 @@ impl App {
                                 | plugins::TIMER_PLUGINS_CHECK
                                 | light::TIMER_PLUGIN_APPS
                                 | light::TIMER_PLUGIN_POINTER
+                                | live_wallpaper::TIMER_WEB_COVER
                                 | rating::TIMER_RATING_WATCH
                                 | TIMER_PORTAL_BACK
                                 | TIMER_CONFIG_LOCKED
+                                | filter::TIMER_TYPED_FILTER
                                 | desktop_import::TIMER_WINDOWS_PLACES
                                 | TIMER_STARTUP_BACKDROPS => {
                                     if let Ok(mut guard) = cell.try_borrow_mut()
@@ -2048,6 +2213,9 @@ impl App {
                                             TIMER_PREWARM_FINISH => app.finish_prewarm(),
                                             TIMER_LIVE_CAPTURED => app.finish_live_capture(),
                                             TIMER_LIVE_FRAME => app.tick_live_streams(),
+                                            live_wallpaper::TIMER_WEB_COVER => {
+                                                app.sync_web_occlusion()
+                                            }
                                             TIMER_SHELL_WATCH_RETRY => app.renew_shell_watch(),
                                             TIMER_ICON_SOURCES => app.recheck_icon_sources(),
                                             TIMER_STARTUP_TASK => app.finish_store_startup(),
@@ -2055,11 +2223,13 @@ impl App {
                                             TIMER_THEMES => app.on_themes_changed(),
                                             TIMER_SCRIPT_DONE => app.drain_scripts(),
                                             TIMER_NAME_BOX_SHOWN => app.item_name_box_shown(),
+                                            TIMER_NAME_AWAITED => app.show_awaited_name(),
                                             TIMER_AFTER_SAVE => app.go_on_after_saves(false),
                                             TIMER_SAVE_WRITTEN => app.note_take_over_saved(),
                                             TIMER_SCRIPT_QUIET => app.show_long_script_runs(),
                                             TIMER_EVERYTHING => app.send_everything_query(),
                                             TIMER_PEEK_FRONT => app.peek_keyboard_left(true),
+                                            TIMER_HELD_RETRY => app.retry_held(),
                                             TIMER_EVERYTHING_STATUS => {
                                                 // Everything was started or installed: the
                                                 // smart fences waiting for it search now
@@ -2096,6 +2266,7 @@ impl App {
                                             }
                                             TIMER_PORTAL_BACK => app.check_missing_portals(),
                                             TIMER_CONFIG_LOCKED => app.retry_locked_config(),
+                                            filter::TIMER_TYPED_FILTER => app.end_left_filter(),
                                             desktop_import::TIMER_WINDOWS_PLACES => {
                                                 app.finish_windows_places()
                                             }
@@ -2110,6 +2281,13 @@ impl App {
                                         && let Some(app) = guard.as_mut()
                                     {
                                         app.housekeeping();
+                                    }
+                                }
+                                TIMER_PLUGIN_METHODS => {
+                                    if let Ok(mut guard) = cell.try_borrow_mut()
+                                        && let Some(app) = guard.as_mut()
+                                    {
+                                        app.expire_methods();
                                     }
                                 }
                                 TIMER_IPC_EVENTS => {
@@ -2185,7 +2363,7 @@ impl App {
                                     }
                                 }
                                 TIMER_DESKTOP_ID => {
-                                    if let Some(id) = wallpaper::desktop_id()
+                                    if let Some(id) = wallpaper::desktop_id_kept()
                                         && last_desktop_id.replace(Some(id)) != Some(id)
                                     {
                                         tracing::debug!(
@@ -2223,6 +2401,14 @@ impl App {
                                         && let Some(app) = guard.as_mut()
                                     {
                                         app.prepare_peek_search();
+                                    }
+                                }
+                                TIMER_DOCK_EDGES => {
+                                    window::kill_timer(hwnd, TIMER_DOCK_EDGES);
+                                    if let Ok(guard) = cell.try_borrow()
+                                        && let Some(app) = guard.as_ref()
+                                    {
+                                        app.show_dock_edges();
                                     }
                                 }
                                 TIMER_PEEK_RAISE => {
@@ -2290,6 +2476,16 @@ impl App {
                                     });
                                     if shown.is_none() {
                                         window::set_timer(hwnd, TIMER_TRAY_RETRY, TRAY_RETRY_MS);
+                                    }
+                                }
+                                id if TIMER_TASKBAR_BACK.contains(&id) => {
+                                    window::kill_timer(hwnd, id);
+                                    if let Ok(guard) = cell.try_borrow()
+                                        && let Some(app) = guard.as_ref()
+                                    {
+                                        app.follow_work_areas("Explorer's new taskbar");
+                                    } else {
+                                        window::set_timer(hwnd, id, 500);
                                     }
                                 }
                                 TIMER_WORKAREA => {
@@ -2362,12 +2558,26 @@ impl App {
                                     "registry"
                                 });
                                 if wparam == 1 {
+                                    // A window came to the front: a web plugin's page may now be
+                                    // covered by a maximised window. Its clock keeps ticking, but
+                                    // visual effects pause until the fence is visible again.
+                                    app.sync_web_occlusion();
+                                    app.show_dock_edges();
+                                    // (A program goes full screen only after that.)
+                                    window::set_timer(hwnd, TIMER_DOCK_EDGES, 1500);
                                     app.name_wait_front(HWND(lparam as *mut core::ffi::c_void));
                                     app.notices_below(HWND(lparam as *mut core::ffi::c_void));
+                                    app.watch_typed_filter();
                                     app.follow_desktop_paste(HWND(
                                         lparam as *mut core::ffi::c_void,
                                     ));
                                 }
+                            }
+                            if wparam == 3 {
+                                // The thread that keeps the virtual desktops read others
+                                // (`wallpaper::on_desktops_read`): that was for the fences
+                                // above; the picture has its own signals.
+                                return Some(0);
                             }
                             if wparam == 1 {
                                 // A foreground change: a desktop switch announcing itself. It
@@ -2460,6 +2670,8 @@ impl App {
                         m if m == taskbar_created && m != 0 => {
                             // Explorer (re)started: its new taskbar has no notification icons.
                             tracing::info!("TaskbarCreated: adding the tray icon again");
+                            window::set_timer(hwnd, TIMER_TASKBAR_BACK[0], 1000);
+                            window::set_timer(hwnd, TIMER_TASKBAR_BACK[1], 5000);
                             let shown = cell
                                 .try_borrow()
                                 .ok()
@@ -2541,7 +2753,11 @@ impl App {
                             // Windows may end the process any time from here: the line
                             // that says why is in the file first.
                             pecofence_core::log_file::written(pecofence_core::log_file::LINE_WAIT);
-                            if cell.try_borrow_mut().is_err() {
+                            if let Ok(mut guard) = cell.try_borrow_mut() {
+                                if let Some(app) = guard.as_mut() {
+                                    app.ask_scripts_to_end();
+                                }
+                            } else {
                                 // A menu holds the App, and its loop keeps running past the
                                 // quit below: close it, then quit as 退出 does (saving first)
                                 // once the App is free again.
@@ -2569,6 +2785,7 @@ impl App {
                                     wparam == 7,
                                 );
                                 window::set_timer(hwnd, TIMER_LIVE_FRAME, 1);
+                                window::set_timer(hwnd, live_wallpaper::TIMER_WEB_COVER, 1);
                             }
                             None
                         }
@@ -2580,6 +2797,7 @@ impl App {
                                     if let Some(on) = sysparams::display_on(lparam) {
                                         live_wallpaper::screen_away(live_wallpaper::AWAY_DARK, !on);
                                         window::set_timer(hwnd, TIMER_LIVE_FRAME, 1);
+                                        window::set_timer(hwnd, live_wallpaper::TIMER_WEB_COVER, 1);
                                     }
                                 }
                                 PBT_APMRESUMEAUTOMATIC => {
@@ -2653,6 +2871,7 @@ impl App {
             }));
         }
 
+        crate::desktop_peek::set_kept(state.config.settings.keep_in_desktop_peek);
         let motion = Rc::new(Motion::new(&stack)?);
         motion.set_enabled(sysparams::client_area_animation());
         let frames = {
@@ -2714,11 +2933,15 @@ impl App {
                 )),
                 size_to_cells: std::cell::Cell::new(state.config.settings.snapping.size_to_cells),
                 guide_lines: std::cell::Cell::new(state.config.settings.snapping.guide_lines),
+                allow_overlap: std::cell::Cell::new(state.config.settings.snapping.allow_overlap),
                 backdrop: std::cell::Cell::new(backdrop_mode_for(state.config.settings.backdrop)),
                 click_to_expand: std::cell::Cell::new(
                     state.config.settings.roll_up.click_to_expand,
                 ),
                 hover_speed: std::cell::Cell::new(state.config.settings.roll_up.hover_speed),
+                roll_speed: std::cell::Cell::new(state.config.settings.roll_up.roll_speed),
+                dock_wait_ms: std::cell::Cell::new(state.config.settings.roll_up.dock_wait_ms),
+                dock_slide_ms: std::cell::Cell::new(state.config.settings.roll_up.dock_slide_ms),
                 idle_opacity: std::cell::Cell::new(state.config.settings.idle_opacity),
                 title_on_hover: std::cell::Cell::new(state.config.settings.roll_up.title_on_hover),
                 title_align: std::cell::Cell::new(state.config.settings.title_align),
@@ -2760,6 +2983,7 @@ impl App {
                 defer_backdrop: std::cell::Cell::new(false),
                 frame_positions: std::cell::RefCell::new(None),
                 roll_quick: std::cell::Cell::new(false),
+                dock_open: std::cell::Cell::new(None),
                 roll_title_left: std::cell::Cell::new(None),
                 opening: std::cell::Cell::new(0),
                 opening_since: std::cell::Cell::new(None),
@@ -2806,13 +3030,15 @@ impl App {
 
         // CLI named pipe: requests land in `ipc_pending`, the control window is poked.
         let ipc_pending: PendingQueue = Arc::new(Mutex::new(VecDeque::new()));
-        let ipc = match pecofence_platform::pipe::ipc_pipe_name(args.instance.as_deref()) {
-            Ok(name) => IpcServer::start(&name, control.hwnd(), ipc_pending.clone()),
+        let ipc_pipe = match pecofence_platform::pipe::ipc_pipe_name(args.instance.as_deref()) {
+            Ok(name) => Some(name),
             Err(error) => {
                 tracing::warn!(target: "pecofence::ipc", %error, "user SID unavailable; CLI disabled");
                 None
             }
         };
+        let ipc = (ipc_pipe.as_deref())
+            .and_then(|name| IpcServer::start(name, control.hwnd(), ipc_pending.clone(), false));
         let rating = rating::RatingPrompt::load(
             state.config_path().parent().unwrap_or(Path::new(".")),
             pecofence_platform::process::is_packaged(),
@@ -2847,7 +3073,9 @@ impl App {
             _shell_watch: shell_watch,
             portal_watchers: HashMap::new(),
             smart: Default::default(),
+            box_over: None,
             fence_filters: HashMap::new(),
+            typed_filter: None,
             portal_forward: HashMap::new(),
             watcher_retry: HashMap::new(),
             share_reads: HashMap::new(),
@@ -2869,9 +3097,12 @@ impl App {
             deleting: HashSet::new(),
             ipc_pending,
             _ipc: ipc,
+            ipc_pipe,
+            held_retry_ms: 0,
             ipc_warnings: Vec::new(),
             ipc_disk: None,
             ipc_subscribers: Vec::new(),
+            plugin_calls: HashMap::new(),
             ipc_event_state: None,
             instance: args.instance.clone(),
             settings: None,
@@ -2903,7 +3134,7 @@ impl App {
             folder_picker_open: Default::default(),
             notices: args.exit_after_ms.is_none() && args.test_script.is_none(),
             tip_drags: HashMap::new(),
-            settings_ring: None,
+            settings_ring: Vec::new(),
             web_env: None,
             web_library: None,
             web_env_made: None,
@@ -2911,6 +3142,7 @@ impl App {
             settings_class,
             editor_class,
             smart_editor: None,
+            hosts_going: Vec::new(),
             theme_mode,
             accent,
             custom_theme,
@@ -2961,6 +3193,7 @@ impl App {
             peek_left_held: None,
             peek_passed_over: None,
             peek_only: None,
+            peek_plugin: None,
             search: Default::default(),
             everything_installing: false,
             snap_held: false,
@@ -2975,7 +3208,9 @@ impl App {
             usage: None,
             marquee_base: None,
             desktop_menu_at: None,
+            desktop_menu_entry: None,
             name_after_menu: None,
+            name_edit_waits: false,
             name_box_due: None,
             desktop_had_cells: HashSet::new(),
             marquee_band: None,
@@ -3010,9 +3245,13 @@ impl App {
             last_display_change: None,
             placing_layout: false,
             drop_room_height: None,
+            docking: HashSet::new(),
+            undocked: HashMap::new(),
+            dock_edges: HashMap::new(),
             activity: Activity::default(),
             busy: busy::BusyWatch::default(),
             cut_items: HashSet::new(),
+            name_awaited: None,
             ext_change_asked: None,
             ext_change_confirmed: None,
             refused_reopened: None,
@@ -3024,8 +3263,10 @@ impl App {
             names_listed: Arc::default(),
             shell_host: Rc::new(RefCell::new(shell_host)),
             shell_resync: false,
+            shell_verb_run: None,
             cut_clip_seq: 0,
             cut_paste: None,
+            paste_waits: Vec::new(),
             windows_places: desktop_import::WindowsPlaces::default(),
             wallpaper_sig: None,
             wallpaper_reader,
@@ -3047,6 +3288,7 @@ impl App {
             live_serial: 0,
             live_shown: Vec::new(),
             live_covers: None,
+            live_kept_closed: None,
             live_abandoned: None,
             live_card_told: None,
             live_card_waits: "",
@@ -3072,8 +3314,21 @@ impl App {
             }) {
                 tracing::warn!(error = %e, "wallpaper registry watcher failed; polling only");
             }
+            // The fences follow the virtual desktops once the thread that keeps them has read
+            // the new ones: the wallpaper's own notice above can come before that reading.
+            wallpaper::on_desktops_read(move || {
+                window::post_message(
+                    HWND(control_hwnd as *mut core::ffi::c_void),
+                    WM_APP_WALLPAPER,
+                    3,
+                    0,
+                );
+            });
         }
         app.sync_peek_hotkey();
+        if app._ipc.is_none() && app.ipc_pipe.is_some() {
+            app.arm_held_retry("the command line's pipe");
+        }
         app.sync_windows_desktop_hotkey();
         app.sync_dialog_jump();
         app.sync_theme_watcher();
@@ -3600,7 +3855,10 @@ impl App {
             ..
         } = rest;
         let app = self;
+        // 允许栅栏重叠: the stack as it was left.
+        app.restore_window_order();
         if let Some(a) = app.anchor.borrow_mut().as_mut() {
+            a.keep_stack = app.state.overlap_allowed();
             a.reanchor("startup");
         }
         for f in app.fences.values() {
@@ -3672,6 +3930,7 @@ impl App {
             ) {
                 tracing::warn!(%error, "autostart reconciliation failed");
             }
+            feedback::log_autostart(app.state.config.settings.autostart, false);
         } else if !cfg!(debug_assertions) {
             // A portable copy registers nothing by itself: 「随 Windows 启动」 shows whether the
             // startup entry starts this copy (a new portable configuration says on).
@@ -3680,6 +3939,7 @@ impl App {
                 app.state.config.settings.autostart = on;
                 app.state.mark_dirty();
             }
+            feedback::log_autostart(on, false);
         }
         app.query_store_startup();
         // What startup changed is derived again on the next start: write it once the fences
@@ -3728,6 +3988,9 @@ impl App {
         if args.open_settings {
             app.queue.push(Command::OpenSettings);
         }
+        if args.new_fence {
+            app.new_fence_from_desktop_menu();
+        }
         if let Some(path) = args.test_script.as_deref() {
             app.test = testscript::TestScript::load(path);
             if app.test.is_some() {
@@ -3755,6 +4018,8 @@ impl App {
             );
             log_layered_covers();
         }
+        // After the fences show: it writes the registry.
+        app.sync_desktop_menu_entry(true);
         app.begin_usage(&args, after_explorer_s);
         crate::read_own_file_ahead();
         // The first item menu would load every installed program's menu extensions while the
@@ -3790,7 +4055,11 @@ impl App {
         // thread, and not at the first fence menu.
         if let Err(e) = std::thread::Builder::new()
             .name("new kinds".into())
-            .spawn(pecofence_platform::shell_new::warm)
+            .spawn(|| {
+                pecofence_platform::shell_new::warm();
+                // And the icons of the menus in Windows 11's look.
+                pecofence_platform::windows_icons::start(menus::glyph::FILES);
+            })
         {
             tracing::warn!(error = %e, "new kinds: no thread to read the registry's classes at the start");
         }
@@ -4088,6 +4357,7 @@ impl App {
         self.drain_plugins();
         self.drain_light();
         for _ in 0..8 {
+            self.settle_typed_boxes();
             let cmds = self.queue.drain();
             if cmds.is_empty() {
                 break;
@@ -4181,45 +4451,60 @@ impl App {
                 tracing::debug!(%fence, ?rect, "bounds of a fence with a room for dragged icons not saved");
             }
             Command::FenceBoundsChanged { fence, rect } => {
+                // (A script or plugin fence's backing is worked out for where it stands now.)
+                if let Some(w) = self.fences.get(&fence) {
+                    w.redraw_after_move();
+                }
+                let saved = |s: &crate::state::AppState| {
+                    s.fence(fence).map(|f| {
+                        let r = s.fence_px_rect(f);
+                        let rect = RECT {
+                            left: r.left,
+                            top: r.top,
+                            right: r.right,
+                            bottom: r.bottom,
+                        };
+                        (rect, f.geometry.anchor.horizontal())
+                    })
+                };
+                let before = saved(&self.state);
+                let rect = self.dock_follows_drop(fence, rect);
                 let (rolled, expanded) = self
                     .fences
                     .get(&fence)
                     .map(|w| (w.is_rolled(), w.expanded_height_px()))
                     .unwrap_or((false, rect.bottom - rect.top));
-                let saved = |s: &crate::state::AppState| {
-                    s.fence(fence).map(|f| {
-                        let r = s.fence_px_rect(f);
-                        RECT {
-                            left: r.left,
-                            top: r.top,
-                            right: r.right,
-                            bottom: r.bottom,
-                        }
-                    })
-                };
-                let before = saved(&self.state);
-                let was_docked = self.docked_top(fence);
                 self.record_bounds(fence, rect, rolled, expanded, "user");
-                self.settings_follow_dock(fence, was_docked);
                 // A move or resize (a roll keeps the expanded rect): Ctrl+Z puts it back.
-                if let Some(before) = before
-                    && saved(&self.state).is_some_and(|after| after != before)
+                if let Some((before, side)) = before
+                    && let Some((after, _)) = saved(&self.state)
+                    && after != before
                 {
-                    self.note_bounds_for_undo(fence, before);
+                    self.note_bounds_for_undo(fence, before, side);
+                    self.log_monitor_crossing(&before, &after);
                 }
                 self.schedule_save();
                 self.apply_auto_height(fence);
                 // Another fence moved or resized: the desktop-arranged one flows around it.
                 self.arrange_desktop_fence();
                 self.sync_light();
+                self.dock_arrived(fence);
+                if self.docked_at(fence).is_some() || self.dock_edges.contains_key(&fence) {
+                    self.arrange_strips();
+                }
             }
-            Command::ToolShownChanged => self.sync_light(),
+            Command::ToolShownChanged => {
+                self.sync_light();
+                // A page coming back from hidden may now sit under a maximised window again.
+                self.sync_web_occlusion();
+            }
             Command::FenceDropped(fence) => self.move_out_of_overlap(fence),
             Command::GlideEnded(fence) => {
                 tracing::debug!(%fence, "glide ended: auto height fits the fence where it stands");
                 self.apply_auto_height(fence);
             }
             Command::ToggleRollUp(fence) => self.toggle_roll(fence),
+            Command::ToggleView(fence) => self.toggle_view(fence),
             Command::RolledWidthStale(fence) => self.apply_auto_height(fence),
             Command::FitToContent(fence) => {
                 self.fit_to_content_by_user(fence, "bottom edge double-click")
@@ -4243,6 +4528,7 @@ impl App {
             Command::LaunchItems { items, from } => self.launch_many(items, from),
             Command::RunAsAdmin { fence, items } => self.run_as_admin(fence, &items),
             Command::MoveItems { items, to, at } => {
+                let at = at.map(|i| self.unfiltered_index(to, i));
                 let coming = self.dropped_files_paths(&items, to);
                 self.move_items_at(&items, to, at);
                 let selected = self.show_dropped(&items, to);
@@ -4450,22 +4736,17 @@ impl App {
                 mode,
                 place,
             } if self.state.portal_path(to).is_some() => {
-                if place.is_some()
-                    && let Some(dir) = self.state.portal_path(to)
-                {
-                    // Explorer selects what was dropped into a folder window: the folder
-                    // fence selects it too, and scrolls to it. A name that is taken in the
-                    // folder waits for the answer to Windows' question: skipped, the file
-                    // there is not the dropped one.
-                    let (held, expected): (Vec<PathBuf>, Vec<PathBuf>) = paths
-                        .iter()
-                        .filter_map(|p| shell::transferred_name(p).map(|n| dir.join(n)))
-                        .partition(|p| p.exists());
-                    self.dropped_files_expected(to, expected, held, &[], None);
+                let on_share = |d: PathBuf| crate::state::on_share(&d);
+                if place.is_none() {
+                    // A paste keeps its own record of the names (`paste_into`).
+                    let running = self.fileops_running;
+                    self.transfer_files_into_portal(paths, to, mode);
+                    self.pasted_carried_by_last_op(to, running);
+                } else if self.state.portal_path(to).is_some_and(on_share) {
+                    self.ask_share_for_drop(to, paths, mode);
+                } else {
+                    self.drop_into_portal(paths, to, mode, None);
                 }
-                let running = self.fileops_running;
-                self.transfer_files_into_portal(paths, to, mode);
-                self.pasted_carried_by_last_op(to, running);
             }
             Command::ExternalDrop {
                 paths,
@@ -4620,6 +4901,7 @@ impl App {
                         fence: to,
                         until: now + dnd::DROP_PLACE_FOR,
                         end: now + dnd::DROP_CLAIM_MAX,
+                        downloads: false,
                         claimed: Vec::new(),
                     });
                     // The place of an earlier drop on the bare desktop is not for these files.
@@ -4661,8 +4943,9 @@ impl App {
                 to,
                 landed,
                 on_desktop,
+                downloads,
                 place,
-            } => self.shell_drop_landed(to, landed, on_desktop, place),
+            } => self.shell_drop_landed(to, landed, on_desktop, downloads, place),
             Command::PluginDrop {
                 fence,
                 paths,
@@ -4678,6 +4961,9 @@ impl App {
             } => self.plugin_drag_ended(fence, row, dropped),
             Command::FenceMenu { fence, x, y } => self.show_fence_menu(fence, x, y),
             Command::HeaderMenu { fence, x, y } => self.show_header_menu(fence, x, y),
+            Command::ItemMenuPressed { items, lead, x, y } => {
+                self.item_menu_pressed(&items, lead, (x, y))
+            }
             Command::ItemMenu {
                 fence,
                 items,
@@ -4711,6 +4997,7 @@ impl App {
                 if let Some(w) = self.window_for(fence) {
                     w.redraw();
                 }
+                crate::rename::close_when_drawn(&self.ctx.stack, self.control.hwnd());
                 self.roll_tip_after_name_box();
             }
             Command::FocusFence(fence) => {
@@ -4718,25 +5005,37 @@ impl App {
             }
             Command::DeleteFence(fence) => self.delete_fence(fence),
             Command::NewFence { x, y } => self.new_fence_near(x, y),
+            Command::NewFenceFromDesktopMenu => self.new_fence_from_desktop_menu(),
             Command::NewNote { x, y } => self.new_note_near(x, y),
             Command::NewClock { x, y } => self.new_clock_near(x, y),
             Command::OpenSmartEditor { fence, x, y, by } => {
                 self.open_smart_editor(fence, (x, y), by)
             }
             Command::SmartResults { kind, bytes } => self.on_smart_results(kind, &bytes),
-            Command::OpenFenceFilter(fence) => self.open_fence_filter(fence, "ctrl+f"),
+            Command::OpenFenceFilter(fence) => self.open_fence_filter(fence, "ctrl+f", false),
+            Command::TypeFenceFilter(fence, text) => self.type_fence_filter(fence, &text),
+            Command::FilterKeyToFence(fence, key) => self.filter_key_to_fence(fence, key),
+            Command::AcceptFenceFilter(fence) => self.accept_fence_filter(fence),
+            Command::WatchTypedFilter => self.watch_typed_filter(),
             Command::FenceFilterText { fence, text } => {
                 self.set_fence_filter(fence, text, "filter box")
             }
             Command::FenceFilterClosed(fence) => {
                 tracing::info!(%fence, filtered = self.fence_filter(fence).is_some(), "filter box closed");
                 self.sync_filter_view(fence);
-                self.apply_portal_deco(self.state.host_of(fence));
+                let host = self.state.host_of(fence);
+                // In a tab strip the tab's caption names a filter that stays (`filter_title`).
+                if let Some(w) = self.fences.get(&host) {
+                    w.set_tabs(self.tab_views(host), self.state.active_tab_of(host));
+                }
+                self.apply_portal_deco(host);
+                self.apply_auto_height(fence);
+                self.reconcile_fence_activation();
+                self.watch_typed_filter();
             }
             Command::ClearFenceFilter(fence) => {
-                self.set_fence_filter(fence, String::new(), "esc in the fence")
+                self.set_fence_filter(fence, String::new(), "esc in the fence, or another tab")
             }
-            Command::NewScript { x, y } => self.new_script_near(x, y, None),
             Command::StartWebFence(host) => self.start_web_fence(host),
             Command::WebCall {
                 page,
@@ -4758,7 +5057,10 @@ impl App {
                 active,
             } => self.note_edit_state(fence, text, anchor, active),
             Command::NoteCaretBlink { fence, on } => {
-                if let Some(w) = self.window_for(fence) {
+                // Only in the window that shows the note: a blink queued before a switch
+                // to another tab would set the caret of the fence shown now.
+                let shows = self.window_for(fence).filter(|w| w.active_fence() == fence);
+                if let Some(w) = shows {
                     w.set_note_caret_on(on);
                     // The note was scrolled by the wheel, or its fence was pushed aside,
                     // since the caret was placed: the editor's control (and with it the
@@ -4778,6 +5080,7 @@ impl App {
             Command::NoteCaretLine { fence, dir, extend } => {
                 let to = self
                     .window_for(fence)
+                    .filter(|w| w.active_fence() == fence)
                     .and_then(|w| w.note_offset_vertical(dir));
                 if let Some(offset) = to {
                     crate::note_edit::set_caret(fence, offset, extend, false);
@@ -4798,36 +5101,74 @@ impl App {
             // A stopped web page's rows go to the web layer first: its main.js may still run.
             Command::ScriptRowClicked {
                 fence,
-                row,
-                cell,
+                target,
                 fraction,
                 dragging,
                 double,
             } => {
+                let (row, cell) = (target.row, target.cell);
                 if self.web_row_clicked(fence, row, cell) {
                 } else if self.light_runs(fence) {
-                    self.plugin_row_clicked(fence, row, cell, fraction, dragging, double)
+                    self.plugin_row_clicked(fence, target, fraction, dragging, double)
                 } else {
-                    self.script_row_clicked(fence, row, cell, fraction, dragging, double)
+                    self.script_row_clicked(fence, target, fraction, dragging, double)
                 }
             }
+            Command::ScriptPressCancelled { fence } => self.plugin_press_cancelled(fence),
+            Command::PluginLineTyped {
+                fence,
+                target,
+                text,
+            } => self.plugin_line_typed(fence, target, text),
+            Command::PluginPointer {
+                fence,
+                target,
+                up,
+                at,
+                keys,
+            } => self.plugin_pointer(fence, target, up, at, keys),
+            Command::PluginKey {
+                fence,
+                key,
+                keys,
+                repeat,
+            } => {
+                let data = serde_json::json!({ "key": key, "ctrlKey": keys[0], "shiftKey": keys[1],
+                    "altKey": keys[2], "repeat": repeat });
+                self.plugin_event(fence, "keydown", data)
+            }
+            Command::PluginContextMenu { fence, row } => {
+                self.plugin_event(fence, "contextmenu", serde_json::json!({ "id": row }))
+            }
+            Command::PluginReorder {
+                fence,
+                target,
+                before,
+            } => self.plugin_reordered(fence, target, before),
             Command::ScriptPicturesReady { fence, serial } => self.rows_ready(fence, serial),
             Command::FenceInkChanged { fence, light_text } => {
+                self.script_ink_changed(fence, light_text);
                 self.plugin_ink_changed(fence, light_text)
             }
             Command::PluginLineClosed {
                 fence,
-                row,
+                target,
                 text,
                 submit,
-            } => self.plugin_line_closed(fence, row, text, submit),
+            } => self.plugin_line_closed(fence, target, text, submit),
             Command::PluginHover { fence, row } => self.plugin_hover(fence, row),
+            Command::PluginLineMoved { fence, row } => self.plugin_line_moved(fence, row),
+            Command::PluginBoxMenu { fence, at } => self.plugin_box_menu(fence, at),
+            Command::EndPluginBox => {
+                for w in self.fences.values() {
+                    w.box_close("a press in another fence");
+                }
+            }
             Command::PluginWheel {
                 fence,
-                row,
-                cell,
+                target,
                 steps,
-            } => self.plugin_wheel(fence, row, cell, steps),
+            } => self.plugin_wheel(fence, target, steps),
             Command::EmptyActionClicked { fence } => self.smart_everything_clicked(fence),
             Command::EndNoteEdit => crate::note_edit::end_active(true),
             Command::NoteEdited { fence, text } => {
@@ -4842,21 +5183,35 @@ impl App {
             Command::ClearFenceSelection => self.set_fence_selection(Vec::new()),
             Command::CancelCut => self.cancel_cut(),
             Command::EndItemSelection { except } => self.end_item_selection(except),
-            Command::RaiseForHover(hwnd) => {
-                let above_windows = self.can_raise_hover_front(hwnd);
+            Command::MenuStarted(owner) => {
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
-                    a.raise_for_hover(hwnd, above_windows);
+                    a.on_menu_started(owner);
+                }
+            }
+            Command::RaiseForHover(hwnd) => {
+                let beside = (self.can_raise_hover_front(hwnd)).then(|| self.strips_beside(hwnd));
+                if let Some(a) = self.anchor.borrow_mut().as_mut() {
+                    a.raise_for_hover(hwnd, beside.as_deref());
                 }
             }
             Command::ResumeHoverFront(hwnd) => {
-                if self.can_raise_hover_front(hwnd)
-                    && let Some(a) = self.anchor.borrow_mut().as_mut()
-                {
-                    a.raise_hover_front(hwnd);
+                if self.can_raise_hover_front(hwnd) {
+                    let beside = self.strips_beside(hwnd);
+                    if let Some(a) = self.anchor.borrow_mut().as_mut() {
+                        a.raise_hover_front(hwnd, &beside);
+                    }
+                }
+            }
+            Command::DockEdgeRested(fence) => self.dock_edge_rested(fence),
+            Command::DockedShown => {
+                self.show_dock_edges();
+                for w in self.fences.values() {
+                    w.sync_strip();
                 }
             }
             Command::ZoomEnded(fence) => self.apply_auto_height(fence),
             Command::DropRoomResized(fence) => self.follow_drop_room(fence),
+            Command::FirstRowsDrawn(fence, height) => self.fit_first_rows(fence, height),
             Command::EndHoverRaise(hwnd) => {
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
                     a.end_hover_raise(hwnd);
@@ -4871,6 +5226,7 @@ impl App {
                 if let Some(a) = self.anchor.borrow_mut().as_mut() {
                     a.raise_fence(hwnd);
                 }
+                self.note_window_order();
                 // 对话框跳转: a pressed folder fence is where the next jump goes.
                 if self.state.config.settings.tools.dialog_jump
                     && let Some(host) = self.fence_of_hwnd(hwnd)
@@ -4891,9 +5247,18 @@ impl App {
             }
             Command::BeginFenceRename(fence) => self.begin_rename_after_fade(fence),
             Command::EditFenceName(fence) => self.begin_rename(fence),
-            Command::RenameItem { fence, item } => self.begin_item_rename(fence, item),
+            Command::RenameItem {
+                fence,
+                item,
+                selection: true,
+            } => {
+                let items = self.window_for(fence).map(|w| w.selected_items());
+                self.rename_items(fence, item, items.unwrap_or_default());
+            }
+            Command::RenameItem { fence, item, .. } => self.begin_item_rename(fence, item),
             Command::RenameItemCommit {
                 item,
+                rest,
                 name,
                 restore_focus,
             } => {
@@ -4905,12 +5270,18 @@ impl App {
                 // the name is not taken and a notice says why.
                 let confirmed = (self.ext_change_confirmed.take())
                     .is_some_and(|(i, n)| i == item && n == name.trim());
-                let unconfirmed = !confirmed && self.extension_change(item, &name).is_some();
+                // Several icons keep their own extensions, whatever was typed.
+                let single = rest.is_empty();
+                let unconfirmed =
+                    single && !confirmed && self.extension_change(item, &name).is_some();
                 if restore_focus.is_some() {
                     // Enter took a name: "once per name" (`reopen_refused_name`) ended with
                     // this box.
                     self.refused_reopened = None;
                 }
+                // The icon was drawn with its old name here, for the 3 ms until its file had the new
+                // one: that name stood on the screen for a frame after the box had gone.
+                self.name_awaited = (!unconfirmed).then_some(item);
                 self.end_item_rename_visuals();
                 // Where the icon is before it gets its new name: in a folder fence the
                 // renamed file is another item.
@@ -4918,7 +5289,8 @@ impl App {
                 // Closed by a click elsewhere over a name that cannot be taken: the box
                 // comes back with the name instead of dropping it.
                 let reopened = (restore_focus.is_none() || unconfirmed)
-                    && self.reopen_refused_name(item, &name);
+                    && self.reopen_refused_name(item, &rest, &name);
+                let mut asked = false;
                 if !reopened {
                     if unconfirmed {
                         tracing::info!(%item, "name box closed over a changed extension without the Enter that confirms it: the name is not taken");
@@ -4928,10 +5300,18 @@ impl App {
                             )
                             .to_string(),
                         );
+                    } else if single {
+                        asked = self.rename_item_file(item, &name);
                     } else {
-                        self.rename_item_file(item, &name);
+                        asked = self.rename_group(item, rest, &name);
                     }
                     self.after_item_name_box(keyboard, "item name box committed");
+                }
+                if !asked {
+                    self.show_awaited_name();
+                } else if self.name_awaited.is_some() {
+                    // A slow disk or server: the icon has a name again, the one it has so far.
+                    window::set_timer(self.control.hwnd(), TIMER_NAME_AWAITED, 250);
                 }
             }
             Command::ItemRenameCancelled {
@@ -5054,6 +5434,7 @@ impl App {
             }
             Command::Quit(reason) => {
                 tracing::info!(reason, "quitting");
+                self.ask_scripts_to_end();
                 self.go_on_after_saves(true);
                 if self.state.save_and_wait("quit") {
                     self.note_take_over_saved();
@@ -5081,6 +5462,12 @@ impl App {
             }
             Command::SettingsActivated => self.query_store_startup(),
             Command::WindowGone(hwnd) => {
+                // Settings and the editor share one browser: a window that went with its input
+                // taken apart from it took the other window's apart too.
+                let editor = self.smart_editor.as_ref().map(|ed| ed.hwnd());
+                let mut open = self.settings.iter().map(|h| h.hwnd()).chain(editor);
+                let other = open.find(|h| *h != hwnd).unwrap_or(hwnd);
+                pecofence_platform::hangwatch::join_again(hwnd, other);
                 if let Some(h) = self.settings.as_ref().filter(|h| h.hwnd() == hwnd) {
                     // The next open in this run starts where this window was closed.
                     if let Some(at) = h.closed_at() {
@@ -5090,10 +5477,11 @@ impl App {
                     self.settings_kept.restore_undo = None;
                     self.clear_local_preview();
                     self.settings = None;
-                    self.set_settings_ring(None);
+                    self.set_settings_ring(Vec::new());
                     self.resume_hotkeys();
                 }
                 self.smart_editor_gone(hwnd);
+                self.hosts_going.retain(|h| h.hwnd() != hwnd);
             }
             Command::FadeOutDone(hwnd) => {
                 // Dropping the window destroys it (RevokeDragDrop + DestroyWindow).
@@ -5255,8 +5643,11 @@ impl App {
         }
     }
 
-    pub fn shutdown(&mut self) {
+    /// The scripts that still run are the caller's to wait for, once this is through.
+    pub(crate) fn shutdown(&mut self) -> Option<EndingScripts> {
+        self.ask_scripts_to_end();
         self.quit_light();
+        self.drop_desktop_menu_entry();
         self.end_peek_now();
         self.commit_open_note();
         self.go_on_after_saves(true);
@@ -5268,7 +5659,8 @@ impl App {
         // closing its page does the same: a quit stood as long as a browser gave no answer
         // (42 s in a test). The browser's processes end by themselves once this one is gone.
         for (id, w) in self.fences.drain() {
-            if w.web().is_some() {
+            // A page shown or one kept for a hidden tab.
+            if !w.webs().is_empty() {
                 w.cloak();
                 tracing::info!(fence = %id, "web plugin: quitting, the fence's window and its page are left to end with the process");
                 std::mem::forget(w);
@@ -5282,12 +5674,13 @@ impl App {
         self.notices_written();
         self.save_usage();
         self.tray = None;
-        // Last, with the fences and the tray icon already gone: it may take up to a second.
-        self.end_streams_at_quit();
+        let scripts = self.script_runs.ending.take();
+        let ending = scripts.as_ref().map_or(0, EndingScripts::running);
         let new_version = crate::START_NEW_VERSION.load(std::sync::atomic::Ordering::Relaxed);
-        if items::opens_under_way() > 0 || new_version {
-            self.leave_the_process(new_version);
+        if items::opens_under_way() > 0 || new_version || ending > 0 {
+            self.leave_the_process(new_version, ending);
         }
+        scripts
     }
 }
 

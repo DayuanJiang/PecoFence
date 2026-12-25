@@ -917,6 +917,7 @@ pub const DXGI_FORMAT_R16G16B16A16_FLOAT: DXGI_FORMAT = 10;
 pub type DXGI_MEMORY_SEGMENT_GROUP = i32;
 pub const DXGI_MEMORY_SEGMENT_GROUP_LOCAL: DXGI_MEMORY_SEGMENT_GROUP = 0;
 pub const DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL: DXGI_MEMORY_SEGMENT_GROUP = 1;
+pub type DXGI_OFFER_RESOURCE_PRIORITY = i32;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DXGI_QUERY_VIDEO_MEMORY_INFO {
@@ -9241,12 +9242,62 @@ windows_core::imp::interface_hierarchy!(
     IDXGIDevice,
     IDXGIDevice1
 );
+impl IDXGIDevice2 {
+    pub(crate) unsafe fn OfferResources(
+        &self,
+        ppresources: &[Option<IDXGIResource>],
+        priority: DXGI_OFFER_RESOURCE_PRIORITY,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).OfferResources)(
+                windows_core::Interface::as_raw(self),
+                ppresources.len().try_into().unwrap(),
+                core::mem::transmute(ppresources.as_ptr()),
+                priority,
+            )
+        }
+    }
+    pub(crate) unsafe fn ReclaimResources(
+        &self,
+        numresources: u32,
+        ppresources: *const Option<IDXGIResource>,
+        pdiscarded: Option<*mut windows_core::BOOL>,
+    ) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).ReclaimResources)(
+                windows_core::Interface::as_raw(self),
+                numresources,
+                core::mem::transmute(ppresources),
+                pdiscarded.unwrap_or(core::mem::zeroed()) as _,
+            )
+        }
+    }
+    pub(crate) unsafe fn EnqueueSetEvent(&self, hevent: HANDLE) -> windows_core::HRESULT {
+        unsafe {
+            (windows_core::Interface::vtable(self).EnqueueSetEvent)(
+                windows_core::Interface::as_raw(self),
+                hevent,
+            )
+        }
+    }
+}
 #[repr(C)]
 pub struct IDXGIDevice2_Vtbl {
     pub base__: IDXGIDevice1_Vtbl,
-    OfferResources: usize,
-    ReclaimResources: usize,
-    EnqueueSetEvent: usize,
+    pub OfferResources: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        *const *mut core::ffi::c_void,
+        DXGI_OFFER_RESOURCE_PRIORITY,
+    ) -> windows_core::HRESULT,
+    pub ReclaimResources: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        *const *mut core::ffi::c_void,
+        *mut windows_core::BOOL,
+    ) -> windows_core::HRESULT,
+    pub EnqueueSetEvent:
+        unsafe extern "system" fn(*mut core::ffi::c_void, HANDLE) -> windows_core::HRESULT,
 }
 impl windows_core::RuntimeName for IDXGIDevice2 {}
 windows_core::imp::define_interface!(
@@ -9343,6 +9394,32 @@ pub struct IDXGIOutput_Vtbl {
     GetFrameStatistics: usize,
 }
 impl windows_core::RuntimeName for IDXGIOutput {}
+windows_core::imp::define_interface!(
+    IDXGIResource,
+    IDXGIResource_Vtbl,
+    0x035f3ab4_482e_4e50_b41f_8a7f8bd8960b
+);
+impl core::ops::Deref for IDXGIResource {
+    type Target = IDXGIDeviceSubObject;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+windows_core::imp::interface_hierarchy!(
+    IDXGIResource,
+    windows_core::IUnknown,
+    IDXGIObject,
+    IDXGIDeviceSubObject
+);
+#[repr(C)]
+pub struct IDXGIResource_Vtbl {
+    pub base__: IDXGIDeviceSubObject_Vtbl,
+    GetSharedHandle: usize,
+    GetUsage: usize,
+    SetEvictionPriority: usize,
+    GetEvictionPriority: usize,
+}
+impl windows_core::RuntimeName for IDXGIResource {}
 windows_core::imp::define_interface!(
     IDXGISurface,
     IDXGISurface_Vtbl,

@@ -9,3 +9,7 @@ is installed separately and is not part of this repository or portable ZIP.
 Downloaded NuGet archives and extracted build files remain local and are ignored.
 The patched Rust Composition wrapper and its licenses are under
 `vendor/windows-composition`.
+
+`taffy/LICENSE` is the MIT license of the taffy crate (the file `LICENSE` of
+DioxusLabs/taffy at the tag v0.16.1, the version Cargo.toml names). The published crate has
+no license file, so `scripts/write-license-notices.py` takes this one for the notices.

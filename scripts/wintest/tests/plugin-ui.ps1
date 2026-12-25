@@ -6,15 +6,19 @@
 # look under the pointer; enter and leave of hover: "event" rows (at most 10 a second, the last
 # row told); the wheel over wheel: true cells and rows goes to the plugin and the fence stays,
 # elsewhere it scrolls. Then 设置 › 小工具: plain 安装 buttons, grey tags (启动程序 yellow), a grey
-# warning for a plugin that asks for nothing; and the gray text on light-text fences (#C5C5C5).
+# warning for a plugin that asks for nothing; and the gray text in dark mode (the theme's
+# secondary text, for the text the fence has).
 # Last, the usage statistics of the run: the hovers, the wheel and the fence's text colour
 # are commands the program queues for itself, and none of them is an event (0.5.1 recorded
 # them: 70 of this run's 96 events); 取消 at a plugin's install warning is an install started
 # and failed.refused, and a fence of a plugin the store's list does not have is `unlisted`.
 # Debug build (CDP on the settings page), English interface (--var Lang=zh-CN for Chinese). Run it on the build before too
 # for the pictures to compare: its new checks fail there.
-#   run.sh --bin target/wintest-bin-debug scripts/wintest/tests/plugin-ui.ps1
+#   run.sh --bin target/wintest-bin-debug [--var Scale=150] scripts/wintest/tests/plugin-ui.ps1
 $Feed = 'C:\pf\run\uifeed'
+# Scale: the desktop scale of the session, for the fence's size (as many DIPs at every scale).
+if (-not "$Scale") { $Scale = '100' }
+$K = [double]$Scale / 100.0
 # Nothing listens there: a test run records, and an upload fails without harm.
 $env:PECOFENCE_USAGE_URL = 'http://127.0.0.1:9'
 # --var Lang=zh-CN: the Chinese interface, for the pictures.
@@ -54,17 +58,8 @@ function WaitEv($pattern, $sec = 6) {
   for ($k = 0; $k -lt $sec * 4; $k++) { if ((Ev) -match $pattern) { return $true }; Start-Sleep -Milliseconds 250 }
   return $false
 }
-# The brightest grey pixel of a screen box (its channels within 6 of each other: not the glass
-# or the wallpaper) as R G B.
-function Brightest($x, $y, $w, $h) {
-  $b = [Px]::Grab($x, $y, $w, $h); $best = 0; $top = -1
-  foreach ($c in [Px]::Pixels($b)) {
-    $ch = @((($c -shr 16) -band 255), (($c -shr 8) -band 255), ($c -band 255)); $m = $ch | Measure-Object -Maximum -Minimum
-    if ($m.Maximum - $m.Minimum -le 6 -and $m.Maximum -gt $top) { $top = $m.Maximum; $best = $c }
-  }
-  $b.Dispose()
-  return @((($best -shr 16) -band 255), (($best -shr 8) -band 255), ($best -band 255))
-}
+# The pixel at a screen point as R G B.
+function PixelAt($x, $y) { $b = [Px]::Grab($x, $y, 1, 1); $c = $b.GetPixel(0, 0); $b.Dispose(); return @($c.R, $c.G, $c.B) }
 # The settings window and the plugin fence, cropped, for the pictures to compare.
 function SettingsShot($name) { $r = Rect (WaitWin 'PecoFence.Settings' 2); ParkMouse; Start-Sleep -Milliseconds 500; (Crop $name $r.L $r.T ($r.R - $r.L) ($r.B - $r.T)).Dispose() }
 function UiShot($name) { $w = DumpOf 'UI' 5; (Crop $name ($w.l - 8) ($w.t - 8) ($w.r - $w.l + 16) ($w.b - $w.t + 16)).Dispose() }
@@ -96,7 +91,7 @@ $script:Config = Split-Path (PfJson status).configPath
 Pf settings set tools.enabled true | Out-Null
 Pf settings set theme light | Out-Null
 ClearFences | Out-Null
-$script:Ui = PfPluginFence 'UI' '80,40,380,620' 'uidemo'
+$script:Ui = PfPluginFence 'UI' "80,40,$([int](380 * $K)),$([int](620 * $K))" 'uidemo'
 Start-Sleep -Seconds 3
 Check 'the test plugin shows its rows' ((Out) -match 'event: -' -and (Out) -match 'filler 30') ((Out) -split "`n" | Select-Object -First 3)
 
@@ -116,12 +111,14 @@ CloseMenus
 Case 'a box of several lines'
 $f = Hit 9; $one = Hit 3
 Check 'the box is four lines tall' ($f -and ($f.b - $f.t) -gt 3.2 * ($one.b - $one.t)) "box $($f.t)..$($f.b), a row $($one.t)..$($one.b)"
-ClickHit 9; $box = WaitWin 'PecoFence.Rename' 5
-$t = if ($box -ne [IntPtr]::Zero) { BoxText $box } else { '' }
-Check 'a click opens it with the text and its line break' ($t -eq "first line`r`nsecond line") "box=$box text='$t'"
+ClickHit 9; $box = OwnBox 'UI' 5
+# (The box on the fence holds a line break as one line feed; its text is told in code units.)
+$t = if ($box) { OwnBoxText 'UI' } else { '' }
+$want = (@("first line`nsecond line".ToCharArray() | ForEach-Object { '{0:x}' -f [int]$_ }) -join ',')
+Check 'a click opens it with the text and its line break' ($t -eq $want) "the open box's row '$box', its text '$t'"
 UiShot 'text-box-open'
 [G]::Press(0x0D); [G]::Type('third line'); Start-Sleep -Milliseconds 400
-Check 'Enter starts a new line and keeps the box open' ((WaitWin 'PecoFence.Rename' 1) -ne [IntPtr]::Zero -and (Count 'change') -eq 0) (Counts)
+Check 'Enter starts a new line and keeps the box open' ([bool](OwnBox 'UI' 2) -and (Count 'change') -eq 0) (Counts)
 Pf fence refresh $script:Ui | Out-Null; Start-Sleep -Milliseconds 800
 $held = $null -ne (PfWaitLog 'restart or stop held while its input is open' 3)
 Chord 0x11 0x0D; Start-Sleep -Milliseconds 1200
@@ -129,13 +126,13 @@ $runs = $null -ne (PfWaitLog 'the held restart runs now' 5)
 Check 'a restart waits while the box is open and runs after' ($held -and $runs) "held=$held ran=$runs"
 # The restarted plugin gets the text first (its counts start again).
 Check 'Ctrl+Enter sends change with the line breaks, then submit' ((WaitEv 'submit t') -and (Out) -match 'got: first line\|second line\|third line' -and (Count 'change') -eq 1 -and (Count 'submit') -eq 1) "$(Ev) $(Counts)"
-ClickHit 9; WaitWin 'PecoFence.Rename' 5 | Out-Null
+ClickHit 9; OwnBox 'UI' 5 | Out-Null
 [G]::Type('!'); [G]::Press(0x1B); Start-Sleep -Milliseconds 1000
 Check 'Esc sends change, no submit' ((WaitEv 'change t 34') -and (Count 'submit') -eq 1 -and (Out) -match 'got: first line\|second line\|third line!') "$(Ev) $(Counts)"
-ClickHit 9; WaitWin 'PecoFence.Rename' 5 | Out-Null
+ClickHit 9; OwnBox 'UI' 5 | Out-Null
 Set-Clipboard ('x' * 300); Chord 0x11 0x41; Chord 0x11 0x56; Start-Sleep -Milliseconds 300
 DeskClick; Start-Sleep -Milliseconds 1000
-Check 'a click elsewhere sends change; the box took at most max (200) characters' ((WaitEv 'change t 200') -and (WaitGoneWin 'PecoFence.Rename' 2)) (Ev)
+Check 'a click elsewhere sends change; the box took at most max (200) characters' ((WaitEv 'change t 200') -and (NoOwnBox 'UI' 3)) (Ev)
 UiShot 'text-box'
 
 Case 'hover: a look of its own, enter and leave'
@@ -191,12 +188,35 @@ $scroll2 = DumpVal (DumpOf 'UI' 5) 'scroll'
 Check 'elsewhere the wheel scrolls the fence' ([double]$scroll2 -gt [double]$scroll0) "scroll $scroll0 -> $scroll2"
 Wheel $p[0] $p[1] 10; Start-Sleep -Seconds 1
 
-Case 'gray text on a light-text fence'
+Case 'gray text in dark mode'
 Pf settings set theme dark | Out-Null; ParkMouse; Start-Sleep -Seconds 3
-$g = Hit 11; $a = ContentPt ($g.l + 4) $g.t; $b = ContentPt ($g.l + 120) $g.b
-$c = Brightest $a[0] $a[1] ($b[0] - $a[0]) ($b[1] - $a[1])
+# Gray is the theme's secondary text (fence_chrome.rs: plugin_color), made stronger as far as
+# 4.5 : 1 against the plate needs, at most 0.6 of the way to the primary text (theme.rs:
+# SECONDARY_BAR, SECONDARY_REACH). Beside light text that is white at 0xC5 of 255 on its way to
+# opaque white: 77 % to 91 % over the plate. Dark mode's plate is bright where the wallpaper
+# is, and the fence has dark text there: black at 0x9E of 255 on its way to 0xE4, 62 % to 78 %.
+# The block's row is read in its middle, at the block's right end: the block is the mean of
+# the 8 pixels up to 3 px before its last pixel, the plate the mean of the 8 pixels from 3 px
+# after it. (Where the fence stands over a bright curve of the wallpaper, as at 2400 x 1350,
+# the plate is not even along a row: a point at the block's left against the plate at the
+# row's right end read black at 58 % in red and 67 % in blue.)
+$g = Hit 11; $mid = ($g.t + $g.b) / 2
+$a = ContentPt ($g.l + 40) $mid; $b = ContentPt ($g.r - 12) $mid
+$strip = [Px]::Grab($a[0], $a[1], $b[0] - $a[0] + 1, 1); $c0 = $strip.GetPixel(0, 0); $end = 0
+for ($x = $strip.Width - 1; $x -gt 0 -and -not $end; $x--) { $q = $strip.GetPixel($x, 0); if ([math]::Abs($q.R - $c0.R) + [math]::Abs($q.G - $c0.G) + [math]::Abs($q.B - $c0.B) -le 60) { $end = $x } }
+function StripMean($from, $to) {
+  $px = @($from..$to | Where-Object { $_ -ge 0 -and $_ -lt $strip.Width } | ForEach-Object { $strip.GetPixel($_, 0) })
+  if (-not $px.Count) { return @(0, 0, 0) }
+  return @('R', 'G', 'B' | ForEach-Object { [int][math]::Round(($px | Measure-Object $_ -Average).Average) })
+}
+$c = StripMean ($end - 10) ($end - 3); $p = StripMean ($end + 3) ($end + 10)
+Log "gray block: its last pixel is $end px after the point 40 DIPs in, of a strip of $($strip.Width) px"
+$strip.Dispose()
+$lightText = ($c | Measure-Object -Sum).Sum -gt ($p | Measure-Object -Sum).Sum
+if ($lightText) { $least = 0xC5 / 255.0; $full = 1.0; $strength = @(0..2 | ForEach-Object { ($c[$_] - $p[$_]) / [math]::Max(1, 255 - $p[$_]) }) } else { $least = 0x9E / 255.0; $full = 0xE4 / 255.0; $strength = @(0..2 | ForEach-Object { ($p[$_] - $c[$_]) / [math]::Max(1, $p[$_]) }) }
+$most = $least + 0.6 * ($full - $least)
 UiShot 'gray-dark'
-Check 'gray is #C5C5C5 on light text' ([math]::Abs($c[0] - 0xC5) -le 10 -and [math]::Abs($c[2] - 0xC5) -le 10) "brightest=$($c -join ' ')"
+Check 'gray is the secondary text of the fence''s text: white at 77 % to 91 % over the plate beside light text, black at 62 % to 78 % beside dark text' (@($strength | Where-Object { $_ -lt $least - 0.03 -or $_ -gt $most + 0.03 }).Count -eq 0) "light text: $lightText; the block $($c -join ' '), the plate beside it $($p -join ' '): at $(($strength | ForEach-Object { [math]::Round($_, 3) }) -join ' ')"
 Pf settings set theme light | Out-Null; Start-Sleep -Seconds 2
 
 Case '设置 › 小工具: plain buttons, grey tags, a grey warning for a plugin that asks for nothing'

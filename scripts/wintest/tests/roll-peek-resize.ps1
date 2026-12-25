@@ -50,6 +50,8 @@ $RpAnimWas = [Anim]::Get()
 [Anim]::Set($true)
 PfStart
 ClearFences | Out-Null
+# 普通: the steps look at a fence on its way, and it is there for twice as long as with 快, the default.
+Pf settings set rollUp.rollSpeed normal | Out-Null
 Pf settings set rollUp.hoverPeek true | Out-Null
 Pf settings set rollUp.pushNeighbors true | Out-Null
 $script:RpWa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea

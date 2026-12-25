@@ -22,6 +22,88 @@ pub const REFUSED: &str = "the window cannot be read with Windows.Graphics.Captu
 /// Why there is no stream right now: Windows hands the window out, but the session or its
 /// textures could not be made (memory, a busy device). That can pass: ask again later.
 pub const UNAVAILABLE: &str = "a capture session could not be started just now";
+/// Why there is no stream yet: Windows is asking the user whether this program may leave the
+/// screenshot border out ([`border_left_out`]). Ask again soon: the answer starts the stream.
+pub const ASKING: &str = "Windows asks whether this program may leave the screenshot border out";
+/// The answer was no: no stream in this run, for any window.
+pub const BORDER_STAYS: &str = "Windows does not let this program leave the screenshot border out";
+
+/// Windows' answer to the question of [`border_left_out`], asked once a run.
+enum Border {
+    NotAsked,
+    Asking,
+    Allowed,
+    Stays,
+}
+
+static BORDER: std::sync::Mutex<Border> = std::sync::Mutex::new(Border::NotAsked);
+
+/// Whether Windows leaves the screenshot border out for this program's sessions: the coloured
+/// line it draws round a window for as long as it is captured, which for a live wallpaper is
+/// a yellow line along the edges of the monitor (feedback #346).
+///
+/// A program without a package may leave it out (Windows keeps "NonPackaged = Allow"). For a
+/// packaged one, the Microsoft Store edition, `SetIsBorderRequired(false)` succeeds and reads
+/// back as false, and Windows draws the border all the same until the user has said yes to
+/// its own question, which `GraphicsCaptureAccess.RequestAccessAsync(Borderless)` brings
+/// once; Windows keeps the answer for the package. Measured on build 26300 with the build as
+/// a loose package: border without the request, the question with it, no border after Yes
+/// and none in the runs after.
+///
+/// The request waits for the user's answer, so it runs on a thread of its own: `ASKING`
+/// until it is in, then `Ok` or `BORDER_STAYS`. A border round the desktop is worse than no
+/// stream.
+/// Windows was asked and does not let this program leave the screenshot border out (the user
+/// answered No to its question): Settings says so beside the switch.
+pub fn border_stays() -> bool {
+    matches!(
+        *BORDER.lock().unwrap_or_else(|e| e.into_inner()),
+        Border::Stays
+    )
+}
+
+fn border_left_out() -> Result<(), &'static str> {
+    if !crate::process::is_packaged() {
+        return Ok(());
+    }
+    let mut border = BORDER.lock().unwrap_or_else(|e| e.into_inner());
+    match *border {
+        Border::Allowed => Ok(()),
+        Border::Stays => Err(BORDER_STAYS),
+        Border::Asking => Err(ASKING),
+        Border::NotAsked => {
+            *border = Border::Asking;
+            tracing::info!(
+                "live wallpaper stream: Windows is asked whether this packaged program may leave the screenshot border out; no stream until it says yes"
+            );
+            std::thread::spawn(|| {
+                let began = std::time::Instant::now();
+                let answer = GraphicsCaptureAccess::RequestAccessAsync(
+                    GraphicsCaptureAccessKind::Borderless,
+                )
+                .and_then(|asked| asked.join());
+                let allowed = answer == Ok(AppCapabilityAccessStatus::Allowed);
+                let error = (answer.as_ref().err())
+                    .map_or(String::new(), |e| format!("{:#010x}", e.code().0));
+                // 0 denied by the system, 1 not declared in the package, 2 denied by the
+                // user, 3 the question is still to come, 4 allowed; -1 with an error.
+                tracing::info!(
+                    allowed,
+                    status = answer.as_ref().map_or(-1, |status| status.0),
+                    error = %error,
+                    waited_ms = began.elapsed().as_millis() as u64,
+                    "live wallpaper stream: Windows' answer about the screenshot border"
+                );
+                *BORDER.lock().unwrap_or_else(|e| e.into_inner()) = if allowed {
+                    Border::Allowed
+                } else {
+                    Border::Stays
+                };
+            });
+            Err(ASKING)
+        }
+    }
+}
 
 /// The first Windows build on which Windows.Graphics.Capture is asked about a window: Windows
 /// 11 26H2, the only one measured to hand a wallpaper player's window out. Builds 26100 and
@@ -131,8 +213,9 @@ impl GpuFrame {
 impl GpuCapturer {
     /// Starts capturing `hwnd` (or the top-level window that contains it) on `device`, the
     /// renderer's Direct3D device. Call from the UI thread: the session and its textures are
-    /// used there from then on. The error is [`REFUSED`] (ask again only for another window)
-    /// or [`UNAVAILABLE`] (ask again later).
+    /// used there from then on. The error is [`REFUSED`] (ask again only for another window),
+    /// [`UNAVAILABLE`] (ask again later), [`ASKING`] (ask again soon) or [`BORDER_STAYS`] (no
+    /// stream in this run).
     pub fn new(device: *mut core::ffi::c_void, hwnd: HWND) -> Result<Self, &'static str> {
         // SAFETY: `device` is a live ID3D11Device owned by the caller; borrowing keeps it so.
         unsafe {
@@ -155,6 +238,8 @@ impl GpuCapturer {
                 if w <= 0 || h <= 0 {
                     continue;
                 }
+                // Windows hands the window out: a packaged program asks about the border now.
+                border_left_out()?;
                 match Self::start(&device, &context, item, target, rect) {
                     Ok(capturer) => return Ok(capturer),
                     Err(reason) => failure = reason,

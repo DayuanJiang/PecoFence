@@ -534,6 +534,23 @@ impl App {
         });
     }
 
+    /// `work` asks a local disk (a rename): it runs on a thread of its own, since Windows keeps
+    /// such a call waiting as long as it likes (an antivirus, another program's hold on the
+    /// file, a busy disk), and `done` gets what it returned on the UI thread. For a folder on a
+    /// share, whose listing follows the work: `on_share_thread`.
+    pub(super) fn on_disk_thread<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut App, T) + Send + 'static,
+    ) {
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        std::thread::spawn(move || {
+            let out = work();
+            let job: super::light_host::UiJob = Box::new(move |app: &mut App| done(app, out));
+            Self::post_job(&jobs, control, job);
+        });
+    }
+
     /// `id` shows a folder on a share that is not listed yet (a subfolder was entered, the fence
     /// was just made: `AppState::show_folder`): the listing is asked for, and a fence that
     /// still waits after `SHARE_WAIT_SAID` says 正在读取….
@@ -994,7 +1011,7 @@ impl App {
                 })
                 .collect();
             if !new.is_empty() {
-                let first = claim.claimed.is_empty();
+                let first = claim.claimed.is_empty() && !claim.downloads;
                 let joined = !first
                     && self
                         .pasted
@@ -1005,6 +1022,7 @@ impl App {
                     files = new.len(),
                     before = claim.claimed.len(),
                     selected = first || joined,
+                    downloads = claim.downloads,
                     "new desktop files after a drop beside a fence: they go into it"
                 );
                 for path in &new {
@@ -1029,25 +1047,38 @@ impl App {
                     // Its own record, not the one of a paste into the fence meanwhile.
                     p.paths.extend(new);
                 }
-                claim.until = (Instant::now() + super::dnd::DROP_PLACE_FOR).min(claim.end);
+                if !claim.downloads {
+                    claim.until = (Instant::now() + super::dnd::DROP_PLACE_FOR).min(claim.end);
+                }
             }
             self.beside_drop = Some(claim);
         }
         // Copies a paste is still making go into the fence pasted into, before the sync below
         // would file them by the rules.
         self.claim_pasted_duplicates(None);
-        // Pair RENAMED_OLD/RENAMED_NEW so the item keeps its fence membership.
+        // Pair rename events to keep desktop membership and hand-placed folder positions.
         let mut pending_old: Option<PathBuf> = None;
         let mut renamed = 0usize;
+        let mut folder_order_changed = false;
+        let mut dirs: Vec<PathBuf> = Vec::new();
         for ev in &events {
             match ev {
                 FsEvent::RenamedOld(p) => pending_old = Some(p.clone()),
                 FsEvent::RenamedNew(new) => {
-                    if let Some(old) = pending_old.take()
-                        && self.state.rename_item(&old, new)
-                    {
-                        renamed += 1;
-                        tracing::info!(from = %old.display(), to = %new.display(), "item renamed in place");
+                    if let Some(old) = pending_old.take() {
+                        folder_order_changed |=
+                            self.track_folder_rename(&old, new, true, &mut dirs);
+                        // A folder fence's item has another id now: it stays selected (a
+                        // rename that went through the shell comes back here).
+                        let id = |p: &Path| crate::state::portal_item_id(&p.to_string_lossy());
+                        for w in self.fences.values() {
+                            w.rekey_item(id(&old), id(new));
+                        }
+                        if self.state.rename_item(&old, new) {
+                            renamed += 1;
+                            tracing::info!(from = %old.display(), to = %new.display(), "item renamed in place");
+                            self.state.refile_after_rename(&old, new);
+                        }
                     }
                 }
                 _ => pending_old = None,
@@ -1055,7 +1086,6 @@ impl App {
         }
         // Only the portals showing a folder this batch touched are re-read (each re-read asks
         // the shell for the names of new entries; a buffer overflow re-reads everything).
-        let mut dirs: Vec<PathBuf> = Vec::new();
         let mut all = false;
         for ev in &events {
             match ev {
@@ -1176,6 +1206,8 @@ impl App {
                 refresh_all_ms = t1.elapsed().as_secs_f32() * 1000.0,
                 "fs change refresh timing"
             );
+        }
+        if report.changed() || renamed > 0 || folder_order_changed {
             self.schedule_save();
         }
         // Files of a paste that this batch brought in are selected in their fence.

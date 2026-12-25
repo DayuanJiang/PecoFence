@@ -4,14 +4,25 @@ use pecofence_core::config_store::SaveError;
 use pecofence_core::geometry::{self, PxRect, WorkArea};
 use pecofence_core::rules::{Cond, Decision, RuleSet, Target, Template, Unmatched};
 use pecofence_core::{
-    AssignedBy, Config, ConfigSaver, ConfigStore, Fence, FenceId, FenceKind, FenceTool, IconKey,
-    Item, ItemId, ItemKey, ItemRef, ItemSourceSpec, Layout, LoadOutcome, MonitorIdentity, Origin,
-    SortMode,
+    AssignedBy, Config, ConfigSaver, ConfigStore, Fence, FenceId, FenceKind, FenceTool,
+    HorizontalAnchor, IconKey, Item, ItemId, ItemKey, ItemRef, ItemSourceSpec, Layout, LoadOutcome,
+    MonitorIdentity, Origin, SortMode,
 };
 use pecofence_platform::RECT;
 use pecofence_platform::shell::{self, DesktopEntry, EntryOrigin};
+use pecofence_render::fence_chrome::DOCK_STRIP_H;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+
+/// A window rect as the geometry of `pecofence_core` takes it.
+pub fn px_rect(r: &RECT) -> PxRect {
+    PxRect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
+}
 
 /// The names the shell shows for the files of some folders: per folder, by lowercase file name.
 pub type DisplayNames = HashMap<PathBuf, HashMap<String, String>>;
@@ -74,11 +85,19 @@ pub struct AppState {
     /// The real path of config.json, kept ([`Self::config_path_on_disk`]).
     on_disk: std::cell::RefCell<OnDisk>,
     /// When the youngest `.tmp` the rules skipped as too new has lasted `TMP_SETTLE_SECS`
-    /// (Unix seconds): the App syncs the desktop again then (`take_tmp_settle_at`).
+    /// (Unix seconds), or a download may have its mark (`waits_for_mark`): the App syncs the
+    /// desktop again then (`take_tmp_settle_at`).
     tmp_settle_at: std::cell::Cell<Option<i64>>,
+    /// Young desktop files the rules placed without Windows' mark of a download, while a rule
+    /// asks for it: a browser writes the mark a moment after the file has its name
+    /// (`mark_came`).
+    mark_awaited: std::cell::RefCell<HashSet<ItemKey>>,
     /// Fences that new desktop files of these paths go to at once, whatever the rules say: the
     /// files a paste or a drop is bringing (`set_routes_for_new`).
     routes_for_new: HashMap<ItemKey, FenceId>,
+    /// Items whose file another program renamed to another extension since the last sync
+    /// (`refile_after_rename`): that sync asks the rules about them, as about a returned file.
+    refile: HashSet<ItemId>,
     /// The names Explorer shows for the desktop's files, per folder, as a thread listed them
     /// for the next sync (`set_names_read`): that sync asks the shell for no folder's names.
     names_read: Option<HashMap<PathBuf, HashMap<String, String>>>,
@@ -203,6 +222,20 @@ fn portable_config_dir() -> PathBuf {
     exe.parent()
         .map(|p| p.join("config"))
         .unwrap_or_else(|| PathBuf::from("config"))
+}
+
+/// The marker file beside the program that makes a copy portable without `--portable`: an
+/// empty file named `.portable` (as Windows Terminal reads one) or `Portable` (as ShareX).
+/// The ZIP does not ship one: the user makes it.
+pub fn portable_marker() -> Option<&'static str> {
+    let exe = std::env::current_exe().ok()?;
+    portable_marker_in(exe.parent()?)
+}
+
+fn portable_marker_in(folder: &std::path::Path) -> Option<&'static str> {
+    [".portable", "Portable"]
+        .into_iter()
+        .find(|name| folder.join(name).is_file())
 }
 
 /// The configuration folder and how it was found: next to the program for `--portable`, else
@@ -453,6 +486,23 @@ impl AppState {
             LoadOutcome::Recovered(c, from) => (c, false, Some(from)),
             LoadOutcome::Fresh(c) => (c, report.locked.is_none(), None),
         };
+        // A first start shows the icons as large as the Windows desktop had them (feedback
+        // #368, #325): 默认图标大小, which the first fences and 「桌面」 take, starts at the size
+        // File Explorer saved for the desktop. A configuration that exists keeps its own.
+        let mut config = config;
+        if first_run {
+            let windows = pecofence_platform::shell_icons::windows_desktop_icon_size();
+            let size = windows.map_or(
+                config.settings.icon_size,
+                pecofence_core::model::icon_size_nearest,
+            );
+            tracing::info!(
+                windows = ?windows,
+                size,
+                "first start: the default icon size follows the Windows desktop"
+            );
+            config.settings.icon_size = size;
+        }
         // 菜单样式 at this start: the default (no file, or a file from before the setting), 紧凑
         // once for the Windows 11 look that 0.5.4 saved as its default, or what the file says.
         tracing::info!(
@@ -488,7 +538,9 @@ impl AppState {
             note_inputs: HashSet::new(),
             on_disk: Default::default(),
             tmp_settle_at: std::cell::Cell::new(None),
+            mark_awaited: Default::default(),
             routes_for_new: HashMap::new(),
+            refile: HashSet::new(),
             names_read: None,
             arrived: Vec::new(),
             work_areas,
@@ -784,6 +836,7 @@ impl AppState {
         } else {
             name.to_string()
         };
+        self.remember_folder_views();
         let snap = pecofence_core::Snapshot {
             id: uuid::Uuid::new_v4(),
             name,
@@ -887,7 +940,9 @@ impl AppState {
             note_inputs: HashSet::new(),
             on_disk: Default::default(),
             tmp_settle_at: std::cell::Cell::new(None),
+            mark_awaited: Default::default(),
             routes_for_new: HashMap::new(),
+            refile: HashSet::new(),
             names_read: None,
             arrived: Vec::new(),
             work_areas: self.work_areas.clone(),
@@ -1084,7 +1139,8 @@ impl AppState {
             // last: the spots they saved for the other fences were found around its fences as
             // they stood then. One that lies on a fence that stayed gives way now (a locked one
             // keeps its spot; 像桌面一样排列 lies under the others anyway).
-            if carried.rearranged {
+            // (允许栅栏重叠: it keeps the spot it saved, on that fence.)
+            if carried.rearranged && !self.config.settings.snapping.allow_overlap {
                 let fences = &self.config.layouts[target].fences;
                 let alone = |f: &&Fence| f.tab_host.is_none() && !f.desktop_layout;
                 let stayed = |f: &&Fence| carried.stayed.contains(&f.id);
@@ -1299,6 +1355,47 @@ impl AppState {
         &self.config.layouts[self.layout]
     }
 
+    /// 允许栅栏重叠 (`snapping.allowOverlap`).
+    pub fn overlap_allowed(&self) -> bool {
+        self.config.settings.snapping.allow_overlap
+    }
+
+    /// 允许栅栏重叠: `order` is how the fence windows lie now, lowest first, hover raises taken
+    /// out (`DesktopAnchor::lasting_order`); each fence gets its place, so that a start puts
+    /// them back (`Fence::z`). Nothing with the switch off. Returns whether a place changed.
+    pub fn note_window_order(&mut self, order: &[FenceId]) -> bool {
+        if !self.overlap_allowed() {
+            return false;
+        }
+        let mut changed = false;
+        for f in &mut self.config.layouts[self.layout].fences {
+            let z = order
+                .iter()
+                .position(|id| *id == f.id)
+                .map(|i| i as u32 + 1);
+            if z.is_some() && f.z != z {
+                f.z = z;
+                changed = true;
+            }
+        }
+        self.dirty |= changed;
+        changed
+    }
+
+    /// 允许栅栏重叠: the fences with a window from the lowest to the one on top, by the places
+    /// noted (`Fence::z`); one without a place lies above the others, in the order of the list.
+    /// None with the switch off: the windows keep the order they were made in.
+    pub fn window_order(&self) -> Option<Vec<FenceId>> {
+        if !self.overlap_allowed() {
+            return None;
+        }
+        let mut hosts: Vec<&Fence> = (self.fences().iter())
+            .filter(|f| f.tab_host.is_none())
+            .collect();
+        hosts.sort_by_key(|f| f.z.unwrap_or(u32::MAX));
+        Some(hosts.iter().map(|f| f.id).collect())
+    }
+
     // ---- tabbed fences ----------------------------------------------------------------------
 
     /// The window (host fence) a fence is shown in.
@@ -1337,9 +1434,9 @@ impl AppState {
     /// when the two are the same window already.
     pub fn attach_tab(&mut self, fence: FenceId, host: FenceId) -> bool {
         let host = self.host_of(host);
-        // A tool fence (小工具) stays a fence of its own: it neither joins nor hosts tabs.
-        let no_tabs = |id| self.fence(id).is_none_or(|f: &Fence| f.tool.is_some());
-        if fence == host || no_tabs(fence) || no_tabs(host) {
+        // Every kind of fence joins and hosts tabs, a tool fence (小工具) like the others
+        // (feedback #331, #247): only a fence that is not in the layout is refused.
+        if fence == host || self.fence(fence).is_none() || self.fence(host).is_none() {
             return false;
         }
         let layout = self.layout;
@@ -1463,33 +1560,48 @@ impl AppState {
     /// The fences kept without a window: 为空时自动隐藏 is on and they show no items (a
     /// portal only at its root folder and a regular fence not while it shows a folder opened in
     /// it, so opening an empty folder keeps it), and the inbox while 显示 Windows 桌面图标时隐藏
-    /// “桌面”栅栏 is on and the Windows icons show. Only a window of its own hides (a tab, or a
-    /// host of tabs, stays).
+    /// “桌面”栅栏 is on and the Windows icons show. A group of tabs goes while every tab of it
+    /// is empty and has the option, and is back with the first icon of any of them (feedback
+    /// #377); a tab never leaves the strip. Beside the Windows icons only a window of its own
+    /// hides. A tool fence (小工具) that is switched off has no window either; as a tab it
+    /// counts like an empty tab with the option: the window stays while another tab of it has
+    /// something to show (the icons of its neighbours stay reachable), and the tool's tab says
+    /// that 小工具 is off (`App::push_tool_view`).
     pub fn hidden_fences(&self) -> Vec<FenceId> {
         let settings = &self.config.settings;
         // 像桌面一样排列 draws the loose icons where Windows shows its own: with the Windows
         // icons shown they would be there twice, so 「桌面」 goes as with the option below.
         let for_windows_icons = !settings.hide_real_icons;
         let areas = self.loose_areas();
+        let empty = |f: &Fence| {
+            f.hide_when_empty
+                && f.tool.is_none()
+                && !self.can_go_up(f.id)
+                && self.unsorted_held_items_of(f).next().is_none()
+        };
+        // A tool that is switched off shows nothing.
+        let tool_off = |f: &Fence| f.tool.is_some_and(|t| !t.enabled(&settings.tools));
         self.fences()
             .iter()
             .filter(|f| {
-                let empty = f.hide_when_empty
-                    && f.tool.is_none()
-                    && !self.can_go_up(f.id)
-                    && self.unsorted_held_items_of(f).next().is_none();
+                let tabs = self.tabs_of(f.id);
+                let nothing_to_show =
+                    (tabs.iter()).all(|t| self.fence(*t).is_some_and(|t| empty(t) || tool_off(t)));
                 let beside_windows_icons = for_windows_icons
                     && (areas.contains(&f.id)
                         || (f.kind == FenceKind::Inbox && settings.hide_inbox_when_icons_shown));
-                // A tool that is switched off shows nothing (tool fences never join tabs).
-                let tool_off = f.tool.is_some_and(|t| !t.enabled(&settings.tools));
-                tool_off
-                    || ((empty || beside_windows_icons)
-                        && f.tab_host.is_none()
-                        && self.tabs_of(f.id).len() <= 1)
+                f.tab_host.is_none()
+                    && (nothing_to_show || (beside_windows_icons && tabs.len() <= 1))
             })
             .map(|f| f.id)
             .collect()
+    }
+
+    /// Whether the fence picker of 设置 › 栅栏 marks `f` as hidden while empty: 为空时自动隐藏
+    /// keeps its window away now. `hidden` is `hidden_fences()`, which names a group of tabs
+    /// by its host alone: every tab of a hidden group is marked.
+    pub fn hidden_while_empty(&self, f: &Fence, hidden: &[FenceId]) -> bool {
+        f.hide_when_empty && hidden.contains(&f.tab_host.unwrap_or(f.id))
     }
 
     pub fn mark_dirty(&mut self) {
@@ -1537,6 +1649,7 @@ impl AppState {
         if pruned > 0 {
             tracing::info!(pruned, "note texts without a fence dropped");
         }
+        self.remember_folder_views();
         self.config.saved_by = Some(env!("CARGO_PKG_VERSION").to_string());
         self.saver.save(self.config.clone());
         self.dirty = false;
@@ -1613,6 +1726,10 @@ impl AppState {
         }
         if self.config.rules.keep_updated {
             let facts = self.facts_for(entry);
+            if self.may_be_marked(entry) && !facts.from_web {
+                let key = ItemKey::from_path(&entry.path.to_string_lossy());
+                self.mark_awaited.borrow_mut().insert(key);
+            }
             // A shortcut with no bytes yet: the shell creates the file a moment before it
             // writes the link (Send To › 桌面快捷方式, feedback #125), and the rules would see
             // no target. It is routed once written (the write is the next folder event), or
@@ -1630,8 +1747,7 @@ impl AppState {
             {
                 let at = pecofence_core::now_unix()
                     + (pecofence_core::rules::TMP_SETTLE_SECS - age) as i64;
-                let soonest = self.tmp_settle_at.get().map_or(at, |t| t.min(at));
-                self.tmp_settle_at.set(Some(soonest));
+                self.sync_again_at(at);
             }
             (decision, Some(facts))
         } else {
@@ -1683,6 +1799,7 @@ impl AppState {
             folder = facts.is_some_and(|f| f.is_folder),
             size = facts.map_or(0, |f| f.size_bytes),
             age_s = ?facts.and_then(|f| f.age_secs),
+            from_web = facts.is_some_and(|f| f.from_web),
             placed = target.is_some(),
             inbox = target.is_some_and(|(f, _)| Some(*f) == self.inbox_id()),
             "desktop item routed"
@@ -1744,14 +1861,63 @@ impl AppState {
             .get(&ItemKey::from_path(&entry.path.to_string_lossy()))
             .and_then(|id| self.config.items.get(id))
             .and_then(|it| it.last_opened);
-        Self::facts_at(entry, last_opened, pecofence_core::now_unix())
+        let mut facts = Self::facts_at(entry, last_opened, pecofence_core::now_unix());
+        facts.from_web = self.may_be_marked(entry) && shell::marked_as_download(&entry.path);
+        facts
+    }
+
+    /// A rule asks for downloaded files and `entry` can be one: no folder, and no copy.
+    fn may_be_marked(&self, entry: &DesktopEntry) -> bool {
+        self.config.rules.asks_from_web()
+            && !entry.is_folder
+            && pecofence_core::rules::written_here(entry.created, entry.mtime)
+    }
+
+    /// The desktop is synced again at `at` (Unix seconds), or sooner if that was asked for.
+    fn sync_again_at(&self, at: i64) {
+        let soonest = self.tmp_settle_at.get().map_or(at, |t| t.min(at));
+        self.tmp_settle_at.set(Some(soonest));
+    }
+
+    /// A download that just got its name (a file in no fence until now) and has no mark yet, while
+    /// a rule asks for it: Edge wrote the mark 0.1 to 0.5 s after the name. It is left out of this
+    /// pass, once, so that its icon does not show in another fence first.
+    fn waits_for_mark(&self, key: &ItemKey, entry: &DesktopEntry) -> bool {
+        let now = pecofence_core::now_unix();
+        let age = Self::age_secs(entry.created, entry.mtime, now);
+        let waits = self.config.rules.keep_updated
+            && age.is_some_and(|s| s < pecofence_core::rules::TMP_SETTLE_SECS)
+            && !pecofence_core::rules::is_temporary(&entry.file_name, age)
+            && self.may_be_marked(entry)
+            && !shell::marked_as_download(&entry.path)
+            && self.mark_awaited.borrow_mut().insert(key.clone());
+        if waits {
+            tracing::debug!("a download has its name and not its mark yet: the rules wait for it");
+            self.sync_again_at(now + 1);
+        }
+        waits
+    }
+
+    /// The file `key`, which the rules placed as one without Windows' mark of a download, has
+    /// it now. It is looked at again at each sync until its last write is a minute old.
+    fn mark_came(&self, key: &ItemKey, entry: &DesktopEntry) -> bool {
+        let mut awaited = self.mark_awaited.borrow_mut();
+        if !awaited.contains(key) {
+            return false;
+        }
+        let came = self.may_be_marked(entry) && shell::marked_as_download(&entry.path);
+        let age = Self::age_secs(entry.created, entry.mtime, pecofence_core::now_unix());
+        if came || age.is_none_or(|s| s >= pecofence_core::rules::TMP_SETTLE_SECS) {
+            awaited.remove(key);
+        }
+        came
     }
 
     /// Whole days between `now` and the later of last write and last open; `None` when the
     /// file reports no time at all.
     fn idle_days(mtime: i64, last_opened: Option<i64>, now: i64) -> Option<u32> {
         let last = mtime.max(last_opened.unwrap_or(0));
-        (last > 0).then(|| ((now - last).max(0) / 86_400) as u32)
+        (last > 0).then_some(((now - last).max(0) / 86_400) as u32)
     }
 
     fn facts_at(
@@ -1829,6 +1995,7 @@ impl AppState {
             },
             is_hidden: false,
             is_system: false,
+            from_web: false,
             idle_days: Self::idle_days(entry.mtime, last_opened, now),
             age_secs: Self::age_secs(entry.created, entry.mtime, now),
         }
@@ -1962,6 +2129,11 @@ impl AppState {
                         item.size = entry.size;
                         changed = true;
                     }
+                    // What a cloud folder says of the file (`shell::cloud_mark`) changes here.
+                    if item.attrs != entry.attributes {
+                        item.attrs = entry.attributes;
+                        changed = true;
+                    }
                     // A deleted file's record is reused by a folder of the same name (or the
                     // other way round) while it is still catalogued.
                     if item.is_folder != entry.is_folder {
@@ -1984,7 +2156,15 @@ impl AppState {
                 // (see the orphans below), where the default or a rule had put it: the rules
                 // place it as they place a new file. Where that is the fence it is in, it
                 // stands in its cell again.
-                if returned && in_fence.contains(&id) && !self.placed_by_user(id) {
+                // So is a file that another program renamed to another extension
+                // (`refile_after_rename`): where the rules want it elsewhere, it goes there.
+                // And a download whose mark came after it was placed (`mark_came`).
+                let renamed = self.refile.remove(&id);
+                let marked = self.mark_came(&key, entry);
+                if (returned || renamed || marked)
+                    && in_fence.contains(&id)
+                    && !self.placed_by_user(id)
+                {
                     let (decision, facts) = self.route_decision(entry);
                     let from = self.config.fence_of_item(self.layout, id);
                     let target = self.target_fence(decision);
@@ -1993,7 +2173,13 @@ impl AppState {
                     // a shortcut made again under the name of one deleted before left no
                     // line that said why it stood where it stood.
                     self.log_route(
-                        "returned file",
+                        if renamed {
+                            "renamed file"
+                        } else if marked {
+                            "file marked as a download"
+                        } else {
+                            "returned file"
+                        },
                         facts.as_ref(),
                         decision,
                         target.as_ref(),
@@ -2003,7 +2189,7 @@ impl AppState {
                         && from != Some(fence)
                         && self.config.assign(self.layout, id, fence, by).is_some()
                     {
-                        tracing::info!(%fence, "a returned desktop file is placed by the rules again");
+                        tracing::info!(%fence, renamed, marked, "a returned desktop file is placed by the rules again");
                         report.updated += 1;
                         if shown.contains(&fence) {
                             arrived.push((fence, id));
@@ -2014,7 +2200,7 @@ impl AppState {
                 }
                 // An item that exists but is in no fence (e.g. its fence was deleted, or a .tmp
                 // skipped while fresh) → route. Counted, so the caller refreshes the windows.
-                if !in_fence.contains(&id) {
+                if !in_fence.contains(&id) && !self.waits_for_mark(&key, entry) {
                     let (decision, facts) = self.route_decision(entry);
                     let target = self.target_fence(decision);
                     report.note_route(target.as_ref());
@@ -2327,6 +2513,11 @@ impl AppState {
         self.own_members(fence).count()
     }
 
+    /// The items [`Self::own_item_count`] counts.
+    pub fn own_item_ids(&self, fence: &Fence) -> Vec<ItemId> {
+        self.own_members(fence).map(|(_, it)| it.id).collect()
+    }
+
     /// What `fence` holds, in no particular order (orphans hidden): a portal's folder, any other
     /// fence's own icons, also while it shows a folder opened in it. The CLI's view, for callers
     /// that only need the set, without the sort `held_items_of` pays for.
@@ -2354,18 +2545,12 @@ impl AppState {
         self.sorted_members(fence, true)
     }
 
-    /// Whether `fence` keeps an order of its own for what it shows: its own icons do, each
-    /// with a place a drag can change. The files of a folder (a folder fence, a folder opened
-    /// in a fence) and a smart fence's results are listed anew at every read and have none.
+    /// Smart fences show search results, which have no persistent manual order.
     pub fn keeps_manual_order(&self, fence: &Fence) -> bool {
-        self.folder_root(fence.id).is_none() && fence.smart.is_none()
+        fence.smart.is_none()
     }
 
-    /// The order `fence` shows its items in: its `view.sort`, and by name where that is 手动
-    /// and there is no order by hand to show (`keeps_manual_order`). A fence is in 手动 order
-    /// unless the user chose another, and a folder opened in it takes that over: its files
-    /// came in the order of their names, the menu ticked 「手动」, and an icon dragged to
-    /// another place was refused without the reason the other orders give (feedback #294).
+    /// Smart fences fall back to Name if a saved or requested sort is Manual.
     pub fn shown_sort(&self, fence: &Fence) -> SortMode {
         if fence.view.sort == SortMode::Manual && !self.keeps_manual_order(fence) {
             SortMode::Name
@@ -2382,15 +2567,40 @@ impl AppState {
         } else {
             self.shown_sort(fence)
         };
-        match sort {
-            SortMode::Manual => items.sort_by_cached_key(|(r, it)| {
+        let folder = if sort == SortMode::Manual && (!held || self.portal_root(fence.id).is_some())
+        {
+            self.portal_path(fence.id)
+        } else {
+            None
+        };
+        match (sort, folder) {
+            (SortMode::Manual, Some(dir)) => {
+                let ranks: HashMap<&str, usize> = fence
+                    .folder_orders
+                    .get(&folder_key(&dir))
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(i, name)| (name.as_str(), i))
+                    .collect();
+                items.sort_by_cached_key(|(_, it)| {
+                    let rank = it
+                        .path()
+                        .and_then(|path| folder_item_name(Path::new(path)))
+                        .and_then(|name| ranks.get(name.as_str()).copied());
+                    (rank.unwrap_or(usize::MAX), NaturalKey::of(&it.display_name))
+                });
+            }
+            (SortMode::Manual, None) => items.sort_by_cached_key(|(r, it)| {
                 (
                     r.and_then(|r| r.manual_index).unwrap_or(u32::MAX),
                     it.display_name.to_lowercase(),
                 )
             }),
-            SortMode::Name => items.sort_by_cached_key(|(_, it)| NaturalKey::of(&it.display_name)),
-            SortMode::Type => items.sort_by(|a, b| {
+            (SortMode::Name, _) => {
+                items.sort_by_cached_key(|(_, it)| NaturalKey::of(&it.display_name));
+            }
+            (SortMode::Type, _) => items.sort_by(|a, b| {
                 let ka = (
                     !a.1.is_folder,
                     ext_of_key(&a.1.key),
@@ -2403,14 +2613,14 @@ impl AppState {
                 );
                 ka.cmp(&kb)
             }),
-            SortMode::Date => items.sort_by_key(|(_, it)| std::cmp::Reverse(it.mtime)),
-            SortMode::Size => items.sort_by(|a, b| {
+            (SortMode::Date, _) => items.sort_by_key(|(_, it)| std::cmp::Reverse(it.mtime)),
+            (SortMode::Size, _) => items.sort_by(|a, b| {
                 // Folders first (Explorer), then largest first, ties by name.
                 (!a.1.is_folder, std::cmp::Reverse(a.1.size))
                     .cmp(&(!b.1.is_folder, std::cmp::Reverse(b.1.size)))
                     .then_with(|| natural_cmp(&a.1.display_name, &b.1.display_name))
             }),
-            SortMode::OpenCount => items.sort_by(|a, b| {
+            (SortMode::OpenCount, _) => items.sort_by(|a, b| {
                 std::cmp::Reverse(a.1.open_count)
                     .cmp(&std::cmp::Reverse(b.1.open_count))
                     .then_with(|| natural_cmp(&a.1.display_name, &b.1.display_name))
@@ -2538,6 +2748,20 @@ impl AppState {
     /// Whether `id`'s view or sort order changed with the folder it shows since the last call.
     pub fn take_folder_view_changed(&mut self, id: FenceId) -> bool {
         self.folder_view_changed.remove(&id)
+    }
+
+    /// Saves the current folder's view even if the user quits without navigating out of it.
+    fn remember_folder_views(&mut self) {
+        let shown: Vec<_> = self
+            .fences()
+            .iter()
+            .filter_map(|f| self.folder_view_key(f.id).map(|path| (f.id, path)))
+            .collect();
+        for (id, path) in shown {
+            if let Some(f) = self.fence_mut(id) {
+                f.show_folder_view(Some(&path), Some(&path));
+            }
+        }
     }
 
     /// Every fence shows its own folder or icons (a start, an import, a snapshot): a fence
@@ -2760,7 +2984,10 @@ impl AppState {
                 recursive: false,
                 filter: None,
             };
-            f.view.sort = SortMode::Name;
+            // A folder has no order of its own by hand.
+            if f.view.sort == SortMode::Manual {
+                f.view.sort = SortMode::Name;
+            }
         }
         self.show_folder(id);
         Some(id)
@@ -2891,7 +3118,9 @@ impl AppState {
         if let Some(f) = self.fence_mut(id) {
             tracing::info!(%id, template = ?spec.template, folders = ?spec.folders, matching = spec.matching.as_str(), subfolders = spec.subfolders, conditions = spec.all_of.len(), within_days = ?spec.within_days, everything = ?spec.everything, limit = spec.limit, "smart fence created");
             f.smart = Some(spec);
+            // Newest first is a part of the search, whatever order new fences take.
             f.view.sort = SortMode::Date;
+            f.view.reverse = false;
         }
         Some(id)
     }
@@ -3052,11 +3281,9 @@ impl AppState {
         // is renamed over its name. The item already on the new key (the document's) is kept;
         // the sync finds the file again. AutoCAD does the same with `.bak` as the temporary
         // name (abcd.dwg → abcd.bak, then sav*.tmp → abcd.dwg).
-        let to_temp = new.file_name().is_some_and(|n| {
-            let n = n.to_string_lossy();
-            pecofence_core::rules::is_temporary(&n, None)
-                || pecofence_core::rules::ext_of(&n) == ".bak"
-        });
+        let to_temp = new
+            .file_name()
+            .is_some_and(|n| saves_as_temporary(&n.to_string_lossy()));
         if to_temp || (new_key != old_key && self.catalog.contains_key(&new_key)) {
             return false;
         }
@@ -3082,6 +3309,22 @@ impl AppState {
         self.catalog.insert(new_key, id);
         self.dirty = true;
         true
+    }
+
+    /// A rename seen on disk, which `rename_item` took, gave the file another extension: a
+    /// download that is done, under a temporary name PecoFence does not know (GitHub #330), a
+    /// `.tmp` that had lasted its minute, a file renamed in File Explorer. The sync that follows
+    /// asks the rules about it again. An item the user put into its fence stays there, and a
+    /// rename of PecoFence's own (the name box, the command line) does not come here.
+    pub fn refile_after_rename(&mut self, old: &Path, new: &Path) {
+        let ext = |p: &Path| {
+            pecofence_core::rules::ext_of(&p.file_name().unwrap_or_default().to_string_lossy())
+        };
+        if ext(old) != ext(new)
+            && let Some(id) = self.item_by_path(new)
+        {
+            self.refile.insert(id);
+        }
     }
 
     /// The folder that moving items into fence `to` puts their files in: what a folder portal
@@ -3132,23 +3375,34 @@ impl AppState {
         n
     }
 
-    /// Manual arrangement: places `items` (keeping their relative order) before display index
-    /// `index` of `fence`. Only for 手动-sorted virtual fences (portals are sort-only; a sorted
-    /// fence snaps back, like Explorer with auto-arrange on). Returns true when the order changed.
+    /// Places `items` before display index `index` of `fence`, in their current relative order.
     pub fn reorder_items(&mut self, fence: FenceId, items: &[ItemId], index: usize) -> bool {
-        if self.portal_path(fence).is_some() {
-            return false;
-        }
+        self.reorder_visible_items(fence, items, index, |_| true)
+    }
+
+    /// Reorders visible icons at a visible drop index. Hidden icons keep their slots.
+    pub fn reorder_visible_items(
+        &mut self,
+        fence: FenceId,
+        items: &[ItemId],
+        index: usize,
+        visible: impl Fn(&Item) -> bool,
+    ) -> bool {
         let Some(f) = self.fence(fence) else {
             return false;
         };
-        if f.view.sort != SortMode::Manual {
+        if self.shown_sort(f) != SortMode::Manual {
             return false;
         }
         let reverse = f.view.reverse;
-        let mut order: Vec<ItemId> = self.items_of(f).iter().map(|it| it.id).collect();
-        let before_order = order.clone();
-        let moved: Vec<ItemId> = order
+        let displayed = self.items_of(f);
+        let slots: Vec<_> = displayed
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| visible(item).then_some(i))
+            .collect();
+        let before: Vec<_> = slots.iter().map(|&i| displayed[i].id).collect();
+        let moved: Vec<_> = before
             .iter()
             .copied()
             .filter(|id| items.contains(id))
@@ -3156,19 +3410,36 @@ impl AppState {
         if moved.is_empty() {
             return false;
         }
-        let before = order[..index.min(order.len())]
+        let index = index.min(before.len());
+        let at = index
+            - before[..index]
+                .iter()
+                .filter(|id| items.contains(id))
+                .count();
+        let mut reordered: Vec<_> = before
             .iter()
-            .filter(|id| items.contains(id))
-            .count();
-        order.retain(|id| !items.contains(id));
-        let at = index.saturating_sub(before).min(order.len());
-        order.splice(at..at, moved);
-        if order == before_order {
+            .copied()
+            .filter(|id| !items.contains(id))
+            .collect();
+        reordered.splice(at..at, moved);
+        if reordered == before {
             return false;
         }
+        let mut order: Vec<_> = displayed.iter().map(|item| item.id).collect();
+        for (i, id) in slots.into_iter().zip(reordered) {
+            order[i] = id;
+        }
         if reverse {
-            // manual_index is stored in forward order; the view reverses it on display.
+            // Manual positions are stored in forward order; the view reverses them on display.
             order.reverse();
+        }
+        if let Some(dir) = self.portal_path(fence) {
+            let names = order
+                .iter()
+                .filter_map(|id| self.portal_items.get(id)?.path())
+                .filter_map(|path| folder_item_name(Path::new(path)))
+                .collect();
+            return self.set_portal_order(fence, folder_key(&dir), names);
         }
         let Some(fm) = self.fence_mut(fence) else {
             return false;
@@ -3180,6 +3451,113 @@ impl AppState {
         }
         self.dirty = true;
         true
+    }
+
+    /// The folder's forward order before a drag, including files still in their default slots.
+    pub fn portal_order(&self, fence: FenceId) -> Option<(String, Vec<String>)> {
+        let folder = folder_key(&self.portal_path(fence)?);
+        let f = self.fence(fence)?;
+        let mut order = f.folder_orders.get(&folder).cloned().unwrap_or_default();
+        let ranked: HashSet<_> = order.iter().cloned().collect();
+        let mut shown = self.items_of(f);
+        if f.view.reverse {
+            shown.reverse();
+        }
+        order.extend(
+            shown
+                .iter()
+                .filter_map(|item| folder_item_name(Path::new(item.path()?)))
+                .filter(|name| !ranked.contains(name)),
+        );
+        Some((folder, order))
+    }
+
+    pub fn set_portal_order(&mut self, fence: FenceId, folder: String, order: Vec<String>) -> bool {
+        let Some(f) = self.fence_mut(fence) else {
+            return false;
+        };
+        let changed = if order.is_empty() {
+            f.folder_orders.remove(&folder).is_some()
+        } else if f.folder_orders.get(&folder) != Some(&order) {
+            f.folder_orders.insert(folder, order);
+            true
+        } else {
+            false
+        };
+        self.dirty |= changed;
+        changed
+    }
+
+    /// Carries saved folder views and manual ranks across a rename. Shown folders that moved
+    /// are added to `refresh` so their items and watcher can be read from the new path.
+    pub fn rename_portal_item(
+        &mut self,
+        rename: &FolderRename,
+        refresh: &mut Vec<PathBuf>,
+    ) -> bool {
+        let mut changed = false;
+        for f in self
+            .config
+            .layouts
+            .iter_mut()
+            .flat_map(|layout| &mut layout.fences)
+        {
+            if let Some(order) = f.folder_orders.get_mut(&rename.parent) {
+                changed |= rename.rekey_order(&rename.parent, order);
+            }
+            let orders: Vec<_> = f
+                .folder_orders
+                .keys()
+                .filter_map(|key| Some((key.clone(), rename.rekey_folder(key)?)))
+                .collect();
+            let views: Vec<_> = f
+                .folder_views
+                .iter()
+                .filter_map(|view| Some((view.path.clone(), rename.rekey_folder(&view.path)?)))
+                .collect();
+            changed |= !orders.is_empty() || !views.is_empty();
+            for (old, new) in orders {
+                if let Some(order) = f.folder_orders.remove(&old) {
+                    f.folder_orders.insert(new, order);
+                }
+            }
+            for (old, new) in views {
+                f.folder_views.retain(|view| view.path != new);
+                if let Some(view) = f.folder_views.iter_mut().find(|view| view.path == old) {
+                    view.path = new;
+                }
+            }
+        }
+        let moved: Vec<_> = self
+            .portal_cwd
+            .iter()
+            .filter(|(id, _)| {
+                self.portal_root(**id)
+                    .is_none_or(|root| rename.rekey_path(&root).is_none())
+            })
+            .filter_map(|(&id, path)| Some((id, rename.rekey_path(path)?)))
+            .collect();
+        changed |= !moved.is_empty();
+        for (id, path) in moved {
+            self.portal_cwd.insert(id, path.clone());
+            refresh.push(path);
+        }
+        for (id, opened) in &mut self.opened_folders {
+            if let Some(path) = rename.rekey_path(&opened.root) {
+                changed = true;
+                opened.title = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                opened.root = path;
+                if !self.portal_cwd.contains_key(id) {
+                    refresh.push(opened.root.clone());
+                }
+            }
+        }
+        self.dirty |= changed;
+        changed
     }
 
     /// The 手动 place of every icon of `fence` as saved now, for putting a reorder back
@@ -3386,17 +3764,26 @@ impl AppState {
             (true, true) => (rect.bottom - h, rect.bottom),
             (false, _) => (rect.top, rect.bottom),
         };
-        let px = PxRect {
+        let mut px = PxRect {
             left: rect.left,
             top,
             right: rect.right,
             bottom,
         };
+        let docked = self.fence(id).is_some_and(|f| f.dock.is_some());
         let (cx, cy) = px.center();
-        let Some(work) = area_at(cx, cy) else {
+        // (The rect of a docked fence begins at its strip and may end below the screen.)
+        let Some(work) = area_at(cx, if docked { px.top + 1 } else { cy }) else {
             return bottom_anchored;
         };
-        let geo = geometry::normalize(px, &work);
+        let dock_y = (px.top - work.top) as f32 / work.scale();
+        if docked {
+            let h = px.height();
+            px.top = px.top.min(work.bottom - h).max(work.top);
+            px.bottom = px.top + h;
+        }
+        let mut geo = geometry::normalize(px, &work);
+        geo.anchor = geo.anchor.held_at(self.fence_side(id, px));
         // The saved rect is kept inside the work area, so a window recorded outside it reads
         // back at another place: where a restart or `fence move` puts it (#262: a rolled title
         // row that landed under the taskbar while its saved rect looked right).
@@ -3415,8 +3802,10 @@ impl AppState {
             && (f.geometry != geo
                 || f.rolled_up != rolled
                 || f.bottom_anchored != bottom_anchored
-                || (f.expanded_h - expanded_h).abs() > 0.5)
+                || (f.expanded_h - expanded_h).abs() > 0.5
+                || docked && (f.dock_y - dock_y).abs() > 0.25)
         {
+            f.dock_y = if docked { dock_y } else { 0.0 };
             f.expanded_h = expanded_h;
             f.geometry = geo;
             f.rolled_up = rolled;
@@ -3436,6 +3825,45 @@ impl AppState {
             }
         }
         bottom_anchored
+    }
+
+    /// The side of the work area fence `id` is held at when `px` is its (expanded) rect: the
+    /// saved one while the fence keeps its place across, else the side `px` is nearest to. A
+    /// rolled-up row as wide as its title keeps the side it was let go at (`hold_fence_at`),
+    /// where its open rect alone can name another one: picked anew at every save, the row stood
+    /// elsewhere after the next roll-up or start.
+    pub fn fence_side(&self, id: FenceId, px: PxRect) -> HorizontalAnchor {
+        let (cx, cy) = px.center();
+        let Some(work) = self
+            .work_areas
+            .iter()
+            .find(|w| cx >= w.left && cx < w.right && cy >= w.top && cy < w.bottom)
+            .or(self.work_areas.first())
+        else {
+            return HorizontalAnchor::default();
+        };
+        let geo = geometry::normalize(px, work);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+        self.fence(id)
+            .map(|f| &f.geometry)
+            .filter(|g| {
+                g.monitor == geo.monitor
+                    && near(g.work_w, geo.work_w)
+                    && near(g.x, geo.x)
+                    && near(g.w, geo.w)
+            })
+            .map_or(geo.anchor, |g| g.anchor)
+            .horizontal()
+    }
+
+    /// Holds fence `id` at `side` of its work area, whatever its place alone would pick.
+    pub fn hold_fence_at(&mut self, id: FenceId, side: HorizontalAnchor) {
+        if let Some(f) = self.fence_mut(id)
+            && f.geometry.anchor.horizontal() != side
+        {
+            f.geometry.anchor = f.geometry.anchor.held_at(side);
+            self.dirty = true;
+        }
     }
 
     /// Height (device px) fence `fence` opens to: its saved rect's, or rolled up the full
@@ -3467,7 +3895,20 @@ impl AppState {
                 mon_right: 1920,
                 mon_bottom: 1040,
             });
-        geometry::denormalize(&fence.geometry, &work)
+        let mut r = geometry::denormalize(&fence.geometry, &work);
+        // A docked fence lies on its edge, also at the place another set of monitors saved
+        // for it while it was not docked; its top is that of its strip (`fence_window/dock.rs`).
+        if let Some(side) = fence.dock {
+            let (w, h) = (r.width(), r.height());
+            let right = side == pecofence_core::HorizontalAnchor::Right;
+            r.left = if right { work.right - w } else { work.left };
+            r.right = r.left + w;
+            let y = (fence.dock_y * work.scale()).round() as i32;
+            let last = (*DOCK_STRIP_H.start() * work.scale()).ceil() as i32;
+            r.top = (work.top + y).min(work.bottom - last).max(work.top);
+            r.bottom = r.top + h;
+        }
+        r
     }
 
     pub fn rename_fence(&mut self, id: FenceId, title: &str) {
@@ -3499,7 +3940,7 @@ impl AppState {
             && f.view.reverse != on
         {
             f.view.reverse = on;
-            Self::sort_free_cells(f);
+            self.sort_free_cells(id);
             self.dirty = true;
         }
     }
@@ -3524,7 +3965,7 @@ impl AppState {
             changed = true;
         }
         if changed {
-            Self::sort_free_cells(f);
+            self.sort_free_cells(id);
             self.dirty = true;
         }
     }
@@ -3614,6 +4055,19 @@ impl AppState {
 
     pub fn set_expand_upward(&mut self, id: FenceId, on: bool) {
         self.set_fence_field(id, |f| &mut f.expand_upward, on);
+    }
+
+    /// Docked, 悬停展开时显示在窗口前面 is on until it is switched off: a window that covers the
+    /// edge covers the strip too. No longer docked, the fence is as others are, without it.
+    pub fn set_dock(&mut self, id: FenceId, side: Option<pecofence_core::HorizontalAnchor>) {
+        if let Some(f) = self.fence_mut(id)
+            && f.dock.is_some() != side.is_some()
+        {
+            f.raise_on_hover = side.is_some();
+            // Its strip begins where the fence did.
+            f.dock_y = side.map_or(0.0, |_| f.geometry.y);
+        }
+        self.set_fence_field(id, |f| &mut f.dock, side);
     }
 
     pub fn set_raise_on_hover(&mut self, id: FenceId, on: bool) {
@@ -3730,6 +4184,17 @@ impl AppState {
     /// Any order but by date ends Group by date (sections only make sense in date order), and
     /// manual order ends Folders first.
     pub fn set_sort(&mut self, id: FenceId, sort: SortMode) {
+        // A folder's first 手动 starts from the order on screen, so nothing jumps at the
+        // choice. By name needs no list: files without a place are shown by name.
+        if sort == SortMode::Manual
+            && let Some((folder, shown)) = self.portal_order(id)
+            && let Some(f) = self.fence(id)
+            && !f.folder_orders.contains_key(&folder)
+            && (!matches!(self.shown_sort(f), SortMode::Manual | SortMode::Name)
+                || f.view.folders_first)
+        {
+            self.set_portal_order(id, folder, shown);
+        }
         let Some(f) = self.fence_mut(id) else {
             return;
         };
@@ -3747,18 +4212,34 @@ impl AppState {
             changed = true;
         }
         if changed {
-            Self::sort_free_cells(f);
+            self.sort_free_cells(id);
             self.dirty = true;
         }
     }
 
-    /// 自由摆放: a new sort order lines the icons up again from the top-left in that order, as
+    /// 自由摆放: sorting the fence's own icons lines them up again from the top-left, as
     /// Explorer's 排序方式 does on a desktop without 自动排列图标.
-    fn sort_free_cells(f: &mut Fence) {
-        if f.free_placement && !f.desktop_cells.is_empty() {
+    fn sort_free_cells(&mut self, id: FenceId) {
+        if self.portal_path(id).is_none()
+            && let Some(f) = self.fence_mut(id)
+            && f.free_placement
+            && !f.desktop_cells.is_empty()
+        {
             tracing::info!(fence = %f.id, cells = f.desktop_cells.len(), "free placement: sort lines the icons up again");
             f.desktop_cells.clear();
         }
+    }
+
+    /// 自由摆放: the icons of fence `id` line up again from the top left in its order, as after
+    /// a new sort order: for the order that is ticked, chosen again in 排序方式. True when
+    /// there were cells to clear.
+    pub fn line_up_free_cells(&mut self, id: FenceId) -> bool {
+        let cells = |s: &Self| s.fence(id).map_or(0, |f| f.desktop_cells.len());
+        let before = cells(self);
+        self.sort_free_cells(id);
+        let cleared = cells(self) < before;
+        self.dirty |= cleared;
+        cleared
     }
 
     /// Group by date; turning it on also sorts by date and ends Folders first.
@@ -3780,7 +4261,7 @@ impl AppState {
             changed = true;
         }
         if changed {
-            Self::sort_free_cells(f);
+            self.sort_free_cells(id);
             self.dirty = true;
         }
     }
@@ -3810,7 +4291,9 @@ impl AppState {
             .cloned()?;
         let geo = geometry::normalize(px, &work);
         let mut fence = Fence::new(title, FenceKind::Virtual, geo);
-        fence.view.icon_size = self.config.settings.icon_size;
+        // 新栅栏也用这些设置: the look and layout kept for new fences.
+        fence.view = self.config.settings.new_fence_view();
+        fence.appearance = (self.config.settings.new_fences.as_ref()).map(|n| n.appearance.clone());
         // 每个虚拟桌面各用一套栅栏: it shows on the desktop it is made on.
         if self.config.settings.per_desktop_fences
             && let Some(desktop) = &self.current_desktop
@@ -3930,6 +4413,9 @@ impl AppState {
         let rules = template.rules(id);
         // Idle-days rules must stay ahead of the type-only ones ("待清理" before "安装包"),
         // otherwise a plain type rule claims every installer first and the idle rule never fires.
+        // So must the one for downloaded files, whatever their type.
+        let web = |r: &pecofence_core::rules::Rule| r.all_of.contains(&Cond::FromWeb);
+        let adds_web = rules.iter().any(web);
         let at = if rules.iter().any(Self::has_idle_cond) {
             0
         } else {
@@ -3937,7 +4423,7 @@ impl AppState {
                 .rules
                 .list
                 .iter()
-                .take_while(|r| Self::has_idle_cond(r))
+                .take_while(|r| Self::has_idle_cond(r) || (!adds_web && web(r)))
                 .count()
         };
         self.config.rules.list.splice(at..at, rules);
@@ -4346,6 +4832,76 @@ fn runtime_item(entry: DesktopEntry, display_name: Option<String>) -> Item {
     }
 }
 
+fn saves_as_temporary(name: &str) -> bool {
+    pecofence_core::rules::is_temporary(name, None) || pecofence_core::rules::ext_of(name) == ".bak"
+}
+
+/// One same-directory rename, applied to saved ranks, folder paths and pending undo steps.
+pub struct FolderRename<'a> {
+    parent: String,
+    from_name: String,
+    to_name: String,
+    from_key: String,
+    to: &'a Path,
+    replacing_from_temporary: bool,
+}
+
+impl<'a> FolderRename<'a> {
+    pub fn new(from: &Path, to: &'a Path, watched: bool, is_folder: bool) -> Option<Self> {
+        let parent = folder_key(from.parent()?);
+        let from_name = folder_item_name(from)?;
+        let to_name = folder_item_name(to)?;
+        if from_name == to_name || parent != folder_key(to.parent()?) {
+            return None;
+        }
+        // A safe-save leaves the document's name reserved while a new copy takes its place.
+        if watched && !is_folder && saves_as_temporary(&to_name) {
+            return None;
+        }
+        let replacing_from_temporary = watched && !is_folder && saves_as_temporary(&from_name);
+        Some(Self {
+            parent,
+            from_name,
+            to_name,
+            from_key: folder_key(from),
+            to,
+            replacing_from_temporary,
+        })
+    }
+
+    pub fn rekey_order(&self, folder: &str, order: &mut Vec<String>) -> bool {
+        if folder != self.parent || !order.contains(&self.from_name) {
+            return false;
+        }
+        if self.replacing_from_temporary && order.contains(&self.to_name) {
+            return false;
+        }
+        order.retain(|name| name != &self.to_name);
+        if let Some(name) = order.iter_mut().find(|name| **name == self.from_name) {
+            name.clone_from(&self.to_name);
+        }
+        true
+    }
+
+    pub fn rekey_folder(&self, key: &str) -> Option<String> {
+        let suffix = Path::new(key).strip_prefix(&self.from_key).ok()?;
+        Some(folder_key(&self.to.join(suffix)))
+    }
+
+    pub fn rekey_path(&self, path: &Path) -> Option<PathBuf> {
+        let key = folder_key(path);
+        Path::new(&key).strip_prefix(&self.from_key).ok()?;
+        let suffix = path.iter().skip(Path::new(&self.from_key).iter().count());
+        let mut renamed = self.to.to_path_buf();
+        renamed.extend(suffix);
+        Some(renamed)
+    }
+}
+
+fn folder_item_name(path: &Path) -> Option<String> {
+    Some(path.file_name()?.to_string_lossy().to_lowercase())
+}
+
 /// Stable id for a portal item derived from its (case-folded) path, so selections and pending
 /// icon lookups survive a folder refresh.
 pub(crate) fn portal_item_id(path: &str) -> ItemId {
@@ -4362,6 +4918,7 @@ pub(crate) fn portal_item_id(path: &str) -> ItemId {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pecofence_core::Anchor;
     use pecofence_core::geometry::WorkArea;
 
     /// The key a name sort caches gives the order `natural_cmp` gives, name for name.
@@ -4483,7 +5040,9 @@ mod tests {
             note_inputs: HashSet::new(),
             on_disk: Default::default(),
             tmp_settle_at: std::cell::Cell::new(None),
+            mark_awaited: Default::default(),
             routes_for_new: HashMap::new(),
+            refile: HashSet::new(),
             names_read: None,
             arrived: Vec::new(),
             work_areas,
@@ -4990,6 +5549,68 @@ mod tests {
         // Expanded, the window is the rect either way, with the end it opened from.
         assert!(state.set_fence_bounds(id, rect(20, 100, 300, 300), false, 300, true, false));
         assert_eq!(saved(&state), (100, 400, true, 300));
+        // 向上展开 switched off and on for an open fence: the rect stays, the end changes, and
+        // the fence stays open.
+        assert!(!state.set_fence_bounds(id, rect(20, 100, 300, 300), false, 300, false, false));
+        assert_eq!(saved(&state), (100, 400, false, 300));
+        assert!(!state.fence(id).unwrap().rolled_up);
+        assert!(state.set_fence_bounds(id, rect(20, 100, 300, 300), false, 300, true, false));
+        assert_eq!(saved(&state), (100, 400, true, 300));
+        assert!(!state.fence(id).unwrap().rolled_up);
+    }
+
+    /// A row as wide as its title that was let go at the right of the screen opens to the left; the
+    /// open rect of a wide fence alone lies in the middle, where a row keeps its left edge. The
+    /// side it was let go at stays while the fence keeps its place across (opened, sized up and
+    /// down, saved again) and is picked anew once it moves.
+    #[test]
+    fn a_fence_keeps_the_side_it_was_let_go_at() {
+        let mut state = test_state(); // work area 1920 x 1040
+        let id = state.fences()[0].id;
+        let anchor = |s: &AppState| s.fence(id).unwrap().geometry.anchor;
+        let set = |s: &mut AppState, x: i32, h: i32, rolled: bool| {
+            s.set_fence_bounds(id, rect(x, 100, 1500, h), rolled, h, false, false);
+        };
+        set(&mut state, 188, 300, true);
+        assert_eq!(anchor(&state), Anchor::HCenterTop);
+        state.hold_fence_at(id, HorizontalAnchor::Left);
+        assert_eq!(anchor(&state), Anchor::HCenterTop);
+        state.hold_fence_at(id, HorizontalAnchor::Right);
+        assert_eq!(anchor(&state), Anchor::RightTop);
+        set(&mut state, 188, 300, false);
+        set(&mut state, 188, 420, false);
+        set(&mut state, 188, 420, true);
+        assert_eq!(anchor(&state), Anchor::RightTop);
+        assert_eq!(
+            state.fence_side(id, px_rect(&rect(188, 100, 1500, 36))),
+            HorizontalAnchor::Right
+        );
+        set(&mut state, 230, 420, true);
+        assert_eq!(anchor(&state), Anchor::HCenterTop);
+    }
+
+    /// A docked fence lies flush with its edge wherever its saved rect was: also at a place it
+    /// had on these monitors before it was docked on others. Its width and height stay.
+    #[test]
+    fn a_docked_fence_lies_on_its_edge() {
+        use pecofence_core::HorizontalAnchor;
+        let mut state = test_state(); // work area 0..1920 x 0..1040
+        let id = state.fences()[0].id;
+        state.set_fence_bounds(id, rect(500, 100, 300, 200), false, 200, false, false);
+        let at = |s: &AppState| {
+            let r = s.fence_px_rect(s.fence(id).unwrap());
+            (r.left, r.top, r.right, r.bottom)
+        };
+        state.set_dock(id, Some(HorizontalAnchor::Left));
+        assert_eq!(at(&state), (0, 100, 300, 300));
+        state.set_dock(id, Some(HorizontalAnchor::Right));
+        assert_eq!(at(&state), (1620, 100, 1920, 300));
+        // 向上展开 waits while the fence is docked, and the choice is kept.
+        state.set_expand_upward(id, true);
+        assert!(!state.fence(id).unwrap().opens_upward());
+        state.set_dock(id, None);
+        assert!(state.fence(id).unwrap().opens_upward());
+        assert_eq!(at(&state), (500, 100, 800, 300));
     }
 
     /// The same monitor at 4K / 200 % and at 1080p / 100 %: each keeps its own spots.
@@ -5122,6 +5743,25 @@ mod tests {
         assert_ne!(state.fence(inbox).unwrap().view.sort, SortMode::Size);
         state.set_sort(inbox, SortMode::Size);
         assert!(state.fence(inbox).unwrap().desktop_cells.is_empty());
+        // The same order chosen again changes no order and clears nothing by itself; the
+        // menu's rows ask for the line-up (GitHub #331).
+        state.set_desktop_cells(inbox, &[(a, [7, 2])]);
+        state.set_sort(inbox, SortMode::Size);
+        assert_eq!(
+            state.fence(inbox).unwrap().desktop_cells.get(&a),
+            Some(&[7, 2])
+        );
+        assert!(state.line_up_free_cells(inbox));
+        assert!(state.fence(inbox).unwrap().desktop_cells.is_empty());
+        assert!(!state.line_up_free_cells(inbox));
+        // Without 自由摆放 there is nothing to line up.
+        state.set_desktop_cells(inbox, &[(a, [7, 2])]);
+        state.set_free_placement(inbox, false);
+        assert!(!state.line_up_free_cells(inbox));
+        assert_eq!(
+            state.fence(inbox).unwrap().desktop_cells.get(&a),
+            Some(&[7, 2])
+        );
     }
 
     fn add_item(state: &mut AppState, fence: FenceId, name: &str) -> ItemId {
@@ -5327,12 +5967,40 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// Feedback #294: a folder opened in a fence that is in 手动 order (every fence's first
-    /// order) shows its files by name, and the order shown is named so (the menu's tick,
-    /// Settings, `fence get`, the reason at a refused drag all read `shown_sort`). The
-    /// fence's own icons keep their order by hand and have it again when the folder is left.
+    /// 允许栅栏重叠: how the windows lie is noted and read only while the switch is on. A
+    /// fence without a place (a new one) lies above the placed ones; noting the same order
+    /// again changes nothing, so a press on the top fence costs no save.
     #[test]
-    fn a_folder_opened_in_a_manual_fence_is_shown_by_name() {
+    fn the_window_order_is_noted_and_read_only_with_allow_overlap() {
+        let mut state = test_state();
+        let mut make = |title: &str| state.new_fence(title, RECT::default()).unwrap();
+        let (a, b, c) = (make("A"), make("B"), make("C"));
+        let places = |s: &AppState| [a, b, c].map(|id| s.fence(id).unwrap().z);
+        let own = |s: &AppState| -> Vec<FenceId> {
+            let order = s.window_order().unwrap();
+            order
+                .into_iter()
+                .filter(|id| [a, b, c].contains(id))
+                .collect()
+        };
+        // Off: nothing is written and no order is given.
+        assert!(!state.note_window_order(&[c, a, b]));
+        assert_eq!(places(&state), [None, None, None]);
+        assert_eq!(state.window_order(), None);
+        state.config.settings.snapping.allow_overlap = true;
+        // Nothing noted yet: the order of the list.
+        assert_eq!(own(&state), [a, b, c]);
+        // C lowest, then A; B is not named (its window is new): above them.
+        assert!(state.note_window_order(&[c, a]));
+        assert_eq!(places(&state), [Some(2), None, Some(1)]);
+        assert_eq!(own(&state), [c, a, b]);
+        assert!(!state.note_window_order(&[c, a]));
+        assert!(state.note_window_order(&[a, b, c]));
+        assert_eq!(own(&state), [a, b, c]);
+    }
+
+    #[test]
+    fn a_folder_opened_in_a_manual_fence_defaults_to_name_and_can_be_reordered() {
         let root = std::env::temp_dir().join(format!("pecofence-browse-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         for name in ["file10.txt", "b.txt", "file2.txt"] {
@@ -5354,28 +6022,207 @@ mod tests {
 
         assert!(state.open_folder(fence, &root));
         let f = state.fence(fence).unwrap();
-        assert_eq!(f.view.sort, SortMode::Manual);
         assert_eq!(state.shown_sort(f), SortMode::Name);
-        assert!(!state.keeps_manual_order(f));
-        // By name as the order 「按名称」 has it: 2 before 10.
-        assert_eq!(shown(&state), ["b", "file2", "file10"]);
-        // Another order chosen there is that order.
-        state.set_sort(fence, SortMode::Size);
-        assert_eq!(
-            state.shown_sort(state.fence(fence).unwrap()),
-            SortMode::Size
-        );
-        state.set_sort(fence, SortMode::Manual);
-        assert_eq!(
-            state.shown_sort(state.fence(fence).unwrap()),
-            SortMode::Name
-        );
-
-        assert!(state.portal_up(fence));
-        let f = state.fence(fence).unwrap();
-        assert_eq!(state.shown_sort(f), SortMode::Manual);
         assert!(state.keeps_manual_order(f));
+        assert_eq!(shown(&state), ["b", "file2", "file10"]);
+        state.set_sort(fence, SortMode::Manual);
+        let file10 = state.items_of(state.fence(fence).unwrap())[2].id;
+        assert!(state.reorder_items(fence, &[file10], 0));
+        assert_eq!(shown(&state), ["file10", "b", "file2"]);
+
+        std::fs::write(root.join("a.txt"), b"").unwrap();
+        assert!(state.refresh_portal(fence));
+        assert_eq!(shown(&state), ["file10", "b", "file2", "a"]);
+        assert!(state.portal_up(fence));
         assert_eq!(shown(&state), ["own"]);
+        assert!(state.open_folder(fence, &root));
+        assert_eq!(shown(&state), ["file10", "b", "file2", "a"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn manual_folder_order_is_saved_while_the_folder_is_still_open() {
+        let root = std::env::temp_dir().join(format!("pecofence-browse-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(root.join(name), b"").unwrap();
+        }
+        let mut state = test_state();
+        let fence = state.fences()[0].id;
+        assert!(state.open_folder(fence, &root));
+        state.set_sort(fence, SortMode::Manual);
+        // Undo of the first drag needs the default positions too, in case a file is renamed.
+        assert_eq!(state.portal_order(fence).unwrap().1, ["a.txt", "b.txt"]);
+        let b = state.items_of(state.fence(fence).unwrap())[1].id;
+        assert!(state.reorder_items(fence, &[b], 0));
+        assert!(state.save_and_wait("manual folder order regression"));
+
+        let mut restarted = test_state();
+        restarted.config =
+            serde_json::from_slice(&std::fs::read(state.config_path()).unwrap()).unwrap();
+        restarted.show_own_views();
+        assert!(restarted.open_folder(fence, &root));
+        let f = restarted.fence(fence).unwrap();
+        assert_eq!(restarted.shown_sort(f), SortMode::Manual);
+        assert_eq!(restarted.items_of(f)[0].id, b);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A folder's first 手动 starts from the order on screen: chosen in a folder shown by
+    /// size, the files stay where they are and a new file comes after them. Chosen in a folder
+    /// shown by name it writes no list. Another order and 手动 again: the list is still there.
+    #[test]
+    fn the_first_manual_order_of_a_folder_is_the_order_on_screen() {
+        let root = std::env::temp_dir().join(format!("pecofence-browse-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, size) in [("a.txt", 1), ("b.txt", 300), ("c.txt", 20)] {
+            std::fs::write(root.join(name), vec![0u8; size]).unwrap();
+        }
+        let mut state = test_state();
+        let fence = state.fences()[0].id;
+        assert!(state.open_folder(fence, &root));
+        let shown = |state: &AppState| -> Vec<String> {
+            let f = state.fence(fence).unwrap();
+            (state.items_of(f).iter())
+                .map(|it| it.display_name.trim_end_matches(".txt").to_string())
+                .collect()
+        };
+        state.set_sort(fence, SortMode::Manual);
+        assert_eq!(shown(&state), ["a", "b", "c"]);
+        assert!(state.fence(fence).unwrap().folder_orders.is_empty());
+        state.set_sort(fence, SortMode::Size);
+        assert_eq!(shown(&state), ["b", "c", "a"]);
+        state.set_sort(fence, SortMode::Manual);
+        assert_eq!(shown(&state), ["b", "c", "a"]);
+        std::fs::write(root.join("0.txt"), b"").unwrap();
+        assert!(state.refresh_portal(fence));
+        assert_eq!(shown(&state), ["b", "c", "a", "0"]);
+        state.set_sort(fence, SortMode::Name);
+        assert_eq!(shown(&state), ["0", "a", "b", "c"]);
+        state.set_sort(fence, SortMode::Manual);
+        assert_eq!(shown(&state), ["b", "c", "a", "0"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A file that goes and comes back under its name stands where it stood (a save that
+    /// deletes the document and writes it again, a share that was away). A drag while it is
+    /// gone writes the list anew without its name: it then comes back after the others.
+    #[test]
+    fn a_file_that_goes_and_comes_back_keeps_its_place() {
+        let root = std::env::temp_dir().join(format!("pecofence-browse-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(root.join(name), b"").unwrap();
+        }
+        let mut state = test_state();
+        let fence = state.new_portal_fence(&root, RECT::default()).unwrap();
+        let shown = |state: &AppState| -> Vec<String> {
+            let f = state.fence(fence).unwrap();
+            (state.items_of(f).iter())
+                .map(|it| it.display_name.trim_end_matches(".txt").to_string())
+                .collect()
+        };
+        state.set_sort(fence, SortMode::Manual);
+        let c = portal_item_id(&root.join("c.txt").to_string_lossy());
+        assert!(state.reorder_items(fence, &[c], 0));
+        assert_eq!(shown(&state), ["c", "a", "b"]);
+        std::fs::remove_file(root.join("c.txt")).unwrap();
+        assert!(state.refresh_portal(fence));
+        assert_eq!(shown(&state), ["a", "b"]);
+        std::fs::write(root.join("c.txt"), b"again").unwrap();
+        assert!(state.refresh_portal(fence));
+        assert_eq!(shown(&state), ["c", "a", "b"]);
+        std::fs::remove_file(root.join("c.txt")).unwrap();
+        assert!(state.refresh_portal(fence));
+        let b = portal_item_id(&root.join("b.txt").to_string_lossy());
+        assert!(state.reorder_items(fence, &[b], 0));
+        std::fs::write(root.join("c.txt"), b"again").unwrap();
+        assert!(state.refresh_portal(fence));
+        assert_eq!(shown(&state), ["b", "a", "c"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn folder_order_regression_filtered_reorder_leaves_hidden_slots_alone() {
+        let mut state = test_state();
+        let fence = state.fences()[0].id;
+        let a = add_item(&mut state, fence, "a");
+        add_item(&mut state, fence, "ax");
+        let b = add_item(&mut state, fence, "b");
+        let visible = |item: &Item| item.display_name != "ax";
+        assert_eq!(names(&state, fence), ["a", "ax", "b"]);
+        assert!(!state.reorder_visible_items(fence, &[a], 1, visible));
+        assert_eq!(names(&state, fence), ["a", "ax", "b"]);
+        assert!(state.reorder_visible_items(fence, &[b], 0, visible));
+        assert_eq!(names(&state, fence), ["b", "ax", "a"]);
+    }
+
+    #[test]
+    fn folder_order_regression_safe_save_keeps_the_documents_rank() {
+        let root = Path::new(r"C:\Documents");
+        let mut state = test_state();
+        let fence = state.fences()[0].id;
+        let key = folder_key(root);
+        let order = vec!["plan.dwg".into(), "sav.tmp".into(), "other.dwg".into()];
+        state.set_portal_order(fence, key.clone(), order.clone());
+        assert!(
+            FolderRename::new(&root.join("plan.dwg"), &root.join("plan.bak"), true, false)
+                .is_none()
+        );
+        let doc = root.join("plan.dwg");
+        let replace = FolderRename::new(&root.join("sav.tmp"), &doc, true, false).unwrap();
+        assert!(!state.rename_portal_item(&replace, &mut Vec::new()));
+        assert_eq!(state.fence(fence).unwrap().folder_orders[&key], order);
+        let backup = root.join("plan.bak");
+        let explicit = FolderRename::new(&doc, &backup, false, false).unwrap();
+        assert!(state.rename_portal_item(&explicit, &mut Vec::new()));
+        assert_eq!(
+            state.fence(fence).unwrap().folder_orders[&key][0],
+            "plan.bak"
+        );
+    }
+
+    #[test]
+    fn folder_order_regression_subfolder_rename_keeps_views_and_orders() {
+        let root = std::env::temp_dir().join(format!("pecofence-browse-{}", uuid::Uuid::new_v4()));
+        let old = root.join("Old");
+        let new = root.join("New");
+        let deep = old.join("Deep");
+        let sibling = root.join("Older");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        for dir in [&old, &deep] {
+            for name in ["a.txt", "b.txt"] {
+                std::fs::write(dir.join(name), b"").unwrap();
+            }
+        }
+        let mut state = test_state();
+        let fence = state.new_portal_fence(&root, RECT::default()).unwrap();
+        for dir in [&sibling, &old, &deep] {
+            assert!(state.portal_enter(fence, dir));
+            state.set_sort(fence, SortMode::Manual);
+            let b = portal_item_id(&dir.join("b.txt").to_string_lossy());
+            if dir != &sibling {
+                assert!(state.reorder_items(fence, &[b], 0));
+            }
+        }
+        std::fs::rename(&old, &new).unwrap();
+        let rename = FolderRename::new(&old, &new, true, true).unwrap();
+        let mut refresh = Vec::new();
+        assert!(state.rename_portal_item(&rename, &mut refresh));
+        assert_eq!(refresh, [new.join("Deep")]);
+        assert!(state.portal_home(fence));
+        for dir in [&new, &new.join("Deep")] {
+            assert!(state.portal_enter(fence, dir));
+            let f = state.fence(fence).unwrap();
+            assert_eq!(state.shown_sort(f), SortMode::Manual);
+            assert_eq!(
+                state.items_of(f)[0].id,
+                portal_item_id(&dir.join("b.txt").to_string_lossy())
+            );
+        }
+        assert!(state.portal_enter(fence, &sibling));
+        assert_eq!(state.fence(fence).unwrap().view.sort, SortMode::Manual);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -5844,6 +6691,233 @@ mod tests {
         assert_eq!(state.config.fence_of_item(0, bak), Some(inbox));
     }
 
+    /// GitHub #330: a browser downloads under a temporary name and renames the file at the end.
+    /// The names and their order are the ones Chrome 159, Edge 158, Yandex Browser 26.11 and
+    /// Firefox 162 gave on a test box. The download in flight is in no fence and the rules file
+    /// the finished file. Yandex Browser's `Unconfirmed 82135.~` was filed like a finished file
+    /// (no rule matched: 「桌面」), and its rename kept it there.
+    #[test]
+    fn a_finished_download_is_filed_by_the_rules() {
+        use pecofence_core::rules::Rule;
+        let desk = |name: &str| PathBuf::from(format!("C:/Users/Me/Desktop/{name}"));
+        let fresh = |name: &str| {
+            let mut e = desktop_entry(name);
+            e.created = pecofence_core::now_unix();
+            e
+        };
+        let mut state = test_state();
+        let docs = state.fences()[1].id;
+        state.config.rules.list = vec![Rule::new(
+            "pdf",
+            Target::Fence(docs),
+            vec![Cond::Ext(vec!["pdf".into()])],
+        )];
+        let mut there: Vec<DesktopEntry> = Vec::new();
+        // Chrome, Edge and Yandex Browser: a `.tmp` for a moment, then the name of the download
+        // in flight, then the file's own name.
+        for (flight, done) in [
+            ("Unconfirmed 352014.crdownload", "chrome.pdf"),
+            ("edge.pdf.crdownload", "edge.pdf"),
+            ("Unconfirmed 82135.~", "yandex.pdf"),
+        ] {
+            let tmp = "e97e3856-52c8-41c6-b21e-fc3d53774aba.tmp";
+            there.push(fresh(tmp));
+            state.sync_desktop(&there);
+            assert!(!state.rename_item(&desk(tmp), &desk(flight)));
+            *there.last_mut().unwrap() = fresh(flight);
+            state.sync_desktop(&there);
+            let id = state.item_id_for_path(&desk(flight)).unwrap();
+            assert_eq!(state.config.fence_of_item(0, id), None, "{flight}");
+            assert!(state.rename_item(&desk(flight), &desk(done)));
+            *there.last_mut().unwrap() = fresh(done);
+            state.sync_desktop(&there);
+            assert_eq!(state.item_id_for_path(&desk(done)), Some(id));
+            assert_eq!(state.config.fence_of_item(0, id), Some(docs), "{done}");
+        }
+        // Firefox: the file's own name is there from the start, empty, beside the `.part`; at
+        // the end it is deleted and the `.part` renamed to it. In one batch the name is still
+        // catalogued when the rename comes; with a sync between the two the `.part` is filed.
+        for (done, sync_between) in [("firefox.pdf", false), ("firefox2.pdf", true)] {
+            let part = "1EQrzQAX.pdf.part";
+            there.extend([fresh(part), fresh(done)]);
+            state.sync_desktop(&there);
+            let id = |state: &AppState, name: &str| state.item_id_for_path(&desk(name)).unwrap();
+            assert_eq!(state.config.fence_of_item(0, id(&state, part)), None);
+            assert_eq!(state.config.fence_of_item(0, id(&state, done)), Some(docs));
+            there.truncate(there.len() - 2);
+            if sync_between {
+                there.push(fresh(part));
+                state.sync_desktop(&there);
+                there.pop();
+            }
+            assert_eq!(state.rename_item(&desk(part), &desk(done)), sync_between);
+            there.push(fresh(done));
+            state.sync_desktop(&there);
+            assert_eq!(
+                state.config.fence_of_item(0, id(&state, done)),
+                Some(docs),
+                "{done}"
+            );
+            assert!(state.item_id_for_path(&desk(part)).is_none());
+        }
+    }
+    /// GitHub #330, the names PecoFence does not know: a download in flight under such a name is
+    /// filed like a finished file, and so is a `.tmp` that has lasted its minute. When another
+    /// program renames the file to another extension, the rules place it again. A file the user
+    /// put into its fence stays, and so does one whose rename keeps the extension or was made
+    /// by PecoFence itself.
+    #[test]
+    fn a_rename_to_another_extension_seen_on_disk_brings_the_rules() {
+        use pecofence_core::rules::Rule;
+        let desk = |name: &str| PathBuf::from(format!("C:/Users/Me/Desktop/{name}"));
+        let mut state = test_state();
+        let inbox = state.inbox_id().unwrap();
+        let docs = state.new_fence("Docs", rect(20, 20, 200, 200)).unwrap();
+        let hand = state.new_fence("Hand", rect(250, 20, 200, 200)).unwrap();
+        state.config.rules.list = vec![Rule::new(
+            "pdf",
+            Target::Fence(docs),
+            vec![Cond::Ext(vec!["pdf".into()])],
+        )];
+        let fence_of = |state: &AppState, name: &str| {
+            let id = state.item_id_for_path(&desk(name)).unwrap();
+            state.config.fence_of_item(0, id)
+        };
+        let names = ["a.pdf.fdmdownload", "old.tmp", "mine.txt", "same.txt"];
+        let mut there: Vec<DesktopEntry> = names.iter().map(|n| desktop_entry(n)).collect();
+        state.sync_desktop(&there);
+        for name in names {
+            assert_eq!(fence_of(&state, name), Some(inbox), "{name}");
+        }
+        let mine = state.item_id_for_path(&desk("mine.txt")).unwrap();
+        state.move_items(&[mine], hand);
+        // The watcher's pass: the renames are taken, then the desktop is synced.
+        let renames = [
+            ("a.pdf.fdmdownload", "a.pdf"),
+            ("old.tmp", "old.pdf"),
+            ("mine.txt", "mine.pdf"),
+            ("same.txt", "other.txt"),
+        ];
+        for (i, (old, new)) in renames.into_iter().enumerate() {
+            assert!(state.rename_item(&desk(old), &desk(new)));
+            state.refile_after_rename(&desk(old), &desk(new));
+            there[i] = desktop_entry(new);
+        }
+        state.sync_desktop(&there);
+        assert_eq!(fence_of(&state, "a.pdf"), Some(docs));
+        assert_eq!(fence_of(&state, "old.pdf"), Some(docs));
+        assert_eq!(fence_of(&state, "mine.pdf"), Some(hand));
+        assert_eq!(fence_of(&state, "other.txt"), Some(inbox));
+        // PecoFence's own rename takes the item to its new name and does not ask the rules.
+        assert!(state.rename_item(&desk("other.txt"), &desk("other.pdf")));
+        there[3] = desktop_entry("other.pdf");
+        state.sync_desktop(&there);
+        assert_eq!(fence_of(&state, "other.pdf"), Some(inbox));
+    }
+
+    /// The rule for downloaded files: a download waits one pass for its mark, goes by its type
+    /// when none comes, and moves when the mark comes later; a copy goes by its type.
+    #[test]
+    fn a_download_goes_by_its_mark_also_when_the_mark_comes_later() {
+        use pecofence_core::rules::Rule;
+        let dir = std::env::temp_dir().join(format!("pf-mark-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = test_state();
+        let web = state.new_fence("Web", rect(20, 20, 200, 200)).unwrap();
+        let docs = state.new_fence("Docs", rect(250, 20, 200, 200)).unwrap();
+        let pdf = Cond::Ext(vec!["pdf".into()]);
+        state.config.rules.list = vec![
+            Rule::new("web", Target::Fence(web), vec![Cond::FromWeb]),
+            Rule::new("pdf", Target::Fence(docs), vec![pdf]),
+        ];
+        let now = pecofence_core::now_unix();
+        let entry = |name: &str, written: i64| DesktopEntry {
+            path: dir.join(name),
+            created: now,
+            mtime: written,
+            ..desktop_entry(name)
+        };
+        let mark = |name: &str| {
+            let stream = format!("{}:Zone.Identifier", dir.join(name).display());
+            std::fs::write(stream, pecofence_core::folder_write::MARK_OF_THE_WEB).unwrap();
+        };
+        let fence_of = |state: &AppState, name: &str| {
+            let id = state.item_id_for_path(&dir.join(name)).unwrap();
+            state.config.fence_of_item(0, id)
+        };
+        for name in ["a.pdf", "copy.pdf"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        state.sync_desktop(&[entry("a.pdf.crdownload", now)]);
+        assert_eq!(fence_of(&state, "a.pdf.crdownload"), None);
+        assert!(state.rename_item(&dir.join("a.pdf.crdownload"), &dir.join("a.pdf")));
+        let done = [entry("a.pdf", now)];
+        state.sync_desktop(&done);
+        assert_eq!(fence_of(&state, "a.pdf"), None);
+        assert!(state.take_tmp_settle_at().is_some());
+        state.sync_desktop(&done);
+        assert_eq!(fence_of(&state, "a.pdf"), Some(docs));
+        mark("a.pdf");
+        mark("copy.pdf");
+        state.sync_desktop(&[entry("a.pdf", now), entry("copy.pdf", now - 1000)]);
+        assert_eq!(fence_of(&state, "a.pdf"), Some(web));
+        assert_eq!(fence_of(&state, "copy.pdf"), Some(docs));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// GitHub #330 also asked that no file is handled twice. A save through a temporary file
+    /// (Word: the document goes to ~WRL0001.tmp, the new copy ~WRD0000.tmp takes its name) is
+    /// two renames to another extension on disk, and neither brings the rules: the first goes to
+    /// a temporary name and the second to a name that has its item, so `rename_item` takes
+    /// neither. The document stays where it stands, also where today's rules would file a new
+    /// file of its name elsewhere. And a rename that does bring the rules brings them once: the
+    /// sync after it uses the note up.
+    #[test]
+    fn a_save_through_a_temporary_file_brings_no_rules_and_a_rename_brings_them_once() {
+        use pecofence_core::rules::Rule;
+        let desk = |name: &str| PathBuf::from(format!("C:/Users/Me/Desktop/{name}"));
+        let mut state = test_state();
+        let inbox = state.inbox_id().unwrap();
+        let docs = state.new_fence("Docs", rect(20, 20, 200, 200)).unwrap();
+        let later = state.new_fence("Later", rect(250, 20, 200, 200)).unwrap();
+        // Both are filed by the default; the rules for their names come afterwards.
+        state.config.rules.list.clear();
+        let mut there = vec![
+            desktop_entry("report.docx"),
+            desktop_entry("a.pdf.fdmdownload"),
+        ];
+        state.sync_desktop(&there);
+        let doc = state.item_id_for_path(&desk("report.docx")).unwrap();
+        assert_eq!(state.config.fence_of_item(0, doc), Some(inbox));
+        let rule = |ext: &str, fence| {
+            Rule::new(ext, Target::Fence(fence), vec![Cond::Ext(vec![ext.into()])])
+        };
+        state.config.rules.list = vec![rule("docx", docs), rule("pdf", docs)];
+        // The watcher's pass, as App::fs_changed makes it.
+        let seen = |state: &mut AppState, old: &str, new: &str| {
+            let taken = state.rename_item(&desk(old), &desk(new));
+            if taken {
+                state.refile_after_rename(&desk(old), &desk(new));
+            }
+            taken
+        };
+        assert!(!seen(&mut state, "report.docx", "~WRL0001.tmp"));
+        assert!(!seen(&mut state, "~WRD0000.tmp", "report.docx"));
+        assert!(state.refile.is_empty());
+        state.sync_desktop(&there);
+        assert_eq!(state.item_id_for_path(&desk("report.docx")), Some(doc));
+        assert_eq!(state.config.fence_of_item(0, doc), Some(inbox));
+        // The finished download: asked once.
+        assert!(seen(&mut state, "a.pdf.fdmdownload", "a.pdf"));
+        there[1] = desktop_entry("a.pdf");
+        state.sync_desktop(&there);
+        let pdf = state.item_id_for_path(&desk("a.pdf")).unwrap();
+        assert_eq!(state.config.fence_of_item(0, pdf), Some(docs));
+        assert!(state.refile.is_empty());
+        state.config.rules.list = vec![rule("pdf", later)];
+        state.sync_desktop(&there);
+        assert_eq!(state.config.fence_of_item(0, pdf), Some(docs));
+    }
     /// Feedback #125: Send To › 桌面快捷方式 makes the `.lnk` empty and writes the link a
     /// moment later. A sync in between leaves it in no fence; the sync after the write routes
     /// it, and one still empty is routed like a `.tmp` once it has lasted a minute.
@@ -6086,6 +7160,26 @@ mod tests {
         assert_eq!(report.removed, 1);
         assert!(state.config.items[&shared].orphaned_since.is_none());
         assert!(state.config.items[&mine].orphaned_since.is_some());
+    }
+
+    /// GitHub #185: what a cloud folder says of a file is in the attributes of the listing, and
+    /// a change of them alone (`attrib +P`: always kept) reaches the item, so its icon's mark
+    /// follows without a restart.
+    #[test]
+    fn a_desktop_item_takes_the_changed_attributes_of_its_file() {
+        use shell::{ATTR_IN_CLOUD, CloudMark, cloud_mark};
+        let mut state = test_state();
+        let mut entry = desktop_entry("report.txt");
+        entry.attributes = 0x20 | ATTR_IN_CLOUD;
+        state.sync_desktop(std::slice::from_ref(&entry));
+        let id = state.item_id_for_path(&entry.path).unwrap();
+        let mark = |state: &AppState| cloud_mark(state.config.items[&id].attrs, false);
+        assert_eq!(mark(&state), Some(CloudMark::Here));
+        entry.attributes |= 0x8_0000;
+        let report = state.sync_desktop(std::slice::from_ref(&entry));
+        assert_eq!((report.added, report.removed, report.updated), (0, 0, 1));
+        assert_eq!(mark(&state), Some(CloudMark::Kept));
+        assert_eq!(state.sync_desktop(std::slice::from_ref(&entry)).updated, 0);
     }
 
     #[test]
@@ -6356,9 +7450,18 @@ mod tests {
         assert!(state.hidden_fences().is_empty());
         state.config.items.get_mut(&gone).unwrap().orphaned_since = Some(1);
         assert_eq!(state.hidden_fences(), vec![inbox]);
-        // As a tab, or with tabs of its own, it is part of a window that stays.
+        // As a tab, or with tabs of its own, it is part of a window that stays while a tab
+        // holds an icon or has no option. The group's window goes while every tab is empty
+        // and has the option (feedback #377).
         state.attach_tab(other, inbox);
         assert!(state.hidden_fences().is_empty());
+        state.set_hide_when_empty(other, true);
+        assert!(state.hidden_fences().is_empty(), "a tab holds an icon");
+        state.config.items.get_mut(&item).unwrap().orphaned_since = Some(1);
+        assert_eq!(state.hidden_fences(), vec![inbox], "every tab is empty");
+        state.set_hide_when_empty(other, false);
+        assert!(state.hidden_fences().is_empty(), "a tab without the option");
+        state.config.items.get_mut(&item).unwrap().orphaned_since = None;
         state.detach_tab(other);
         assert_eq!(state.hidden_fences(), vec![inbox]);
         state.set_hide_when_empty(inbox, false);
@@ -6369,6 +7472,219 @@ mod tests {
         state.move_items(&[item], inbox);
         assert_eq!(state.hidden_fences(), vec![other]);
         state.move_items(&[item], other);
+        assert!(state.hidden_fences().is_empty());
+    }
+
+    /// Feedback #376 with #377: the picker's mark goes to every tab of a group hidden while
+    /// empty, and to no fence that is hidden for another reason.
+    #[test]
+    fn every_tab_of_a_group_hidden_while_empty_is_marked() {
+        let mut state = test_state();
+        let inbox = state.inbox_id().unwrap();
+        let other = state.fences().iter().find(|f| f.id != inbox).unwrap().id;
+        let marked = |state: &AppState| -> Vec<FenceId> {
+            let hidden = state.hidden_fences();
+            (state.fences().iter())
+                .filter(|f| state.hidden_while_empty(f, &hidden))
+                .map(|f| f.id)
+                .collect()
+        };
+        let item = add_item(&mut state, other, "file");
+        state.attach_tab(other, inbox);
+        state.set_hide_when_empty(inbox, true);
+        state.set_hide_when_empty(other, true);
+        assert!(marked(&state).is_empty(), "a tab holds an icon");
+        state.config.items.get_mut(&item).unwrap().orphaned_since = Some(1);
+        assert_eq!(state.hidden_fences(), vec![inbox], "the host alone");
+        let mut both = marked(&state);
+        both.sort();
+        let mut want = vec![inbox, other];
+        want.sort();
+        assert_eq!(both, want, "the host and its tab");
+        // Hidden beside the Windows icons, without the option: no mark.
+        state.detach_tab(other);
+        state.set_hide_when_empty(inbox, false);
+        state.set_hide_when_empty(other, false);
+        state.config.settings.hide_inbox_when_icons_shown = true;
+        state.config.settings.hide_real_icons = false;
+        assert!(state.hidden_fences().contains(&inbox));
+        assert!(marked(&state).is_empty());
+    }
+
+    /// 新栅栏也用这些设置: every way a fence is made takes the kept look and layout. A folder
+    /// fence shows by name where the kept order is by hand, a smart fence stays newest first,
+    /// and the fences that exist keep theirs.
+    #[test]
+    fn every_new_fence_takes_the_look_kept_for_new_fences() {
+        let mut state = test_state();
+        let make = |state: &mut AppState| {
+            let root = std::env::temp_dir();
+            let spec = pecofence_core::smart::SmartSpec::default();
+            let template = pecofence_core::rules::Template::parse("installers");
+            [
+                state.new_fence("Plain", RECT::default()).unwrap(),
+                state.new_portal_fence(&root, RECT::default()).unwrap(),
+                state
+                    .new_smart_fence("Smart", RECT::default(), spec)
+                    .unwrap(),
+                (state.new_tool_fence("Note", RECT::default(), FenceTool::Note)).unwrap(),
+                (state.add_template(template.unwrap(), RECT::default())).unwrap(),
+            ]
+        };
+        let source = state.new_fence("Tuned", RECT::default()).unwrap();
+        let before = state.new_fence("Before", RECT::default()).unwrap();
+        let tuned = state.fence_mut(source).unwrap();
+        tuned.view.icon_size = 64;
+        tuned.view.spacing = 16;
+        tuned.view.reverse = true;
+        tuned.appearance = Some(pecofence_core::AppearanceOverride {
+            opacity: Some(0.0),
+            ..Default::default()
+        });
+        let tuned = tuned.clone();
+        state.config.settings.take_new_fences(&tuned, &tuned);
+        for id in make(&mut state) {
+            let f = state.fence(id).unwrap();
+            assert_eq!((f.view.icon_size, f.view.spacing), (64, 16), "{}", f.title);
+            let opacity = f.appearance.as_ref().and_then(|a| a.opacity);
+            assert_eq!(opacity, Some(0.0), "{}", f.title);
+            assert_eq!(f.view.reverse, f.smart.is_none(), "{}", f.title);
+            let sort = match f.kind {
+                FenceKind::FolderPortal => SortMode::Name,
+                _ if f.smart.is_some() => SortMode::Date,
+                _ => SortMode::Manual,
+            };
+            assert_eq!(f.view.sort, sort, "{}", f.title);
+        }
+        let old = state.fence(before).unwrap();
+        assert_eq!((old.view.icon_size, &old.appearance), (48, &None));
+        state.config.settings.drop_new_fences();
+        let plain = state.new_fence("Default", RECT::default()).unwrap();
+        let plain = state.fence(plain).unwrap();
+        assert_eq!(plain.view, pecofence_core::FenceView::default());
+        assert_eq!(plain.appearance, None);
+    }
+
+    /// Feedback #331, #247: a tool fence (小工具) joins and hosts tabs like every other fence.
+    #[test]
+    fn a_tool_fence_joins_and_hosts_tabs() {
+        let mut state = test_state();
+        let tool = |state: &mut AppState, title: &str, kind: FenceTool| {
+            state.new_tool_fence(title, RECT::default(), kind).unwrap()
+        };
+        let plain = state.new_fence("Plain", RECT::default()).unwrap();
+        let other = state.new_fence("Other", RECT::default()).unwrap();
+        let note = tool(&mut state, "Note", FenceTool::Note);
+        let clock = tool(&mut state, "Clock", FenceTool::Clock);
+        let script = tool(&mut state, "Script", FenceTool::Script);
+        // A tool onto an ordinary fence: it is a tab there, and the one shown.
+        assert!(state.attach_tab(note, plain));
+        assert_eq!(state.host_of(note), plain);
+        assert_eq!(state.active_tab_of(plain), note);
+        // An ordinary fence onto a tool: the tool is the host.
+        assert!(state.attach_tab(other, clock));
+        assert_eq!(state.host_of(other), clock);
+        assert_eq!(state.host_of(clock), clock);
+        // A tool onto a tool.
+        assert!(state.attach_tab(script, clock));
+        assert_eq!(state.host_of(script), clock);
+        assert_eq!(state.tabs_of(clock).len(), 3);
+        // A group onto a tool: its tabs come along, the fence that was dragged is shown.
+        assert!(state.attach_tab(plain, clock));
+        assert!([plain, note].iter().all(|t| state.host_of(*t) == clock));
+        assert_eq!(state.tabs_of(clock).len(), 5);
+        assert_eq!(state.active_tab_of(clock), plain);
+        assert_eq!(state.fence(note).unwrap().tool, Some(FenceTool::Note));
+        // A fence that is not in the layout is still refused.
+        assert!(!state.attach_tab(uuid::Uuid::new_v4(), clock));
+        assert!(!state.attach_tab(clock, uuid::Uuid::new_v4()));
+    }
+
+    /// A tool always shows something: a group with a tool tab stays while its other tabs are
+    /// empty and have 为空时自动隐藏, whichever of them is the host.
+    #[test]
+    fn a_group_with_a_tool_tab_never_hides_while_empty() {
+        let mut state = test_state();
+        let plain = state.new_fence("Plain", RECT::default()).unwrap();
+        let note = (state.new_tool_fence("Note", RECT::default(), FenceTool::Note)).unwrap();
+        state.set_hide_when_empty(plain, true);
+        state.set_hide_when_empty(note, true);
+        assert_eq!(state.hidden_fences(), vec![plain], "alone and empty");
+        state.attach_tab(note, plain);
+        assert!(state.hidden_fences().is_empty(), "the note is a tab of it");
+        state.detach_tab(note);
+        state.attach_tab(plain, note);
+        assert!(state.hidden_fences().is_empty(), "the note is its host");
+    }
+
+    /// 小工具 switched off: a tool fence alone has no window. In a group the window stays while a
+    /// tab has something to show, and goes when every tab is a switched-off tool or an empty
+    /// fence with 为空时自动隐藏; the group is named by its host.
+    #[test]
+    fn with_tools_off_a_window_stays_while_a_tab_has_something_to_show() {
+        let mut state = test_state();
+        let inbox = state.inbox_id().unwrap();
+        let plain = state.new_fence("Plain", RECT::default()).unwrap();
+        let item = add_item(&mut state, plain, "file");
+        let note = (state.new_tool_fence("Note", RECT::default(), FenceTool::Note)).unwrap();
+        let clock = (state.new_tool_fence("Clock", RECT::default(), FenceTool::Clock)).unwrap();
+        let hidden = |state: &AppState| {
+            let mut hidden = state.hidden_fences();
+            hidden.sort();
+            hidden
+        };
+        let sorted = |mut ids: Vec<FenceId>| {
+            ids.sort();
+            ids
+        };
+        assert!(state.hidden_fences().is_empty(), "小工具 is on");
+        state.config.settings.tools.enabled = false;
+        assert_eq!(hidden(&state), sorted(vec![note, clock]), "each tool alone");
+        // A tool host and an ordinary tab with an icon: the icons stay reachable.
+        state.attach_tab(plain, note);
+        assert_eq!(state.hidden_fences(), vec![clock]);
+        // An empty tab without the option is shown like any empty fence.
+        state.move_items(&[item], inbox);
+        assert_eq!(state.hidden_fences(), vec![clock]);
+        // Empty and with the option beside a switched-off tool: nothing is left to show.
+        state.set_hide_when_empty(plain, true);
+        let gone = state.hidden_fences();
+        assert_eq!(sorted(gone.clone()), sorted(vec![note, clock]));
+        assert!(state.hidden_while_empty(state.fence(plain).unwrap(), &gone));
+        state.move_items(&[item], plain);
+        assert_eq!(state.hidden_fences(), vec![clock], "back with its icon");
+        // The same with the ordinary fence as the host.
+        state.detach_tab(plain);
+        state.attach_tab(note, plain);
+        assert_eq!(state.hidden_fences(), vec![clock]);
+        // Only tools in a window: it goes, named by its host.
+        state.detach_tab(note);
+        state.attach_tab(clock, note);
+        assert_eq!(state.hidden_fences(), vec![note]);
+        state.config.settings.tools.enabled = true;
+        assert!(state.hidden_fences().is_empty());
+    }
+
+    /// The host leaves a group whose next tab is a tool: the tool becomes the host of the
+    /// window (the 自动高度 it takes over does nothing while it is the fence shown).
+    #[test]
+    fn a_tool_becomes_the_host_when_the_host_leaves() {
+        let mut state = test_state();
+        // Made in the order of the strip: a strip nobody reordered follows the layout.
+        let plain = state.new_fence("Plain", RECT::default()).unwrap();
+        let note = (state.new_tool_fence("Note", RECT::default(), FenceTool::Note)).unwrap();
+        let other = state.new_fence("Other", RECT::default()).unwrap();
+        state.set_auto_height(plain, true);
+        state.attach_tab(note, plain);
+        state.attach_tab(other, plain);
+        assert_eq!(state.tabs_of(plain), vec![plain, note, other]);
+        assert!(state.detach_tab(plain).is_some());
+        assert_eq!(state.host_of(plain), plain);
+        assert_eq!(state.tabs_of(plain), vec![plain]);
+        assert_eq!(state.host_of(other), note);
+        assert_eq!(state.tabs_of(note), vec![note, other]);
+        let host = state.fence(note).unwrap();
+        assert_eq!((host.tab_host, host.tool), (None, Some(FenceTool::Note)));
         assert!(state.hidden_fences().is_empty());
     }
 
@@ -6414,6 +7730,23 @@ mod tests {
         assert_eq!(dir_prefix("d:\\users"), "d:\\users\\");
         assert!("d:\\users".starts_with(&dir_prefix("d:\\")));
         assert!(!"d:\\usersx".starts_with(&dir_prefix("d:\\users")));
+    }
+
+    /// Feedback #326: a file beside the program stands for `--portable`.
+    #[test]
+    fn a_marker_file_beside_the_program_makes_the_copy_portable() {
+        let folder = std::env::temp_dir().join(format!("pf-marker-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(portable_marker_in(&folder), None);
+        // A folder of that name is no marker; the file's content does not matter.
+        std::fs::create_dir(folder.join("Portable")).unwrap();
+        assert_eq!(portable_marker_in(&folder), None);
+        std::fs::remove_dir(folder.join("Portable")).unwrap();
+        std::fs::write(folder.join("portable"), "").unwrap();
+        assert_eq!(portable_marker_in(&folder), Some("Portable"));
+        std::fs::write(folder.join(".portable"), "any text").unwrap();
+        assert_eq!(portable_marker_in(&folder), Some(".portable"));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     /// GitHub #301: a start without APPDATA took the temporary folder for the configuration.

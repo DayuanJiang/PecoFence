@@ -1,0 +1,15 @@
+{
+  "id": "canvas",
+  "version": "1.0.0",
+  "api": 2,
+  "layer": "light",
+  "name": {
+    "en": "Canvas"
+  },
+  "description": {
+    "en": "A test plugin of the shapes of a light plugin's canvas (plugin-canvas.ps1)."
+  },
+  "author": "DayuanJiang",
+  "minPecoFence": "0.5.7",
+  "permissions": {}
+}

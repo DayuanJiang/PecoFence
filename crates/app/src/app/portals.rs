@@ -57,6 +57,23 @@ pub(super) fn open_folder_in_explorer(dir: &std::path::Path) -> bool {
     shell::shell_execute(dir, None, None).is_ok()
 }
 
+/// `folder` as a folder fence keeps it: the way the file system spells it
+/// (`state::canonical_path`). Where that is another path than the one picked (a drive letter
+/// that stands for a folder or for a share, a link to another folder), programs opened from the
+/// fence get the other path: a document on a mapped drive opens as `\\server\share\…`, and a
+/// batch file there starts in the Windows folder, since cmd.exe takes no share as its current
+/// folder (measured for feedback #338). The log says which of the two a fence is.
+pub(super) fn portal_folder(folder: PathBuf) -> PathBuf {
+    let real = crate::state::canonical_path(folder.clone());
+    let key = crate::state::folder_key;
+    tracing::info!(
+        as_picked = key(&real) == key(&folder),
+        place = shell::path_place(&real),
+        "folder fence: its folder is kept as the file system spells it (as_picked false: another path than the one picked: a drive letter that stands for a folder or a share, a link to another folder)"
+    );
+    real
+}
+
 impl App {
     /// Pushes the shown fence's portal decorations (folder glyph, up button, navigate flag) and
     /// its display title into the host window. A regular fence showing a folder gets them too,
@@ -112,7 +129,7 @@ impl App {
         let count = count.filter(|_| active == host && self.state.tabs_of(host).len() <= 1);
         w.set_count_tip(count.as_ref().and_then(|_| self.smart_count_tip(f)));
         w.set_status_view(empty, action, count);
-        w.set_filtered(filtered);
+        w.set_filtered(filtered, filtered && self.typed_filter == Some(active));
         // The tag's count follows what the fence shows (files come and go).
         self.sync_filter_view(active);
         // A fence that says 找不到此文件夹 has nowhere to put a file: it takes no drop (the
@@ -335,7 +352,7 @@ impl App {
         // asked on a thread of its own (79 s without an answer in a test); the fence is made
         // when the answer is back.
         let look = |folder: PathBuf| match folder.is_dir() {
-            true => Ok(crate::state::canonical_path(folder)),
+            true => Ok(portal_folder(folder)),
             false => Err(folder),
         };
         if sync::on_share(&folder) {
@@ -411,6 +428,38 @@ impl App {
             self.schedule_save();
             self.offer_roll_tip();
         }
+    }
+
+    /// Keeps folder views and undo records on the same names as the filesystem.
+    pub(super) fn track_folder_rename(
+        &mut self,
+        old: &Path,
+        new: &Path,
+        watched: bool,
+        refresh: &mut Vec<PathBuf>,
+    ) -> bool {
+        let old_id = crate::state::portal_item_id(&old.to_string_lossy());
+        let is_folder = self
+            .state
+            .item(old_id)
+            .or_else(|| {
+                self.state
+                    .item_by_path(old)
+                    .and_then(|id| self.state.item(id))
+            })
+            .is_some_and(|item| item.is_folder);
+        let Some(rename) = crate::state::FolderRename::new(old, new, watched, is_folder) else {
+            return false;
+        };
+        for step in &mut self.undo {
+            step.folder_item_renamed(&rename);
+        }
+        for path in self.portal_forward.values_mut().flatten() {
+            if let Some(new) = rename.rekey_path(path) {
+                *path = new;
+            }
+        }
+        self.state.rename_portal_item(&rename, refresh)
     }
 
     /// Re-reads only the portals currently showing one of `dirs` (a watcher batch names the

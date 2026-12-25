@@ -71,8 +71,8 @@ fn send_to_key_fence(message: u32, wparam: usize, lparam: isize) -> bool {
 }
 
 /// Focus went from a Peek window to `other`. A fence (click inside its content), another
-/// dimmer, the rename popup, the note editor's popup (a click into a note to write in it) or
-/// the search box keeps the peek; anything else ends it.
+/// dimmer, the rename popup, the note editor's popup (a click into a note to write in it), a
+/// plugin input's list or flyout or the search box keeps the peek; anything else ends it.
 pub fn keeps_peek(other: HWND) -> bool {
     if other.0.is_null() {
         return true;
@@ -81,6 +81,8 @@ pub fn keeps_peek(other: HWND) -> bool {
     cls == anchor::FENCE_CLASS
         || cls == PEEK_CLASS
         || cls == "PecoFence.Rename"
+        || cls == pecofence_platform::flyout::FLYOUT_CLASS
+        || cls == pecofence_platform::listpopup::LIST_CLASS
         || cls == crate::note_edit::NOTE_EDIT_CLASS
         || cls == crate::peek_search::SEARCH_CLASS
         || crate::notice::is_key_card(other)
@@ -88,7 +90,7 @@ pub fn keeps_peek(other: HWND) -> bool {
 
 /// A key that types a character (letters, digits, the number pad, punctuation): the keys an
 /// input method starts a word with. Space, Backspace, Enter and the arrows are not.
-fn typing_key(vk: u32) -> bool {
+pub(crate) fn typing_key(vk: u32) -> bool {
     matches!(vk, 0x30..=0x39 | 0x41..=0x5A | 0x60..=0x6F | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2)
 }
 

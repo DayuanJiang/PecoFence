@@ -2,8 +2,9 @@
 //! - the first start shows a few tips one after another (making, hiding and peeking at fences,
 //!   tabs); 「下一条」 shows the next, the last one's button opens the online manual (also on
 //!   Settings › 「关于」), × or the timeout ends them;
-//! - a start after an update to a release with a what's-new notice shows that once; its button
-//!   opens Settings › 「小工具」 at the list of plugins;
+//! - a start after an update to a release with a what's-new notice shows that once. The one of
+//!   0.5.7 offers 菜单样式 Windows 11, and its button switches to it; it stays away where the
+//!   menus have that look already or cannot have it (Windows 10, a high-contrast theme);
 //! - while 对话框跳转 is off, the first file dialog that comes up while File Explorer shows
 //!   another folder is offered a jump there (`dialog_jump::set_offering`), once; taking it jumps
 //!   the dialog and switches the tool on;
@@ -13,7 +14,9 @@
 //!   three files of one extension were dragged into one fence in a run. A card that cannot show
 //!   (another card is up) waits for the next such moment; the two offers take the place of a
 //!   tip (a first-start tip, the 收起 card), which comes back afterwards, and the 收起 card
-//!   waits until the name box of the fence just made has closed.
+//!   waits until the name box of the fence just made has closed. A fourth card of the kind,
+//!   once ever: the first time a double-click on the desktop hides the fences, it says how
+//!   they come back, and it leaves when they do (`offer_hide_tip`, feedback #339).
 //!
 //! - Liquid Glass over a live wallpaper whose picture cannot be read (Wallpaper Engine's scene
 //!   wallpapers): one card says what the fences look like and why, with 「改用 Fluent」 and
@@ -38,17 +41,14 @@ use super::*;
 /// Kept beside config.json, so each test instance has its own.
 const FILE: &str = "notices.json";
 /// The what's-new notice of this build: bumped when a release brings one of its own
-/// (1: 0.3.0, 2: 0.5.2). A first start records it as seen, so new users get the tips instead.
-const WHATS_NEW: u32 = 2;
-/// The release the what's-new notice is about, as its title names it: major.minor, since
-/// people come to it from several versions (0.4.0, 0.5.0, 0.5.1). The test
-/// `the_whats_new_card_is_about_this_release` fails once the workspace version is past it.
-const WHATS_NEW_RELEASE: &str = "0.5";
-/// The what's-new notice's lines (at most three, the most useful first) and its button.
-const WHATS_NEW_LINES: &str = "· 小工具现在从插件商店安装：便签、时钟、天气、待办等，也可以自己写\n· 图标的右键菜单里多了“以管理员身份运行”\n· “电脑状态”现在也显示显卡";
-const WHATS_NEW_BUTTON: &str = "看看小工具";
-/// The settings page element the what's-new notice scrolls to: the heading of the plugin list.
-const PLUGIN_LIST: &str = "plugins";
+/// (1: 0.3.0, 2: 0.5.2, 3: 0.5.7). A first start records it as seen, so new users get the tips
+/// instead. The test `the_whats_new_card_is_about_this_release` fails once the workspace version
+/// is past the release it is about.
+const WHATS_NEW: u32 = 3;
+/// The what's-new notice: its title, its text and its button.
+const WHATS_NEW_TITLE: &str = "右键菜单可以换成 Windows 11 样式";
+const WHATS_NEW_TEXT: &str = "剪切、复制、重命名、共享、删除变成一排按钮，图标和 Windows 11 自己的菜单一样。不喜欢的话，可以在“设置”→“常规”→“菜单样式”里换回来。";
+const WHATS_NEW_BUTTON: &str = "换成 Windows 11 样式";
 /// The settings page element the 对话框跳转 notice scrolls to.
 const DIALOG_JUMP_DEMO: &str = "dialogJumpDemo";
 
@@ -73,6 +73,8 @@ struct Saved {
     live_wallpaper_told: Vec<String>,
     /// The card that says the fences' files show on the Windows desktop too was shown.
     icons_twice_shown: bool,
+    /// The card that says how hidden fences come back was shown (`offer_hide_tip`).
+    hide_tip_shown: bool,
     /// The undo cards that were shown (`first_undo_card`): each kind shows once.
     undo_delete_shown: bool,
     undo_rules_shown: bool,
@@ -117,6 +119,9 @@ pub(super) enum Welcome {
     DialogJumpOn,
     /// 功能提示: fences roll up.
     RollTip,
+    /// 功能提示: a double-click on the desktop has hidden the fences for the first time; how
+    /// they come back.
+    HideTip,
     /// 功能提示: `dir`, opened from `fence` again and again (`name` as the fence shows it), can
     /// be shown on the desktop.
     FolderTip {
@@ -162,6 +167,7 @@ impl Welcome {
             Welcome::DialogJump { .. } => "dialog_jump_offer",
             Welcome::DialogJumpOn => "dialog_jump_on",
             Welcome::RollTip => "roll_tip",
+            Welcome::HideTip => "hide_tip",
             Welcome::FolderTip { .. } => "folder_tip",
             Welcome::RuleTip { .. } => "rule_tip",
             Welcome::RuleAdded { .. } => "rule_added",
@@ -381,11 +387,14 @@ impl App {
         let mut saved = self.load_notices();
         let first_run = self.state.first_run;
         let found = self.found_layout.take();
+        // What the what's-new notice offers is new to this user and possible on this PC.
+        let compact = self.state.config.settings.menu_style == pecofence_core::MenuStyle::Compact;
+        let forced = pecofence_platform::menu_w11::forced_classic().is_some();
         let offer = if let Some(found) = found {
             Some(Welcome::FoundLayout(found))
         } else if first_run {
             Some(Welcome::Tip(0))
-        } else if saved.whats_new < WHATS_NEW {
+        } else if saved.whats_new < WHATS_NEW && compact && !forced {
             Some(Welcome::WhatsNew)
         } else {
             None
@@ -394,12 +403,15 @@ impl App {
             first_run,
             seen = saved.whats_new,
             current = WHATS_NEW,
+            compact_menus = compact,
+            forced,
             show = self.notices,
             offer = ?offer,
             "welcome notices"
         );
-        if saved.whats_new < WHATS_NEW {
-            // Once, whether or not it is clicked.
+        // Once, whether or not it is clicked. Where the menus cannot have the look today (Windows
+        // 10, a high-contrast theme) it is not used up.
+        if saved.whats_new < WHATS_NEW && (first_run || !compact || !forced) {
             saved.whats_new = WHATS_NEW;
             self.save_notices(&saved);
         }
@@ -479,8 +491,8 @@ impl App {
         use pecofence_core::i18n::{format, text};
         Some(match which {
             Welcome::WhatsNew => (
-                format("PecoFence {0} 的新功能", &[WHATS_NEW_RELEASE.to_string()]),
-                text(WHATS_NEW_LINES).to_string(),
+                text(WHATS_NEW_TITLE).to_string(),
+                text(WHATS_NEW_TEXT).to_string(),
                 text(WHATS_NEW_BUTTON),
             ),
             Welcome::DialogJump { dir, .. } => {
@@ -520,6 +532,12 @@ impl App {
                     text("知道了"),
                 )
             }
+            // The body is the first-start tip's sentence (`Tip::Hide`).
+            Welcome::HideTip => (
+                text("栅栏已隐藏").to_string(),
+                text("双击桌面空白处，所有栅栏都会隐藏。再双击一次，栅栏就回来。").to_string(),
+                text("知道了"),
+            ),
             Welcome::FolderTip { name, .. } => (
                 text("把常用的文件夹放到桌面上").to_string(),
                 format(
@@ -829,7 +847,11 @@ impl App {
         match which {
             Welcome::Tip(i) if i + 1 < self.tips().len() => self.show_welcome(Welcome::Tip(i + 1)),
             Welcome::Tip(_) => self.open_manual(),
-            Welcome::WhatsNew => self.open_settings_page("tools", Some(PLUGIN_LIST)),
+            Welcome::WhatsNew => {
+                let mut new = self.state.config.settings.clone();
+                new.menu_style = pecofence_core::MenuStyle::Windows11;
+                self.apply_settings(new, "what's-new card");
+            }
             Welcome::DialogJumpOn => self.open_settings_page("peek", Some(DIALOG_JUMP_DEMO)),
             Welcome::RuleAdded { .. } => self.open_settings_page("rules", None),
             Welcome::DialogJump { dialog, dir } => {
@@ -839,7 +861,7 @@ impl App {
                 crate::dialog_jump::jump_to(HWND(dialog as *mut core::ffi::c_void), dir);
                 self.show_welcome(Welcome::DialogJumpOn);
             }
-            Welcome::RollTip => {}
+            Welcome::RollTip | Welcome::HideTip => {}
             Welcome::FolderTip { fence, dir, .. } => {
                 // Beside the fence it was opened from, as 在桌面显示此文件夹 places it.
                 let (x, y) = self.window_for(fence).map_or_else(
@@ -1070,6 +1092,33 @@ impl App {
         }
     }
 
+    /// A double-click on the bare desktop has just hidden the fences (feedback #339: "all of
+    /// the fences disappeared", with nothing on screen saying where they went): the first
+    /// time ever, one card says how they come back. Like the other 功能提示 it follows that
+    /// switch and waits for the next such double-click while another card is up; a
+    /// first-start tip gives way to it and comes back after it.
+    pub(super) fn offer_hide_tip(&mut self) {
+        let mut saved = self.load_notices();
+        if saved.hide_tip_shown || !self.feature_tip_allowed("hide") {
+            return;
+        }
+        self.show_welcome(Welcome::HideTip);
+        if matches!(self.welcome, Some((_, Welcome::HideTip))) {
+            tracing::info!("hide tip shown");
+            saved.hide_tip_shown = true;
+            self.save_notices(&saved);
+        }
+    }
+
+    /// The fences show again: the card that said how leaves.
+    pub(super) fn hide_tip_leaves(&mut self) {
+        if let Some((notice, _)) = self.welcome.take_if(|(_, w)| *w == Welcome::HideTip) {
+            tracing::info!("hide tip leaves: the fences show again");
+            notice.leave();
+            self.resume_displaced_tip();
+        }
+    }
+
     /// After a folder item (or a shortcut to a folder) opened in Explorer from `from`: the
     /// folder tip once it was opened [`FOLDER_TIP_OPENS`] times and no folder fence shows it.
     pub(super) fn offer_folder_tip(&mut self, item: ItemId, from: FenceId, dir: &Path) {
@@ -1121,6 +1170,11 @@ impl App {
             return None;
         }
         let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+        // (A share may not answer: there a name with an extension counts as a file.)
+        let is_file = |p: &PathBuf| match crate::state::on_share(p) {
+            true => p.extension().is_some(),
+            false => !p.is_dir(),
+        };
         match cmd {
             Command::MoveItems { items, to, .. } => Some((
                 *to,
@@ -1137,7 +1191,7 @@ impl App {
                 *to,
                 paths
                     .iter()
-                    .filter(|p| !p.is_dir())
+                    .filter(|p| is_file(p))
                     .filter_map(|p| file_name(p))
                     .collect(),
             )),
@@ -1232,6 +1286,7 @@ fn welcome_kind(which: &Welcome) -> String {
         Welcome::DialogJump { dialog, .. } => format!("DialogJump(dialog={dialog})"),
         Welcome::DialogJumpOn => "DialogJumpOn".into(),
         Welcome::RollTip => "RollTip".into(),
+        Welcome::HideTip => "HideTip".into(),
         Welcome::FolderTip { .. } => "FolderTip".into(),
         Welcome::RuleTip { count, .. } => format!("RuleTip(count={count})"),
         Welcome::RuleAdded { already, .. } => format!("RuleAdded(already={already})"),
@@ -1243,38 +1298,32 @@ fn welcome_kind(which: &Welcome) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{WHATS_NEW_BUTTON, WHATS_NEW_LINES, WHATS_NEW_RELEASE, rule_added_while_off};
+    use super::{WHATS_NEW_BUTTON, WHATS_NEW_TEXT, WHATS_NEW_TITLE, rule_added_while_off};
     use pecofence_core::i18n::{Language, SUPPORTED, catalog};
 
     /// A release with a new minor version (0.6.0) brings new features, and the people who
     /// update to it should hear of them once. When this fails, write that release's card in
-    /// this file: `WHATS_NEW_LINES` (the most useful first, short plain Chinese) and
-    /// `WHATS_NEW_BUTTON` with their translations in the locale files, where the button goes
-    /// in `on_welcome_notice`, `WHATS_NEW_RELEASE`, and `WHATS_NEW` plus one so that the card
-    /// shows. A release without anything to tell only moves `WHATS_NEW_RELEASE`.
+    /// this file: `WHATS_NEW_TITLE`, `WHATS_NEW_TEXT` (short plain Chinese) and
+    /// `WHATS_NEW_BUTTON` with their translations in the locale files, what the button does in
+    /// `on_welcome_notice`, when it is offered in `offer_welcome`, the release here, and
+    /// `WHATS_NEW` plus one so that the card shows. A release without anything to tell only
+    /// moves the release here.
     #[test]
     fn the_whats_new_card_is_about_this_release() {
+        const ABOUT: &str = "0.5";
         let version = env!("CARGO_PKG_VERSION");
         let release = version
             .rsplit_once('.')
             .map_or(version, |(release, _patch)| release);
-        assert_eq!(
-            release, WHATS_NEW_RELEASE,
-            "the what's-new card still tells of {WHATS_NEW_RELEASE}"
-        );
-        // The card's texts in every language (the locale check does not read this file), three
-        // lines at most.
-        assert!(WHATS_NEW_LINES.lines().count() <= 3);
+        assert_eq!(release, ABOUT, "the what's-new card still tells of {ABOUT}");
+        // The card's texts in every language (the locale check does not read this file).
         for &language in SUPPORTED {
             if language == Language::SimplifiedChinese {
                 continue;
             }
             let texts = catalog(language);
-            for key in [WHATS_NEW_LINES, WHATS_NEW_BUTTON] {
-                let text = texts
-                    .get(key)
-                    .unwrap_or_else(|| panic!("{}: {key}", language.tag()));
-                assert!(text.lines().count() <= 3, "{}: {text}", language.tag());
+            for key in [WHATS_NEW_TITLE, WHATS_NEW_TEXT, WHATS_NEW_BUTTON] {
+                assert!(texts.contains_key(key), "{}: {key}", language.tag());
             }
         }
     }

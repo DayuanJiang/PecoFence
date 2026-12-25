@@ -8,8 +8,8 @@
 //! when the whole layout is replaced (import, backup, snapshot restore).
 
 use super::*;
-use crate::state::DeletedFence;
-use items::RenameError;
+use crate::state::{DeletedFence, FolderRename};
+use pecofence_core::HorizontalAnchor;
 
 /// Steps kept; the oldest go first.
 const UNDO_KEPT: usize = 20;
@@ -19,12 +19,13 @@ const SAME_GESTURE: Duration = Duration::from_millis(400);
 const DISPLACED_WITHIN: Duration = Duration::from_secs(2);
 
 pub(super) enum UndoStep {
-    /// Fences moved or resized: where each one was (its expanded rect, device px). `icons`:
+    /// Fences moved or resized: where each one was (its expanded rect, device px, and the side of
+    /// the screen a row as wide as its title stood at in it, `AppState::fence_side`). `icons`:
     /// the hand-placed icons of the 「桌面」 fence that the move sent to other cells, with the
     /// cell each had and the cell it was sent to (`note_displaced_for_undo`).
     Bounds {
         at: Instant,
-        rects: Vec<(FenceId, RECT)>,
+        rects: Vec<(FenceId, RECT, HorizontalAnchor)>,
         icons: Option<(FenceId, Vec<(ItemId, [u16; 2], [u16; 2])>)>,
     },
     /// Desktop icons moved into `to`: where each one was.
@@ -39,6 +40,12 @@ pub(super) enum UndoStep {
         fence: FenceId,
         places: Vec<(ItemId, Option<u32>)>,
         cells: Vec<(ItemId, [u16; 2])>,
+    },
+    /// The order before icons were dragged within a folder shown in a fence.
+    FolderOrder {
+        fence: FenceId,
+        folder: String,
+        order: Vec<String>,
     },
     /// A fence deleted from its menu.
     Deleted(Box<DeletedFence>),
@@ -56,8 +63,9 @@ pub(super) enum UndoStep {
         id: u64,
         places: Vec<(FenceId, Vec<(FenceId, pecofence_core::ItemRef)>)>,
     },
-    /// A file renamed in a fence (renamed directly, so Windows' undo list does not hold it).
-    Renamed { from: PathBuf, to: PathBuf },
+    /// Files renamed in a fence with one name box, each from and to (renamed directly, so
+    /// Windows' undo list does not hold them).
+    Renamed(Vec<(PathBuf, PathBuf)>),
     /// A to-do dragged to another line of a note, or ticked by a click on its check box,
     /// while the note is not being edited (`what` for the log): the note's text before and
     /// after. Ctrl+Z puts the text back while the note still reads as the step left it; once
@@ -120,17 +128,26 @@ pub(super) enum UndoNotice {
 static NEXT_REFILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl UndoStep {
+    pub(super) fn folder_item_renamed(&mut self, rename: &FolderRename) {
+        if let Self::FolderOrder { folder, order, .. } = self {
+            rename.rekey_order(folder, order);
+            if let Some(new) = rename.rekey_folder(folder) {
+                *folder = new;
+            }
+        }
+    }
+
     fn kind(&self) -> &'static str {
         match self {
             Self::Bounds { .. } => "bounds",
             Self::Items { .. } => "items",
-            Self::Order { .. } => "icon order",
+            Self::Order { .. } | Self::FolderOrder { .. } => "icon order",
             Self::Deleted(_) => "deleted fence",
             Self::Desktops { .. } => "virtual desktops",
             Self::NewFence(_) => "new fence",
             Self::SpillFence { .. } => "fence for icons without a cell",
             Self::Refiled { .. } => "rules applied",
-            Self::Renamed { .. } => "rename",
+            Self::Renamed(_) => "rename",
             Self::NoteLine { what, .. } => what,
             Self::Created { .. } => "new item",
             Self::Shell { what, .. } | Self::Permanent { what } => what,
@@ -180,8 +197,14 @@ impl App {
         self.undo_notice = None;
     }
 
-    /// A user move or resize of `fence` that left `before` (its expanded rect until then).
-    pub(super) fn note_bounds_for_undo(&mut self, fence: FenceId, before: RECT) {
+    /// A user move or resize of `fence` that left `before` (its expanded rect until then), held
+    /// at `side`.
+    pub(super) fn note_bounds_for_undo(
+        &mut self,
+        fence: FenceId,
+        before: RECT,
+        side: HorizontalAnchor,
+    ) {
         // The drag that tore this tab off ends here: where the new window was let go belongs
         // to the split, which Ctrl+Z takes back as a whole.
         if let Some(UndoStep::Split { change, settled }) = self.undo.last_mut()
@@ -195,15 +218,15 @@ impl App {
         let now = Instant::now();
         if let Some(UndoStep::Bounds { at, rects, .. }) = self.undo.last_mut()
             && now.duration_since(*at) < SAME_GESTURE
-            && !rects.iter().any(|(f, _)| *f == fence)
+            && !rects.iter().any(|(f, ..)| *f == fence)
         {
-            rects.push((fence, before));
+            rects.push((fence, before, side));
             *at = now;
             return;
         }
         self.push_undo(UndoStep::Bounds {
             at: now,
-            rects: vec![(fence, before)],
+            rects: vec![(fence, before, side)],
             icons: None,
         });
     }
@@ -306,11 +329,11 @@ impl App {
             tracing::debug!(%fence, "undo: merge not noted, no move of the window before it");
             return;
         };
-        let Some(i) = rects.iter().position(|(f, _)| *f == fence) else {
+        let Some(i) = rects.iter().position(|(f, ..)| *f == fence) else {
             tracing::debug!(%fence, "undo: merge not noted, the last move was another fence's");
             return;
         };
-        let (_, before) = rects.remove(i);
+        let (_, before, _) = rects.remove(i);
         if rects.is_empty() {
             self.undo.pop();
         }
@@ -386,6 +409,19 @@ impl App {
         }
     }
 
+    pub(super) fn note_folder_order_for_undo(
+        &mut self,
+        fence: FenceId,
+        folder: String,
+        order: Vec<String>,
+    ) {
+        self.push_undo(UndoStep::FolderOrder {
+            fence,
+            folder,
+            order,
+        });
+    }
+
     pub(super) fn note_deleted_for_undo(&mut self, deleted: DeletedFence) {
         self.push_undo(UndoStep::Deleted(Box::new(deleted)));
     }
@@ -401,9 +437,9 @@ impl App {
         self.push_undo(UndoStep::SpillFence { fence, items });
     }
 
-    /// The user renamed a file in a fence, `from` to `to`.
-    pub(super) fn note_rename_for_undo(&mut self, from: PathBuf, to: PathBuf) {
-        self.push_undo(UndoStep::Renamed { from, to });
+    /// The user renamed files in a fence, each from and to.
+    pub(super) fn note_rename_for_undo(&mut self, files: Vec<(PathBuf, PathBuf)>) {
+        self.push_undo(UndoStep::Renamed(files));
     }
 
     /// The user made the folders or files `paths` from a fence.
@@ -539,6 +575,14 @@ impl App {
         asked
     }
 
+    /// The desktop icons show again after the desktop's menu was open while they were hidden:
+    /// from then on Explorer's undo may do nothing (`shell_icons::end_lost_name_edit`).
+    pub(super) fn end_lost_name_edit(&mut self) {
+        if let Some(view) = self.desktop_view() {
+            pecofence_platform::shell_icons::end_lost_name_edit(view);
+        }
+    }
+
     /// 「立即应用」 (settings page, tray menu, 快速添加): sorts the desktop by the rules and notes
     /// the moves for Ctrl+Z. Returns how many icons moved and the step's id (None: nothing
     /// moved, no step).
@@ -600,8 +644,8 @@ impl App {
             UndoStep::Bounds { rects, icons, .. } => {
                 let mut n = 0;
                 let mut glides = false;
-                for (fence, rect) in rects {
-                    n += usize::from(self.put_fence_at(fence, rect));
+                for (fence, rect, side) in rects {
+                    n += usize::from(self.put_fence_at(fence, rect, Some(side)));
                     glides |= self.fences.get(&fence).is_some_and(|w| w.move_pending());
                 }
                 if n > 0
@@ -645,6 +689,17 @@ impl App {
                     self.refresh_fence(fence);
                 }
                 usize::from(order || moved)
+            }
+            UndoStep::FolderOrder {
+                fence,
+                folder,
+                order,
+            } => {
+                let changed = self.state.set_portal_order(fence, folder, order);
+                if changed {
+                    self.refresh_fence(fence);
+                }
+                usize::from(changed)
             }
             UndoStep::Deleted(d) => {
                 let id = d.fence.id;
@@ -750,27 +805,21 @@ impl App {
                 }
                 n
             }
-            UndoStep::Renamed { from, to } => {
-                let name = from.file_name().map(|n| n.to_string_lossy().into_owned());
-                match (self.item_at(&to), name) {
-                    (Some(item), Some(name)) => match self.rename_item_to(item, &name) {
-                        Ok(_) => 1,
-                        Err(error) => {
-                            tracing::warn!(?error, to = %to.display(), "rename not undone");
-                            if error == RenameError::Exists {
-                                self.toast(
-                                    pecofence_core::i18n::text("此文件夹中已有同名项目。")
-                                        .to_string(),
-                                );
-                            }
-                            0
-                        }
-                    },
-                    _ => {
-                        tracing::info!(to = %to.display(), "rename not undone: no such item any more");
-                        0
-                    }
+            UndoStep::Renamed(files) => {
+                let asked = files.len();
+                let back: Vec<_> = (files.into_iter())
+                    .filter_map(|(from, to)| Some((self.item_at(&to)?, to, from)))
+                    .collect();
+                let found = back.len();
+                if found < asked {
+                    tracing::info!(asked, found, "rename not undone: no such item any more");
                 }
+                // On a thread of its own, as the name box's rename (the disk may keep it
+                // waiting): the count says that the renames back were asked for.
+                if let Some(&(first, ..)) = back.first() {
+                    self.rename_files(first, move || back, false);
+                }
+                found
             }
             UndoStep::NoteLine {
                 fence,
@@ -862,7 +911,7 @@ impl App {
             }
             tracing::debug!(%fence, %host, brought, "undo: merged fence split out again");
         }
-        self.put_fence_at(fence, before)
+        self.put_fence_at(fence, before, None)
     }
 
     /// Takes a split back: the tab returns to its window at the place it had in the strip. A
@@ -880,12 +929,19 @@ impl App {
         back
     }
 
-    /// Moves `fence` back to `rect` (its expanded rect) the way `fence move` does. False when
-    /// it is gone, a tab, or placed by 像桌面一样排列.
-    pub(super) fn put_fence_at(&mut self, fence: FenceId, rect: RECT) -> bool {
+    /// Moves `fence` back to `rect` (its expanded rect) the way `fence move` does, a row as wide
+    /// as its title to `side` of it (None: the side `rect` is nearest to). False when it is gone,
+    /// a tab, or placed by 像桌面一样排列.
+    pub(super) fn put_fence_at(
+        &mut self,
+        fence: FenceId,
+        rect: RECT,
+        side: Option<HorizontalAnchor>,
+    ) -> bool {
         if self.state.fence(fence).is_none_or(|f| f.tab_host.is_some()) {
             return false;
         }
+        self.dock_for_undo(fence, rect);
         let Some(w) = self.fences.get(&fence) else {
             return false;
         };
@@ -897,7 +953,7 @@ impl App {
             .fence(fence)
             .map_or_else(|| w.is_rolled(), |f| f.rolled_up || w.is_rolled());
         self.ctx.behavior.release_push(w.hwnd());
-        if rolled && self.state.fence(fence).is_some_and(|f| f.expand_upward) {
+        if rolled && self.state.fence(fence).is_some_and(|f| f.opens_upward()) {
             w.set_row_at_bottom(true);
         }
         let h = rect.bottom - rect.top;
@@ -907,14 +963,25 @@ impl App {
         // off: placed at once, as before.
         let now = w.rect();
         let upward = self.state.fence(fence).is_some_and(|f| f.expand_upward);
+        let side =
+            side.unwrap_or_else(|| self.state.fence_side(fence, crate::state::px_rect(&rect)));
+        w.set_compact_align(side);
+        let now_w = now.right - now.left;
+        let to_left = if rolled && w.is_compact_collapsed() {
+            crate::fence_window::left_for_width(side, &rect, now_w)
+        } else {
+            rect.left
+        };
         let to = RECT {
-            right: rect.left + (now.right - now.left),
+            left: to_left,
+            right: to_left + now_w,
             bottom: rect.top + (now.bottom - now.top),
             ..rect
         };
         // A rolled fence shows its title row (as wide as its title with 收起时缩到标题的宽度):
         // its own size is the one it opens to.
         let only_moved = !upward
+            && w.dock().is_none()
             && (if rolled {
                 w.expanded_height_px() == h && w.expanded_width_px() == rect.right - rect.left
             } else {
@@ -933,6 +1000,11 @@ impl App {
             w.restore_geometry(rect, rolled, h);
         }
         self.record_bounds(fence, rect, rolled, h, "undo");
+        self.state.hold_fence_at(fence, side);
+        if let Some(w) = self.fences.get(&fence) {
+            w.set_compact_align(side);
+        }
+        self.arrange_strips();
         self.apply_auto_height(fence);
         true
     }
@@ -1103,5 +1175,31 @@ impl App {
         if event == crate::notice::NoticeEvent::Action {
             self.undo_from_notice(target);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_order_regression_undo_follows_renamed_items_and_folders() {
+        let mut step = UndoStep::FolderOrder {
+            fence: FenceId::new_v4(),
+            folder: r"c:\files\old".into(),
+            order: vec!["b.txt".into(), "a.txt".into(), "c.txt".into()],
+        };
+        let old = Path::new(r"C:\Files\Old");
+        let new = Path::new(r"C:\Files\New");
+        let file = old.join("z.txt");
+        let item = FolderRename::new(&old.join("b.txt"), &file, true, false).unwrap();
+        step.folder_item_renamed(&item);
+        let folder = FolderRename::new(old, new, true, true).unwrap();
+        step.folder_item_renamed(&folder);
+        let UndoStep::FolderOrder { folder, order, .. } = step else {
+            unreachable!();
+        };
+        assert_eq!(folder, r"c:\files\new");
+        assert_eq!(order, ["z.txt", "a.txt", "c.txt"]);
     }
 }

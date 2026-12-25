@@ -40,7 +40,7 @@ fn ask(dialog: Dialog, owner: Option<HWND>) -> Result<Option<PathBuf>> {
         return Ok(answer);
     }
     let Some((x, y)) = dialog.at.filter(|_| owner.is_none()) else {
-        return show(&dialog, owner);
+        return show(&dialog, owner, &|_| {});
     };
     // Windows opens a common dialog at the top-left corner of its owner and, without an
     // owner, at the corner of the screen: the owner here is a hidden window at that point
@@ -63,7 +63,7 @@ fn ask(dialog: Dialog, owner: Option<HWND>) -> Result<Option<PathBuf>> {
             None,
         )
     };
-    let picked = show(&dialog, (!owner.0.is_null()).then_some(owner));
+    let picked = show(&dialog, (!owner.0.is_null()).then_some(owner), &|_| {});
     if !owner.0.is_null() {
         // SAFETY: the window made above.
         unsafe {
@@ -75,8 +75,14 @@ fn ask(dialog: Dialog, owner: Option<HWND>) -> Result<Option<PathBuf>> {
 
 /// Shows `dialog` in this process, owned by `owner`, and waits for the person. `None` when
 /// the dialog was closed without a choice. The helper's process calls this; PecoFence itself
-/// only when it has no helper.
-pub fn show(dialog: &Dialog, owner: Option<HWND>) -> Result<Option<PathBuf>> {
+/// only when it has no helper. `stage` hears of the steps before the dialog shows (`made`,
+/// `prepared`), for the log of a dialog that never came, and of `foreign`: the dialog is
+/// another program's, in a window of that program.
+pub fn show(
+    dialog: &Dialog,
+    owner: Option<HWND>,
+    stage: &dyn Fn(&'static str),
+) -> Result<Option<PathBuf>> {
     let wide = |text: &str| (!text.is_empty()).then(|| to_wide(text));
     let (title, name, extension) = (
         to_wide(&dialog.title),
@@ -101,6 +107,15 @@ pub fn show(dialog: &Dialog, owner: Option<HWND>) -> Result<Option<PathBuf>> {
             let open: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL as u32)?;
             open.cast()?
         };
+        stage("made");
+        // A file manager can stand in for Windows' dialog class (rustyfiles and Files register
+        // themselves as the class's server for the user): its dialog is a window of its own
+        // process, and no window of this one will say that the dialog is on screen.
+        let (module, windows_own) = implementer(&base);
+        tracing::info!(module, windows_own, "file dialog: made by");
+        if !windows_own {
+            stage("foreign");
+        }
         base.SetOptions(dialog.options).ok()?;
         if !specs.is_empty() {
             base.SetFileTypes(specs.len() as u32, specs.as_ptr()).ok()?;
@@ -112,6 +127,7 @@ pub fn show(dialog: &Dialog, owner: Option<HWND>) -> Result<Option<PathBuf>> {
         if let Some(name) = &name {
             base.SetFileName(PCWSTR(name.as_ptr())).ok()?;
         }
+        stage("prepared");
         tracing::info!("file dialog: opens");
         if crate::window::pumping(|| base.Show(owner)).is_err() {
             // ERROR_CANCELLED and friends: not an error for the caller.
@@ -123,6 +139,21 @@ pub fn show(dialog: &Dialog, owner: Option<HWND>) -> Result<Option<PathBuf>> {
         CoTaskMemFree(p.0.cast());
         Ok(Some(PathBuf::from(s)))
     }
+}
+
+/// The file name of the module whose code is behind `dialog` (`none`: code outside every
+/// module, as a .NET object's is) and whether Windows ships it: comdlg32.dll today.
+fn implementer(dialog: &IFileDialog) -> (String, bool) {
+    // SAFETY: a COM interface pointer points at the address of its table of methods, whose
+    // first entry is QueryInterface. (The table itself may be on the heap: rustyfiles' is.)
+    let first = unsafe { **(windows_core::Interface::as_raw(dialog) as *const *const usize) };
+    let Some(module) = crate::crashlog::module_holding(first as u64) else {
+        return ("none".into(), false);
+    };
+    let path = crate::crashlog::module_path(Some(module));
+    let windows_own = crate::crashlog::module_owner(&path) == "windows";
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
+    (file, windows_own)
 }
 
 /// A dialog with `title` and `options` that offers one file type, or every file.

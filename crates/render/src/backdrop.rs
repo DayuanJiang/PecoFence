@@ -441,6 +441,18 @@ fn box_blur_v(src: &[u8], dst: &mut [u8], w: u32, h: u32, r: i32) {
     }
 }
 
+/// 填充 with a picture taller than the screen's shape: the share of the rows that do not fit
+/// which Explorer cuts at the top; the rest goes at the bottom. A picture wider than the screen's
+/// shape is centred. Measured with five picture shapes on Windows builds 17763 and 26100 (0.330
+/// to 0.335). With the middle taken instead, the picture in a fence lay a sixth of those rows
+/// above the desktop's own: a line of the wallpaper showed twice in a 更透明 Liquid Glass fence
+/// and broke at the edge of every other one.
+/// 跨区 cuts the same third on builds 26100 and 26300 and takes the middle on builds 17763 and
+/// 19045 (one monitor each; 填充 cuts the third on all four). Not measured: 跨区 over several
+/// monitors on any build, and builds 22000 to 22631; there 跨区 keeps the middle, as it always
+/// had (the caller of `map_span` chooses).
+pub const FILL_TOP_SHARE: f32 = 1.0 / 3.0;
+
 /// Maps a wallpaper onto a monitor of `mon_w` x `mon_h` pixels the way Explorer does, producing
 /// an image downscaled by `downscale` (e.g. 4 → quarter resolution).
 pub fn map_wallpaper(
@@ -461,12 +473,17 @@ pub fn map_wallpaper(
     let src: [f32; 4] = match position {
         WallpaperPosition::Stretch => [0.0, 0.0, ww, wh],
         WallpaperPosition::Fill | WallpaperPosition::Span => {
-            // Scale to cover, centre-crop.
+            // Scale to cover; what does not fit is cut as Explorer cuts it (`FILL_TOP_SHARE`).
             let scale = (mw / ww).max(mh / wh);
             let vis_w = mw / scale;
             let vis_h = mh / scale;
+            let top = if position == WallpaperPosition::Fill {
+                FILL_TOP_SHARE
+            } else {
+                0.5
+            };
             let x0 = (ww - vis_w) / 2.0;
-            let y0 = (wh - vis_h) / 2.0;
+            let y0 = (wh - vis_h) * top;
             [x0, y0, x0 + vis_w, y0 + vis_h]
         }
         WallpaperPosition::Fit => {
@@ -505,7 +522,9 @@ pub fn map_wallpaper(
 
 /// Span: one picture covers the bounding box of all monitors (`span_w` x `span_h` pixels) the
 /// way Fill covers one monitor. Returns, downscaled by `downscale`, the part a `mon_w` x
-/// `mon_h` monitor at `x`, `y` in that box shows.
+/// `mon_h` monitor at `x`, `y` in that box shows. `top_share`: the share of the rows that do
+/// not fit which is cut at the top (0.5 the middle; see `FILL_TOP_SHARE`).
+#[allow(clippy::too_many_arguments)]
 pub fn map_span(
     wallpaper: &Image,
     span_w: u32,
@@ -516,13 +535,14 @@ pub fn map_span(
     mon_h: u32,
     downscale: u32,
     background: [u8; 3],
+    top_share: f32,
 ) -> Image {
     let downscale = downscale.max(1);
     let (ww, wh) = (wallpaper.width as f32, wallpaper.height as f32);
     let scale = (span_w as f32 / ww).max(span_h as f32 / wh);
-    // The box's centre crop of the picture, as in Fill, then this monitor's part of it.
+    // The box's part of the picture, then this monitor's part of it.
     let x0 = (ww - span_w as f32 / scale) / 2.0 + x as f32 / scale;
-    let y0 = (wh - span_h as f32 / scale) / 2.0 + y as f32 / scale;
+    let y0 = (wh - span_h as f32 / scale) * top_share + y as f32 / scale;
     let src = [x0, y0, x0 + mon_w as f32 / scale, y0 + mon_h as f32 / scale];
     let (dst_w, dst_h) = ((mon_w / downscale).max(1), (mon_h / downscale).max(1));
     wallpaper.resample_region(src, dst_w, dst_h, background)
@@ -691,6 +711,11 @@ impl std::fmt::Debug for GpuPixels {
 }
 
 impl MonitorBackdrop {
+    /// The point (virtual-screen pixels) lies on its monitor.
+    pub fn holds(&self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.left + self.width && y >= self.top && y < self.top + self.height
+    }
+
     /// Builds the backdrop: map → blur (σ in *screen* pixels) → tint.
     pub fn build(
         wallpaper: &Image,
@@ -938,6 +963,40 @@ mod pixel_regressions {
     }
 
     #[test]
+    fn fill_cuts_a_third_of_a_taller_picture_at_the_top_and_centres_a_wider_one() {
+        // Each row of a 4 x 10 picture holds its own number; a 4 x 4 monitor shows four of the
+        // ten rows: six do not fit, two of them are cut at the top (Explorer's third).
+        let mut tall = Image::solid(4, 10, [0, 0, 0]);
+        for (i, p) in tall.bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            p[0] = (i / 4) as u8 * 10;
+        }
+        let rows = |image: &Image| {
+            (0..image.height)
+                .map(|y| image.px(0, y)[0])
+                .collect::<Vec<_>>()
+        };
+        let fill = map_wallpaper(&tall, WallpaperPosition::Fill, 4, 4, 1, [0, 0, 0]);
+        assert_eq!(rows(&fill), [20, 30, 40, 50]);
+        // 跨区: the third or the middle, as its caller says.
+        let third = map_span(&tall, 4, 4, 0, 0, 4, 4, 1, [0, 0, 0], FILL_TOP_SHARE);
+        assert_eq!(rows(&third), [20, 30, 40, 50]);
+        let middle = map_span(&tall, 4, 4, 0, 0, 4, 4, 1, [0, 0, 0], 0.5);
+        assert_eq!(rows(&middle), [30, 40, 50, 60]);
+        // Each column of a 10 x 4 picture holds its own number: the middle four of the ten.
+        let mut wide = Image::solid(10, 4, [0, 0, 0]);
+        for (i, p) in wide.bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            p[0] = (i % 10) as u8 * 10;
+        }
+        let columns = |image: &Image| {
+            (0..image.width)
+                .map(|x| image.px(x, 0)[0])
+                .collect::<Vec<_>>()
+        };
+        let mapped = map_wallpaper(&wide, WallpaperPosition::Fill, 4, 4, 1, [0, 0, 0]);
+        assert_eq!(columns(&mapped), [30, 40, 50, 60]);
+    }
+
+    #[test]
     fn span_gives_each_monitor_its_part_of_one_picture() {
         let mut image = Image::solid(8, 2, [0, 0, 0]);
         for (i, p) in image.bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -945,14 +1004,14 @@ mod pixel_regressions {
         }
         let blue = |image: &Image| image.bgra.chunks(4).map(|p| p[0]).collect::<Vec<_>>();
         // Two 4 x 2 monitors side by side: the left half and the right half.
-        let left = map_span(&image, 8, 2, 0, 0, 4, 2, 1, [0, 0, 0]);
-        let right = map_span(&image, 8, 2, 4, 0, 4, 2, 1, [0, 0, 0]);
+        let left = map_span(&image, 8, 2, 0, 0, 4, 2, 1, [0, 0, 0], 0.5);
+        let right = map_span(&image, 8, 2, 4, 0, 4, 2, 1, [0, 0, 0], 0.5);
         assert_eq!(blue(&left), [0, 10, 20, 30, 0, 10, 20, 30]);
         assert_eq!(blue(&right), [40, 50, 60, 70, 40, 50, 60, 70]);
         // A single monitor: the same pixels as Fill.
         for (w, h) in [(8, 2), (4, 4), (12, 3)] {
             assert_eq!(
-                map_span(&image, w, h, 0, 0, w, h, 2, [0, 0, 0]).bgra,
+                map_span(&image, w, h, 0, 0, w, h, 2, [0, 0, 0], 0.5).bgra,
                 map_wallpaper(&image, WallpaperPosition::Fill, w, h, 2, [0, 0, 0]).bgra
             );
         }

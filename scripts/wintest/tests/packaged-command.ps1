@@ -6,6 +6,8 @@
 # E_PENDING gets its row at once, greyed, and is asked again with leave once the menu is up.
 # Without the flag every command is asked with leave before the menu shows, so the row of the
 # first kind was there and a slow command of the second kind held the menu back.
+# On the Windows 10 kind (measured on Windows Server 2022, build 20348) File Explorer's own menu shows the
+# row of the second kind grey and never asks again: it stays grey there, in PecoFence as in Explorer.
 # The test command is pf_shellext_fault.dll's second class as a loose package for pf
 # (tools/shellext-fault/package/AppxManifest.xml, command.txt says how it answers); registering
 # it needs Windows' developer mode, which run.sh --devmode switches on for the run.
@@ -14,11 +16,18 @@
 #      itself does on this box (the same on every build)
 #   P  PecoFence's icon menu, with 菜单样式 紧凑 and Windows 11: the same three; a command that
 #      takes 1.5 s for its late answer does not hold the menu (greyed, then enabled); one that
-#      says late that it is hidden leaves the open menu; the other rows do not change; then a
+#      says late that it is hidden leaves the open menu, and the buttons at the bottom of a menu
+#      in Windows 11's look keep their own commands then; the other rows do not change; then a
 #      folder, Shift+right-click, a click on the row, 发送到, and a start whose background menu
 #      meets a late command (three checks per style and two more fail on 0.5.5)
+#   F  the first right-click on a kind of icon whose menu needs three more programs that do not
+#      run (as 照片 and 画图 for a picture): they start while the button is held; once the menu
+#      of that kind was built, also in the run before, they start side by side
 #   run.sh --extra target/wintest-shellext --devmode scripts/wintest/tests/packaged-command.ps1
 if (-not $Part) { $Part = 'EP' }
+$Win11 = [Environment]::OSVersion.Version.Build -ge 22000
+# What a row whose command answered "later" is in the end: enabled, or gone when the command says that it is hidden.
+$Later = if ($Win11) { 'enabled' } else { 'grey' }; $LaterHidden = if ($Win11) { 'none' } else { 'grey' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\deskicons.ps1
 
@@ -113,6 +122,12 @@ $registered = [bool](Get-AppxPackage -Name $PkgName)
 Check 'the test command is registered as a package for pf' $registered "developer mode (run.sh --devmode): $((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -ErrorAction SilentlyContinue).AllowDevelopmentWithoutDevLicense); $regError"
 # Windows takes a new package's commands in over the next seconds.
 Start-Sleep -Seconds 12
+if ($Part -match 'E' -and -not $Win11) {
+  # On the Windows 10 kind File Explorer has the commands of the packages that were there when it started, and no later
+  # ones (Windows Server 2022, right after a sign-in: no row and no question in four menus, both after a restart of it).
+  Stop-Process -Name explorer -Force; Start-Sleep -Seconds 12
+  if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep -Seconds 10 }
+}
 
 if ($Part -match 'E' -and $registered) {
   Case 'E File Explorer, the classic menu of a desktop icon'
@@ -121,7 +136,7 @@ if ($Part -match 'E' -and $registered) {
   $e = ExplorerRound 'refuse-fast'
   Check 'E a packaged command that refuses the quick question has no row' ($e.row -eq 'none' -and $e.calls -eq 'quick:refused') "row: $($e.row); asked: $($e.calls); menus opened: $($e.tries)"
   $e = ExplorerRound 'pending-fast'
-  Check 'E a packaged command that answers "later" has its row and is asked again with leave' ($e.row -eq 'enabled' -and $e.calls -eq 'quick:later slow:there') "row: $($e.row); asked: $($e.calls); menus opened: $($e.tries)"
+  Check 'E a packaged command that answers "later" has its row and is asked again with leave (Windows 10: it stays grey)' ($e.row -eq $Later -and $e.calls -eq $(if ($Win11) { 'quick:later slow:there' } else { 'quick:later' })) "row: $($e.row); asked: $($e.calls); menus opened: $($e.tries)"
 }
 
 if ($Part -match 'P' -and $registered) {
@@ -160,7 +175,7 @@ if ($Part -match 'P' -and $registered) {
     IconMenu 'pc 文本'; Start-Sleep -Milliseconds 900
     $row = CmdRow $script:Menu; $calls = (CmdCalls) -join ' '
     $others['pending-fast'] = RowsText @(RowsOf $script:Menu | Where-Object { $_.text -ne $RowText })
-    Check "P $($style): a packaged command that answers ""later"" has its row" ($row -eq 'enabled') "row: $row; asked: $calls"
+    Check "P $($style): a packaged command that answers ""later"" has its row" ($row -eq $Later) "row: $row; asked: $calls"
     Check "P $($style): the other rows are the same whatever the command answers" ($others['always'] -and $others['always'] -eq $others['refuse-fast'] -and $others['always'] -eq $others['pending-fast']) "there: $($others['always']) // refuses: $($others['refuse-fast']) // later: $($others['pending-fast'])"
 
     SetMode 'pending-slow'
@@ -170,15 +185,36 @@ if ($Part -match 'P' -and $registered) {
     Start-Sleep -Milliseconds 2600
     $late = CmdRow $script:Menu; $calls = (CmdCalls) -join ' '
     if ($style -eq 'compact') { MenuShot 'P-late-after-the-answer' }
-    Check "P $($style): a command that takes 1.5 s for its late answer does not hold the menu: grey at first, enabled after the answer" ($q -ge 0 -and $q -lt 1000 -and $early -eq 'grey' -and $late -eq 'enabled') "Windows' part built in $q ms; row at 0.3 s: $early; at 2.9 s: $late; asked: $calls"
+    Check "P $($style): a command that takes 1.5 s for its late answer does not hold the menu: grey at first, enabled after the answer (Windows 10: it stays grey)" ($q -ge 0 -and $q -lt 1000 -and $early -eq 'grey' -and $late -eq $Later) "Windows' part built in $q ms; row at 0.3 s: $early; at 2.9 s: $late; asked: $calls"
 
     SetMode 'pending-hidden'
     IconMenu 'pc 文本'
     $early = CmdRow $script:Menu; $q = QueryMs
     Start-Sleep -Milliseconds 2600
     $late = CmdRow $script:Menu; $calls = (CmdCalls) -join ' '
-    Check "P $($style): a command that says late that it is hidden leaves the open menu" ($q -ge 0 -and $q -lt 1000 -and $early -eq 'grey' -and $late -eq 'none') "Windows' part built in $q ms; row at 0.3 s: $early; at 2.9 s: $late; asked: $calls"
+    Check "P $($style): a command that says late that it is hidden leaves the open menu (Windows 10: it stays grey)" ($q -ge 0 -and $q -lt 1000 -and $early -eq 'grey' -and $late -eq $LaterHidden) "Windows' part built in $q ms; row at 0.3 s: $early; at 2.9 s: $late; asked: $calls"
     CloseMenus
+  }
+
+  # (A menu has these buttons in Windows 11's look alone, which Windows 10 does not have.)
+  if ($Win11) {
+  Case 'P the buttons at the bottom of the menu, after a row above them has gone'
+  Pf fence move PC --rect '300,560,400,220' | Out-Null
+  SetMode 'pending-hidden'
+  IconMenu 'pc 文本'; Start-Sleep -Milliseconds 2600
+  # The last five items: each has a fifth of the row's height for its place and a fifth of its width on the screen.
+  $five = @(MenuRows $script:Menu | Where-Object { $_.text } | Select-Object -Last 5); $w = ($five[0].R - $five[0].L) / 5; $bad = @()
+  foreach ($i in 0..4) {
+    [G]::MoveTo([int]($five[0].L + $w * ($i + 0.5)) + 5, $five[0].T + 20); Start-Sleep -Milliseconds 250
+    $hot = (@(MenuRows $script:Menu | Where-Object { $_.state -band 0x80 }) | ForEach-Object { $_.text }) -join '|'
+    if ($hot -ne $five[$i].text) { $bad += "over '$($five[$i].text)' it is '$hot'" }
+  }
+  Check 'P the button under the pointer is the highlighted one' ((CmdRow $script:Menu) -eq 'none' -and $five[0].text -match '^Cut' -and -not $bad.Count) "$(($five | ForEach-Object { $_.text }) -join ' | '); $($bad -join '; ')"
+  $r = Rect $script:Menu; $edge = [Px]::Grab($r.L + 60, $r.T, 1, 1); $grey = $edge.GetPixel(0, 0).R; $edge.Dispose()
+  Check 'P the line around the menu keeps its light grey' ($grey -ge 0xDD) "grey $grey"
+  [Windows.Forms.Clipboard]::Clear(); [G]::Click([int]($five[0].L + $w * 0.5) + 5, $five[0].T + 20); Start-Sleep -Milliseconds 900
+  Check 'P a click on Cut cuts' ((ClipEffect) -eq 2) "effect $(ClipEffect)"
+  Pf fence move PC --rect '300,150,400,220' | Out-Null
   }
 
   Case 'P a folder, Shift, a click'
@@ -212,6 +248,134 @@ if ($Part -match 'P' -and $registered) {
   Check 'P 发送到 opens with the places Windows lists there' ($send -and @($sub | Where-Object { $_.text }).Count -ge 2) "entries: $(RowsText $sub)"
   CloseMenus
   PfQuit
+
+  # Windows runs the command in a process of its own, which ends 5 s after the last menu object that used it. With the menu
+  # built at the start let go at once (until 0.5.6), the first right-click started it again: 1.1 s with ten such programs.
+  Case 'P the command''s process waits for the first right-click after a start'
+  function CmdProcs() { return @(Get-CimInstance Win32_Process -Filter "Name='dllhost.exe'" | Where-Object { $_.CommandLine -match '7C0F1E5B-51B6-4E0C' } | ForEach-Object { $_.ProcessId }) }
+  function CmdProcsGone($sec) { for ($i = 0; $i -lt $sec * 2 -and @(CmdProcs).Count; $i++) { Start-Sleep -Milliseconds 500 }; return (@(CmdProcs).Count -eq 0) }
+  $before = CmdProcsGone 20
+  PfStart
+  $warm = PfWaitLog 'shell menu prewarmed|shell menu prewarm failed|shell menu not prewarmed' 60
+  Start-Sleep -Seconds 12
+  $kept = @(CmdProcs)
+  IconMenu 'pc 文本'; Start-Sleep -Milliseconds 600
+  $row = CmdRow $script:Menu; $used = @(CmdProcs)
+  CloseMenus
+  Check 'P 12 s after the menu of the start its process is there, and the first right-click uses it' ($before -and $kept.Count -eq 1 -and "$used" -eq "$kept" -and $row -eq 'enabled') "gone before the start: $before; kept: $kept; at the right-click: $used; row: $row; $($warm -replace '^\S+\s+', '')"
+  PfQuit
+  PfStart
+  $null = PfWaitLog 'shell menu prewarmed|shell menu prewarm failed|shell menu not prewarmed' 60
+  Start-Sleep -Seconds 2
+  $kept = @(CmdProcs)
+  PfQuit
+  Check 'P PecoFence ends before any right-click: the process ends too' ($kept.Count -eq 1 -and (CmdProcsGone 15)) "kept: $kept; left: $(@(CmdProcs))"
+}
+
+if ($Part -match 'F' -and $registered) {
+  Case 'F three more programs with an entry for folders alone'
+  $More = 'A1', 'A2', 'A3'
+  foreach ($m in $More) {
+    $dir = "$PfRun\pkg$m"; New-Item -ItemType Directory -Force $dir | Out-Null
+    Copy-Item "$Pkg\*" $dir -Recurse -Force -Exclude 'calls.log', 'AppxManifest.xml', 'microsoft.system.package.metadata'
+    $text = [IO.File]::ReadAllText("$Pkg\AppxManifest.xml") -replace 'Name="PecoFence.TestCommand"', "Name=""PecoFence.TestCommand$m""" -replace '7C0F1E5B-', "7C0F1E$m-"
+    $text = $text -replace '(?s)<desktop5:ItemType Type="\*">.*?</desktop5:ItemType>', ''
+    [IO.File]::WriteAllText("$dir\AppxManifest.xml", $text)
+    try { Add-AppxPackage -Register "$dir\AppxManifest.xml" -ErrorAction Stop } catch { Log "register $m : $_" }
+  }
+  Check 'F they are registered' (@($More | Where-Object { Get-AppxPackage -Name "PecoFence.TestCommand$_" }).Count -eq 3)
+  Start-Sleep -Seconds 12
+  # Their processes, with the time each was started, the first one first.
+  function MoreProcs() { return @(Get-CimInstance Win32_Process -Filter "Name='dllhost.exe'" | Where-Object { $_.CommandLine -match '7C0F1EA[123]-51B6-4E0C' } | Sort-Object CreationDate) }
+  function Spread($procs) { if ($procs.Count -lt 3) { return 99999 }; return [int]($procs[-1].CreationDate - $procs[0].CreationDate).TotalMilliseconds }
+  # The menu of the text file is asked for: the one of the folder is let go, and its programs end.
+  function Cold() { IconMenu 'pc 文本'; CloseMenus; for ($i = 0; $i -lt 40 -and @(MoreProcs).Count; $i++) { Start-Sleep -Milliseconds 500 }; return (@(MoreProcs).Count -eq 0) }
+  # The right button goes down on the folder and up after $hold ms.
+  function PressFolder($hold) {
+    CloseMenus; $p = ItemPt 'PC' 'pc 文件夹'; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 300
+    [G]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds $hold
+    $script:Held = @(MoreProcs); $script:Before = @([W]::Tops('#32768')).Count
+    [G]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero); $script:Menu = MenuWin 8; Start-Sleep -Milliseconds 500
+  }
+  function OnScreenMs() { $l = @(PfLogAll | Where-Object { $_ -match 'item menu on screen' }) | Select-Object -Last 1; if ($l -match ' ms=([\d.]+)') { return [double]$Matches[1] }; return -1 }
+  function CmdRows() { return @(RowsOf $script:Menu | Where-Object { $_.text -eq $RowText -and -not $_.grey }).Count }
+  Remove-Item "$env:LOCALAPPDATA\PecoFence\menu-programs.txt" -ErrorAction SilentlyContinue
+  function StartF() {
+    PfStart; $null = PfWaitLog 'shell menu prewarmed|shell menu prewarm failed|shell menu not prewarmed' 60; Start-Sleep -Seconds 2
+  }
+  StartF
+  Pf settings set featureTips false | Out-Null; Pf settings set menuStyle compact | Out-Null
+  ClearFences | Out-Null
+  Pf fence create --title PC --rect '300,150,400,220' | Out-Null
+  Start-Sleep -Seconds 2
+  Pf item move (Join-Path $PfDesk 'pc 文本.txt') (Join-Path $PfDesk 'pc 文件夹') --to PC | Out-Null
+  Pf fence set PC sort name | Out-Null; Start-Sleep -Seconds 1
+
+  Case 'F the button is held on the folder'
+  # The first start of the three ever: 0.6 s and more, their files were never read.
+  $cold = Cold
+  PressFolder 2000
+  $first = Spread $Held; $ms = OnScreenMs; $rows = CmdRows
+  Check 'F while the button is down the programs of its menu start, and no menu shows' ($cold -and $Held.Count -eq 3 -and $Before -eq 0) "none ran before: $cold; run while it is held: $($Held.Count); menus before the release: $Before"
+  Check 'F the release shows the menu that was built meanwhile, with their rows' ($rows -eq 4 -and $ms -ge 0 -and $ms -lt 60) "rows: $rows; $ms ms after the release"
+  MenuShot 'F-held'; CloseMenus
+
+  Case 'F the next one of that kind, and after a restart'
+  foreach ($when in 'the same run', 'after a restart') {
+    if ($when -match 'restart') { PfQuit; StartF }
+    $cold = Cold
+    PressFolder 1000
+    $next = Spread $Held; $rows = CmdRows
+    # One after the other, 139 and 145 ms lay between the first start and the last (the very first time, with files that were never read, 0.6 s); side by side 0 and 8 ms.
+    Check "F $($when): the programs start side by side" ($cold -and $rows -eq 4 -and $next -lt 60) "none ran before: $cold; from the first to the last start $next ms, the first time $first ms; rows: $rows"
+    CloseMenus
+  }
+
+  Case 'F the button comes up somewhere else'
+  $p = ItemPt 'PC' 'pc 文件夹'; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 200
+  [G]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [G]::MoveTo($p[0] + 90, $p[1] + 70); [G]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 1200; $none = @([W]::Tops('#32768')).Count -eq 0
+  IconMenu 'pc 文本'; $text = CmdRows; CloseMenus
+  PressFolder 40; $folder = CmdRows; CloseMenus
+  Check 'F no menu then, and the next menus are those of their icons' ($none -and $text -eq 1 -and $folder -eq 4 -and (PfAlive)) "no menu: $none; rows of the text file: $text; of the folder: $folder"
+
+  function LogCount($what) { return @(PfLogAll | Where-Object { $_ -match $what }).Count }
+  Case 'F the icon is dragged with the right button, Esc ends the drag'
+  $dropped = LogCount 'went down is not shown'; $helpers = LogCount 'shell helper: starting one '
+  $p = ItemPt 'PC' 'pc 文件夹'; [G]::MoveTo($p[0], $p[1]); Start-Sleep -Milliseconds 200
+  [G]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); foreach ($i in 1..12) { Start-Sleep -Milliseconds 30; [G]::MoveTo($p[0] + 6 * $i, $p[1] + 5 * $i) }
+  [G]::Press(0x1B); Start-Sleep -Milliseconds 300; [G]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 700
+  $menus = @([W]::Tops('#32768')).Count; Start-Sleep -Milliseconds 4300
+  $dropped = (LogCount 'went down is not shown') - $dropped
+  IconMenu 'pc 文本'; $text = CmdRows; CloseMenus; $helpers = (LogCount 'shell helper: starting one ') - $helpers
+  Check 'F no menu; what was built for the drag is dropped by itself, and the same helper builds the next menu' ($menus -eq 0 -and $dropped -ge 1 -and $text -eq 1 -and $helpers -eq 0) "menus: $menus; lines about it in the two logs: $dropped; rows of the text file: $text; new helpers: $helpers"
+
+  Case 'F the right button on an empty place of the fence'
+  $asked = LogCount 'shell helper: a menu is asked for'
+  [G]::MoveTo(640, 330); Start-Sleep -Milliseconds 200
+  [G]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 700; [G]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero)
+  $script:Menu = MenuWin 8; Start-Sleep -Milliseconds 400; $rows = @(RowsOf $script:Menu).Count; $own = CmdRows; CloseMenus
+  $asked = (LogCount 'shell helper: a menu is asked for') - $asked
+  Check 'F the fence menu, and no icon menu is asked for' ($rows -gt 3 -and $own -eq 0 -and $asked -eq 0) "rows: $rows, of the test command: $own; asked for: $asked"
+
+  Case 'F the Menu key'
+  $cold = Cold
+  $p = ItemPt 'PC' 'pc 文件夹'; [G]::Click($p[0], $p[1]); Start-Sleep -Milliseconds 700
+  [G]::Press(0x5D); $script:Menu = MenuWin 8; Start-Sleep -Milliseconds 500
+  $rows = CmdRows; $next = Spread @(MoreProcs); CloseMenus
+  Check 'F the menu of the folder, its programs started side by side' ($cold -and $rows -eq 4 -and $next -lt 60) "none ran before: $cold; from the first to the last start $next ms; rows: $rows"
+
+  Case 'F one of the programs is uninstalled'
+  function Started() { return [int]((@(PfLogAll | Where-Object { $_ -match 'build: answered' }) | Select-Object -Last 1) -replace '^.* programs=(\d+).*$', '$1') }
+  $null = Cold; PressFolder 1000; $all = Started; CloseMenus
+  Get-AppxPackage -Name 'PecoFence.TestCommandA3' | Remove-AppxPackage; Start-Sleep -Seconds 3
+  $cold = Cold
+  PressFolder 1000; $rows = CmdRows; CloseMenus
+  $started = Started
+  Check 'F it is not started, the others are' ($cold -and $rows -eq 3 -and $all -ge 3 -and $started -eq $all - 1 -and (PfAlive)) "none ran before: $cold; rows: $rows; started: $started, before it was uninstalled $all"
+  PfQuit
+  foreach ($m in $More) { Get-AppxPackage -Name "PecoFence.TestCommand$m" | Remove-AppxPackage }
+  Check 'F they are gone' (-not @($More | Where-Object { Get-AppxPackage -Name "PecoFence.TestCommand$_" }).Count)
 }
 
 Case 'cleanup'

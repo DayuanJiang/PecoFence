@@ -19,7 +19,7 @@
 #   H  (run.sh --extra target/wintest-shellext) the test extension as a drag-and-drop handler
 #      that crashes, and one that never returns: PecoFence is the same process and answers
 #      meanwhile, the source gets its answer at the 30 s limit, the next drop works; the other
-#      two limits: the handler's entry in the menu never returns (10 s after the menu went),
+#      two limits: the handler's entry in the menu never returns (10 s without work after the menu went),
 #      and the helper held still right after its start (5 s from the request)
 #   Q  (run.sh --extra target/wintest-shellext) PecoFence is told to quit while the drop's call
 #      into the helper is out (the test handler never returns): by 退出 in the tray menu, and by
@@ -420,7 +420,7 @@ if ($Part -match 'H') {
   ExtFault ''
   $ok = SrcDrop 'the next left-button drop after the hang' 'folder' $Folder @('--name', 'sd h5') 'sd h5'
   Check 'H the next drop works after the hang' $ok ''
-  # The other two limits. 10 s after the helper's last window went: the handler's own entry
+  # The other two limits. 10 s without a window and without work, once a window was there: the handler's own entry
   # in the menu of the drop never returns, and the menu is gone by then.
   function Ended($why) { return @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'drop: the helper process is ended' -and $_ -match $why }).Count }
   function Notices() { return @(Get-Content (PfLogPath) -Encoding UTF8 | Where-Object { $_ -match 'one notice, the folders are read again' }).Count }
@@ -429,8 +429,8 @@ if ($Part -match 'H') {
   $ok = SrcDrop 'a right-button drop, the entry of the handler never returns' 'folder' $Folder @('--name', 'sd h6') 'sd h6' 30 -Right -Menu { $m = MenuWin 5; Start-Sleep -Milliseconds 400; if ($m -ne [IntPtr]::Zero) { $null = MenuPick '^PF fault test' $m } }
   $now = Get-Process pecofence -ErrorAction SilentlyContinue | Select-Object -First 1
   $said = (@(SrcLines) -match 'drag ended' | Select-Object -Last 1) -join ' / '
-  Note 'the entry of the handler never returns after the menu went' "ended 10 s after its window went: $(Ended '10 s after its window went') time(s); the source: $said; notices: $((Notices) - $notices); calls: $(ExtCalls $n); helpers: $((Helpers) -join ' | ')"
-  Check 'H the helper is ended 10 s after its last window went, with one notice, and PecoFence is the same process' ((Ended '10 s after its window went') -eq 1 -and ((Notices) - $notices) -eq 1 -and $said -match 'effect None' -and $now -and $now.Id -eq $pid0) "the source: $said"
+  Note 'the entry of the handler never returns after the menu went' "ended for 10 s without a window and without work: $(Ended 'no answer for 10 s') time(s); the source: $said; notices: $((Notices) - $notices); calls: $(ExtCalls $n); helpers: $((Helpers) -join ' | ')"
+  Check 'H the helper is ended after 10 s without a window and without work, with one notice, and PecoFence is the same process' ((Ended 'no answer for 10 s') -eq 1 -and ((Notices) - $notices) -eq 1 -and $said -match 'effect None' -and $now -and $now.Id -eq $pid0) "the source: $said"
   ExtFault ''
   # 5 s from the request: the helper stands still right after its start (every thread of it
   # held, as inside a module that hangs while a process starts), before the target has the data.

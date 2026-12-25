@@ -159,11 +159,9 @@
             put(r.P.n, P0.x, P0.y, o, ` scale(${s.toFixed(4)})`);
         }
 
-        // title rows: hover pill + chevron (83 ms)
+        // title rows: hover pill (83 ms)
         [r.A, r.P].forEach((f, i) => {
-            const h = spanFade(t, r.titleHover[i]);
-            f.pill.style.opacity = h;
-            f.chev.style.opacity = h;
+            f.pill.style.opacity = spanFade(t, r.titleHover[i]);
         });
 
         // navigation: content switches at once; the title shows the folder; up button at the left

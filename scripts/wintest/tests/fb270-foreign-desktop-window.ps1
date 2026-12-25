@@ -6,8 +6,19 @@
 # Windows opens no desktop menu, since the click never reaches the icon view, and PecoFence still
 # takes a left press there as one on the bare desktop. PecoFence cannot open Windows' menu for
 # it; it names the window in its log (once per class), so that a report shows which program it is.
+# 2026-12-20: TXMiniSkin is 腾讯桌面整理 (Tencent's desktop organizer; since its version 5 its window
+# in the desktop is a Qt one). It opens a menu of its own for the click; while its program does not
+# answer, no menu comes, with PecoFence running or not, and after some clicks Windows puts its
+# stand-in for a window that does not answer (class Ghost) where the desktop is: a press there is
+# none on the desktop, so no rectangle is drawn either, and starting PecoFence again changes
+# nothing. All of the report was made that way on a test PC with the real program (5.1.9.17)
+# suspended. The log says both: `answers=false` in the line that names the window (checked here
+# with the stand-in), and one line for Windows' stand-in (seen with the real program only: a
+# stand-in window that takes no message, inside the icon view's window or beside it, with the
+# keyboard or without, did not make Explorer's desktop stop answering in 30 s of clicks).
 # The stand-in: pf-foreign.exe, a see-through red child window of Progman over x 700..1300,
-# y 150..750, above the icon view or below it (where a live wallpaper player belongs).
+# y 150..750, above the icon view or below it (where a live wallpaper player belongs); with
+# "hang" it stands above the icon view and takes no message (a program that does not answer).
 #   run.sh tests/fb270-foreign-desktop-window.ps1      (release build, about 1 minute)
 function Compile($src, $exe) {
   $cp = New-Object CodeDom.Compiler.CompilerParameters
@@ -66,7 +77,8 @@ public static class PfForeign {
   static WndProc proc = (h, m, w, l) => DefWindowProcW(h, m, w, l);
   public static int Main(string[] args) {
     SetProcessDpiAwarenessContext((IntPtr)(-4));
-    bool above = args.Length > 0 && args[0] == "above";
+    bool hang = args.Length > 0 && args[0] == "hang";
+    bool above = hang || (args.Length > 0 && args[0] == "above");
     IntPtr progman = FindWindowW("Progman", null);
     IntPtr icons = FindWindowExW(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
     var wc = new WNDCLASSEX(); wc.cbSize = (uint)Marshal.SizeOf(typeof(WNDCLASSEX));
@@ -78,6 +90,7 @@ public static class PfForeign {
     // SWP_NOACTIVATE | SWP_SHOWWINDOW: at the top of Progman's children, or right below the icon view.
     SetWindowPos(hwnd, above ? IntPtr.Zero : icons, 700, 150, 600, 600, 0x0010 | 0x0040);
     MSG msg;
+    if (hang) Thread.Sleep(Timeout.Infinite);
     while (true) { while (PeekMessageW(out msg, IntPtr.Zero, 0, 0, 1)) { TranslateMessage(ref msg); DispatchMessageW(ref msg); } Thread.Sleep(20); }
   }
 }
@@ -117,6 +130,17 @@ Check 'the shareable log keeps the line with the class' ($shared.Count -eq 1 -an
 # More clicks there add no line.
 [void](DeskMenuOpens 1100 500); [void](DragDraws 760 200)
 Check 'more clicks there add no line' (@(Named).Count -eq 1) "lines=$(@(Named).Count)"
+
+Case 'a window of another program above the icon view that does not answer'
+function Lines($re) { return @(Get-Content (PfLogPath) | Where-Object { $_ -match $re }) }
+Foreign 'hang'
+# Windows counts a program as not answering once it took no message for five seconds.
+Start-Sleep -Seconds 7
+$menu4 = DeskMenuOpens 1000 450
+$hung = @(Lines 'a click on the desktop went to a window of another program inside .* class=PfForeign answers=false')
+Check 'no desktop menu, and the log says that the window''s program does not answer' (-not $menu4 -and $hung.Count -eq 1 -and @(Named).Count -eq 2) "menu=$menu4 lines with answers=false: $($hung.Count), lines in all: $(@(Named).Count)"
+$sharedHung = @(Get-Content (ShareLog) -ErrorAction SilentlyContinue | Where-Object { $_ -match 'class=PfForeign answers=false' })
+Check 'the shareable log keeps that line' ($sharedHung.Count -eq 1) "lines=$($sharedHung.Count)"
 
 Case 'that window gone'
 Foreign ''

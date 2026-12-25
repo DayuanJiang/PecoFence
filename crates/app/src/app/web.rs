@@ -40,19 +40,33 @@ pub(super) struct Web {
 
 impl App {
     /// `Command::StartWebFence`: the page of the web plugin the window of `host` shows, and the
-    /// plugin's main.js when it has one (not started again while it runs).
+    /// plugin's main.js when it has one (not started again while it runs). A window keeps the
+    /// pages of its web tabs, so the question is whether the page of this fence and of this
+    /// plugin is there: two tabs of one window may be fences of the same plugin.
     pub(super) fn start_web_fence(&mut self, host: FenceId) {
-        let Some(shown) = self.fences.get(&host).map(|w| w.active_fence()) else {
+        let Some(w) = self.fences.get(&host) else {
             return;
         };
+        let shown = w.active_fence();
         let Some(plugin) = self.web_plugin_of(shown) else {
             return;
         };
-        let w = self.fences.get(&host);
-        if w.and_then(|w| w.web_plugin()).as_deref() == Some(&plugin.id)
-            || self.web_pages.stopped.contains_key(&shown)
-        {
+        if self.web_pages.stopped.contains_key(&shown) {
             return;
+        }
+        match w.web_of(shown).map(|page| page.plugin.id == plugin.id) {
+            // Made since it was asked for.
+            Some(true) => {
+                let parked = w.show_parked_web(shown);
+                tracing::debug!(fence = %shown, parked, "web plugin: the page asked for is there already (parked: the window kept it for the hidden tab and shows it now)");
+                return;
+            }
+            // A page of the plugin the fence ran before.
+            Some(false) => {
+                tracing::info!(fence = %shown, plugin = plugin.id, "web plugin: the fence's page is of another plugin than the fence runs now, it is closed and the page of this plugin is made");
+                w.drop_web(shown);
+            }
+            None => {}
         }
         // Made once and without a wait, as for the settings window: `load_hosts` asks for it
         // and starts this fence's page when it is there (`web_env_missing` when it cannot be).
@@ -83,6 +97,10 @@ impl App {
             return;
         };
         let (queue, at) = (self.queue.clone(), self.web_pages.at.remove(&shown));
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        let post = move |f: Box<dyn FnOnce() + Send>| {
+            Self::post_job(&jobs, control, Box::new(move |_: &mut App| f()))
+        };
         let web = WebFence::start(
             &env.env,
             &self.ctx.stack,
@@ -92,6 +110,7 @@ impl App {
             queue,
             init,
             at,
+            std::sync::Arc::new(post),
         );
         w.set_web(Some(web));
         // Its page may watch the media session or the programs.
@@ -112,16 +131,51 @@ impl App {
 
     /// `push_tool_view` of a web plugin fence: why its page stopped, or 正在运行… until the page
     /// is there.
+    ///
+    /// The window keeps the page of a web tab while another tab is shown (parked): a page of
+    /// this fence and this plugin comes back as it is, with what it played or held. Under the
+    /// page the fence always has the quiet 正在运行… view: the rows of a plugin the window
+    /// showed before would stay there and take the keys and the hover.
     pub(super) fn push_web_view(&self, w: &FenceWindow, host: FenceId, fence: FenceId, id: &str) {
         if let Some(view) = self.web_stopped_view(fence) {
-            w.set_web(None);
+            w.drop_web(fence);
             w.set_script(Some(view));
-        } else if w.web_plugin().as_deref() != Some(id) {
-            w.set_script(Some(ScriptView {
-                quiet: true,
-                ..ScriptView::default()
-            }));
-            self.queue.push(Command::StartWebFence(host));
+            return;
+        }
+        w.set_script(Some(ScriptView {
+            quiet: true,
+            ..ScriptView::default()
+        }));
+        match w.web_of(fence).map(|page| page.plugin.id == id) {
+            Some(true) => {
+                if w.show_parked_web(fence) {
+                    tracing::info!(%fence, plugin = id, "web plugin: the tab is shown again, the page the window kept for it is shown as it is");
+                }
+            }
+            there => {
+                if there.is_some() {
+                    tracing::info!(%fence, plugin = id, "web plugin: the fence's page is of another plugin than the fence runs now, it is closed");
+                    w.drop_web(fence);
+                }
+                self.queue.push(Command::StartWebFence(host));
+            }
+        }
+    }
+
+    /// Closes the pages `w` keeps, shown or parked, whose fence may no longer run their plugin:
+    /// 小工具 switched off, a script held since an import, another plugin or script chosen for
+    /// the fence, the plugin taken down or uninstalled. (A page whose fence left the window is
+    /// closed by the window itself, with its new tab list.)
+    pub(super) fn drop_ended_web_pages(&self, w: &FenceWindow) {
+        for page in w.webs() {
+            let fence = page.fence;
+            let runs = (self.web_plugin_of(fence)).is_some_and(|p| p.id == page.plugin.id);
+            if !runs {
+                tracing::info!(%fence, plugin = page.plugin.id, shown = w.active_fence() == fence, "web plugin: the page is closed, its fence may no longer run this plugin (小工具 off, held, another plugin chosen, or the plugin cannot be used); shown: false, it was the page of a hidden tab");
+                // Ours first: the window's is the last one, and closes the browser there.
+                drop(page);
+                w.drop_web(fence);
+            }
         }
     }
 
@@ -163,21 +217,23 @@ impl App {
         })
     }
 
-    /// Plugin fence `fence`'s version changed (an update, a return to the version before): a
-    /// page it shows, or one stopped after its crashes, is made anew from the new folder.
+    /// Plugin fence `fence`'s version changed (an update, a return to the version before): its
+    /// page, or one stopped after its crashes, is made anew from the new folder: at once when
+    /// its window shows the fence, else when its tab is next shown (the page the window kept
+    /// for the hidden tab is closed now).
     pub(super) fn restart_web_page(&mut self, fence: FenceId) {
         let was_stopped = self.web_pages.stopped.remove(&fence).is_some();
-        let host = self.state.host_of(fence);
-        let Some(w) = self.fences.get(&host) else {
+        let Some(w) = self.window_for(fence) else {
             return;
         };
-        let shows = w.web().is_some_and(|web| web.fence == fence);
-        if shows {
-            w.set_web(None);
+        let had_page = w.web_of(fence).is_some();
+        if had_page {
+            w.drop_web(fence);
         }
-        if shows || was_stopped {
-            tracing::info!(%fence, was_stopped, "web plugin: the page starts again for the new version");
-            self.push_tool_view(host);
+        if had_page || was_stopped {
+            let shown = w.active_fence() == fence;
+            tracing::info!(%fence, was_stopped, had_page, shown, "web plugin: the page starts again for the new version (shown: false, when its tab is next shown)");
+            self.push_tool_view_of(fence);
         }
     }
 
@@ -188,17 +244,20 @@ impl App {
             return;
         };
         let (fence, host) = (web.fence, self.state.host_of(web.fence));
+        // The fence's page of today, shown or kept for its hidden tab.
         let Some(w) = self
             .fences
             .get(&host)
-            .filter(|w| w.web().is_some_and(|c| Rc::ptr_eq(&c, &web)))
+            .filter(|w| w.web_of(fence).is_some_and(|c| Rc::ptr_eq(&c, &web)))
         else {
             return;
         };
-        tracing::info!(%fence, uri = %crate::web_plugin::short(&uri), "web plugin: the page starts again where it loads");
+        drop(web);
+        let shown = w.active_fence() == fence;
+        tracing::info!(%fence, shown, uri = %crate::web_plugin::short(&uri), "web plugin: the page starts again where it loads (shown: false, when its tab is next shown)");
         self.web_pages.at.insert(fence, uri);
-        w.set_web(None);
-        self.push_tool_view(host);
+        w.drop_web(fence);
+        self.push_tool_view_of(fence);
     }
 
     /// A click in a stopped page's fence (true: it was one): 下载 WebView2 opens its page in the
@@ -237,8 +296,8 @@ impl App {
             return;
         };
         let (fence, began) = (web.fence, web.started);
-        let host = self.state.host_of(fence);
-        let current = self.fences.get(&host).and_then(|w| w.web());
+        // The fence's page of today, shown or kept for its hidden tab.
+        let current = self.window_for(fence).and_then(|w| w.web_of(fence));
         if !current.is_some_and(|c| Rc::ptr_eq(&c, &web)) {
             // An older page of the fence (its failure came late).
             return;
@@ -254,10 +313,11 @@ impl App {
             // In the first minute after an update, back to the version before.
             self.plugin_stopped(fence, began, false);
         }
-        if let Some(w) = self.fences.get(&host) {
-            w.set_web(None);
+        if let Some(w) = self.window_for(fence) {
+            w.drop_web(fence);
         }
-        self.push_tool_view(host);
+        // The page of a hidden tab is made anew, or says why it stopped, when the tab is shown.
+        self.push_tool_view_of(fence);
     }
 
     /// A page's `pf.*` call: `post` goes to the plugin's main.js, `menu` (a right-click the
@@ -279,6 +339,21 @@ impl App {
         };
         let fence = web.fence;
         let plugin = web.plugin.id.clone();
+        if call == "methods.ready" {
+            web.methods_ready.set(true);
+            return;
+        }
+        if call == "methods.reply" {
+            if let Some(id) = id.as_str() {
+                self.finish_method(
+                    fence,
+                    super::plugin_methods::Runtime::Web(Rc::downgrade(&web)),
+                    id,
+                    args,
+                );
+            }
+            return;
+        }
         let gated = [
             "menu",
             "open",
@@ -286,6 +361,12 @@ impl App {
             "launch.pick",
             "media.control",
         ];
+        if call == "methods.take" {
+            if let (Some(id), Some(since)) = (id.as_str(), args.as_f64()) {
+                self.deliver_web_method(&web, id, since);
+            }
+            return;
+        }
         if gated.contains(&call.as_str()) && !web.take_press() {
             tracing::info!(plugin, %fence, call, "web plugin: refused, no click in the fence just before (or it let another call through)");
             let why = format!("pf.{call} works only right after a click in the fence");
@@ -386,9 +467,10 @@ impl App {
         }
     }
 
-    /// Event `name` for fence `fence`'s page, when it shows one.
+    /// Event `name` for fence `fence`'s page, when it has one: the page shown or the one its
+    /// window keeps while the fence is a hidden tab.
     pub(super) fn web_event(&self, fence: FenceId, name: &str, data: serde_json::Value) {
-        let web = self.window_for(fence).and_then(|w| w.web());
+        let web = self.window_for(fence).and_then(|w| w.web_of(fence));
         // The media session and the programs only while the page runs; the pointer and the focus
         // only while it shows (`background` or not).
         let told = |w: &Rc<WebFence>| match name {
@@ -396,15 +478,15 @@ impl App {
             "pointer" | "focus" => w.shows(),
             _ => true,
         };
-        if let Some(web) = web.filter(|w| w.fence == fence && told(w)) {
+        if let Some(web) = web.filter(told) {
             web.event(name, &data);
         }
     }
 
-    /// Event `name` for every page (`clipboard` and `media` only for the plugins that may read
-    /// them, `media` only while the page runs).
+    /// Event `name` for every page, those of hidden tabs too (`clipboard` and `media` only for
+    /// the plugins that may read them, `media` only while the page runs).
     pub(super) fn web_events(&self, name: &str, data: serde_json::Value) {
-        for web in self.fences.values().filter_map(|w| w.web()) {
+        for web in self.fences.values().flat_map(|w| w.webs()) {
             let p = &web.plugin;
             let media = p.media && web.runs();
             if (name != "clipboard" || p.clipboard_read) && (name != "media" || media) {

@@ -51,6 +51,39 @@ pub(super) struct AppHost {
     /// The keyboard focus and the caret as the focus thread last read them (10 times a second
     /// while a fence of a plugin that may know of them shows), for `pf.focus` and `pf.caret`.
     focus: Mutex<Seen>,
+    /// The fences that run a local plugin, each with the plugin's log file (`dev_log`).
+    pub(super) logs: Mutex<HashMap<FenceId, PathBuf>>,
+}
+
+/// The most bytes of a local plugin's log file: over it the older half goes.
+const MAX_LOG: u64 = 256 * 1024;
+
+/// A line for the author of a local plugin, into the plugin's log file `file`
+/// (`<config>\local-plugin-logs\<id>.log`, which 打开插件日志 in the fence's menu opens): the
+/// time, the level, the text. Never called on the UI thread: Windows can keep a file's open
+/// waiting.
+pub(super) fn dev_log(file: &Path, level: &str, text: &str) {
+    use std::io::Write;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.map_or(0, |d| d.as_millis() as i64);
+    let time = pecofence_platform::fileinfo::time_text(now, "seconds");
+    let line = format!("{time} {level} {}\r\n", text.replace('\n', "\r\n    "));
+    let _ = std::fs::create_dir_all(file.parent().unwrap_or(file));
+    if std::fs::metadata(file).is_ok_and(|m| m.len() > MAX_LOG)
+        && let Ok(old) = std::fs::read(file)
+    {
+        // The newer half, from the start of a line.
+        let half = &old[old.len() / 2..];
+        let from = half.iter().position(|&b| b == b'\n').map_or(0, |i| i + 1);
+        let _ = std::fs::write(file, &half[from..]);
+    }
+    let opened = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file);
+    if let Ok(mut f) = opened {
+        let _ = f.write_all(line.as_bytes());
+    }
 }
 
 /// What `pf.sys.gpu` keeps between calls.
@@ -129,6 +162,7 @@ impl AppHost {
             media: Default::default(),
             programs: Mutex::default(),
             focus: Mutex::default(),
+            logs: Mutex::default(),
         }
     }
 
@@ -506,6 +540,7 @@ impl AppHost {
                     .map(|a| json!({
                         "up": a.up, "gateway": a.gateway, "physical": a.physical,
                         "addresses": a.addresses.iter().map(|ip| ip.to_string()).collect::<Vec<_>>(),
+                        "bytesReceived": a.received, "bytesSent": a.sent,
                     }))
                     .collect::<Vec<_>>()
             ),
@@ -550,8 +585,15 @@ impl AppHost {
             return Err(format!("{program}: no such program"));
         }
         let zone = std::fs::read_to_string(format!("{}:Zone.Identifier", path.display()));
-        if zone.is_ok_and(|z| folder_write::marked_from_web(&z)) {
-            tracing::info!(%fence, program, "pf.run refused: the program carries the Mark of the Web");
+        if let Some(unread) = marked_or_unread(zone) {
+            match unread.is_empty() {
+                true => {
+                    tracing::info!(%fence, program, "pf.run refused: the program carries the Mark of the Web");
+                }
+                false => {
+                    tracing::info!(%fence, program, error = %unread, "pf.run refused: the program carries the Mark of the Web (its Zone.Identifier is there and could not be read)");
+                }
+            }
             return Err(format!(
                 "{program} came from the internet (it carries the Mark of the Web): pf.run does not run it"
             ));
@@ -1163,6 +1205,23 @@ fn program_command(path: &Path) -> std::process::Command {
 /// The number in the name of the next temporary file of [`replace_file`].
 static TEMP_NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
+/// What `pf.run` makes of a program's `Zone.Identifier` stream as it was `read` (its text, or
+/// the error of reading it): Some when the program counts as marked as coming from the
+/// internet, with the error's text when that is why ("" for a stream that was read). No
+/// stream, no file and a drive that keeps no streams are no mark. A stream of zone 3 or 4 is
+/// one, and so is a stream that is there and cannot be read (another program holds it open,
+/// its bytes are no text): a mark that cannot be seen is not taken for none.
+fn marked_or_unread(read: std::io::Result<String>) -> Option<String> {
+    /// `ERROR_INVALID_NAME`: what a drive without streams (FAT, exFAT) answers to `file:stream`.
+    const INVALID_NAME: i32 = 123;
+    match read {
+        Ok(text) => folder_write::marked_from_web(&text).then(String::new),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) if e.raw_os_error() == Some(INVALID_NAME) => None,
+        Err(e) => Some(e.to_string()),
+    }
+}
+
 /// Writes `bytes` to `file` whole: into a temporary file in `dir` first, then renamed over it,
 /// so a failed write (a full disk) leaves the file as it was. The temporary file is always a
 /// new one (another name while one is there): a file or a hard link someone put at that name
@@ -1385,6 +1444,13 @@ impl pecofence_plugin_host::Host for AppHost {
     fn wants_notes(&self) -> bool {
         false
     }
+
+    fn log(&self, fence: FenceId, level: &str, text: &str) {
+        let file = (self.logs.lock().ok()).and_then(|logs| logs.get(&fence).cloned());
+        if let Some(file) = file {
+            dev_log(&file, level, text);
+        }
+    }
 }
 
 /// `pf.drop.text`: a dropped file's text. A file with a NUL or that is not UTF-8 is refused (a
@@ -1400,6 +1466,34 @@ fn drop_text(bytes: Vec<u8>) -> Result<String, String> {
 mod tests {
     use super::*;
     use pecofence_plugin_host::Host;
+
+    /// A local plugin's log file: a line an entry, a text of several lines indented under its
+    /// first, and a full file keeps its newer half from the start of a line.
+    #[test]
+    fn a_local_plugins_log_keeps_its_newer_half_when_it_is_full() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let file = dir.join("logs").join("p.log");
+        let long = "x".repeat(1000);
+        for i in 0..400 {
+            dev_log(&file, "log", &format!("line {i} {long}"));
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.len() as u64 <= MAX_LOG + 2000, "{}", text.len());
+        assert!(text.contains("line 399 ") && !text.contains("line 0 "));
+        let first = text.lines().next().unwrap();
+        assert!(
+            first.contains(" log line ") && first.ends_with('x'),
+            "{first}"
+        );
+        dev_log(&file, "error", "a\nb");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.ends_with(" error a\r\n    b\r\n"),
+            "{:?}",
+            &text[text.len() - 40..]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn gpu_counters_that_did_not_open_are_tried_again_a_minute_later() {
@@ -1550,6 +1644,53 @@ mod tests {
         assert!(zone(&data).is_err());
         // No temporary file is left.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    }
+
+    /// L11: `pf.run` takes a program without a `Zone.Identifier` stream, refuses one whose
+    /// stream names the internet, and refuses one whose stream is there and cannot be read
+    /// (here: another handle holds it open without sharing): a mark that cannot be seen is
+    /// not taken for none.
+    #[test]
+    fn a_mark_of_the_web_that_cannot_be_read_counts_as_a_mark() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp("unread");
+        let zone = |p: &Path| std::fs::read_to_string(format!("{}:Zone.Identifier", p.display()));
+        let (plain, web) = (dir.join("plain.cmd"), dir.join("web.cmd"));
+        std::fs::write(&plain, "@echo off").unwrap();
+        std::fs::write(&web, "@echo off").unwrap();
+        let stream = format!("{}:Zone.Identifier", web.display());
+        std::fs::write(&stream, folder_write::MARK_OF_THE_WEB).unwrap();
+        // No stream, and no such file: no mark.
+        assert_eq!(marked_or_unread(zone(&plain)), None);
+        assert_eq!(marked_or_unread(zone(&dir.join("none.cmd"))), None);
+        // A stream that names the internet, and one that names this computer.
+        assert_eq!(marked_or_unread(zone(&web)), Some(String::new()));
+        assert_eq!(
+            marked_or_unread(Ok("[ZoneTransfer]\r\nZoneId=0\r\n".into())),
+            None
+        );
+        // The stream held by another handle that shares nothing: the read fails, and that
+        // counts as a mark, with the error for the log.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&stream)
+            .unwrap();
+        let read = zone(&web);
+        assert!(read.is_err(), "{read:?}");
+        let why = marked_or_unread(read).expect("an unread stream counts as a mark");
+        assert!(!why.is_empty());
+        drop(held);
+        assert_eq!(marked_or_unread(zone(&web)), Some(String::new()));
+        // Bytes that are no text cannot be read either.
+        std::fs::write(&stream, [0xFF, 0xFE, b'[', 0]).unwrap();
+        assert!(marked_or_unread(zone(&web)).is_some_and(|why| !why.is_empty()));
+        // A drive that keeps no streams (FAT, exFAT) answers ERROR_INVALID_NAME: no mark.
+        let no_streams = std::io::Error::from_raw_os_error(123);
+        assert_eq!(marked_or_unread(Err(no_streams)), None);
+        let denied = std::io::Error::from_raw_os_error(5);
+        assert!(marked_or_unread(Err(denied)).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

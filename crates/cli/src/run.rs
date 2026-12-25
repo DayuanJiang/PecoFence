@@ -73,6 +73,52 @@ fn is_transport_error(code: ErrorCode) -> bool {
 
 pub fn run(ctx: &Ctx, command: Command) -> Result<Reply, IpcError> {
     match command {
+        Command::Plugin { cmd } => {
+            use crate::cli::PluginCmd;
+            let method = match cmd {
+                PluginCmd::List => Method::PluginsList,
+                PluginCmd::Describe { plugin_id } => Method::PluginsDescribe { plugin_id },
+                PluginCmd::Call {
+                    plugin_id,
+                    method,
+                    fence,
+                    json,
+                    stdin,
+                } => {
+                    let bytes = match json {
+                        Some(text) => text.into_bytes(),
+                        None if !stdin => b"{}".to_vec(),
+                        None => {
+                            let mut bytes = Vec::new();
+                            std::io::stdin()
+                                .lock()
+                                .take(pecofence_ipc::MAX_REQUEST_BYTES + 1)
+                                .read_to_end(&mut bytes)
+                                .map_err(|e| IpcError::usage(e.to_string()))?;
+                            bytes
+                        }
+                    };
+                    if bytes.len() as u64 > pecofence_ipc::MAX_REQUEST_BYTES {
+                        return Err(IpcError::usage(
+                            "plugin arguments exceed the pipe request limit",
+                        ));
+                    }
+                    let text = decode_utf8_text(&bytes, "plugin arguments")?;
+                    let args = serde_json::from_str(&text).map_err(|e| {
+                        IpcError::usage(format!("the arguments are no JSON: {e}")).hint(
+                            "Windows PowerShell 5.1 takes the double quotes out of --json: pipe the JSON to --stdin",
+                        )
+                    })?;
+                    Method::PluginsCall {
+                        plugin_id,
+                        method,
+                        fence,
+                        args,
+                    }
+                }
+            };
+            ctx.call(method)
+        }
         Command::Status => ctx.call(Method::StatusGet),
         Command::Monitor {
             cmd: MonitorCmd::List,
@@ -354,7 +400,7 @@ fn run_fence(ctx: &Ctx, cmd: FenceCmd) -> Result<Reply, IpcError> {
             if let Some(rect) = rect {
                 return ctx.call(Method::FencesSetBounds { fence, rect });
             }
-            let (id, current, _) = current_rect(ctx, &fence)?;
+            let (id, current, _, _) = current_rect(ctx, &fence)?;
             let rect = Rect {
                 x: x.unwrap_or(current.x),
                 y: y.unwrap_or(current.y),
@@ -363,18 +409,23 @@ fn run_fence(ctx: &Ctx, cmd: FenceCmd) -> Result<Reply, IpcError> {
             ctx.call(Method::FencesSetBounds { fence: id, rect })
         }
         FenceCmd::Resize { fence, w, h } => {
-            let (id, current, upward) = current_rect(ctx, &fence)?;
-            let h = h.unwrap_or(current.h);
+            let (id, current, upward, right) = current_rect(ctx, &fence)?;
+            let (w, h) = (w.unwrap_or(current.w), h.unwrap_or(current.h));
             let rect = Rect {
-                w: w.unwrap_or(current.w),
+                w,
                 h,
+                // One docked at the right keeps to its edge of the screen.
+                x: if right {
+                    current.x + current.w - w
+                } else {
+                    current.x
+                },
                 // A fence whose title row is at its bottom keeps that edge instead of its top.
                 y: if upward {
                     current.y + current.h - h
                 } else {
                     current.y
                 },
-                ..current
             };
             if rect.w <= 0 || rect.h <= 0 {
                 return Err(IpcError::new(
@@ -437,10 +488,11 @@ fn roll(ctx: &Ctx, fence: Option<String>, all: bool, rolled: bool) -> Result<Rep
 }
 
 /// `fences.get`, returning the fence's id (so later calls skip selector resolution), its
-/// expanded rectangle and whether its bottom edge is the one that stays put. Hosted tabs report their host's `rect`
+/// expanded rectangle, and whether its bottom edge and its right edge (docked at the right) are
+/// the ones that stay put. Hosted tabs report their host's `rect`
 /// (older apps reported the tab's own, stale one; the server rejects moving a tab either way);
 /// only a fence whose monitor is disconnected has none.
-fn current_rect(ctx: &Ctx, fence: &str) -> Result<(String, Rect, bool), IpcError> {
+fn current_rect(ctx: &Ctx, fence: &str) -> Result<(String, Rect, bool, bool), IpcError> {
     let dto = ctx
         .call(Method::FencesGet {
             fence: fence.to_string(),
@@ -452,8 +504,9 @@ fn current_rect(ctx: &Ctx, fence: &str) -> Result<(String, Rect, bool), IpcError
         .unwrap_or_else(|| fence.to_string());
     let title = dto["title"].as_str().unwrap_or(fence);
     let upward = dto["bottomAnchored"].as_bool().unwrap_or(false);
+    let right = dto["dock"].as_str() == Some("right");
     match serde_json::from_value::<Option<Rect>>(dto["rect"].clone()) {
-        Ok(Some(rect)) => Ok((id, rect, upward)),
+        Ok(Some(rect)) => Ok((id, rect, upward, right)),
         _ => {
             let monitor = dto["monitor"].as_str().unwrap_or("?");
             Err(IpcError::new(
@@ -563,14 +616,15 @@ pub fn intersects(a: Rect, b: Rect) -> bool {
 }
 
 /// The rect for a placed `fence create`, and the titles of fences it would overlap. The gap is
-/// `snapping.gapPx` (DIPs) at the anchor monitor's DPI; the rect must fit that work area.
+/// `snapping.gapPx` (DIPs) at the anchor monitor's DPI, or one screen pixel
+/// (`snapping.onePixelGap`); the rect must fit that work area.
 fn placed_rect(
     ctx: &Ctx,
     side: Side,
     anchor: &str,
     size: Option<(i32, i32)>,
 ) -> Result<(Rect, Vec<String>), IpcError> {
-    let (anchor_id, anchor_rect, _) = current_rect(ctx, anchor)?;
+    let (anchor_id, anchor_rect, ..) = current_rect(ctx, anchor)?;
     let dto = ctx
         .call(Method::FencesGet {
             fence: anchor_id.clone(),
@@ -585,15 +639,18 @@ fn placed_rect(
         .unwrap_or(Value::Null);
     let work: Option<Rect> = serde_json::from_value(monitor["workArea"].clone()).ok();
     let dpi = monitor["dpi"].as_u64().unwrap_or(96).max(96) as f32;
-    let gap_dip = ctx
+    let snapping = ctx
         .call(Method::SettingsGet {
-            path: Some("snapping.gapPx".into()),
+            path: Some("snapping".into()),
         })
-        .ok()
-        .and_then(|r| r.result.as_i64())
-        .unwrap_or(8)
-        .clamp(0, 64) as f32;
-    let gap = (gap_dip * dpi / 96.0).round() as i32;
+        .map(|r| r.result)
+        .unwrap_or_default();
+    let gap = if snapping["onePixelGap"] == true {
+        1
+    } else {
+        let gap_dip = snapping["gapPx"].as_i64().unwrap_or(8).clamp(0, 64) as f32;
+        (gap_dip * dpi / 96.0).round() as i32
+    };
     let (w, h) = size.unwrap_or((anchor_rect.w, anchor_rect.h));
     let rect = place(side, anchor_rect, w, h, gap);
     if let Some(work) = work
@@ -930,6 +987,9 @@ pub fn build_conds(args: &RuleAddArgs) -> Result<Vec<Cond>, IpcError> {
     }
     if args.plain_files {
         conds.push(Cond::PlainFiles);
+    }
+    if args.from_web {
+        conds.push(Cond::FromWeb);
     }
     if let Some(json) = &args.json {
         let extra: Vec<Cond> = serde_json::from_str(json).map_err(|e| {
@@ -1375,6 +1435,7 @@ mod tests {
             folders_only: false,
             files_only: false,
             plain_files: false,
+            from_web: false,
             json: None,
             index: None,
         }
@@ -1432,6 +1493,10 @@ mod tests {
         let mut a = add_args();
         a.plain_files = true;
         assert_eq!(build_conds(&a).unwrap(), vec![Cond::PlainFiles]);
+
+        let mut a = add_args();
+        a.from_web = true;
+        assert_eq!(build_conds(&a).unwrap(), vec![Cond::FromWeb]);
     }
 
     #[test]

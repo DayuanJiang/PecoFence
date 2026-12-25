@@ -129,6 +129,7 @@ pub(super) fn on_timer_rename(
         queue.push(Command::RenameItem {
             fence: v.active,
             item: id,
+            selection: false,
         });
     }
     Some(0)
@@ -171,6 +172,41 @@ pub(super) fn on_timer_tip(
             v.show_tip();
         }
     }
+    Some(0)
+}
+
+/// While a row is dragged among its siblings (TIMER_REORDER): Esc ends the drag, and the gap
+/// follows the pointer where it rests (near an edge the rows go on scrolling). The timer ends
+/// with the drag.
+pub(super) fn on_timer_reorder(
+    h: &HandlerCtx,
+    hwnd: HWND,
+    _wparam: usize,
+    _lparam: isize,
+) -> Option<isize> {
+    let HandlerCtx { view, .. } = h;
+    let Ok(mut guard) = view.try_borrow_mut() else {
+        return Some(0);
+    };
+    let dragged = guard.as_ref().and_then(|v| match v.pressed {
+        Some(PressTarget::ScriptRow(t)) if v.reorder.is_some() => v.script_resolve(&t),
+        _ => None,
+    });
+    let (Some(v), Some((row, _))) = (guard.as_mut(), dragged) else {
+        window::kill_timer(hwnd, TIMER_REORDER);
+        return Some(0);
+    };
+    if window::key_down_async(0x1B) {
+        tracing::debug!(fence = %v.active, row, "plugin row dragged among its siblings: Esc ends the drag");
+        v.clear_pressed();
+        window::kill_timer(hwnd, TIMER_REORDER);
+        drop(guard);
+        // ReleaseCapture sends WM_CAPTURECHANGED synchronously: no borrow held.
+        window::release_capture();
+        return Some(0);
+    }
+    let at = window::screen_to_client(hwnd, window::cursor_pos());
+    v.reorder_moved(row, at.x, at.y);
     Some(0)
 }
 
@@ -279,8 +315,8 @@ pub(super) fn on_timer_scrollbar_contract(
 pub(super) fn on_timer_peek_open(
     h: &HandlerCtx,
     hwnd: HWND,
-    _wparam: usize,
-    _lparam: isize,
+    wparam: usize,
+    lparam: isize,
 ) -> Option<isize> {
     let HandlerCtx {
         view,
@@ -290,6 +326,13 @@ pub(super) fn on_timer_peek_open(
     } = h;
     window::kill_timer(hwnd, TIMER_PEEK_OPEN);
     peek_armed.set(false);
+    // A quick pass: the pointer was off the window again before the move over it was handled,
+    // and Windows sent no leave message for it. Now it counts as having left.
+    let pt = window::cursor_pos();
+    if desktop::root_ancestor(desktop::window_from_point(pt.x, pt.y)) != hwnd {
+        tracing::debug!("hover expand: the pointer is gone and no leave message came; not opened");
+        return super::nc::on_ncmouseleave(h, hwnd, wparam, lparam);
+    }
     if in_size_move.get() || window::key_down(msg::VK_LBUTTON) {
         // Modal move/size loop (or a press about to start one) owns the
         // window rect: do not fight it with a peek animation.
@@ -311,30 +354,23 @@ pub(super) fn on_timer_peek_open(
                 peek_armed.set(true);
                 return Some(0);
             }
-            v.peeking = true;
-            v.pointer_peek = true;
-            if let Some((_, ms, again)) = h.peek_rest.take() {
+            if let Some((_, ms, again, since)) = h.peek_rest.take() {
                 tracing::debug!(
                     ms,
+                    rested_ms = since.elapsed().as_millis(),
                     began_again = again,
                     "hover expand: the pointer rested on the rolled title row for the short wait; opening"
                 );
+                let due = ms + h.behavior.dock_frames_ms();
+                v.dock_due = since + Duration::from_millis(due.into());
+                v.dock_from_edge = false;
             }
             let pt = window::cursor_pos();
             let c = window::screen_to_client(hwnd, pt);
             v.peek_arrow_at = v
                 .chevron_at(c.x, c.y)
                 .then(|| ((pt.x, pt.y), Instant::now()));
-            if v.expanded_h_px <= v.title_h_px() {
-                v.expanded_h_px = v.title_h_px() + (200.0 * v.scale()) as i32;
-            }
-            v.start_roll_anim(false);
-            // The rolled fences the pointer comes to next follow after the short wait.
-            h.behavior.rolled_fence_hover_expanded();
-            // Above the other fences while it is open: a neighbour the push cannot clear (it
-            // stops at the bottom of the screen) must not cover it (#197).
-            v.hover_raised = true;
-            h.queue.push(Command::RaiseForHover(hwnd));
+            v.hover_open();
         }
     }
     Some(0)
@@ -371,8 +407,9 @@ pub(super) fn on_timer_drag_peek(
                 v.expanded_h_px = v.title_h_px() + (200.0 * v.scale()) as i32;
             }
             v.start_roll_anim(false);
-            v.hover_raised = true;
-            h.queue.push(Command::RaiseForHover(hwnd));
+            if v.dock.is_none() {
+                v.hover_opens();
+            }
         }
     }
     Some(0)
@@ -441,7 +478,9 @@ pub(super) fn on_timer_tab_hover(
             v.active_index(),
             v.tabs.len(),
             behavior.switch_tab_on_hover.get(),
-            v.title_renaming,
+            // No tab is switched away under typing: a note's editor or a plugin's text box
+            // that is open counts as the name box does.
+            v.title_renaming || v.note_edit.is_some() || v.box_edit.is_some(),
         );
         if !v.retired
             && target == Some(i)
@@ -511,7 +550,8 @@ pub(super) fn on_timer_hover_select(
         let (can_select, elsewhere) = hover_select_mode(
             floating,
             is_foreground,
-            crate::note_edit::is_open(),
+            // (A plugin's box that a fence types in counts as the open note editor.)
+            crate::note_edit::is_open() || crate::fence_window::box_edit::any_open(),
             desktop_has_keyboard,
         );
         if let Some(i) = v.hover
@@ -665,12 +705,10 @@ pub(super) fn on_timer_peek_close(
     // context menu and the rename edit count as part of the fence
     // (WinUI keeps the expanded state while a flyout is open).
     let popup = menu_open.get()
-        || view.try_borrow().ok().is_some_and(|g| {
-            g.as_ref()
-                // A note that is being edited keeps its fence open too: the editor draws
-                // nothing itself, so a fence that rolled up left the typing unseen.
-                .is_some_and(|v| v.renaming.is_some() || v.title_renaming || v.note_edit.is_some())
-        });
+        || view
+            .try_borrow()
+            .ok()
+            .is_some_and(|g| g.as_ref().is_some_and(|v| v.typed_into()));
     // A Peek search holds it open; ending the search restarts this countdown.
     if view
         .try_borrow()
@@ -684,7 +722,8 @@ pub(super) fn on_timer_peek_close(
     // A fence this one pushed out of its way counts as inside: moving onto it must not make it
     // slide back from under the pointer.
     let inside = (pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
-        || h.behavior.holds_open(hwnd, pt);
+        || h.behavior.holds_open(hwnd, pt)
+        || (view.borrow().as_ref()).is_some_and(|v| v.on_stand_in(pt));
     if inside || popup {
         window::set_timer(hwnd, TIMER_PEEK_CLOSE, PEEK_CLOSE_MS);
         return Some(0);
@@ -701,6 +740,13 @@ pub(super) fn on_timer_peek_close(
         {
             v.peeking = false;
             v.start_roll_anim(true);
+        } else if let Some(v) = guard.as_mut()
+            && v.peeking
+            && v.roll_anim.is_some()
+        {
+            // Still opening (a docked fence can take longer than this countdown): asked again.
+            // It stayed open until the pointer had come and gone once more.
+            window::set_timer(hwnd, TIMER_PEEK_CLOSE, PEEK_CLOSE_MS);
         }
     }
     Some(0)

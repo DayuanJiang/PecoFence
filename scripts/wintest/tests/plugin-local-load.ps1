@@ -1,5 +1,5 @@
-# Local web plugins (pull request #300 in its small form): 设置 › 小工具 has one button under the
-# store's cards, 加载本地插件…. The page (nothing above the store, the button under it), a folder
+# Local web plugins (pull request #300 in its small form): 设置 › 小工具 has 加载本地插件…
+# under the store's cards, in 自己写的. The page (nothing above the store, the button under it), a folder
 # loaded (the dialog's title, the question with 未经官方审查 and the declared permissions, the
 # fence, config.json's plugins.local, the approval file, nothing written into the source), an edit
 # of the source (runs after a restart with no new question), a permission added to plugin.json
@@ -82,9 +82,9 @@ $ok = ToolsPage
 Js "document.getElementById('plugins').scrollIntoView({ block: 'start' })" | Out-Null
 Start-Sleep -Seconds 1
 Shot 'small-tools-page'
-$lay = Js "(() => { const b = document.getElementById('plFolder'), s = document.getElementById('pluginList'), p = document.getElementById('pluginsPart'); return { text: b.textContent, under: !!(s.compareDocumentPosition(b) & 4), first: p.querySelector('.pl-grid').id, buttons: p.querySelectorAll(':scope > .pl-local-actions button').length, own: !!document.getElementById('ownScripts'), path: !!document.getElementById('plDefaultPath'), lede: p.querySelector('.page-lede').textContent }; })()"
+$lay = Js "(() => { const b = document.getElementById('plFolder'), s = document.getElementById('pluginList'), p = document.getElementById('pluginsPart'); return { text: b.textContent, under: !!(s.compareDocumentPosition(b) & 4), first: p.querySelector('.pl-grid').id, buttons: p.querySelectorAll('#ownMade .card:first-child button:not(#pluginGuide)').length, own: !!document.getElementById('ownScripts'), path: !!document.getElementById('plDefaultPath'), lede: p.querySelector('.page-lede').textContent }; })()"
 Log "page: $(ConvertTo-Json $lay -Compress)"
-Check 'one button 加载本地插件… stands under the store''s cards and nothing above them' ($lay.text -eq '加载本地插件…' -and $lay.under -and $lay.first -eq 'pluginList' -and $lay.buttons -eq 1) (ConvertTo-Json $lay -Compress)
+Check 'one button 加载本地插件… stands under the store''s cards, in 自己写的, and nothing above them' ($lay.text -eq '加载本地插件…' -and $lay.under -and $lay.first -eq 'pluginList' -and $lay.buttons -eq 1) (ConvertTo-Json $lay -Compress)
 Check 'the page has no list of own scripts and no default path' (-not $lay.own -and -not $lay.path) ''
 Check 'the sentence under 插件 says that a local plugin is not reviewed' ("$($lay.lede)" -eq '插件只能做它列出的事。商店插件每个版本都经过检查和审查，本地插件没有。点卡片看详情。') "$($lay.lede)"
 $row = Row 'webdemo'
@@ -149,11 +149,14 @@ $text = PageOf 'teamdash'
 Check 'and it runs again in the same fence' ("$text" -like 'Team dashboard v2*' -and @(PluginFences 'teamdash').Count -eq 1) "$text fences=$(@(PluginFences 'teamdash').Count)"
 
 Case 'what is refused'
+# (A light plugin loads since 0.5.7: tests\plugin-local-light.ps1. Here its folder asks for a PecoFence
+# that does not exist yet.)
+[IO.File]::WriteAllText("$light\plugin.json", ([IO.File]::ReadAllText("$light\plugin.json") -replace '"minPecoFence": "0.4.0"', '"minPecoFence": "99.0.0"'))
 LoadFolder $light | Out-Null
 $t1 = ToastText
-Shot 'refused-light'
-Check 'a light plugin (main.js only) is refused with a message' ("$t1" -ne '' -and -not (WaitBack 1)) "$t1"
-Check 'that message is in the interface language (Chinese)' ("$t1" -notmatch 'Select a WebView plugin') "$t1"
+Shot 'refused-newer'
+Check 'a plugin that needs a newer PecoFence is refused with a message' ("$t1" -ne '' -and -not (WaitBack 1)) "$t1"
+Check 'that message is in the interface language (Chinese) and names the version it needs' ("$t1" -notmatch 'Select a WebView plugin' -and "$t1" -match '这个插件需要 PecoFence 99\.0\.0 或更新的版本') "$t1"
 Start-Sleep -Seconds 4
 LoadFolder $clash | Out-Null
 $t2 = ToastText
@@ -163,6 +166,20 @@ LoadFolder 'C:\pf\run' | Out-Null
 $t3 = ToastText
 Check 'a folder without a plugin.json is refused' ("$t3" -ne '' -and -not (WaitBack 1)) "$t3"
 Start-Sleep -Seconds 4
+# A folder with a plugin.json and its page but no README.md: the notice names the file, where it had only
+# Windows' words for a file that is not found.
+$nr = "$Lp\noreadme"
+New-Item -ItemType Directory -Force $nr | Out-Null
+Copy-Item "$Kit\webdemo\plugin.json", "$Kit\webdemo\index.html" $nr
+LoadFolder $nr | Out-Null
+$t4 = ToastText
+Check 'a folder without a README.md is refused and the notice names the file' ("$t4" -match 'README\.md' -and -not (WaitBack 1)) "$t4"
+Start-Sleep -Seconds 4
+# Feedback #375: the log of a problem report said "local plugin not loaded why=<omitted>". The shareable log
+# now has the reason of each refusal.
+$said = @(Get-Content ((PfLogPath) -replace '\.log$', '.share.log') -Encoding UTF8 | Where-Object { $_ -match 'plugins: local plugin not loaded' } | Select-Object -Last 4 | ForEach-Object { if ($_ -match 'reason=(.*?) why=') { $Matches[1] } else { '?' } })
+$want = @('the plugin needs a newer PecoFence', 'a store plugin of this id is installed', 'the folder has no plugin.json', 'README.md is missing or cannot be read')
+Check 'the shareable log names the reason of each of the four refusals' (($said -join ' | ') -eq ($want -join ' | ')) ($said -join ' | ')
 
 Case 'a plugin that asks for much'
 LoadFolder $greedy | Out-Null
@@ -302,7 +319,7 @@ if ($b2) { PageClick '#plOk' }
 $t2 = ToastText 20
 Start-Sleep -Seconds 3
 Check 'twice: the second question comes while the first load waits for the save' ($ok -and $b1 -and $b2 -and $early -eq 0) "page: $ok; questions: $($b1.title) / $($b2.title); plugin fences when the second showed: $early"
-Check 'twice: the plugin is there once, and the second load is refused' (@(PluginFences 'greedy').Count -eq 1 -and (Row 'greedy') -and "$t2" -match 'Installed version changed' -and (Test-Path "$script:Config\local-plugin-approvals\greedy.json")) "plugin fences: $(@(PluginFences 'greedy').Count); notice: $t2"
+Check 'twice: the plugin is there once, and the second load is refused' (@(PluginFences 'greedy').Count -eq 1 -and (Row 'greedy') -and "$t2" -match '已安装的版本在确认之后变了' -and (Test-Path "$script:Config\local-plugin-approvals\greedy.json")) "plugin fences: $(@(PluginFences 'greedy').Count); notice: $t2"
 $busy.WaitForExit(30000) | Out-Null
 Start-Sleep -Seconds 12
 PfQuit
@@ -320,7 +337,7 @@ $unsaved = "$(Pf fence create --title 'Unsaved' --rect '640,480,300,200')"
 if ($b) { PageClick '#plOk' }
 $t = ToastText 8
 Start-Sleep -Seconds 1
-Check 'the save fails: the page says that the folder permissions could not be saved' ($ok -and $b -and $unsaved -match 'applied but not saved' -and "$t" -match 'Could not save folder permissions') "fence: $($unsaved -replace '^.*("warning".*)$', '$1'); notice: $t"
+Check 'the save fails: the page says that the folder permissions could not be saved' ($ok -and $b -and $unsaved -match 'applied but not saved' -and "$t" -match '文件夹的访问权限没能保存') "fence: $($unsaved -replace '^.*("warning".*)$', '$1'); notice: $t"
 Check 'the save fails: the plugin is not listed, has no fence and no approval' (-not (Row 'greedytwo') -and @(PluginFences 'greedytwo').Count -eq 0 -and -not (Test-Path "$script:Config\local-plugin-approvals\greedytwo.json")) "row: $(ConvertTo-Json (Row 'greedytwo') -Compress)"
 PfQuit
 $gone = -not (PfAlive)

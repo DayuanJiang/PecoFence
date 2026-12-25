@@ -134,6 +134,22 @@ impl TextFormat {
         self
     }
 
+    /// The text runs from top to bottom and its lines from right to left: Chinese characters
+    /// stand upright one below the other, Latin text lies turned by 90 degrees (PecoFence:
+    /// DWRITE_READING_DIRECTION_TOP_TO_BOTTOM, DWRITE_FLOW_DIRECTION_RIGHT_TO_LEFT). The text
+    /// alignment then places the text along the height, the paragraph alignment across it.
+    pub fn with_vertical_text(self) -> Self {
+        let (raw, vtable) = (
+            windows_core::Interface::as_raw(&self.raw),
+            windows_core::Interface::vtable(&self.raw),
+        );
+        unsafe {
+            _ = (vtable.SetReadingDirection)(raw, 2);
+            _ = (vtable.SetFlowDirection)(raw, 3);
+        }
+        self
+    }
+
     /// Returns the underlying `IDWriteTextFormat`.
     pub fn raw(&self) -> &IDWriteTextFormat {
         &self.raw
@@ -207,6 +223,46 @@ impl TextLayout {
         Ok(Self { raw })
     }
 
+    /// [`Self::new`] with the advances of GDI's text (`CreateGdiCompatibleTextLayout`, GDI's
+    /// classic widths) at `pixels_per_dip`: a text laid out so stands glyph for glyph where a
+    /// Win32 EDIT control with the same font draws it. PecoFence addition.
+    pub fn new_gdi(
+        text: &str,
+        format: &TextFormat,
+        max_width: f32,
+        max_height: f32,
+        pixels_per_dip: f32,
+    ) -> Result<Self> {
+        let factory = dwrite_factory()?;
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let raw = unsafe {
+            factory.CreateGdiCompatibleTextLayout(
+                &wide,
+                format.raw(),
+                max_width,
+                max_height,
+                pixels_per_dip,
+            )?
+        };
+        Ok(Self { raw })
+    }
+
+    /// How far the first line's baseline is under the layout's top. PecoFence addition.
+    pub fn baseline(&self) -> f32 {
+        let mut lines = [DWRITE_LINE_METRICS::default(); 8];
+        let mut n = 0u32;
+        unsafe {
+            // More than eight lines: an error, with the first eight filled in.
+            _ = (windows_core::Interface::vtable(&self.raw).GetLineMetrics)(
+                windows_core::Interface::as_raw(&self.raw),
+                lines.as_mut_ptr(),
+                lines.len() as u32,
+                &mut n,
+            );
+        }
+        lines[0].baseline
+    }
+
     /// Measures the laid-out text.
     pub fn metrics(&self) -> TextMetrics {
         let mut m = DWRITE_TEXT_METRICS::default();
@@ -258,6 +314,43 @@ impl TextLayout {
         Rect::from_xywh(x, y, 0.0, m.height)
     }
 
+    /// The cluster (a letter with its marks, an emoji sequence) that holds the UTF-16 unit
+    /// `position`: its first unit and its length (PecoFence: the metrics of
+    /// IDWriteTextLayout::HitTestTextPosition).
+    pub fn cluster_at(&self, position: u32) -> (u32, u32) {
+        let (mut x, mut y) = (0.0f32, 0.0f32);
+        let mut m = DWRITE_HIT_TEST_METRICS::default();
+        unsafe {
+            _ = self
+                .raw
+                .HitTestTextPosition(position, false, &mut x, &mut y, &mut m);
+        }
+        (m.textPosition, m.length.max(1))
+    }
+
+    /// The narrowest width the text can be wrapped to: its widest piece that cannot break
+    /// (PecoFence: IDWriteTextLayout::DetermineMinWidth).
+    pub fn min_width(&self) -> f32 {
+        let mut width = 0.0f32;
+        unsafe {
+            _ = (windows_core::Interface::vtable(&self.raw).DetermineMinWidth)(
+                windows_core::Interface::as_raw(&self.raw),
+                &mut width,
+            );
+        }
+        width
+    }
+
+    /// Sets how the lines stand in the layout box (PecoFence: a layout is a text format too).
+    pub fn set_alignment(&self, alignment: TextAlignment) {
+        let value = match alignment {
+            TextAlignment::Leading => DWRITE_TEXT_ALIGNMENT_LEADING,
+            TextAlignment::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+            TextAlignment::Trailing => DWRITE_TEXT_ALIGNMENT_TRAILING,
+        };
+        unsafe { _ = self.raw.SetTextAlignment(value) };
+    }
+
     /// Returns the layout box size (`max_width`, `max_height`).
     pub fn max_size(&self) -> (f32, f32) {
         unsafe { (self.raw.GetMaxWidth(), self.raw.GetMaxHeight()) }
@@ -293,6 +386,67 @@ impl TextLayout {
             length,
         };
         unsafe { _ = self.raw.SetUnderline(true, range) };
+    }
+
+    /// Takes the underline off the `length` UTF-16 units from `start` again. PecoFence addition.
+    pub fn clear_range_underline(&self, start: u32, length: u32) {
+        let range = DWRITE_TEXT_RANGE {
+            startPosition: start,
+            length,
+        };
+        unsafe { _ = self.raw.SetUnderline(false, range) };
+    }
+
+    /// Gives the `length` UTF-16 units from `start` a look of their own inside the layout: a
+    /// weight, a slant, a size in DIPs, a line through them. What is None or false stays as
+    /// the layout's format has it. PecoFence addition.
+    pub fn set_range_font(
+        &self,
+        (start, length): (u32, u32),
+        weight: Option<FontWeight>,
+        italic: bool,
+        size: Option<f32>,
+        strike: bool,
+    ) {
+        let range = DWRITE_TEXT_RANGE {
+            startPosition: start,
+            length,
+        };
+        unsafe {
+            if let Some(w) = weight {
+                self.raw.SetFontWeight(w.0, range);
+            }
+            if italic {
+                // DWRITE_FONT_STYLE_ITALIC.
+                self.raw.SetFontStyle(2, range);
+            }
+            if let Some(dip) = size.filter(|d| *d > 0.0) {
+                self.raw.SetFontSize(dip, range);
+            }
+            if strike {
+                self.raw.SetStrikethrough(true, range);
+            }
+        }
+    }
+
+    /// Where the `length` UTF-16 units from `start` stand, relative to the layout box's
+    /// origin: one rectangle for each line they are on. PecoFence addition.
+    pub fn range_rects(&self, start: u32, length: u32) -> Vec<Rect> {
+        let mut m = vec![DWRITE_HIT_TEST_METRICS::default(); 8];
+        let mut n = 0u32;
+        unsafe {
+            if self.raw.HitTestTextRange(start, length, &mut m, &mut n).is_err() {
+                // More pieces than the room given: asked again with the room it named.
+                m = vec![DWRITE_HIT_TEST_METRICS::default(); n as usize];
+                if self.raw.HitTestTextRange(start, length, &mut m, &mut n).is_err() {
+                    n = 0;
+                }
+            }
+        }
+        m.truncate(n as usize);
+        m.iter()
+            .map(|m| Rect::from_xywh(m.left, m.top, m.width, m.height))
+            .collect()
     }
 
     /// Takes the brushes of [`TextLayout::set_range_brush`] and the underlines of
