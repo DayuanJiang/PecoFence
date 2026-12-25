@@ -1086,6 +1086,8 @@ pub struct App {
     /// operation and the clipboard sequence number at the paste. The clipboard is emptied when
     /// the move succeeds, unless something else was put on it meanwhile (see `paste_into`).
     cut_paste: Option<(u64, u32)>,
+    /// Pastes that wait for a share (`ask_share_for_paste`).
+    paste_waits: Vec<items::PasteWait>,
     /// 自由摆放 with no saved cells: Windows' own icon places, read once (#204).
     windows_places: desktop_import::WindowsPlaces,
 }
@@ -3264,6 +3266,7 @@ impl App {
             shell_verb_run: None,
             cut_clip_seq: 0,
             cut_paste: None,
+            paste_waits: Vec::new(),
             windows_places: desktop_import::WindowsPlaces::default(),
             wallpaper_sig: None,
             wallpaper_reader,
