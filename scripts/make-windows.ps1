@@ -85,6 +85,12 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "License notice generation failed" }
 
   $modes = switch ($Format) { "All" { "portable"; "installed" }; "Portable" { "portable" }; "Installer" { "installed" } }
+  $previous = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  $isccHeader = & $Iscc /? 2>&1 | Out-String
+  $ErrorActionPreference = $previous
+  $iscc7 = $isccHeader -match 'Inno Setup 7 Command-Line Compiler'
+  $quiet = if ($iscc7) { "--quiet" } else { "/Q" }
   foreach ($mode in $modes) {
     $stage = Join-Path $stagingRoot "$baseName-$mode"
     Reset-Stage $stage
@@ -96,7 +102,12 @@ try {
       Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
       Write-Checksum $zip
     } else {
-      & $Iscc --quiet "--define=PayloadDir=$stage" "--define=AppVersion=$Version" "--define=Repository=$Repository" "--output-dir=$distRoot" "--output-filename=$baseName-setup" packaging/inno/pecofence.iss
+      $isccArgs = if ($iscc7) {
+        @($quiet, "--define=PayloadDir=$stage", "--define=AppVersion=$Version", "--define=Repository=$Repository", "--output-dir=$distRoot", "--output-filename=$baseName-setup", "packaging/inno/pecofence.iss")
+      } else {
+        @($quiet, "/DPayloadDir=$stage", "/DAppVersion=$Version", "/DRepository=$Repository", "/O$distRoot", "/F$baseName-setup", "packaging/inno/pecofence.iss")
+      }
+      & $Iscc @isccArgs
       if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
       Write-Checksum (Join-Path $distRoot "$baseName-setup.exe")
     }
