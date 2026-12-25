@@ -170,21 +170,66 @@ function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD;
 function CloseHandle(Handle: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
 
-{ PecoFence 0.5.6 can crash in the very last step of its exit (seen on Windows Server 2022: a fence
-  shows a web page, and the click on "Update" left a window of PecoFence in front). Its watchdog
-  then starts it again while this setup waits for its end, and the update was not installed.
-  The watchdog goes first: it would start PecoFence once more. }
-procedure EndRestartedApp;
-#ifndef TestIdentity
+function TerminateProcess(Handle: THandle; ExitCode: DWORD): BOOL;
+  external 'TerminateProcess@kernel32.dll stdcall';
+
+{ The processes that run the program file Path (a full path): how many. With EndThem each one is
+  ended and its end waited for. }
+function ProcessesOf(const Path: String; EndThem: Boolean): Integer;
 var
-  Code: Integer;
-#endif
+  Locator, Service, Found, Process: Variant;
+  I: Integer;
+  Handle: THandle;
 begin
-  Log('Update: PecoFence ended and is running again (started by its watchdog after a crash); both are ended');
-#ifndef TestIdentity
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM pecofence-watchdog.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM pecofence.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
-#endif
+  Result := 0;
+  Locator := CreateOleObject('WbemScripting.SWbemLocator');
+  Service := Locator.ConnectServer('.', 'root\CIMV2');
+  Found := Service.ExecQuery('SELECT * FROM Win32_Process WHERE Name = ''' + ExtractFileName(Path) + '''');
+  for I := 0 to Found.Count - 1 do begin
+    Process := Found.ItemIndex(I);
+    if not VarIsNull(Process.ExecutablePath) then
+      if CompareText(Process.ExecutablePath, Path) = 0 then begin
+        Result := Result + 1;
+        if EndThem then begin
+          Handle := OpenProcess($00100001 { SYNCHRONIZE, PROCESS_TERMINATE }, False, Process.ProcessId);
+          if Handle <> 0 then begin
+            TerminateProcess(Handle, 1);
+            if WaitForSingleObject(Handle, 5000) = 0 then
+              Log(Format('Update: process %d ended (%s)', [Integer(Process.ProcessId), Path]))
+            else
+              Log(Format('Update: process %d did not end (%s)', [Integer(Process.ProcessId), Path]));
+            CloseHandle(Handle);
+          end;
+        end;
+      end;
+  end;
+end;
+
+{ PecoFence 0.5.6 can crash in the very last step of its exit (seen on Windows Server 2022, with a
+  web plugin in a fence, when it quits for an update). Its watchdog then starts it again while this
+  setup waits for its end, and the update was given up. That PecoFence is ended here, and before
+  it the watchdogs, which would start it once more. Only processes of the installed copy: another
+  copy (the ZIP edition) goes on. False: none was running. }
+function EndRestartedApp: Boolean;
+var
+  Dir: String;
+begin
+  Result := False;
+  if not RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation', Dir) then
+    Exit;
+  Dir := AddBackslash(Dir);
+  try
+    if ProcessesOf(Dir + 'pecofence.exe', False) > 0 then begin
+      Result := True;
+      Log('Update: PecoFence ended and is running again (its watchdog starts it after a crash)');
+      ProcessesOf(Dir + 'pecofence-watchdog.exe', True);
+      ProcessesOf(Dir + 'pecofence.exe', True);
+      ProcessesOf(Dir + 'pecofence-shell.exe', True);
+    end;
+  except
+    Result := True;
+    Log('Update: the running processes are not known: ' + GetExceptionMessage);
+  end;
 end;
 
 { /UPDATE=<pid>,<pid>...: started by PecoFence's updater, which exits right away. Wait, 30 s
@@ -217,17 +262,15 @@ begin
     Ended := False;
     for Round := 0 to 300 do begin
       Waiting := CheckForMutexes('{#AppMutexNames}');
+      for I := 0 to Count - 1 do
+        if WaitForSingleObject(Processes[I], 0) <> 0 then
+          Waiting := True;
       { The first process is the PecoFence that started this setup. }
       Gone := True;
       if Count > 0 then
         Gone := WaitForSingleObject(Processes[0], 0) = 0;
-      if Waiting and Gone and not Ended then begin
-        EndRestartedApp;
-        Ended := True;
-      end;
-      for I := 0 to Count - 1 do
-        if WaitForSingleObject(Processes[I], 0) <> 0 then
-          Waiting := True;
+      if Waiting and Gone and not Ended then
+        Ended := EndRestartedApp;
       if not Waiting or (Round = 300) then begin
         Log(Format('Update: waited %d ms for PecoFence to exit', [Round * 100]));
         Break;

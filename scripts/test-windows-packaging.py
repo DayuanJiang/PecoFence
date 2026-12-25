@@ -235,6 +235,28 @@ def main():
         assert start_line in log_of("update-refused")
         passed.append("an update waits for the app, then restarts it once; a failed one restarts the old copy")
 
+        # The app crashed as it quit for the update, and its watchdog started it again (0.5.6):
+        # setup ends both, known by their paths. ping.exe stands in for them, never PecoFence.
+        elsewhere = stage / "zip copy"
+        elsewhere.mkdir()
+        stand_ins = [installed / "pecofence-watchdog.exe", installed / "pecofence.exe", elsewhere / "pecofence.exe"]
+        for exe in stand_ins:
+            shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/PING.EXE", exe)
+        running = [subprocess.Popen([exe, "-n", "60", "127.0.0.1"], startupinfo=HIDDEN, stdout=subprocess.DEVNULL)
+                   for exe in stand_ins]
+        try:
+            crashed = subprocess.Popen([sys.executable, "-c", ""], startupinfo=HIDDEN)
+            crashed.wait()
+            setup(new, "update-restarted", f"/UPDATE={crashed.pid},{running[0].pid}")
+            assert "is running again" in log_of("update-restarted")
+            assert running[0].poll() is not None and running[1].poll() is not None, "setup left the old app running"
+            assert running[2].poll() is None, "setup ended a copy that is not the installed one"
+            assert (installed / "pecofence.exe").read_bytes() == (payload / "pecofence.exe").read_bytes()
+        finally:
+            for process in running:
+                process.kill()
+        passed.append("an app that its watchdog started again is ended for the update; another copy goes on")
+
         other_command = f'"{stage / "another copy/pecofence.exe"}"'
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
             winreg.SetValueEx(key, run_names[0], 0, winreg.REG_SZ, f'"{installed / "pecofence.exe"}"')
