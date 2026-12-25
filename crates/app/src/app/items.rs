@@ -43,17 +43,19 @@ pub(super) struct ShellPaste {
     on_desktop: bool,
 }
 
-/// A paste whose files or whose folder are on a share and that waits for what the share says
-/// (`App::ask_share_for_paste`).
+/// A paste whose files or whose folder are on a share, or a drop into a folder there, that waits
+/// for what the share says (`App::ask_share_for_paste`, `App::ask_share_for_drop`).
 pub(super) struct PasteWait {
     /// When it was asked for; also what tells it from the others.
     since: Instant,
     fence: FenceId,
     /// The folder the fence showed then, None for a fence of desktop icons.
     portal: Option<PathBuf>,
-    /// The clipboard's sequence number then.
+    /// The clipboard's sequence number then (0 for a drop).
     seq: u32,
     cut: bool,
+    /// The files of a drop and what it does with them, None for a paste.
+    dropped: Option<(Vec<PathBuf>, TransferMode)>,
 }
 
 /// How long a paste waits for a share: after that its files are not pasted any more.
@@ -78,15 +80,21 @@ pub(super) struct PasteLook {
 
 impl PasteLook {
     /// On a worker thread. `dest`: where the files go, a folder fence's folder with `portal`.
-    fn ask(paths: &[PathBuf], dest: Option<&Path>, portal: bool, cut: bool, seq: u32) -> Self {
+    /// A `drop` has to know the names taken there and nothing else.
+    fn ask(
+        paths: &[PathBuf],
+        dest: Option<&Path>,
+        (portal, cut, drop): (bool, bool, bool),
+        seq: u32,
+    ) -> Self {
         let late = |since: Instant| since.elapsed() > PASTE_LOOK;
         let started = Instant::now();
         let missing = (paths.iter())
-            .filter(|p| !late(started) && !p.exists())
+            .filter(|p| !drop && !late(started) && !p.exists())
             .count();
         // (A disk that only had to wake up is slow as well, and its files are there.)
         let silent = missing > 0 && late(started);
-        let within = |d: &&Path| !cut && !silent && all_in(paths, d);
+        let within = |d: &&Path| !drop && !cut && !silent && all_in(paths, d);
         let entries = dest.filter(within).map(dir_entries).unwrap_or_default();
         let started = Instant::now();
         let place = |p: &PathBuf| Some(dest?.join(shell::transferred_name(p)?));
@@ -2103,27 +2111,71 @@ impl App {
         let (since, seq) = (Instant::now(), clipboard::sequence());
         self.paste_waits.retain(|w| w.since.elapsed() < PASTE_WAIT);
         // Pressed again meanwhile: the first press pastes. Files that were cut move once.
-        let same = |w: &PasteWait| w.seq == seq && (cut || w.fence == fence && w.portal == portal);
+        let same = |w: &PasteWait| {
+            let place = w.fence == fence && w.portal == portal;
+            w.dropped.is_none() && w.seq == seq && (cut || place)
+        };
         if self.paste_waits.iter().any(same) {
             tracing::info!(%fence, cut, "paste: pressed again while the first one waits for the share, left to that one");
             return;
         }
         tracing::info!(%fence, files = paths.len(), cut, folder_fence = portal.is_some(), "paste: files or folder on a share, asked on a thread of its own");
-        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
-        let in_portal = portal.is_some();
-        std::thread::spawn(move || {
-            let look = PasteLook::ask(&paths, dest.as_deref(), in_portal, cut, seq);
-            let job: super::light_host::UiJob =
-                Box::new(move |app: &mut App| app.share_answered_paste(since, paths, cut, look));
-            Self::post_job(&jobs, control, job);
-        });
-        self.paste_waits.push(PasteWait {
+        let wait = PasteWait {
             since,
             fence,
             portal,
             seq,
             cut,
+            dropped: None,
+        };
+        self.ask_share(wait, paths, dest);
+    }
+
+    /// Files let go on the folder fence `to`, whose folder is on a share: which names are taken
+    /// there is asked as at a paste, and the files go into the folder with the answer.
+    pub(super) fn ask_share_for_drop(
+        &mut self,
+        to: FenceId,
+        paths: Vec<PathBuf>,
+        mode: TransferMode,
+    ) {
+        // Now, not when the share answers: the user may be typing somewhere else by then.
+        self.keys_to_dropped(to);
+        let since = Instant::now();
+        let portal = self.state.portal_path(to);
+        self.paste_waits.retain(|w| w.since.elapsed() < PASTE_WAIT);
+        let same = |w: &PasteWait| {
+            let place = w.fence == to && w.portal == portal;
+            place && w.dropped.as_ref().is_some_and(|(p, _)| *p == paths)
+        };
+        if self.paste_waits.iter().any(same) {
+            tracing::info!(fence = %to, "drop: the same files again while the first drop waits for the share, left to that one");
+            return;
+        }
+        tracing::info!(fence = %to, files = paths.len(), ?mode, "drop: folder on a share, asked on a thread of its own");
+        let wait = PasteWait {
+            since,
+            fence: to,
+            portal: portal.clone(),
+            seq: 0,
+            cut: false,
+            dropped: Some((paths.clone(), mode)),
+        };
+        self.ask_share(wait, paths, portal);
+    }
+
+    /// Asks the share for `wait` on a thread of its own; `share_answered_paste` gets the answer.
+    fn ask_share(&mut self, wait: PasteWait, paths: Vec<PathBuf>, dest: Option<PathBuf>) {
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        let (since, seq, cut) = (wait.since, wait.seq, wait.cut);
+        let kind = (wait.portal.is_some(), cut, wait.dropped.is_some());
+        std::thread::spawn(move || {
+            let look = PasteLook::ask(&paths, dest.as_deref(), kind, seq);
+            let job: super::light_host::UiJob =
+                Box::new(move |app: &mut App| app.share_answered_paste(since, paths, cut, look));
+            Self::post_job(&jobs, control, job);
         });
+        self.paste_waits.push(wait);
     }
 
     /// The share has answered, or the network gave up: the paste begins, unless its fence is
@@ -2145,12 +2197,18 @@ impl App {
         let there = (self.state.fence(w.fence))
             .is_some_and(|f| f.tool.is_none() && f.smart.is_none())
             && self.state.portal_path(w.fence) == w.portal;
-        tracing::info!(fence = %w.fence, ms, missing = look.missing, silent = look.silent, late, there, "paste: the share answered; it goes on unless late or its fence or folder is no longer there");
+        tracing::info!(fence = %w.fence, ms, dropped = w.dropped.is_some(), missing = look.missing, silent = look.silent, late, there, "paste: the share answered; it goes on unless late or its fence or folder is no longer there");
         if late {
             const NO_NETWORK_PATH: windows_core::HRESULT =
                 windows_core::HRESULT(0x8007_0035_u32 as i32);
             let why = pecofence_platform::Error::from_hresult(NO_NETWORK_PATH).message();
-            self.toast(pecofence_core::i18n::format("粘贴失败：{0}", &[why]));
+            let text = match w.dropped {
+                Some(_) => "移动到文件夹失败：{0}",
+                None => "粘贴失败：{0}",
+            };
+            self.toast(pecofence_core::i18n::format(text, &[why]));
+        } else if let (true, Some((_, mode))) = (there, &w.dropped) {
+            self.drop_into_portal(paths, w.fence, *mode, Some(&look.taken));
         } else if there {
             self.paste_files(w.fence, paths, cut, Some(look));
         }
@@ -2469,7 +2527,13 @@ impl App {
             let fence = d.fence;
             let virtual_fence = self.state.portal_path(fence).is_none();
             let started = Instant::now();
-            let by_name = pasted_duplicates(&d.known, &dir_entries(&d.dir), &d.sources);
+            // (In a folder fence the names decide nothing, and a share may not answer.)
+            let now = if !virtual_fence && crate::state::on_share(&d.dir) {
+                HashSet::new()
+            } else {
+                dir_entries(&d.dir)
+            };
+            let by_name = pasted_duplicates(&d.known, &now, &d.sources);
             // The reports that came since the last look, each looked at once: the copies are
             // the ones in the paste's own folder (what a copied folder holds is reported too).
             // The whole list was copied and compared item against item at every sync.

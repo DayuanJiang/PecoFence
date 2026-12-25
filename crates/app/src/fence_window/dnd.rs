@@ -148,9 +148,12 @@ fn dropped_paths(data: &IDataObject, internal: bool) -> Vec<PathBuf> {
         .collect()
 }
 
-/// How many of the dragged paths are files and how many folders (for the log).
+/// How many of the dragged paths are files and how many folders (for the log). What is on a
+/// share counts as a file: the share is not asked, it may not answer.
 fn item_kinds(paths: &[PathBuf]) -> (usize, usize) {
-    let folders = paths.iter().filter(|p| p.is_dir()).count();
+    let folders = (paths.iter())
+        .filter(|p| !crate::state::on_share(p) && p.is_dir())
+        .count();
     (paths.len() - folders, folders)
 }
 
