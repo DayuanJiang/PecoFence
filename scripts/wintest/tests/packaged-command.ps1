@@ -6,6 +6,8 @@
 # E_PENDING gets its row at once, greyed, and is asked again with leave once the menu is up.
 # Without the flag every command is asked with leave before the menu shows, so the row of the
 # first kind was there and a slow command of the second kind held the menu back.
+# On the Windows 10 kind (measured on Windows Server 2022, build 20348) File Explorer's own menu shows the
+# row of the second kind grey and never asks again: it stays grey there, in PecoFence as in Explorer.
 # The test command is pf_shellext_fault.dll's second class as a loose package for pf
 # (tools/shellext-fault/package/AppxManifest.xml, command.txt says how it answers); registering
 # it needs Windows' developer mode, which run.sh --devmode switches on for the run.
@@ -23,6 +25,9 @@
 #      of that kind was built, also in the run before, they start side by side
 #   run.sh --extra target/wintest-shellext --devmode scripts/wintest/tests/packaged-command.ps1
 if (-not $Part) { $Part = 'EP' }
+$Win11 = [Environment]::OSVersion.Version.Build -ge 22000
+# What a row whose command answered "later" is in the end: enabled, or gone when the command says that it is hidden.
+$Later = if ($Win11) { 'enabled' } else { 'grey' }; $LaterHidden = if ($Win11) { 'none' } else { 'grey' }
 trap { PfTrap $_; continue }
 . C:\pf\kit\deskicons.ps1
 
@@ -125,7 +130,7 @@ if ($Part -match 'E' -and $registered) {
   $e = ExplorerRound 'refuse-fast'
   Check 'E a packaged command that refuses the quick question has no row' ($e.row -eq 'none' -and $e.calls -eq 'quick:refused') "row: $($e.row); asked: $($e.calls); menus opened: $($e.tries)"
   $e = ExplorerRound 'pending-fast'
-  Check 'E a packaged command that answers "later" has its row and is asked again with leave' ($e.row -eq 'enabled' -and $e.calls -eq 'quick:later slow:there') "row: $($e.row); asked: $($e.calls); menus opened: $($e.tries)"
+  Check 'E a packaged command that answers "later" has its row and is asked again with leave (Windows 10: it stays grey)' ($e.row -eq $Later -and $e.calls -eq $(if ($Win11) { 'quick:later slow:there' } else { 'quick:later' })) "row: $($e.row); asked: $($e.calls); menus opened: $($e.tries)"
 }
 
 if ($Part -match 'P' -and $registered) {
@@ -164,7 +169,7 @@ if ($Part -match 'P' -and $registered) {
     IconMenu 'pc 文本'; Start-Sleep -Milliseconds 900
     $row = CmdRow $script:Menu; $calls = (CmdCalls) -join ' '
     $others['pending-fast'] = RowsText @(RowsOf $script:Menu | Where-Object { $_.text -ne $RowText })
-    Check "P $($style): a packaged command that answers ""later"" has its row" ($row -eq 'enabled') "row: $row; asked: $calls"
+    Check "P $($style): a packaged command that answers ""later"" has its row" ($row -eq $Later) "row: $row; asked: $calls"
     Check "P $($style): the other rows are the same whatever the command answers" ($others['always'] -and $others['always'] -eq $others['refuse-fast'] -and $others['always'] -eq $others['pending-fast']) "there: $($others['always']) // refuses: $($others['refuse-fast']) // later: $($others['pending-fast'])"
 
     SetMode 'pending-slow'
@@ -174,17 +179,19 @@ if ($Part -match 'P' -and $registered) {
     Start-Sleep -Milliseconds 2600
     $late = CmdRow $script:Menu; $calls = (CmdCalls) -join ' '
     if ($style -eq 'compact') { MenuShot 'P-late-after-the-answer' }
-    Check "P $($style): a command that takes 1.5 s for its late answer does not hold the menu: grey at first, enabled after the answer" ($q -ge 0 -and $q -lt 1000 -and $early -eq 'grey' -and $late -eq 'enabled') "Windows' part built in $q ms; row at 0.3 s: $early; at 2.9 s: $late; asked: $calls"
+    Check "P $($style): a command that takes 1.5 s for its late answer does not hold the menu: grey at first, enabled after the answer (Windows 10: it stays grey)" ($q -ge 0 -and $q -lt 1000 -and $early -eq 'grey' -and $late -eq $Later) "Windows' part built in $q ms; row at 0.3 s: $early; at 2.9 s: $late; asked: $calls"
 
     SetMode 'pending-hidden'
     IconMenu 'pc 文本'
     $early = CmdRow $script:Menu; $q = QueryMs
     Start-Sleep -Milliseconds 2600
     $late = CmdRow $script:Menu; $calls = (CmdCalls) -join ' '
-    Check "P $($style): a command that says late that it is hidden leaves the open menu" ($q -ge 0 -and $q -lt 1000 -and $early -eq 'grey' -and $late -eq 'none') "Windows' part built in $q ms; row at 0.3 s: $early; at 2.9 s: $late; asked: $calls"
+    Check "P $($style): a command that says late that it is hidden leaves the open menu (Windows 10: it stays grey)" ($q -ge 0 -and $q -lt 1000 -and $early -eq 'grey' -and $late -eq $LaterHidden) "Windows' part built in $q ms; row at 0.3 s: $early; at 2.9 s: $late; asked: $calls"
     CloseMenus
   }
 
+  # (A menu has these buttons in Windows 11's look alone, which Windows 10 does not have.)
+  if ($Win11) {
   Case 'P the buttons at the bottom of the menu, after a row above them has gone'
   Pf fence move PC --rect '300,560,400,220' | Out-Null
   SetMode 'pending-hidden'
@@ -202,6 +209,7 @@ if ($Part -match 'P' -and $registered) {
   [Windows.Forms.Clipboard]::Clear(); [G]::Click([int]($five[0].L + $w * 0.5) + 5, $five[0].T + 20); Start-Sleep -Milliseconds 900
   Check 'P a click on Cut cuts' ((ClipEffect) -eq 2) "effect $(ClipEffect)"
   Pf fence move PC --rect '300,150,400,220' | Out-Null
+  }
 
   Case 'P a folder, Shift, a click'
   Pf settings set menuStyle compact | Out-Null
