@@ -1037,10 +1037,14 @@ impl App {
         {
             a.reanchor("layout's window order");
         }
-        // Fences that only move (the taskbar hid itself, another resolution at the same scale)
-        // glide to their new places once all of them are placed, instead of jumping.
+        // Fences that only move (the taskbar hid itself or came back) glide to their new places
+        // once all of them are placed, instead of jumping. Not on other monitors or at another
+        // resolution, nor while a push holds: the push pass below reads where the windows stand.
+        // Windows had put the fences of a monitor that went away onto the ones of the other,
+        // those were pushed out of the way for that moment, and one was saved at a new place.
+        let glide = same_monitors && self.ctx.behavior.pushed.borrow().is_empty();
         for w in self.fences.values() {
-            w.defer_moves(true);
+            w.defer_moves(glide);
         }
         for fence in self.state.fences().to_vec() {
             if self.fences.contains_key(&fence.id) {
