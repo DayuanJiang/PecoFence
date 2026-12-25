@@ -1549,10 +1549,10 @@ pub fn place_and_size_change(hwnd: HWND, x: i32, y: i32, size: (i32, i32)) -> bo
 }
 
 /// Moves/resizes any window without activating it or changing its z-order. A new place with a
-/// new size keeps clear of the next refresh (`dwm::clear_of_refresh`, `dwm::steps_wait`): both
-/// are on screen in one picture.
+/// new size keeps clear of the next refresh (`dwm::clear_of_refresh`): both are on screen in
+/// one picture.
 pub fn set_window_bounds(hwnd: HWND, x: i32, y: i32, width: i32, height: i32) -> Result<()> {
-    if crate::dwm::steps_wait() && place_and_size_change(hwnd, x, y, (width, height)) {
+    if place_and_size_change(hwnd, x, y, (width, height)) {
         crate::dwm::late_change();
         crate::dwm::clear_of_refresh(1);
     }
