@@ -211,6 +211,8 @@ if ($Part -match 'G' -and $Share) {
   Check 'G: the fences answer all along' ((Longest $n) -lt 300 -and $ping -lt 1500) "longest stop $(Longest $n) ms; a command took $ping ms"
   Pf fence delete 'ps late' | Out-Null
 }
+# (Its window stays on top: left behind by a run that failed half way, it covered the fences of the next lines.)
+if ($script:Source) { Stop-Process -Id $script:Source.Id -Force -ErrorAction SilentlyContinue }
 if ($Part -match '[SFG]' -and $Share) { Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue }
 [Windows.Forms.Clipboard]::Clear()
 PfQuit
