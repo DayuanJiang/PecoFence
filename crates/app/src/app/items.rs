@@ -43,6 +43,74 @@ pub(super) struct ShellPaste {
     on_desktop: bool,
 }
 
+/// A paste whose files or whose folder are on a share and that waits for what the share says
+/// (`App::ask_share_for_paste`).
+pub(super) struct PasteWait {
+    /// When it was asked for; also what tells it from the others.
+    since: Instant,
+    fence: FenceId,
+    /// The folder the fence showed then, None for a fence of desktop icons.
+    portal: Option<PathBuf>,
+    /// The clipboard's sequence number then.
+    seq: u32,
+    cut: bool,
+}
+
+/// How long a paste waits for a share: after that its files are not pasted any more.
+const PASTE_WAIT: Duration = Duration::from_secs(60);
+/// How long a paste asks a share for one name after the other: what is left is taken for there
+/// (Windows says what is wrong once the files are copied). A share that is silent costs 21 s
+/// for the first name already.
+const PASTE_LOOK: Duration = Duration::from_secs(5);
+
+/// What `paste_files` has to know from the disk, asked beforehand on a thread.
+pub(super) struct PasteLook {
+    seq: u32,
+    /// How many of the files are not there.
+    missing: usize,
+    /// The share of the files did not answer in time (`PASTE_LOOK`).
+    silent: bool,
+    /// The entries of the folder, for copies within it.
+    entries: HashSet<PathBuf>,
+    /// The places in the folder whose names are taken.
+    taken: HashSet<PathBuf>,
+}
+
+impl PasteLook {
+    /// On a worker thread. `dest`: where the files go, a folder fence's folder with `portal`.
+    fn ask(paths: &[PathBuf], dest: Option<&Path>, portal: bool, cut: bool, seq: u32) -> Self {
+        let late = |since: Instant| since.elapsed() > PASTE_LOOK;
+        let started = Instant::now();
+        let missing = (paths.iter())
+            .filter(|p| !late(started) && !p.exists())
+            .count();
+        // (A disk that only had to wake up is slow as well, and its files are there.)
+        let silent = missing > 0 && late(started);
+        let within = |d: &&Path| !cut && !silent && all_in(paths, d);
+        let entries = dest.filter(within).map(dir_entries).unwrap_or_default();
+        let started = Instant::now();
+        let place = |p: &PathBuf| Some(dest?.join(shell::transferred_name(p)?));
+        let taken = (paths.iter().filter(|_| portal && !silent))
+            .filter_map(place)
+            .filter(|p| !late(started) && p.exists())
+            .collect();
+        Self {
+            seq,
+            missing,
+            silent,
+            entries,
+            taken,
+        }
+    }
+}
+
+/// Are all of `paths` directly in `dir`?
+fn all_in(paths: &[PathBuf], dir: &Path) -> bool {
+    let key = ItemKey::from_path(&dir.to_string_lossy());
+    let in_dir = |d: &Path| ItemKey::from_path(&d.to_string_lossy()) == key;
+    paths.iter().all(|p| p.parent().is_some_and(in_dir))
+}
+
 /// Runs `job`'s paste: the shell's modal progress and name-conflict dialogs run here, so the
 /// caller holds no App borrow.
 pub(super) fn run_shell_paste(job: &ShellPaste) -> dragdrop::DropEffect {
@@ -1982,6 +2050,9 @@ impl App {
             clipboard_emptied = ours,
             "Esc: cut taken back"
         );
+        // A paste of it that still waits for a share does not begin any more.
+        let seq = self.cut_clip_seq;
+        self.paste_waits.retain(|w| !(w.cut && w.seq == seq));
         if ours {
             clipboard::clear();
         }
@@ -2008,13 +2079,106 @@ impl App {
             self.paste_shell_items(fence);
             return;
         };
+        let portal = self.state.portal_path(fence);
+        let dest = portal.clone().or_else(shell::user_desktop);
+        if (paths.iter().chain(&dest)).any(|p| crate::state::on_share(p)) {
+            self.ask_share_for_paste(fence, portal, dest, paths, cut);
+            return;
+        }
+        self.paste_files(fence, paths, cut, None);
+    }
+
+    /// A share can keep whoever asks it for a file waiting until the network gives up (21 s at
+    /// a paste into a fence on a share that had gone silent, every fence stood still): what the
+    /// paste of `paths` has to know is asked on a thread of its own, and the paste begins when
+    /// it is back (`share_answered_paste`).
+    fn ask_share_for_paste(
+        &mut self,
+        fence: FenceId,
+        portal: Option<PathBuf>,
+        dest: Option<PathBuf>,
+        paths: Vec<PathBuf>,
+        cut: bool,
+    ) {
+        let (since, seq) = (Instant::now(), clipboard::sequence());
+        self.paste_waits.retain(|w| w.since.elapsed() < PASTE_WAIT);
+        // Pressed again meanwhile: the first press pastes. Files that were cut move once.
+        let same = |w: &PasteWait| w.seq == seq && (cut || w.fence == fence && w.portal == portal);
+        if self.paste_waits.iter().any(same) {
+            tracing::info!(%fence, cut, "paste: pressed again while the first one waits for the share, left to that one");
+            return;
+        }
+        tracing::info!(%fence, files = paths.len(), cut, folder_fence = portal.is_some(), "paste: files or folder on a share, asked on a thread of its own");
+        let (jobs, control) = (self.light.jobs.clone(), self.control.hwnd().0 as isize);
+        let in_portal = portal.is_some();
+        std::thread::spawn(move || {
+            let look = PasteLook::ask(&paths, dest.as_deref(), in_portal, cut, seq);
+            let job: super::light_host::UiJob =
+                Box::new(move |app: &mut App| app.share_answered_paste(since, paths, cut, look));
+            Self::post_job(&jobs, control, job);
+        });
+        self.paste_waits.push(PasteWait {
+            since,
+            fence,
+            portal,
+            seq,
+            cut,
+        });
+    }
+
+    /// The share has answered, or the network gave up: the paste begins, unless its fence is
+    /// gone or shows another folder, the cut was taken back, or the answer came too late.
+    fn share_answered_paste(
+        &mut self,
+        since: Instant,
+        paths: Vec<PathBuf>,
+        cut: bool,
+        look: PasteLook,
+    ) {
+        let ms = crate::share_log::millis(since.elapsed());
+        let at = self.paste_waits.iter().position(|w| w.since == since);
+        let Some(w) = at.map(|at| self.paste_waits.remove(at)) else {
+            tracing::info!(ms, "paste: the share answered, the paste was taken back");
+            return;
+        };
+        let late = since.elapsed() >= PASTE_WAIT;
+        let there = (self.state.fence(w.fence))
+            .is_some_and(|f| f.tool.is_none() && f.smart.is_none())
+            && self.state.portal_path(w.fence) == w.portal;
+        tracing::info!(fence = %w.fence, ms, missing = look.missing, silent = look.silent, late, there, "paste: the share answered; it goes on unless late or its fence or folder is no longer there");
+        if late {
+            const NO_NETWORK_PATH: windows_core::HRESULT =
+                windows_core::HRESULT(0x8007_0035_u32 as i32);
+            let why = pecofence_platform::Error::from_hresult(NO_NETWORK_PATH).message();
+            self.toast(pecofence_core::i18n::format("粘贴失败：{0}", &[why]));
+        } else if there {
+            self.paste_files(w.fence, paths, cut, Some(look));
+        }
+    }
+
+    /// `paste_into` for the files `paths` of the clipboard. `asked`: what the disk says about
+    /// them, None to ask it here (nothing is on a share).
+    fn paste_files(
+        &mut self,
+        fence: FenceId,
+        paths: Vec<PathBuf>,
+        cut: bool,
+        asked: Option<PasteLook>,
+    ) {
         // GitHub #270: files copied in a virtual machine and pasted on the host failed with
         // 「系统找不到指定的文件」. Such a clipboard names files that are not on this disk and
         // also carries their contents; Explorer then writes the contents out, so the paste
         // goes through the shell as it does for a .zip's files.
-        let missing = paths.iter().filter(|p| !p.exists()).count();
+        let missing = match &asked {
+            Some(a) => a.missing,
+            None => paths.iter().filter(|p| !p.exists()).count(),
+        };
         if missing > 0 {
-            let through_shell = clipboard::shell_items().is_some();
+            // (Not when a share gave no answer: the shell's drop runs on this thread and would
+            // wait for it. Nor when the clipboard holds something else by now.)
+            let can_ask =
+                (asked.as_ref()).is_none_or(|a| !a.silent && clipboard::sequence() == a.seq);
+            let through_shell = can_ask && clipboard::shell_items().is_some();
             tracing::info!(
                 %fence,
                 files = paths.len(),
@@ -2030,14 +2194,9 @@ impl App {
         }
         let dest = self.state.portal_path(fence).or_else(shell::user_desktop);
         if !cut && let Some(dest) = dest.as_ref() {
-            let dest_key = ItemKey::from_path(&dest.to_string_lossy());
-            let all_here = paths.iter().all(|p| {
-                p.parent()
-                    .is_some_and(|par| ItemKey::from_path(&par.to_string_lossy()) == dest_key)
-            });
-            if all_here {
+            if all_in(&paths, dest) {
                 let owner = self.window_for(fence).map(|w| w.hwnd());
-                let known = dir_entries(dest);
+                let known = asked.map_or_else(|| dir_entries(dest), |a| a.entries);
                 let running = self.fileops_running;
                 let made = fileops::MadePaths::default();
                 self.start_fileop(FileOp {
@@ -2085,9 +2244,14 @@ impl App {
         // In a folder fence a name that is taken in the folder waits for the answer to
         // Windows' question: skipped, the file there is not the pasted one (`Pasted::held`).
         // On the desktop the drop handler below finds those names itself.
-        let (held, expected): (Vec<PathBuf>, Vec<PathBuf>) = expected
-            .into_iter()
-            .partition(|p| portal && !paths.contains(p) && p.exists());
+        let (held, expected): (Vec<PathBuf>, Vec<PathBuf>) = expected.into_iter().partition(|p| {
+            let taken = || {
+                asked
+                    .as_ref()
+                    .map_or_else(|| p.exists(), |a| a.taken.contains(p))
+            };
+            portal && !paths.contains(p) && taken()
+        });
         let mut pasted = self.paste_started(fence, expected);
         pasted.held = held;
         self.pasted = Some(pasted);
@@ -2104,14 +2268,15 @@ impl App {
         });
         self.select_pasted();
         if cut {
+            let seq = asked.map_or_else(clipboard::sequence, |a| a.seq);
             if self.fileops_running > running {
                 // Foreign files are still being moved by a worker: emptied when it succeeds,
                 // so a cancelled conflict dialog leaves the files on the clipboard for another
                 // try (`on_fileop_done`). The serial names that operation (another transfer
                 // finishing first must not settle this paste); the sequence number tells
                 // whether the clipboard still holds this paste by then.
-                self.cut_paste = Some((self.fileop_serial, clipboard::sequence()));
-            } else {
+                self.cut_paste = Some((self.fileop_serial, seq));
+            } else if clipboard::sequence() == seq {
                 self.finish_cut_paste();
             }
         }

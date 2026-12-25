@@ -104,6 +104,19 @@ pub fn read_library_file_ahead() {
                 read = bytes.is_some(),
                 "settings: WebView2 library file read ahead"
             );
+            // Windows loads this library with the first look at the clipboard of a run, on the
+            // UI thread and with the clipboard open: that first paste took 816 ms on a test box
+            // that had not read it since it was made.
+            let started = std::time::Instant::now();
+            let read = std::env::var_os("SystemRoot")
+                .map(|r| PathBuf::from(r).join(r"System32\edputil.dll"))
+                .and_then(|f| pecofence_platform::process::read_image_ahead(&f))
+                .is_some();
+            tracing::debug!(
+                ms = started.elapsed().as_millis() as u64,
+                read,
+                "clipboard: the library of its first use read ahead"
+            );
         });
 }
 
