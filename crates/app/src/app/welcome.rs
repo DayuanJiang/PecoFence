@@ -1170,6 +1170,11 @@ impl App {
             return None;
         }
         let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+        // (A share may not answer: there a name with an extension counts as a file.)
+        let is_file = |p: &PathBuf| match crate::state::on_share(p) {
+            true => p.extension().is_some(),
+            false => !p.is_dir(),
+        };
         match cmd {
             Command::MoveItems { items, to, .. } => Some((
                 *to,
@@ -1186,7 +1191,7 @@ impl App {
                 *to,
                 paths
                     .iter()
-                    .filter(|p| !p.is_dir())
+                    .filter(|p| is_file(p))
                     .filter_map(|p| file_name(p))
                     .collect(),
             )),

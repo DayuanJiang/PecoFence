@@ -765,7 +765,7 @@ shell-notices      4   ec2    release 270-shell-notices.ps1
 paste-missing-file 2   ec2    release 270-paste-missing-file.ps1
 # A paste of a file of a server that does not answer: the fences go on, a second Ctrl+V is no second paste, a notice says that it failed (22 s without an answer of any fence up to 0.5.6). paste-share: the same with a share on the box and one on another computer that goes silent (the steps' header).
 paste-dead-share   1   ec2    release paste-share.ps1
-paste-share        6   manual release paste-share.ps1                --var Part=DLS
+paste-share        10  manual release paste-share.ps1                --var Part=DLSFG
 cpu-layout         2   manual release 241-cpu-layout.ps1
 # GitHub #251: processor time per thread in the reporter layout (manual: a measurement to compare a Server 2022 box, --var Part=left, with Server 2025; --var Part=pointer: a resting pointer that keeps reporting).
 cpu-threads        9   manual release 251-cpu-threads.ps1

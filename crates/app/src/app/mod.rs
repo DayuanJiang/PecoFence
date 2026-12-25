@@ -4736,22 +4736,17 @@ impl App {
                 mode,
                 place,
             } if self.state.portal_path(to).is_some() => {
-                if place.is_some()
-                    && let Some(dir) = self.state.portal_path(to)
-                {
-                    // Explorer selects what was dropped into a folder window: the folder
-                    // fence selects it too, and scrolls to it. A name that is taken in the
-                    // folder waits for the answer to Windows' question: skipped, the file
-                    // there is not the dropped one.
-                    let (held, expected): (Vec<PathBuf>, Vec<PathBuf>) = paths
-                        .iter()
-                        .filter_map(|p| shell::transferred_name(p).map(|n| dir.join(n)))
-                        .partition(|p| p.exists());
-                    self.dropped_files_expected(to, expected, held, &[], None);
+                let on_share = |d: PathBuf| crate::state::on_share(&d);
+                if place.is_none() {
+                    // A paste keeps its own record of the names (`paste_into`).
+                    let running = self.fileops_running;
+                    self.transfer_files_into_portal(paths, to, mode);
+                    self.pasted_carried_by_last_op(to, running);
+                } else if self.state.portal_path(to).is_some_and(on_share) {
+                    self.ask_share_for_drop(to, paths, mode);
+                } else {
+                    self.drop_into_portal(paths, to, mode, None);
                 }
-                let running = self.fileops_running;
-                self.transfer_files_into_portal(paths, to, mode);
-                self.pasted_carried_by_last_op(to, running);
             }
             Command::ExternalDrop {
                 paths,

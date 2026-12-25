@@ -213,6 +213,37 @@ impl App {
         self.transfer_files_into_folder(paths, dest, to, mode);
     }
 
+    /// Files of another program let go on the folder fence `to` go into its folder. `taken`: the
+    /// places there whose names are taken, asked beforehand of a share (`ask_share_for_drop`).
+    pub(super) fn drop_into_portal(
+        &mut self,
+        paths: Vec<PathBuf>,
+        to: FenceId,
+        mode: TransferMode,
+        taken: Option<&HashSet<PathBuf>>,
+    ) {
+        if let Some(dir) = self.state.portal_path(to) {
+            // Explorer selects what was dropped into a folder window: the folder fence selects
+            // it too, and scrolls to it. A name that is taken in the folder waits for the
+            // answer to Windows' question: skipped, the file there is not the dropped one.
+            let (held, expected): (Vec<PathBuf>, Vec<PathBuf>) = paths
+                .iter()
+                .filter_map(|p| shell::transferred_name(p).map(|n| dir.join(n)))
+                .partition(|p| taken.map_or_else(|| p.exists(), |t| t.contains(p)));
+            if taken.is_none() {
+                self.dropped_files_expected(to, expected, held, &[], None);
+            } else {
+                // (The fence took the keyboard when the files were let go.)
+                let mut pasted = self.paste_started(to, expected);
+                pasted.held = held;
+                self.pasted = Some(pasted);
+            }
+        }
+        let running = self.fileops_running;
+        self.transfer_files_into_portal(paths, to, mode);
+        self.pasted_carried_by_last_op(to, running);
+    }
+
     /// Creates Explorer-style `.lnk` shortcuts to `paths` in `dir` (the Link drop effect: Alt or
     /// Ctrl+Shift, or 创建快捷方式 from the right-drag menu). Returns the shortcuts written.
     pub(super) fn create_shortcuts_in(&self, paths: &[PathBuf], dir: &Path) -> Vec<PathBuf> {

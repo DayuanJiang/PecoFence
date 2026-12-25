@@ -1,4 +1,4 @@
-# A paste of files from a share, or into a folder fence on one: PecoFence asks the share on a thread of its own, so the
+# A paste of files from a share, or into a folder fence on one, and a drop into such a fence: PecoFence asks the share on a thread of its own, so the
 # fences answer while the share does not. Up to 0.5.6 the paste asked on the thread of the windows: into a fence on a
 # share that had gone silent it stood 21.0 s (2026-12-05), and with a file of a server that is not there as long.
 #   part D  a file of a server that does not answer (needs no share: an address nobody has): Ctrl+V twice, one paste,
@@ -6,13 +6,18 @@
 #   part L  \\localhost: a copy, a cut, a copy within the folder, a name that is taken, a file that is gone
 #   part S  a fence on a share whose server goes silent for a while: a paste, pressed twice; Esc after a cut; another
 #           clipboard meanwhile; the fence deleted meanwhile; its tab switched meanwhile
-# Parts L and S are manual: L needs a share pfshare of C:\pfshare on the box (made as Administrator:
-# New-SmbShare pfshare -Path C:\pfshare -FullAccess Everyone), S a share on another computer that pf may write to:
-#   run.sh --var Part=DLS --var 'Share=\\172.31.34.245\quiet' tests/paste-share.ps1
+#   part F  the same share: a file of another program dropped into its fence, twice; a file of the share dropped into a
+#           fence of icons
+#   part G  the server gives no answer for 100 seconds, on the connection that is there: the paste is given up after a
+#           minute, with a notice
+# Parts L, S, F and G are manual: L needs a share pfshare of C:\pfshare on the box (made as Administrator:
+# New-SmbShare pfshare -Path C:\pfshare -FullAccess Everyone), the others a share on another computer that pf may write to:
+#   run.sh --var Part=DLSFG --var 'Share=\\172.31.34.245\quiet' tests/paste-share.ps1
 # A loop on that computer, run as Administrator, does what the files in the share's folder _req ask for, one line each:
 # block <seconds> (no answer on port 445 for that long: a rule of Windows Firewall that blocks the port and then
 # Restart-Service LanmanServer -Force, because the rule leaves connections alone that are there already; or iptables as
-# in fb267-share-no-notices.ps1). Windows answers what it knows of the share for ten seconds from its own memory, which
+# in fb267-share-no-notices.ps1); hole <seconds> <address> (no answer to that computer for that long, on the
+# connections that are there too: New-NetNeighbor with a network card address that nobody has). Windows answers what it knows of the share for ten seconds from its own memory, which
 # would hide the silence: on the box, as Administrator,
 # Set-SmbClientConfiguration -FileInfoCacheLifetime 0 -FileNotFoundCacheLifetime 0 -DirectoryCacheLifetime 0 -Force
 if (-not (Get-Variable Part -ErrorAction SilentlyContinue)) { $Part = 'D' }
@@ -41,6 +46,23 @@ function Files($fence) { return @(@(PfJson item list --fence $fence) | Where-Obj
 function OpWins() { return @(foreach ($cls in '#32770', 'OperationStatusWindow') { foreach ($h in @([W]::Tops($cls))) { if ([G]::IsWindowVisible($h)) { $h } } }) }
 # PecoFence answers a command (a second program's look at its UI thread), in ms.
 function Ping() { $sw = [Diagnostics.Stopwatch]::StartNew(); PfJson status | Out-Null; return [int]$sw.ElapsedMilliseconds }
+# Another program's window: a press on it starts a drag of the files that C:\pf\run\psrc\drag.txt names.
+function StartSource() {
+  Set-Content "$Src\source.ps1" -Encoding UTF8 -Value @'
+Add-Type -AssemblyName System.Windows.Forms
+$f = New-Object Windows.Forms.Form
+$f.Text = 'PfShareSource'; $f.StartPosition = 'Manual'; $f.Location = New-Object Drawing.Point(120, 420); $f.Size = New-Object Drawing.Size(240, 150); $f.TopMost = $true
+$f.Add_MouseDown({
+  $d = New-Object Windows.Forms.DataObject; $c = New-Object Collections.Specialized.StringCollection
+  foreach ($p in [IO.File]::ReadAllLines('C:\pf\run\psrc\drag.txt')) { [void]$c.Add($p) }
+  $d.SetFileDropList($c); [void]$f.DoDragDrop($d, [Windows.Forms.DragDropEffects]'Copy, Move')
+})
+[Windows.Forms.Application]::Run($f)
+'@
+  $script:Source = Start-Process powershell.exe -ArgumentList '-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-File', "$Src\source.ps1" -PassThru
+  $null = Until { [G]::FindWindowW([NullString]::Value, 'PfShareSource') -ne [IntPtr]::Zero } 20; Start-Sleep -Milliseconds 500
+}
+function DropOn($fence, [string]$file) { [IO.File]::WriteAllText("$Src\drag.txt", $file); $p = Blank $fence; DragTo 240 510 $p[0] $p[1] }
 function CloseOps() { for ($i = 0; $i -lt 6 -and (OpWins).Count; $i++) { foreach ($h in OpWins) { [L]::PostMessageW($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }; Start-Sleep -Milliseconds 700 } }
 
 Case 'setup'
@@ -101,16 +123,24 @@ if ($Part -match 'L') {
   $n = LogN; ClipSet @("$root\gone.txt") $false; PasteIn 'Loose'
   $t = Until { @(Since $n 'move to desktop failed').Count -and @(Since $n 'the taskbar answered what="notice"').Count } 12; CloseOps
   Check 'L: a file that is gone: a notice says so' ($t -ge 0 -and @(Since $n 'missing=1').Count) "after $t ms"
+  StartSource; Set-Content "$Src\drop.txt" 'x'; $n = LogN
+  DropOn 'ps here' "$Src\drop.txt"
+  $t = Until { (Test-Path "$root\ps here\drop.txt") -and (Files 'ps here') -contains 'drop.txt' } 15; Start-Sleep -Milliseconds 1200
+  Check 'L: a file dropped into the fence on the share is there and selected' ($t -ge 0 -and @(Since $n 'pasted files selected').Count) "after $t ms"
+  $n = LogN; DropOn 'ps here' "$Src\taken.txt"
+  $t = Until { (OpWins).Count } 12; Start-Sleep -Milliseconds 500; CloseOps; Start-Sleep -Seconds 1
+  Check 'L: a dropped file whose name is taken: Windows asks, and a cancelled question leaves the file and selects nothing' ($t -ge 0 -and "$(Get-Content "$root\ps here\taken.txt")" -eq 'old' -and -not @(Since $n 'pasted files selected').Count) "question after $t ms"
+  Stop-Process -Id $script:Source.Id -Force -ErrorAction SilentlyContinue
   Check 'L: no stop of the fences' ((Longest $n) -lt 300) "$(Longest $n) ms"
   Pf fence delete 'ps here' | Out-Null; Remove-Item $root -Recurse -Force
 }
 
+if ($Part -match '[SFG]' -and $Share) { $root = "$Share\r$(Get-Random)"; New-Item -ItemType Directory -Force $root | Out-Null }
+# The server answers nothing for $sec seconds from now on; Back waits until it answers again.
+function Silent($sec, $how = 'block', $who = '') { $script:until = (Get-Date).AddSeconds($sec); Set-Content "$Share\_req\$(Get-Random).req" "$how $sec $who".Trim(); Start-Sleep -Milliseconds $(if ($how -eq 'hole') { 12000 } else { 1500 }) }
+function Back() { $left = ($script:until - (Get-Date)).TotalSeconds + 3; if ($left -gt 0) { Start-Sleep -Seconds $left }; Log "the server answers again after $(Until { Test-Path $root } 90) ms" }
 if ($Part -match 'S' -and $Share) {
   Case 'S a share that goes silent'
-  $root = "$Share\r$(Get-Random)"; New-Item -ItemType Directory -Force $root | Out-Null
-  # The server answers nothing for $sec seconds from now on; Back waits until it answers again.
-  function Silent($sec) { $script:until = (Get-Date).AddSeconds($sec); Set-Content "$Share\_req\$(Get-Random).req" "block $sec"; Start-Sleep -Milliseconds 1500 }
-  function Back() { $left = ($script:until - (Get-Date)).TotalSeconds + 3; if ($left -gt 0) { Start-Sleep -Seconds $left }; Log "the server answers again after $(Until { Test-Path $root } 90) ms" }
   ShareFence $root 'ps one'
   Set-Content "$Src\s1.txt" 'x'; $n = LogN
   ClipSet @("$Src\s1.txt") $false; Silent 25
@@ -149,7 +179,38 @@ if ($Part -match 'S' -and $Share) {
   Silent 25; PasteIn 'ps one'; Start-Sleep -Seconds 1; Pf fence delete 'ps one' | Out-Null; $ping = Ping; Back
   $null = Until { @(Since $n 'paste: the share answered').Count } 60; Start-Sleep -Seconds 3
   Check 'S: the fence deleted meanwhile: nothing is pasted, no window' (-not (Test-Path "$root\ps one\s4.txt") -and -not (Test-Path "$PfDesk\s4.txt") -and -not (OpWins).Count -and (PfAlive)) "a command took $ping ms; longest stop $(Longest $n) ms"
-  Pf fence delete 'ps two' | Out-Null; Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
+  Pf fence delete 'ps two' | Out-Null; Pf fence delete 'Tabbed' | Out-Null
 }
+if ($Part -match 'F' -and $Share) {
+  Case 'F files dropped while the share is silent'
+  # (The hint that counts dropped files asked what each of them is.)
+  Pf settings set featureTips true | Out-Null
+  ShareFence $root 'ps drop'; StartSource
+  Set-Content "$Src\f1.txt" 'x'; Set-Content "$root\f2.txt" 'x'; Start-Sleep -Seconds 1; $n = LogN
+  Silent 25; DropOn 'ps drop' "$Src\f1.txt"; Start-Sleep -Milliseconds 800; $ping = Ping
+  DropOn 'ps drop' "$Src\f1.txt"; Start-Sleep -Seconds 3; $ping = [math]::Max($ping, (Ping)); $again = @(Since $n 'the same files again while').Count; Back
+  $t = Until { Test-Path "$root\ps drop\f1.txt" } 60; Start-Sleep -Seconds 3
+  Check 'F: the fences answer while the share is silent' ((Longest $n) -lt 300 -and $ping -lt 1500) "longest stop $(Longest $n) ms; a command took $ping ms"
+  Check 'F: the dropped file is there once the share is back, once and selected' ($t -ge 0 -and $again -eq 1 -and @(Get-ChildItem "$root\ps drop").Count -eq 1 -and -not (OpWins).Count -and @(Since $n 'pasted files selected').Count) "after $t ms: $(@(Get-ChildItem "$root\ps drop" | ForEach-Object Name) -join ', '); second drop left to the first: $again"
+  CloseOps; $n = LogN
+  Silent 25; DropOn 'Loose' "$root\f2.txt"; Start-Sleep -Milliseconds 800; $ping = Ping; Start-Sleep -Seconds 3; $ping = [math]::Max($ping, (Ping)); Back
+  $t = Until { Test-Path "$PfDesk\f2.txt" } 60; $said = @(Since $n 'move to desktop failed').Count
+  Check 'F: a file of the silent share dropped into a fence of icons: no stop of the fences, and the file comes or a notice says that it failed' ((Longest $n) -lt 300 -and $ping -lt 1500 -and ($t -ge 0 -or $said)) "longest stop $(Longest $n) ms; a command took $ping ms; file after $t ms; failed: $said"
+  Stop-Process -Id $script:Source.Id -Force -ErrorAction SilentlyContinue
+  CloseOps; Pf fence delete 'ps drop' | Out-Null; Pf settings set featureTips false | Out-Null
+}
+if ($Part -match 'G' -and $Share) {
+  Case 'G no answer for more than a minute'
+  $me = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notmatch '^(127|169)\.' })[0].IPAddress
+  ShareFence $root 'ps late'; Set-Content "$Src\g1.txt" 'x'; $n = LogN; ClipSet @("$Src\g1.txt") $false
+  Silent 100 'hole' $me; PasteIn 'ps late'; Start-Sleep -Seconds 2; $ping = Ping
+  $t = Until { @(Since $n 'paste: the share answered').Count } 150; Start-Sleep -Seconds 1; Shot 'G-given-up'; $ping = [math]::Max($ping, (Ping))
+  $late = @(Since $n 'paste: the share answered.*late=true').Count; $said = @(Since $n 'the taskbar answered what="notice"').Count
+  Back; Start-Sleep -Seconds 3
+  Check 'G: after a minute the paste is given up, with a notice, and the file does not come later' ($late -eq 1 -and $said -ge 1 -and -not (Test-Path "$root\ps late\g1.txt")) "answer after $([math]::Round($t / 1000)) s, too late: $late; notices: $said"
+  Check 'G: the fences answer all along' ((Longest $n) -lt 300 -and $ping -lt 1500) "longest stop $(Longest $n) ms; a command took $ping ms"
+  Pf fence delete 'ps late' | Out-Null
+}
+if ($Part -match '[SFG]' -and $Share) { Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue }
 [Windows.Forms.Clipboard]::Clear()
 PfQuit
